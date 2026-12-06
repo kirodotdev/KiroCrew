@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
@@ -139,6 +140,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const editingRef = useRef(false)
   /** A drop kept the opened detail; the fresh picture decides (see the effect below). */
   const keptThroughDrop = useRef(false)
+  /** The one element the opened detail is drawn into (one portal, so it never remounts). */
+  const [detailHost] = useState(() => document.createElement('div'))
+  /** Puts `detailHost` where the current state's layout keeps the detail. */
+  const anchorDetail = useCallback((el: HTMLDivElement | null) => { if (el && detailHost.parentNode !== el) el.appendChild(detailHost) }, [detailHost])
 
   const [height, setHeight] = useState(MIN_CANVAS)
   const [kind, setKind] = useState<KindTab>('all')
@@ -1537,16 +1542,29 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
     {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
   </CardTitle>
+  // The opened detail, with its edit box and typed text, is mounted by its own state,
+  // never by which state the page is in: one portal into one element (`detailHost`),
+  // which every state's layout holds in place (`anchorDetail`). A re-read, a failed
+  // read, an empty store or a dropped picture moves that element; nothing remounts.
+  // One mount per open (keyed by the memory), so every open reads that memory again.
+  const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
+    onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
+    // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
+    onForgotten={() => { const now = openedNow(opened); gone(now ? now.id : opened.id); if (!now) pic.refresh() }}
+    onEdited={() => { picRef.current.edited(); const now = openedNow(opened); if (now) rereadDot(now.id); else pic.refresh() }} />
+  const withDetail = (tree: React.ReactNode) => <>{tree}{createPortal(detail || null, detailHost)}</>
+  /** Where the detail sits when no graph is drawn: room for its panel while one is open. */
+  const detailRoom = <div ref={anchorDetail} className="relative" style={opened ? { minHeight: height } : undefined} />
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
-  if (failed) return <Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
+  if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
       : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
-  </div></Card>
+  </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
-  if (!overview && !rereading) return <Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}</Card>
-  if (!ready && !rereading) return <Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
+  if (!overview && !rereading) return withDetail(<Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}{detailRoom}</Card>)
+  if (!ready && !rereading) return withDetail(<Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
 
   // While a dropped picture is read again, the controls keep the counts last drawn.
   const shown = rereading ? shownTotals.current! : totals
@@ -1554,7 +1572,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // Until the canvas's first frame of dots the controls hold their place unseen
   // and the wait shows over the canvas (it enters after 300 ms, so a quick return shows none).
   const held = !rereading && !drawn && canvasError == null
-  return <Card className="mb-0 max-w-none">
+  return withDetail(<Card className="mb-0 max-w-none">
     {title}
     {controls(counts, rereading ? { off: true } : { hidden: held })}
     {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
@@ -1602,12 +1620,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => zoomBy(ZOOM_STEP)}><Minus size={16} aria-hidden="true" /></IconButton>
         </IconButtonGroup>
       </div>}
-      {/* One mount per open (keyed by the memory), so every open reads that memory again. */}
-      {opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-        onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
-        // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
-        onForgotten={() => { const now = openedNow(opened); gone(now ? now.id : opened.id); if (!now) pic.refresh() }}
-        onEdited={() => { picRef.current.edited(); const now = openedNow(opened); if (now) rereadDot(now.id); else pic.refresh() }} />}
+      {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
+      <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {/* How many memories are lit, said once, where the box count is. */}
         {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
@@ -1625,5 +1639,5 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         </div>}
       </div>
     </div>
-  </Card>
+  </Card>)
 }
