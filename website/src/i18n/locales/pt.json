@@ -4957,7 +4957,10 @@
         "reads_turned_off_by_restart_body": "O {{productName}} reiniciou e “{{chat}}” voltou sem o modo “Leituras”, então as ferramentas dele pedem aprovação de novo. Um loop ou uma tarefa que ainda esteja rodando nele espera essa aprovação. Ative o modo “Leituras” de novo no chat se ainda quiser.",
         "auto_approve_kept_title": "Aprovação automática mantida após uma reinicialização",
         "auto_approve_kept_until_stop_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa. Ela fica ativa até você parar o {{productName}} ou escolher outro modo de aprovação.",
-        "auto_approve_kept_timed_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa, com o tempo que ainda restava ({{minutes}} min)."
+        "auto_approve_kept_timed_body": "O {{productName}} reiniciou sem ter sido parado, então a aprovação automática continua ativa, com o tempo que ainda restava ({{minutes}} min).",
+        "auto_approve_dropped_title": "Uma reinicialização desativou a aprovação automática",
+        "auto_approve_dropped_hours_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{hours}} h quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser.",
+        "auto_approve_dropped_minutes_body": "A aprovação automática (YOLO) está DESATIVADA: a autorização de {{source}} ainda tinha {{minutes}} min quando o {{productName}} reiniciou. As autorizações ficam só na memória, então uma reinicialização as encerra. Ative-a de novo se você ainda quiser."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",

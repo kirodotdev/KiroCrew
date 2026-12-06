@@ -4869,7 +4869,10 @@
         "reads_turned_off_by_restart_body": "{{productName}} wurde neu gestartet und „{{chat}}“ ist nicht mehr im Modus „Lesen“, daher fragen seine Tools wieder nach Freigabe. Eine Schleife oder Aufgabe, die darin noch läuft, wartet auf diese Freigabe. Schalte den Modus „Lesen“ im Chat wieder ein, wenn du ihn weiterhin willst.",
         "auto_approve_kept_title": "Automatische Genehmigung nach einem Neustart beibehalten",
         "auto_approve_kept_until_stop_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an. Sie bleibt an, bis du {{productName}} stoppst oder einen anderen Freigabemodus wählst.",
-        "auto_approve_kept_timed_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an, mit der Zeit, die ihr noch blieb ({{minutes}} Min.)."
+        "auto_approve_kept_timed_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an, mit der Zeit, die ihr noch blieb ({{minutes}} Min.).",
+        "auto_approve_dropped_title": "Automatische Genehmigung durch einen Neustart beendet",
+        "auto_approve_dropped_hours_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{hours}} Std. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest.",
+        "auto_approve_dropped_minutes_body": "Die automatische Genehmigung (YOLO) ist AUS: Die Freigabe von {{source}} hatte noch {{minutes}} Min. übrig, als {{productName}} neu gestartet wurde. Freigaben liegen nur im Arbeitsspeicher, daher beendet ein Neustart sie. Schalte sie wieder ein, wenn du sie weiterhin möchtest."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

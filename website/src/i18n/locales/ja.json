@@ -4781,7 +4781,10 @@
         "reads_turned_off_by_restart_body": "{{productName}} が再起動し、「{{chat}}」は「読み取り」モードではなくなったため、ツールは再び承認を求めます。このチャットで実行中のループやタスクは、その承認を待ちます。引き続き使う場合は、チャットで「読み取り」モードをもう一度オンにできます。",
         "auto_approve_kept_title": "再起動後も自動承認が維持されました",
         "auto_approve_kept_until_stop_body": "{{productName}} は停止されずに再起動したため、自動承認は引き続きオンです。{{productName}} を停止するか別の承認モードを選ぶまでオンのままです。",
-        "auto_approve_kept_timed_body": "{{productName}} は停止されずに再起動したため、自動承認は残り時間（{{minutes}} 分）のまま引き続きオンです。"
+        "auto_approve_kept_timed_body": "{{productName}} は停止されずに再起動したため、自動承認は残り時間（{{minutes}} 分）のまま引き続きオンです。",
+        "auto_approve_dropped_title": "再起動で自動承認がオフになりました",
+        "auto_approve_dropped_hours_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{hours}} 時間でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。",
+        "auto_approve_dropped_minutes_body": "自動承認（YOLO）はオフです：{{source}} からの許可は、{{productName}} の再起動時に残り {{minutes}} 分でした。許可はメモリーにしか保存されないため、再起動で終了します。引き続き使う場合は、もう一度オンにしてください。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
