@@ -2029,7 +2029,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   an allowed feature-branch push and dropped prompt-injection content. The emitters sit
   beside the gate because tests patch them, and the `SecurityEventLog` and
   `maintenance_executor` they read, on the package; each write lands here, where every
-  reader of it is.
+  reader of it is. `would_deny` returns the answer of `is_denied` and writes no audit
+  row, for a caller that only classifies a denial already decided and audited.
   - `deny_gate_nesting.py` — the substitution-nesting cap `is_denied` checks before any
     floor runs: the depth bound, its refusal key and note, and the one linear scan
     (`_nested_past_cap`). It reads no other module; `deny_gate.py` imports the three names

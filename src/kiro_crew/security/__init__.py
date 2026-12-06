@@ -291,6 +291,7 @@ _EXPORTS: dict[str, str] = {
     "is_denied": "deny_gate",
     "is_denied_synthesized_target": "deny_gate",
     "maintenance_executor": "deny_gate",
+    "would_deny": "deny_gate",
     # diagnostics
     "REFUSAL_DIAGNOSTIC_PREFIX": "diagnostics",
     "RefusalDiagnostic": "diagnostics",
@@ -967,6 +968,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_denied,
         is_denied_synthesized_target,
         maintenance_executor,
+        would_deny,
     )
     from kiro_crew.security.diagnostics import (  # noqa: F401
         REFUSAL_DIAGNOSTIC_PREFIX,
