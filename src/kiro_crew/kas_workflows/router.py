@@ -287,6 +287,10 @@ class KasWorkflowRouter:
         #: Each chat's current (runtime, ACP session id), from its turns, so a
         #: finished run can be retried or run again on its chat's live process.
         self._slot_binding: dict[str, tuple["weakref.ReferenceType[Any]", str]] = {}
+        #: Each chat's session provider from its latest turn: its steps' PreToolUse
+        #: hooks are the ones a turn on it fires (``policy.step_gate``). Held, not
+        #: weakly, so a run's steps keep their hooks after the chat drops it.
+        self._slot_provider: dict[str, Any] = {}
         self._tasks: set[asyncio.Task] = set()
         #: Dashboard side effects: bell notes and transcript marker rows.
         self._hooks = DashboardHooks()
@@ -1158,7 +1162,7 @@ class KasWorkflowRouter:
     def note_chat_session(
         self, slot_key: str, provider: Any, mode: ModeReader | None = None
     ) -> None:
-        """Remember which chat *provider*'s KAS session belongs to, and its mode.
+        """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
         Called on every chat turn, before the prompt goes out, so the
         notifications of a run that turn's model starts already find their chat.
@@ -1181,6 +1185,10 @@ class KasWorkflowRouter:
         self._slot_binding[slot_key] = (weakref.ref(binding[0]), session_id)
         while len(self._slot_binding) > MAX_PARENT_SESSIONS:
             self._slot_binding.pop(next(iter(self._slot_binding)))
+        self._slot_provider.pop(slot_key, None)
+        self._slot_provider[slot_key] = provider
+        while len(self._slot_provider) > MAX_PARENT_SESSIONS:
+            self._slot_provider.pop(next(iter(self._slot_provider)))
         if self._parent_slot.get(session_id) == slot_key:
             return
         self._parent_slot.pop(session_id, None)
