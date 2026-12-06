@@ -502,7 +502,10 @@ Out-of-band lanes that never gate a PR:
   Contributor-facing half: [CONTRIBUTING.md](../../CONTRIBUTING.md).
 - **Maintenance:** `ship-report.yml` (a scheduled Slack summary),
   `test-durations.yml` (re-measures `.test_durations`, which no sharding lane reads
-  any more, and opens a PR with the update), `issue-triage.yml`
+  any more, and opens a PR with the update), `shard-pin-refresh.yml` (a weekly
+  cron replans the Linux shard pin file from recent pull-request runs and opens
+  a PR only when the checked-in pins are past its bar; the rules are
+  `scripts/ci_file_shard_pins_refresh.py`'s), `issue-triage.yml`
   (a model picks `type:` / `area:` / `platform:` labels from the repository's own
   live label set, because keyword rules mislabel often enough to be worse than no
   label), `issue-summary.yml` (a second, deliberately separate lane posts ONE
@@ -558,12 +561,15 @@ Out-of-band lanes that never gate a PR:
   the branch is enough. The push happens first either way, so a refusal is a
   handoff, not a loss: the job stays green and files/updates one issue titled
   "Add Contributor needs a human to open the contributors PR" carrying the compare
-  link. The same limitation applies to every workflow here that opens a PR
-  (`test-durations.yml`, `memory-benchmark.yml`), which carry the same guard in a
-  lighter form: they emit a `::notice::` with the compare link and exit 0 rather
-  than filing an issue, because their branches are regenerated on the next
-  scheduled run and so do not need a durable tracker. Any create failure that is
-  NOT that refusal still fails the job in all three.
+  link. `shard-pin-refresh.yml` does the same with its own issue, "Shard Pin
+  Refresh needs a person to open its pull request": it pushes only when the pins
+  are past its bar, so an unopened branch is drift nobody is told about. The
+  other workflows here that open a PR (`test-durations.yml`,
+  `memory-benchmark.yml`) carry the same guard in a lighter form: they emit a
+  `::notice::` with the compare link and exit 0 rather than filing an issue,
+  because their branches are regenerated on the next scheduled run and so do not
+  need a durable tracker. Any create failure that is NOT that refusal still fails
+  the job in all four.
   `test/test_workflow_pr_create_handoff.py` holds them in step and fails a new
   `gh pr create` step that skips the guard.
 - **Deferred-finding follow-through:** `disposition-deferral-check.yml` runs on
