@@ -479,9 +479,12 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 testId="change-card-error"
                 message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined, folder: offeredBot?.folder || undefined }) : ''}
                 onDismiss={dismissCard}
+                // It removes the whole card, so its name is shown, not only its tooltip.
                 dismissLabel={i18nT('components.changeCards.dismiss_card')}
+                dismissLabelVisible
                 askAgent
-                askAgentLabel={askBot ? i18nT('components.changeCards.ask_bot_new_card', { name: askBot }) : i18nT('components.changeCards.ask_new_card')}
+                // A deleted bot is never the one to ask: the request goes to this chat.
+                askAgentLabel={askBot && failure?.code !== 'bot_deleted' ? i18nT('components.changeCards.ask_bot_new_card', { name: askBot }) : i18nT('components.changeCards.ask_new_card')}
                 askAgentPrompt={i18nT('components.changeCards.ask_new_card_prompt')}
                 onStage={stageAsk}
                 actionPlacement="below-on-phone"

@@ -545,6 +545,12 @@ describe('change card', () => {
     renderCards()
     fireEvent.click(await screen.findByTestId('change-card-apply'))
     await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain(i18nT('components.changeCards.refusal_hook_bot_deleted_named', { name: 'Release Helper' })))
+    // The deleted bot is never named as the one to ask.
+    const notice = screen.getByTestId('change-card-error')
+    expect(within(notice).getByRole('button', { name: L('ask_new_card') })).toBeTruthy()
+    expect(notice.textContent).not.toContain(L('ask_bot_new_card', { name: 'Release Helper' }))
+    // The card's one control says what it does where a pointer user reads it.
+    expect(within(notice).getByRole('button', { name: L('dismiss_card') }).textContent).toBe(L('dismiss_card'))
   })
 
   it('reads what a hook does above the warning, and keeps the other rows below it', async () => {
