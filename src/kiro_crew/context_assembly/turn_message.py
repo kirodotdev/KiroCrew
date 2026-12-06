@@ -459,6 +459,13 @@ def build_message(
             # Re-take the reading here so a later compaction restores the block
             # for the tools this backend has.
             self._session_computer_use_gate(session_key, refresh=True)
+        if not slim_resume and session_key:
+            # A full session start under a known key (a reset without replay, a
+            # context rebuild) re-sends the context like a compaction does: the
+            # prompt below marks the chat told again, or the next turn gives the intro.
+            from kiro_crew import pinned_memory_upkeep
+
+            pinned_memory_upkeep.rebuilt(session_key)
         # Agent prompt goes BEFORE session context wrapper
         # so the LLM treats it as its identity, not background info.
         # A resume sends none: the restored transcript holds the original. The
@@ -774,6 +781,18 @@ def build_message(
         )
         if _pinned:
             parts.append(_pinned)
+
+    # A follow-up turn's pinned-memory intro and upkeep reminder, each at most once.
+    # A slim resume is a new session that re-sends no agent prompt, so it gets them too.
+    if not is_new_session or _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME:
+        parts.extend(
+            _turn.pinned_upkeep_parts(
+                session_key=session_key,
+                needs_reinjection=needs_reinjection,
+                blocks_reads=blocks_reads,
+                minimal_context=minimal_context,
+            )
+        )
 
     # Whether this turn may carry pinned memory, for a backend that compacts
     # mid-turn; a turn that re-sends session start carries it there.

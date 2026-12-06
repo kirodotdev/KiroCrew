@@ -643,6 +643,25 @@ class TestRoute:
         assert learn.pinned_memory("pinned_memory", args).startswith("Nothing pinned")
         assert posts == ["/api/pinned-memory", "/api/lessons"]
 
+    def test_list_reports_the_size_after_a_pin_and_an_unpin(self, world, monkeypatch):
+        from kiro_crew import pinned_memory_upkeep
+
+        pinned_memory_upkeep.reset_for_tests()
+        store = world.store("")
+        _fact(store, "user.a", "alpha")
+        _fact(store, "user.b", "beta")
+        for body in (
+            {"op": "pin", "kind": "fact", "id": "user.a"},
+            {"op": "pin", "kind": "fact", "id": "user.b"},
+            {"op": "unpin", "kind": "fact", "id": "user.b"},
+        ):
+            assert _route_call(world, monkeypatch, body)["ok"] is True
+        upkeep = _route_call(world, monkeypatch, {"op": "list"})["upkeep"]
+        assert set(upkeep) == {"chars", "total"}
+        assert upkeep["chars"] == len(pm.read_record(store, "fact", "user.a").text)
+        assert upkeep["total"] == pm.HARD_CHARS
+        pinned_memory_upkeep.reset_for_tests()
+
     def test_any_number_of_pins_is_accepted(self, world, monkeypatch):
         store = world.store("")
         for n in range(25):
@@ -718,6 +737,17 @@ class TestRouteSafety:
         request = self._request(world, route, monkeypatch, body, session_key="dashboard:slack_1.2")
         out = json.loads(asyncio.run(route.api_pinned_memory(request)).text)
         assert out == {"ok": False, "reason": "unsupported_chat"}
+
+    def test_list_refuses_if_the_chat_is_linked_during_measurement(self, world, monkeypatch):
+        _pin_now(world, "fact", _fact(world.store("")))
+
+        def measure(pins, vectors):
+            world.live = (None, True)
+            return 100, []
+
+        monkeypatch.setattr(pm, "measure", measure)
+        answer = _route_call(world, monkeypatch, {"op": "list"})
+        assert answer == {"ok": False, "reason": "restricted_session"}
 
     def test_a_call_that_waited_sees_the_mode_the_session_has_now(self, world, monkeypatch):
         route = self._route(world, monkeypatch)
@@ -844,7 +874,20 @@ class TestFreshSessionStart:
     )
     def test_every_path_that_sends_pins_sends_one_copy(self, builder, kwargs):
         prompt, _ = builder.build_message("hello", session_key=_KEY, **kwargs)
-        assert prompt.count(pm.PINNED_MEMORY_PREFIX) == 1
+        # One pinned block; a slim resume may also carry the once-only intro, which
+        # opens with the same prefix.
+        assert prompt.count(pm.PINNED_MEMORY_END) == 1
+
+    @pytest.mark.usefixtures("ample_host_resources")
+    def test_a_full_start_under_a_known_key_tells_the_chat_again(self, builder, monkeypatch):
+        from kiro_crew import pinned_memory_upkeep as up
+
+        # A custom prompt with no pinned-memory line: only the next turn's intro tells it.
+        monkeypatch.setattr(builder, "_resolve_agent_prompt", lambda *a, **k: "Custom agent.")
+        up.told(_KEY)
+        assert not up.has_work(_KEY)
+        builder.build_message("hello", is_new_session=True, session_key=_KEY)
+        assert up.intro_due(_KEY)
 
     @pytest.mark.usefixtures("ample_host_resources")
     def test_a_full_start_with_reads_blocked_carries_none(self, builder):

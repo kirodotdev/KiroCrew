@@ -563,6 +563,11 @@ def build_member_section(
             )
             + _MEMBER_DASHBOARD_ITEM
         )
+        # One sentence on pinned memory while it is on; nothing while it is off.
+        from kiro_crew import pinned_memory
+
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
         # Its worker line names request_capabilities only while this crewmate's
         # Dynamic capabilities preview is on

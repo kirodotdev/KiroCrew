@@ -788,13 +788,17 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         )
     if op == "list":
         rows = d.get("pins") or []
-        if not rows:
-            return "Nothing is pinned in this chat."
-        return "\n".join(
-            f"[{row.get('kind')} {row.get('id')}] "
-            + (str(row.get("text") or "") if row.get("live") else "(no longer live)")
-            for row in rows
+        listed = (
+            "\n".join(
+                f"[{row.get('kind')} {row.get('id')}] "
+                + (str(row.get("text") or "") if row.get("live") else "(no longer live)")
+                for row in rows
+            )
+            if rows
+            else "Nothing is pinned in this chat."
         )
+        upkeep = _upkeep_lines(d.get("upkeep"))
+        return listed + ("\n\n" + upkeep if upkeep else "")
     if d.get("outcome") == "pinned":
         before = "Already saved, so nothing new was saved. " if d.get("existing") else ""
         return f"{before}Pinned {d.get('kind')} {d.get('id')}."
@@ -806,6 +810,16 @@ def _lesson_rule_max() -> int:
     from kiro_crew.validation import LEARN_ADD_SCHEMA
 
     return next(f.max_len for f in LEARN_ADD_SCHEMA.fields if f.name == "rule")
+
+
+def _upkeep_lines(upkeep: Any) -> str:
+    """The ``list`` answer's upkeep part: the block's size against what one block sends."""
+    if not isinstance(upkeep, dict):
+        return ""
+    chars, total = upkeep.get("chars"), upkeep.get("total")
+    if isinstance(chars, int) and isinstance(total, int) and total:
+        return f"Block: {chars:,} of {total:,} characters ({chars * 100 // total}%)."
+    return ""
 
 
 def _remember_lesson_and_pin(sk: str, content: str) -> str:

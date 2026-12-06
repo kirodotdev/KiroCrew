@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import pinned_memory as pm
+from kiro_crew import pinned_memory_upkeep
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
 if TYPE_CHECKING:
@@ -202,6 +203,21 @@ def _same_life(pin: pm.Pin, records: dict[tuple[str, str], pm.Record]) -> pm.Rec
     return record
 
 
+async def _upkeep(session_key: str, after: pm.Pins, vectors: Any) -> None:
+    """Measure the block the change leaves, for the upkeep reminder.
+
+    Never raises: the change is already kept.
+    """
+    try:
+        chars, left_out = await asyncio.to_thread(pm.measure, after, vectors)
+    except Exception:
+        logger.debug("pinned memory: block not measured for %s", session_key, exc_info=True)
+        return
+    pinned_memory_upkeep.measured(
+        session_key, chars, [f"{p.kind} {p.id}" for p in left_out], pm.HARD_CHARS
+    )
+
+
 def _sizes(pins: pm.Pins) -> dict[str, Any]:
     """How many memories the chat pins now."""
     return {"count": len(pins.pins)}
@@ -247,11 +263,20 @@ async def _answer(
     except Exception:
         return _read_failed()
     if op == "list":
-        # The mode is checked once more right before any content leaves.
+        # Avoid measuring the pins of a chat that is already restricted.
         if not await asyncio.to_thread(pm.still_bound, binding):
             return _refusal("restricted_session")
         # Pins of another store are listed by reference only, so they can be unpinned.
-        return web.json_response({"ok": True, "pins": _listing(current, records)})
+        upkeep = {"chars": pinned_memory_upkeep.block_chars(session_key), "total": pm.HARD_CHARS}
+        if not stale:
+            try:
+                upkeep["chars"] = (await asyncio.to_thread(pm.measure, current, vectors))[0]
+            except Exception:
+                # The listing still answers; the size waits for the next pin or send.
+                logger.debug("pinned memory: block not measured", exc_info=True)
+            if not await asyncio.to_thread(pm.still_bound, binding):
+                return _refusal("restricted_session")
+        return web.json_response({"ok": True, "pins": _listing(current, records), "upkeep": upkeep})
     if op == "remember_and_pin":
         return await _remember_and_pin(state, slot, binding, vectors, current, records, body)
     target = _target(body)
@@ -277,6 +302,7 @@ async def _answer(
             else f"{kind} {record_id}"
         )
         await _visible_row(state, slot, binding, "unpinned", shown)
+        await _upkeep(session_key, after, vectors)
         return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after)})
     return await _pin(state, slot, binding, vectors, current, records, kind, record_id)
 
@@ -356,6 +382,7 @@ async def _pin(
     if not saved:
         return await _not_saved(binding)
     await _visible_row(state, slot, binding, "pinned", pm.row_text(kind, record_id, record.text))
+    await _upkeep(session_key, after, vectors)
     return web.json_response(
         {
             "ok": True,
