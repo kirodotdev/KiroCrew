@@ -54,6 +54,8 @@ describe('startup approval guidance', () => {
     wrap(<AppDetailStartup name={name} />)
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.update_note'))
+    expect(card).not.toHaveTextContent('Resolve why this app is not running')
+    expect(card).not.toHaveTextContent('This app name cannot be shown')
     expect(card.querySelector('summary')).toHaveTextContent(i18nT('pages.appDetailStartup.approve'))
     fireEvent.click(card.querySelector('summary')!)
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.terminal_hint'))
@@ -69,16 +71,26 @@ describe('startup approval guidance', () => {
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent(i18nT('pages.appDetailStartup.on'))
     expect(card).not.toHaveTextContent(i18nT('pages.appDetailStartup.update_note'))
+    expect(card).not.toHaveTextContent('Resolve why this app is not running')
+    expect(card).not.toHaveTextContent('This app name cannot be shown')
     expect(card.querySelector('summary')).toHaveTextContent(i18nT('pages.appDetailStartup.withdraw'))
     expect(card.querySelector('details code')?.textContent).toBe(`kirocrew app startup ${name} --revoke`)
   })
 
-  it('shows a denied reason without offering an approval command', async () => {
+  it('keeps the denied reason visible', async () => {
     api.listApps.mockResolvedValue([row(state('denied'))])
     wrap(<AppDetailStartup name={name} />)
+    expect(await screen.findByTestId('app-startup')).toHaveTextContent('the app is disabled')
+  })
+
+  it.each(['the app is disabled', '', undefined])('explains the next step for a denied app with reason %s', async (reason) => {
+    api.listApps.mockResolvedValue([row({ ...state('denied')!, reason })])
+    wrap(<AppDetailStartup name={name} />)
     const card = await screen.findByTestId('app-startup')
-    expect(card).toHaveTextContent('the app is disabled')
+    expect(card).toHaveTextContent('Not running')
+    expect(card).toHaveTextContent('Resolve why this app is not running, then approve it in a terminal outside the dashboard on the machine hosting Kiro Crew and select Check again.')
     expect(card.querySelector('details')).toBeNull()
+    expect(copyCode).not.toHaveBeenCalled()
   })
 
   it('renders nothing for an older gateway or an app with no startup row', async () => {
@@ -105,13 +117,14 @@ describe('startup approval guidance', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('cannot read startup state')
   })
 
-  it('never interpolates shell syntax from an app name into a command', async () => {
+  it.each(['needs-approval', 'admitted', 'denied'] as const)('gives guidance without a copyable unsafe name in state %s', async (value) => {
     const unsafe = 'clock; whoami'
-    api.listApps.mockResolvedValue([{ name: unsafe, startup: state('needs-approval') }])
+    api.listApps.mockResolvedValue([{ name: unsafe, startup: state(value) }])
     wrap(<AppDetailStartup name={unsafe} />)
     const card = await screen.findByTestId('app-startup')
     expect(card.querySelector('details')).toBeNull()
     expect(card.textContent).not.toContain('whoami')
+    expect(card).toHaveTextContent('This app name cannot be shown in a copyable command; review it in a terminal outside the dashboard on the machine hosting Kiro Crew before approving startup.')
     expect(copyCode).not.toHaveBeenCalled()
   })
 })
