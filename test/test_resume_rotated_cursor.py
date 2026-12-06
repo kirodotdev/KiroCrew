@@ -9,6 +9,7 @@ cursor, or "load older" after a revive lands on the wrong rows.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -26,6 +27,11 @@ _KEY = "dashboard:rot1"
 
 def _row_no(message: dict) -> int:
     return int(message["content"].split()[0].removeprefix("row-"))
+
+
+def _row_nos(messages: list[dict]) -> list[int]:
+    """The transcript rows among *messages*, by number; an approval card is not one."""
+    return [_row_no(m) for m in messages if m.get("content", "").startswith("row-")]
 
 
 async def _chat(
@@ -57,7 +63,7 @@ async def _chat(
 
 async def _walk_back(client: TestClient, first: dict) -> list[int]:
     """Row numbers from the oldest reachable row to the newest, paging back from *first*."""
-    rows = [_row_no(m) for m in first["messages"]]
+    rows = _row_nos(first["messages"])
     cursor, more = first["next_before"], first["has_more"]
     for _ in range(100):
         if not more:
@@ -65,7 +71,7 @@ async def _walk_back(client: TestClient, first: dict) -> list[int]:
         resp = await client.get(f"/api/chat/slots/rot1?before={cursor}&limit=50")
         assert resp.status == 200
         page = await resp.json()
-        rows = [_row_no(m) for m in page["messages"]] + rows
+        rows = _row_nos(page["messages"]) + rows
         cursor, more = page["next_before"], page["has_more"]
     return rows
 
@@ -133,6 +139,28 @@ async def test_an_open_chat_that_rotated_after_it_opened_repeats_no_row(tmp_path
         with log._lock:
             log._maybe_rotate(log._path(_KEY), _KEY)
         assert len(log.read_messages_chained(_KEY)) <= _RESUME_PAGE // 2, "fixture must rotate"
+        again = await (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).json()
+        walked = await _walk_back(client, again)
+
+    assert walked == list(range(_ROWS)), (
+        "paging back from the open chat's resume skipped or repeated rows: "
+        f"{walked[:3]}..{walked[-3:]} ({len(walked)} rows)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_open_chat_with_an_answered_approval_card_skips_no_row(tmp_path, monkeypatch):
+    state = await _chat(tmp_path, monkeypatch)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        assert (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).status == 200
+        # An answered approval card sits in the open slot's window, never on disk.
+        state.get_slot("rot1").append(
+            "permission", "Allow it?", cls=json.dumps({"resolved": "allow"}), broadcast=False
+        )
         again = await (
             await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
         ).json()

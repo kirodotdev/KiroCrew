@@ -569,6 +569,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
         slot,
         slot_history_key(slot),
         total,
+        recent,
         window_may_predate_rotation=False,
     )
     next_before, total = next_before + archived, total + archived
