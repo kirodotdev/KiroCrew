@@ -1012,8 +1012,22 @@ def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
     # this host's own secret certifies, which a planted file cannot carry.
     store_dir = home / _STORE_SUBDIR
     path = store_dir / _STORE_FILENAME
-    if not path.is_file():
+    # Only a missing folder, or a missing store in a real folder, is "no store".
+    # lstat, not exists(): exists() reads an error as absence on newer Pythons.
+    # Any other entry or error is one this read cannot use: an omission, not an
+    # empty set, so a --keep prune does not drop the last bundle holding grants.
+    try:
+        folder = store_dir.lstat()
+    except FileNotFoundError:
         return {}
+    if not stat.S_ISDIR(folder.st_mode) or platform_compat.is_link_or_junction(store_dir):
+        raise GrantStoreUnreadable("the store folder is not a real directory")
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return {}
+    if not path.is_file():
+        raise GrantStoreUnreadable("the store is not a regular file")
     try:
         if not (store_dir / _STORE_KEY_FILENAME).is_file():
             raise GrantStoreUnreadable("the store has no key file")

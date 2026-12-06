@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state, _make_tags_app
+from pinned_staging_helpers import _symlink_or_skip
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from kiro_crew import snapshot as snap
@@ -163,6 +164,86 @@ def test_a_forged_source_store_carries_nothing(tmp_path, monkeypatch, damage):
 
     with pytest.raises(chat_tag_grants.GrantStoreUnreadable):
         chat_tag_grants.carried_grants_from_store(src)
+
+
+def _empty_store_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    src = _host(tmp_path, monkeypatch, "source")
+    store = src / "tag-grants" / chat_tag_grants._store_path().name
+    store.parent.mkdir(parents=True, exist_ok=True)
+    if store.exists() or store.is_symlink():
+        store.unlink()
+    return src, store
+
+
+@pytest.mark.parametrize("entry", ["directory", "fifo", "dangling_link"])
+def test_a_non_file_at_the_store_path_is_an_omission_not_no_grants(tmp_path, monkeypatch, entry):
+    """Only a path with nothing at all reads as no store; anything else cannot be used."""
+    src, store = _empty_store_folder(tmp_path, monkeypatch)
+    if entry == "directory":
+        store.mkdir()
+    elif entry == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no FIFOs on this platform")
+        os.mkfifo(store)
+    else:
+        _symlink_or_skip(store, tmp_path / "gone.json")
+
+    with pytest.raises(chat_tag_grants.GrantStoreUnreadable):
+        chat_tag_grants.carried_grants_from_store(src)
+
+
+@pytest.mark.parametrize("entry", ["file", "dangling_link"])
+def test_a_bad_store_folder_is_an_omission_not_no_grants(tmp_path, monkeypatch, entry):
+    """The same holds one level up: only a missing tag-grants folder is no store."""
+    src = _host(tmp_path, monkeypatch, "source")
+    folder = src / "tag-grants"
+    if folder.is_dir() and not folder.is_symlink():
+        for child in folder.iterdir():
+            child.unlink()
+        folder.rmdir()
+    if entry == "file":
+        folder.write_text("not a folder", encoding="utf-8")
+    else:
+        _symlink_or_skip(folder, tmp_path / "gone")
+
+    with pytest.raises(chat_tag_grants.GrantStoreUnreadable):
+        chat_tag_grants.carried_grants_from_store(src)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_an_inaccessible_store_is_an_omission_even_where_exists_hides_errors(tmp_path, monkeypatch):
+    """Newer Pythons answer exists() False on an error; that must not read as no store."""
+    src, store = _empty_store_folder(tmp_path, monkeypatch)
+    store.write_text("{}", encoding="utf-8")
+
+    def hides_errors(check):
+        def query(self, *args, **kwargs):
+            try:
+                return check(self, *args, **kwargs)
+            except OSError:
+                return False
+
+        return query
+
+    for name in ("exists", "is_symlink", "is_file", "is_dir"):
+        monkeypatch.setattr(Path, name, hides_errors(getattr(Path, name)))
+    store.parent.chmod(0)
+    try:
+        with pytest.raises((OSError, chat_tag_grants.GrantStoreUnreadable)):
+            chat_tag_grants.carried_grants_from_store(src)
+    finally:
+        store.parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("missing", ["folder", "store"])
+def test_a_missing_store_still_reads_as_no_grants(tmp_path, monkeypatch, missing):
+    src, store = _empty_store_folder(tmp_path, monkeypatch)
+    if missing == "folder":
+        for child in store.parent.iterdir():
+            child.unlink()
+        store.parent.rmdir()
+
+    assert chat_tag_grants.carried_grants_from_store(src) == {}
 
 
 def test_a_store_that_does_not_verify_is_an_omission_keep_does_not_prune(tmp_path, monkeypatch):
