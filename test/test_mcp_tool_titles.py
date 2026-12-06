@@ -55,6 +55,8 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
     listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
     table = _table()[server]
+    # Every listed tool has a row, so a tool with no title and no row still fails.
+    assert set(listed) <= set(table), sorted(set(listed) - set(table))
     assert listed == {name: table.get(name) for name in listed}
     # A former built-in whose wheel copy is deleted declares its tools through its pin
     # row's frozen block alone, so kirocrew-core lists them only on a host that adopted
