@@ -681,7 +681,7 @@ entries:
 ├── memory_stores/          # member/named stores (SQLite memory + lessons)
 ├── sessions/               # JSONL conversation logs (+ archive/)
 ├── lessons.jsonl           # Global V1 learned corrections
-├── crons.json              # scheduled jobs
+├── cron-store/             # crons.json: scheduled jobs (read-only in the sandbox)
 ├── crons/                  # cron script bodies
 ├── hooks.json              # webhook workflow context
 ├── instances.json          # remote instance registry
