@@ -25,7 +25,8 @@ plus the seams in the ACP layer named below. Kiro Crew's own engine, which runs
   Without the turn starter nothing could answer a run's steps or read its end, so
   the switch turns nothing on.
 
-The dashboard calls the router's entry points (`router.reconnect_from_turn`,
+The dashboard calls the router's entry points (`KasWorkflowRouter.launch_request`
+and `start_in_session`, `router.reconnect_from_turn`,
 `router.observe_from_turn`, `KasWorkflowRouter.recover_on_boot`,
 `router.install_turn_starter` and `router.install_dashboard_hooks`) and the chat
 helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
@@ -165,7 +166,13 @@ Every run has a visible parent, the chat it belongs to:
   `KasWorkflowError` whose text is safe to show. `start_in_session` sends
   `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
   chat's ACP session as `parentSessionId`. The router stores no launch and writes
-  no marker message, and no model prompt is sent for the launch.
+  no marker message, and no model prompt is sent for the launch. The dashboard's
+  launch route calls both at once on the chat's live session, beside a turn the
+  chat may be running, after awaiting the chat's background start when it has no
+  session. It refuses with a 409 when Pause all holds the chat, no session comes
+  up or the session is not on Kiro Agent, and writes the chat one Started row once
+  the run starts ("The dashboard", below). Nothing waits in the chat's queue and
+  nothing is kept for later.
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -504,25 +511,41 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   recipe directory's check, a launch runs in its
   chat's own project, every answer passes the dashboard's recursive redaction, and
   the module is a registered redaction sink.
-- A launch (`POST /api/workflows/kas/runs`) names an open chat. The route registers
-  the pending launch (`prepare_launch`), queues the launch marker as that chat's next
-  turn and answers 202; the run starts on the chat's own session when that turn runs.
-  Before it queues, it loads the chat's transcript window off the loop
-  (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
-  meanwhile. The observe starter loads it the same way: for a chat restored at
-  gateway start the observe turn is queued once the window is loaded, after the
+- A launch (`POST /api/workflows/kas/runs`) names an open chat and starts the run
+  at once on that chat's own Kiro Agent session. After the body checks (400s), a
+  chat Pause all holds is refused with 409 `crew_paused` and the send's text,
+  `bot_pause.paused_text(slot, "send")`. The route then loads the chat's transcript
+  window off the loop (`load_window_off_loop`), since the Started row is written
+  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It reads the
+  chat's live provider without claiming it (`state.sessions.get_provider` on
+  `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
+  chat's background start still in flight, else starts one at once
+  (`schedule_eager_spawn` with no debounce, resuming a resumable session, at the
+  owner's start priority), and reads again. Then come `launch_request`,
+  `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
+  A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
+  session came up ("The workflow could not start: this chat has no running
+  session. Send a message first, then run `/workflow-run` again."), the session is
+  not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
+  500 `kas_workflow_failed`. A started run writes the chat one assistant row
+  ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
+  approvals appear in the run view. Kiro Agent posts a summary here when the run
+  ends."), records `workflow.kas.start allowed` and answers 200
+  `{slot, workflowId, run}`, `run` being the router's row for the run. No turn is
+  queued and nothing is kept. The observe starter loads the window too: for a chat
+  restored at gateway start the observe turn is queued once the window is loaded, after the
   same closed and busy checks, and its token is dropped when it does not start. A
   chat that Pause all holds counts as busy there, so no observe turn waits in its
   queue for the pause to lift.
-  Turn admission knows a launch, reconnect or observe marker only as the whole
-  prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
+  Turn admission knows a reconnect or observe marker only as the whole prompt, so
+  a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
   never merged with another queued message, whatever
   `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
-  start a run, so a launched run and one the model starts both find their chat. The
-  launch and reconnect markers are answered by `launch_from_turn` and the observe
-  marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
+  start a run, so a run the model starts finds its chat (the launch route names the
+  session itself). The reconnect marker is answered by `reconnect_from_turn` and the
+  observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval
   window, and a steer sent during an observe turn is queued as the chat's next turn.

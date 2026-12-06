@@ -1380,16 +1380,16 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
-    # A KAS workflow launch message (kiro_crew.kas_workflows.router) is the
-    # other post-claim turn that dispatches no prompt: it needs the claimed
-    # session itself, as the new run's parent, so it is answered only here.
-    _kas_launch = not is_slash and KasWorkflowRouter.is_turn_action(message)
+    # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
+    # other post-claim turn that dispatches no prompt: it reattaches the chat's
+    # runs on the claimed session itself, so it is answered only here.
+    _kas_reconnect = not is_slash and KasWorkflowRouter.is_turn_action(message)
     # An observe turn (the same module) dispatches no prompt either, but it
     # streams: it reads the turn KAS started on this session by itself. On a
     # session this claim just created there is no such turn to read, and the
-    # turn is answered without a stream like a launch.
+    # turn is answered without a stream like a reconnect.
     turn._kas_observe = not is_slash and is_kas_observe_turn(message)
-    _dispatchless = _refused_native_todos or _kas_launch or (turn._kas_observe and is_new)
+    _dispatchless = _refused_native_todos or _kas_reconnect or (turn._kas_observe and is_new)
     if _dispatchless and is_new and not resumed:
         # ``get_or_create`` has consumed the session's one-shot FRESH
         # observation, but this refusal dispatches no prompt. The native
@@ -1559,7 +1559,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _refuse_blocked_slash(turn)
         return _Flow.END
     # Tells the router which chat this KAS session is and how to read the
-    # chat's approval mode, so a run's steps follow it (a launch's steps too).
+    # chat's approval mode, so the steps of a run the model starts follow it.
     try:
         get_kas_workflow_router().note_chat_session(
             slot.key,
@@ -1568,9 +1568,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         )
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)
-    if _kas_launch:
-        _launch_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
-        slot.append("assistant", _launch_reply or "", "msg msg-a")
+    if _kas_reconnect:
+        _reconnect_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
+        slot.append("assistant", _reconnect_reply or "", "msg msg-a")
         state.push_slots_update()
         return _Flow.END
     if turn._kas_observe:

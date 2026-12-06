@@ -6,11 +6,11 @@ operator turned on ``agent.kas_workflows`` (the single opt-in,
 route answers 409 ``engine_not_kas`` and Crew's own ``/api/workflows/*`` routes
 apply.
 
-A run's parent is a visible chat. The client opens that chat the normal way
-(``POST /api/chat/slots`` with the run's title, folder and project), then posts
-here naming it; this route registers the launch and sends the chat its launch
-message, and the chat's own turn starts the run on its own Kiro Agent session
-(:func:`kiro_crew.kas_workflows.router.launch_from_turn`).
+A run's parent is a visible chat: the one the person is in, or one the client
+opened the normal way (``POST /api/chat/slots`` with the run's title, folder and
+project). The launch route names it and starts the run at once on that chat's
+own Kiro Agent session (``KasWorkflowRouter.start_in_session``), beside any turn
+the chat is running; no turn is queued for it.
 
 Every route is the dashboard OWNER's: these start runs that execute tools, and
 answer the permission prompts those tools raise. App tokens are refused.
@@ -136,7 +136,7 @@ async def _body(request: web.Request) -> dict[str, Any] | None:
 
 
 def _marker_queue_meta() -> dict[str, Any]:
-    """Queue meta for a launch, reconnect or observe marker: it drains alone.
+    """Queue meta for a reconnect or observe marker: it drains alone.
 
     Turn admission knows each marker only when it is the whole prompt, so a
     queued marker never merges with another queued message, whatever
@@ -381,9 +381,9 @@ def _launch_options(body: dict[str, Any]) -> dict[str, str] | web.Response:
 
 #: KAS's own run-label rules (acp-type-covenant ``WorkflowRunLabelSchema``):
 #: at most 100 characters, no control characters, line/paragraph separators or
-#: double quotes. KAS REJECTS a label that breaks them, and the launch only
-#: reaches KAS on the chat's turn, after this route has answered 202, so the
-#: person's display name is made to fit here instead (the same rewrite KAS's
+#: double quotes. KAS REJECTS a label that breaks them, and the label reaches
+#: KAS with the launch, so the person's display name is made to fit here
+#: instead of failing the launch (the same rewrite KAS's
 #: ``sanitizeRunLabelForDisplay`` applies to labels it composes itself).
 _RUN_LABEL_MAX_CHARS = 100
 _RUN_LABEL_FORBIDDEN_RE = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]")
@@ -401,7 +401,7 @@ def _inputs(raw: Any) -> dict[str, str] | None:
     """A launch's inputs when they are an object of strings, else None.
 
     How many there may be and how long each may be is the router's bound
-    (``prepare_launch``), so a launch past it gets the router's refusal.
+    (``launch_request``), so a launch past it gets the router's refusal.
     """
     raw = raw or {}
     if not isinstance(raw, dict):
@@ -715,11 +715,60 @@ async def api_kas_state(request: web.Request) -> web.Response:
     )
 
 
-async def api_kas_run_start(request: web.Request) -> web.Response:
-    """POST /api/workflows/kas/runs — {slot, source, inputs?, runLabel?, name?}.
+#: Why a chat whose live session runs on another agent cannot parent a run.
+_NOT_ON_KIRO_AGENT = (
+    "This chat is not running on Kiro Agent, so it cannot start a Kiro Workflow. "
+    "Switch the agent to Kiro Agent and launch it again."
+)
 
-    ``slot`` is the chat that will parent the run; its project is the run's
-    project. Answers 202: the run starts when that chat's launch turn runs.
+
+async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
+    """*slot*'s live session provider, brought up by the chat's background start when it has none.
+
+    A chat whose turn runs, or whose process is up while it is idle, has one,
+    read without a claim as the KAS local commands read it. Otherwise the
+    background start the slot create, the project set and the focus signal use
+    brings the session up: one still in flight is awaited, else one is started
+    at once, resuming the chat's saved session when it has one. None when no
+    session came up (the background start stood down or failed).
+    """
+    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
+    from kiro_crew.dashboard.request_priority import owner_start_priority
+
+    key = effective_session_key(slot)
+    provider = await _inspect_live_provider(state, key)
+    if provider is not None:
+        return provider
+    start = getattr(slot, "_eager_spawn_task", None)
+    if start is None or start.done():
+        start = schedule_eager_spawn(
+            state,
+            slot,
+            allow_resume=state.sessions.resumable_hint(key),
+            start_priority=owner_start_priority(request),
+            debounce=0.0,
+        )
+    if start is not None:
+        try:
+            await asyncio.shield(start)
+        except asyncio.CancelledError:
+            if not start.cancelled():
+                raise  # this request was cancelled, not the start
+    return await _inspect_live_provider(state, key)
+
+
+async def api_kas_run_start(request: web.Request) -> web.Response:
+    """POST /api/workflows/kas/runs with {slot, source, inputs?, runLabel?, model?, effort?}.
+
+    ``slot`` is the chat that parents the run; its project is the run's
+    project. The run starts at once on that chat's live Kiro Agent session
+    (:func:`_live_chat_provider`), with the session as its parent, and the chat
+    gets the Started row. Answers 200 with the run's id and row; 409
+    ``crew_paused`` for a chat Pause all holds, and the router's 409 when no
+    session comes up, the session is not on Kiro Agent, a bound is passed or
+    Kiro Agent refuses.
     """
     refusal = await _refusal(request, "workflow.kas.start")
     if refusal is not None:
@@ -743,23 +792,36 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     if inputs is None:
         return _error("inputs must be an object of strings", "invalid_inputs", 400)
     run_label = _run_label(body.get("runLabel"))
-    name = body.get("name") if isinstance(body.get("name"), str) else ""
     options = _launch_options(body)
     if isinstance(options, web.Response):
         return options
-    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard.chat_runner import _kas_step_mode_reader
+    from kiro_crew.dashboard.kas_local_commands import _NO_SESSION
     from kiro_crew.dashboard.state import load_window_off_loop
-    from kiro_crew.kas_workflows.router import get_router
+    from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
-    # Queuing the launch reads the chat's transcript window, which a chat
+    if crew_pause.holds_slot(slot):
+        from kiro_crew.bot_pause import paused_text
+
+        return _error(paused_text(slot, "send"), "crew_paused", 409)
+    # The Started row is written to the chat's transcript window, which a chat
     # restored at gateway start has not read yet: off the loop first, as
-    # _send_reconnect does. The chat must still be open after these awaits.
+    # _send_reconnect does. The chat must still be open after the await.
     await load_window_off_loop(slot)
     if state.get_slot(slot_key) is not slot:
         return _error("slot must name an open chat", "invalid_slot", 400)
+    router = get_router()
     try:
-        launch = get_router().prepare_launch(
-            slot.key,
+        provider = await _live_chat_provider(request, state, slot)
+        if provider is None:
+            raise KasWorkflowError(
+                "The workflow could not start: " + _NO_SESSION.format("/workflow-run")
+            )
+        binding = session_binding(provider)
+        if binding is None:
+            raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
+        launch = router.launch_request(
             cwd,
             source.strip(),
             inputs,
@@ -767,17 +829,22 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             model=options.get("model"),
             effort=options.get("effort"),
         )
+        router.note_chat_session(slot.key, provider, _kas_step_mode_reader(state, slot))
+        row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
-    started = slot.enqueue_or_run_prompt(
-        launch.message(run_label or name or source.strip()),
-        _run_chat,
-        state,
-        extra_meta=_marker_queue_meta(),
+    workflow_id = row.get("workflowId")
+    name = _redact_obj(str(row.get("name") or launch.source))
+    slot.append(
+        "assistant",
+        f"Started workflow **{name}** (run `{workflow_id}`). Its steps run in Kiro Agent; "
+        "step approvals appear in the run view. Kiro Agent posts a summary here when the "
+        "run ends.",
+        "msg msg-a",
     )
     state.push_slots_update()
     _audit_authorization(request, "workflow.kas.start", "allowed")
-    return web.json_response({"slot": slot.key, "queued": not started}, status=202)
+    return web.json_response({"slot": slot.key, "workflowId": workflow_id, "run": _redact_obj(row)})
 
 
 async def api_kas_run_get(request: web.Request) -> web.Response:
