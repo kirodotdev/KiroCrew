@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         _defer_cron_before_dispatch,
         _GateTally,
         _normalize_slot_key,
+        _record_delivered_success,
         _result_hash,
         _subagent_work_pending,
         acp_error_after_tool_activity,
@@ -865,7 +866,7 @@ async def _cron_run_sequence(
         # single-agent run's does, from the session of the agent that wrote it. No
         # context meter or turn footer goes with it: the tab runs on the job's own
         # key, which is none of the agents' sessions, and the run was several turns.
-        return await self._deliver_cron_agent_result(
+        stored_result = await self._deliver_cron_agent_result(
             job,
             _seq_reply_key,
             _seq_reply_client,
@@ -875,6 +876,8 @@ async def _cron_run_sequence(
             None,
             mcp_report=_seq_reply_mcp,
         )
+        _record_delivered_success(job, _gate, _seq_stopped)
+        return stored_result
     except Exception as exc:
         # The single-agent site's failure path: the same deferral, alert and
         # charge, so a failed multi-agent run reaches its owner and auto-pause.
