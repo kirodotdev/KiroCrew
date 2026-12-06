@@ -473,11 +473,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(event: 'Any', pre_hook_results: 'Any') -> 'tuple[str, str]'",
         ),
         ("_STEER_NOTICE_BOUND_SECS", "value", "float"),
-        (
-            "_steer_repeat_loop_notice",
-            "async function",
-            "(client: 'Any', notice: 'str', *, origin: 'str | None' = None) -> 'bool'",
-        ),
+        ("_steer_repeat_loop_notice", "async function", "(client: 'Any', notice: 'str') -> 'bool'"),
         (
             "_steer_policy_notice",
             "async function",
