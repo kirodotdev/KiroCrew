@@ -1024,3 +1024,212 @@ def test_the_re_read_still_compares_the_record(tmp_path, app_home, monkeypatch, 
 
     expected = [] if record_changed else [OLD_API]
     assert staged_app_grants(APP, "api", lambda: [OLD_API]) == expected
+
+
+# ``held_back_app_grants`` hands its record read the same stat-only reader: it parses the
+# manifest once, for its own comparison with *declared*, and the consent check only stats
+# it where it would parse it.
+
+
+def _widened_v1(tmp_path):
+    """An installed v1 whose live manifest adds NEW_API, which the owner has not approved."""
+    _installed_v1(tmp_path)
+    _edit_manifest(lambda data: data["permissions"]["api"].append(NEW_API))
+
+
+def _consent_reads(monkeypatch):
+    """``get_app_manifest()`` calls made inside a record's consent check."""
+    real = manager_mod.get_app_manifest
+    reads = []
+
+    def counting(name):
+        frame, names = sys._getframe(1), set()
+        while frame is not None:
+            names.add(frame.f_code.co_name)
+            frame = frame.f_back
+        if "_session_approval_consent_unrecorded" in names:
+            reads.append(name)
+        return real(name)
+
+    monkeypatch.setattr(manager_mod, "get_app_manifest", counting)
+    return reads
+
+
+def test_held_back_entries_read_the_manifest_once(tmp_path, app_home, monkeypatch):
+    _widened_v1(tmp_path)
+    reads = _count_manifest_reads(monkeypatch)
+
+    assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == [NEW_API]
+    assert reads == [APP], "the record's consent check read the manifest again"
+
+
+def test_held_back_entries_log_only_their_own_parse_warning(tmp_path, app_home, caplog):
+    _widened_v1(tmp_path)
+    _edit_manifest(lambda data: data.update(links=None))
+    caplog.set_level(logging.WARNING, logger="kiro_crew.apps.store_links")
+
+    assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == [NEW_API]
+    links = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.apps.store_links" and "ignoring app.json links" in r.getMessage()
+    ]
+    assert len(links) == 1, links
+
+
+def test_an_allowlist_refresh_makes_no_consent_read(tmp_path, app_home, monkeypatch):
+    """The refresh reads the held-back entries to word a refusal; neither its grant
+    lookup nor that read parses the manifest for a consent check."""
+    _widened_v1(tmp_path)
+    reads = _consent_reads(monkeypatch)
+
+    assert _allowlist() == (OLD_API,)
+    assert token_auth._app_grant_facts[APP][1].held_back == (NEW_API,), "premise: it read them"
+    assert reads == [], "a consent check parsed the manifest"
+
+    manager_mod._read_installed(APP)
+    assert reads == [APP], "premise: the filter sees a consent read"
+
+
+@pytest.mark.parametrize(
+    ("record", "stats"),
+    [
+        ({_PENDING: False, _THREADS: False}, 1),
+        ({_PENDING: False, _THREADS: True}, 0),
+        ({_PENDING: True, _THREADS: False}, 0),
+        ({_PENDING: None, _THREADS: False}, 1),
+        ({_PENDING: None, _THREADS: True}, 1),
+    ],
+    ids=["open", "member-threads-consented", "pending", "no-key", "no-key-member-threads"],
+)
+def test_held_back_stats_the_manifest_where_main_parsed_it(
+    tmp_path, app_home, monkeypatch, record, stats
+):
+    """The consent check stats ``app.json`` only where main parsed it (``None``: the key
+    is absent); stats outside the consent check are not counted."""
+    _widened_v1(tmp_path)
+
+    def shape(data):
+        for key, value in record.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+
+    _edit_record(shape)
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    real_is_file = Path.is_file
+    in_consent = []
+
+    def is_file(path, **kwargs):
+        if path == manifest_path:
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name == "_session_approval_consent_unrecorded":
+                    in_consent.append(path)
+                    break
+                frame = frame.f_back
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == [NEW_API]
+    assert len(in_consent) == stats
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["consent-open", "consent-pending"])
+def test_a_consent_stat_error_raises_from_held_back_where_main_raised(
+    tmp_path, app_home, monkeypatch, caplog, pending
+):
+    """The consent check's stat raises EACCES (the function's own read stat-ed the file
+    a moment before, so the patch makes this failure deterministic; on Python 3.14 the
+    real ``is_file()`` returns ``False`` instead): a record that leaves consent open
+    raises it, and the refusal facts then claim no cause; a pending record makes no
+    such stat and lists what is held back."""
+    from kiro_crew.dashboard import token_auth_app_scope
+
+    _widened_v1(tmp_path)
+    if pending:
+        _edit_record(lambda data: data.update({_PENDING: True}))
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    real_is_file = Path.is_file
+
+    def is_file(path, **kwargs):
+        if path == manifest_path:
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name == "_session_approval_consent_unrecorded":
+                    raise PermissionError(13, "Permission denied", str(path))
+                frame = frame.f_back
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    seen = ("Test App", (OLD_API, NEW_API))
+
+    if pending:
+        assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == [NEW_API]
+    else:
+        with pytest.raises(PermissionError) as raised:
+            manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API])
+        assert (raised.value.errno, raised.value.filename) == (13, str(manifest_path))
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.dashboard.token_auth")
+        facts = token_auth_app_scope._read_grant_facts(APP, seen)
+        assert (facts.declared, facts.held_back) == (None, ()), "no cause is claimed"
+        assert any(
+            "could not read held-back entries" in r.getMessage() for r in caplog.records
+        ), "the error was caught there, not a None return"
+
+
+@pytest.mark.parametrize("state", ["key-less-pending", "member-threads-unconsented"])
+def test_held_back_answers_alike_where_the_consent_flag_would_differ(tmp_path, app_home, state):
+    """The two record shapes where main's effective flag is ``True`` and the decoded one
+    is not, with a legacy set so that the call also fixes it: the held-back list and the
+    set written are what the live declaration says either way."""
+    _widened_v1(tmp_path)
+    if state == "key-less-pending":
+        _make_consent_pending()
+    else:
+        _edit_manifest(
+            lambda data: data["permissions"].update(sessionApproval=True, memberThreads=True)
+        )
+        _edit_record(lambda data: data.update({_PENDING: False, _THREADS: False}))
+        assert manager_mod._read_installed(APP).sessionApprovalConsentPending is True, "premise"
+    _make_legacy()
+
+    assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == []
+    assert json.loads(_grants_path().read_text(encoding="utf-8"))["api"] == [OLD_API, NEW_API]
+
+
+def test_a_consent_stat_error_leaves_a_legacy_set_unfixed(tmp_path, app_home, monkeypatch):
+    """The consent check's stat comes before the store read: when it raises, a legacy
+    set stays as stored, on main and here."""
+    _widened_v1(tmp_path)
+    _make_legacy()
+    stored = _grants_path().read_text(encoding="utf-8")
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    real_is_file = Path.is_file
+
+    def is_file(path, **kwargs):
+        if path == manifest_path:
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name == "_session_approval_consent_unrecorded":
+                    raise PermissionError(13, "Permission denied", str(path))
+                frame = frame.f_back
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    with pytest.raises(PermissionError):
+        manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API])
+    assert _grants_path().read_text(encoding="utf-8") == stored
+
+
+def test_held_back_as_first_reader_fixes_a_legacy_set(tmp_path, app_home):
+    """With a set that approves what is declared, held_back_app_grants() is the first
+    reader: the set is fixed to the live declaration, which then holds nothing back."""
+    _widened_v1(tmp_path)
+    _make_legacy()
+
+    assert manager_mod.held_back_app_grants(APP, "api", [OLD_API, NEW_API]) == []
+    assert json.loads(_grants_path().read_text(encoding="utf-8"))["api"] == [OLD_API, NEW_API]
