@@ -112,6 +112,24 @@ describe('client transport', () => {
     expect(call(2).body).toEqual({ enabled: false })
   })
 
+  it('sends the shown carried policy when declining a restored permission', async () => {
+    await api.adoptChatTag('tag / one', true, { decline_carried: 'add-only' })
+    expect(call()).toMatchObject({
+      url: '/api/chat/tags/tag%20%2F%20one/adopt',
+      method: 'POST',
+      body: { status: true, decline_carried: 'add-only' },
+    })
+  })
+
+  it('sends the shown carried policy when confirming a restored permission', async () => {
+    await api.adoptChatTag('tag / one', true, { confirm_carried: 'add-remove' })
+    expect(call()).toMatchObject({
+      url: '/api/chat/tags/tag%20%2F%20one/adopt',
+      method: 'POST',
+      body: { status: true, confirm_carried: 'add-remove' },
+    })
+  })
+
   it('uses a distinct adoption route before ordinary tag policy PATCH', async () => {
     await api.adoptChatTag('tag / one', true)
     expect(call()).toMatchObject({

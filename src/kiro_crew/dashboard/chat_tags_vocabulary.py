@@ -271,13 +271,12 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
     """POST /api/chat/tags/{id}/adopt — record protected identity, or confirm a carried grant.
 
     ``{"status": <bool>}`` records a ``none`` row, as it always has. When a
-    restore carried a grant for the tag, that plain adoption is the owner
-    DECLINING it: the pending entry is dropped. ``{"status": <bool>,
-    "confirm_carried": <policy>}`` is the owner confirming the carried policy
-    the tag manager showed them, named in the request: it must still be the
-    pending policy, or the confirm is refused. The row is then minted with that
-    policy and the tag's current status, signed with this host's store key like
-    any authenticated write, and only then does it authorize anything.
+    restore carried a grant for the tag, that plain adoption drops its pending
+    entry. ``confirm_carried`` or ``decline_carried`` names the policy the owner
+    was shown: it must still be pending and the tag must have no row, or the
+    decision is refused. Confirming mints that policy; declining mints ``none``.
+    Both use the tag's current status and this host's store key, like any
+    authenticated write. The two fields are mutually exclusive.
     """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
@@ -322,9 +321,12 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         _audit_refused("unreadable request body")
         return body_err
     assert body is not None
-    if set(body) - {"confirm_carried"} != {"status"} or body.get(
-        "confirm_carried", "add-only"
-    ) not in ("add-only", "add-remove"):
+    if (
+        set(body) - {"confirm_carried", "decline_carried"} != {"status"}
+        or ("confirm_carried" in body and "decline_carried" in body)
+        or body.get("confirm_carried", "add-only") not in ("add-only", "add-remove")
+        or body.get("decline_carried", "add-only") not in ("add-only", "add-remove")
+    ):
         _audit_refused("request carries fields other than status")
         return web.json_response(
             {
@@ -407,14 +409,13 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
 
         pending = (await asyncio.to_thread(read_pending_grants)).get(tid)
         confirm_carried = "confirm_carried" in body
+        carried_policy = body.get("confirm_carried", body.get("decline_carried"))
         _policy, _recorded_status, row_exists = resolve_grant_record(tid)
         mint_policy = "none"
-        if confirm_carried:
-            # Only the policy the owner was shown, and only into a tag with no
-            # row: a carried grant never overwrites a policy this host holds. A
-            # later restore that replaced the entry makes the two differ. The
-            # status is the tag's own, checked above against what was shown.
-            if pending is None or row_exists or pending[0] != body["confirm_carried"]:
+        if carried_policy is not None:
+            # Both decisions bind the policy shown to a tag with no row. A
+            # settled row or a replaced pending policy requires another review.
+            if pending is None or row_exists or pending[0] != carried_policy:
                 _audit_refused("carried grant gone or changed since it was shown")
                 return web.json_response(
                     {
@@ -423,7 +424,8 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                     },
                     status=409,
                 )
-            mint_policy = pending[0]
+            if confirm_carried:
+                mint_policy = pending[0]
         if not row_exists:
             try:
                 await asyncio.to_thread(mint_grant, tid, policy=mint_policy, status=status)

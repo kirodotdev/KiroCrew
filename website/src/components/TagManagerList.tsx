@@ -238,8 +238,10 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
     select: mutation => mutation.state.variables as PolicySave | undefined,
   })
   const adoptTagMutation = useMutation({
-    mutationFn: ({ id, status, confirmCarried }: { id: string; status: boolean; confirmCarried?: 'add-only' | 'add-remove' }) =>
-      confirmCarried ? api.adoptChatTag(id, status, confirmCarried) : api.adoptChatTag(id, status),
+    mutationFn: ({ id, status, confirmCarried, declineCarried }: { id: string; status: boolean; confirmCarried?: 'add-only' | 'add-remove'; declineCarried?: 'add-only' | 'add-remove' }) =>
+      confirmCarried ? api.adoptChatTag(id, status, { confirm_carried: confirmCarried })
+        : declineCarried ? api.adoptChatTag(id, status, { decline_carried: declineCarried })
+          : api.adoptChatTag(id, status),
     onMutate: ({ id }) => beginMutation(`adopt:${id}`),
     onSuccess: (_data, variables) => {
       // Adoption unmounts the button that had focus and mounts the policy
@@ -564,7 +566,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                       aria-disabled={adoptDisabled}
                       aria-describedby={t.agent_store_degraded ? policyUnavailableId : undefined}
                       disabled={adoptDisabled}
-                      onClick={() => adoptTagMutation.mutate({ id: t.id, status: !!t.status })}
+                      onClick={() => adoptTagMutation.mutate({ id: t.id, status: !!t.status, declineCarried: carried ?? undefined })}
                     >
                       {/* Declining a restored permission adds nothing, so it carries no
                         *  adopt icon; its label names the result, human-only. */}

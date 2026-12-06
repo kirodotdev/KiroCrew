@@ -617,7 +617,7 @@ export interface ChatTag {
   agent_provenanced?: boolean
   agent_store_degraded?: boolean
   /** Policy a restore carried for a tag with no grant yet. It grants nothing
-   *  until the owner confirms it (`adoptChatTag(id, status, policy)`). */
+   *  until the owner confirms it (`adoptChatTag(id, status, { confirm_carried: policy })`). */
   agent_carried?: AgentTagPolicy | null
 }
 

@@ -234,6 +234,116 @@ async def test_a_plain_adoption_declines_the_carried_grant(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["add-only", "add-remove"])
+async def test_an_explicit_decline_mints_none_and_drops_pending(tmp_path, monkeypatch, policy):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    chat_tag_grants.add_pending_grants({ADD_ONLY: (policy, True)})
+    app = _make_tags_app(_booted_state(dst))
+
+    async with TestClient(TestServer(app)) as client:
+        declined = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "decline_carried": policy}
+        )
+        await declined.read()
+    assert declined.status == 200, await declined.text()
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("none", True)
+    assert ADD_ONLY not in chat_tag_grants.read_pending_grants()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["add-only", "add-remove"])
+async def test_a_decline_after_confirmation_preserves_the_confirmed_row(
+    tmp_path, monkeypatch, policy
+):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    chat_tag_grants.add_pending_grants({ADD_ONLY: (policy, True)})
+    app = _make_tags_app(_booted_state(dst))
+
+    async with TestClient(TestServer(app)) as client:
+        confirmed = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "confirm_carried": policy}
+        )
+        assert confirmed.status == 200, await confirmed.text()
+        before = chat_tag_grants._store_path().read_bytes()
+        declined = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, "decline_carried": policy}
+        )
+        await declined.read()
+    assert declined.status == 409, await declined.text()
+    assert (await declined.json())["code"] == "carried_grant_changed"
+    assert chat_tag_grants._store_path().read_bytes() == before
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == (policy, True)
+    assert ADD_ONLY not in chat_tag_grants.read_pending_grants()
+
+
+@pytest.mark.asyncio
+async def test_a_decline_binds_the_policy_the_owner_was_shown(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    app = _make_tags_app(_booted_state(dst))
+    chat_tag_grants.add_pending_grants({ADD_ONLY: ("add-remove", True)})
+
+    async with TestClient(TestServer(app)) as client:
+        declined = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt",
+            json={"status": True, "decline_carried": "add-only"},
+        )
+        await declined.read()
+    assert declined.status == 409, await declined.text()
+    assert (await declined.json())["code"] == "carried_grant_changed"
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_ONLY)
+    assert chat_tag_grants.read_pending_grants()[ADD_ONLY] == ("add-remove", True)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_adoption_without_a_carried_grant_is_idempotent(tmp_path, monkeypatch):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    chat_tag_grants.drop_pending_grant(ADD_ONLY)
+    app = _make_tags_app(_booted_state(dst))
+
+    async with TestClient(TestServer(app)) as client:
+        for _ in range(2):
+            adopted = await client.post(f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True})
+            assert adopted.status == 200, await adopted.text()
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("none", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"confirm_carried": "add-only", "decline_carried": "add-only"},
+        {"decline_carried": "none"},
+        {"decline_carried": None},
+        {"decline_carried": []},
+    ],
+)
+async def test_invalid_carried_decisions_change_nothing(tmp_path, monkeypatch, fields):
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    app = _make_tags_app(_booted_state(dst))
+    pending = chat_tag_grants.read_pending_grants()
+
+    async with TestClient(TestServer(app)) as client:
+        refused = await client.post(
+            f"/api/chat/tags/{ADD_ONLY}/adopt", json={"status": True, **fields}
+        )
+        await refused.read()
+    assert refused.status == 400
+    assert (await refused.json())["code"] == "invalid_adoption"
+    chat_tag_grants.refresh_cache()
+    assert not chat_tag_grants.has_grant_row(ADD_ONLY)
+    assert chat_tag_grants.read_pending_grants() == pending
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tamper",
     [

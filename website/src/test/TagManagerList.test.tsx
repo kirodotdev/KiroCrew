@@ -573,17 +573,36 @@ describe('TagManagerList — agent policy A1', () => {
     expect(dialog).toHaveTextContent('“Gamma” had this agent permission: Agents can add this tag to sessions but cannot remove it.')
     expect(api.adoptChatTag).not.toHaveBeenCalled()
     await confirmAction('Allow on this computer')
-    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, 'add-only'))
+    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, { confirm_carried: 'add-only' }))
 
     vi.mocked(api.adoptChatTag).mockClear()
     const decline = deferred<{ ok: boolean }>()
     vi.mocked(api.adoptChatTag).mockReturnValueOnce(decline.promise)
     fireEvent.click(await screen.findByRole('button', { name: 'Keep human only' }))
-    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false))
+    await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, { decline_carried: 'add-only' }))
     // While the decline saves, the button names its outcome, not the adopt wording.
     expect(await screen.findByRole('button', { name: 'Keeping human only…' })).toBeInTheDocument()
     expect(screen.queryByText('Setting up…')).toBeNull()
     await act(async () => { decline.resolve({ ok: true }) })
+    } finally {
+      if (listed) vi.mocked(api.chatTags).mockImplementation(listed)
+    }
+  })
+
+  it('binds a decline to the shown policy and shows the adoption error on conflict', async () => {
+    const listed = vi.mocked(api.chatTags).getMockImplementation()
+    vi.mocked(api.chatTags).mockResolvedValue([
+      { id: 't3', name: 'Gamma', color: '#0000ff', order: 0, status: false, agent: 'none', agent_provenanced: false, agent_store_degraded: false, agent_carried: 'add-remove' },
+    ])
+    vi.mocked(api.adoptChatTag).mockRejectedValueOnce(
+      Object.assign(new Error('The restored permission changed. Review the tag again.'), { status: 409, code: 'carried_grant_changed' }),
+    )
+    try {
+      renderList({ mode: 'manage' })
+      fireEvent.click(await screen.findByRole('button', { name: 'Keep human only' }))
+      await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, { decline_carried: 'add-remove' }))
+      expect(await screen.findByText('Agent permissions could not be set up for this tag. Try again.')).toBeInTheDocument()
+      expect(screen.queryByText('The restored permission changed. Review the tag again.')).toBeNull()
     } finally {
       if (listed) vi.mocked(api.chatTags).mockImplementation(listed)
     }
