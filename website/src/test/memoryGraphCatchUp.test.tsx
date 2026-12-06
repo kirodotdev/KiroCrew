@@ -328,45 +328,6 @@ describe('the graph while it waits', () => {
     }
   })
 
-  it('after a timed read that gave up waiting, the next 10-minute re-read still comes, timed from when that read ended', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      let clock = 1000
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
-      vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
-      // One clock for every render, as the tab has (Date.now).
-      const now = () => clock
-      const { result } = renderHook(() => useGraphPicture('s', { now, every: 600_000 }), { wrapper: wrapper() })
-      for (let i = 0; i < 50 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-      // The timed read comes due; the pass that covers it never ends, so it stops at
-      // its bound and keeps the drawn picture's age.
-      vi.mocked(api.memoryGraphOverview)
-        .mockResolvedValueOnce({ ...OVERVIEW, pass_asked: 7, pass_done: 6 } as never)
-        .mockResolvedValue({ ...OVERVIEW, pass_done: 6, catchup: { done: 1, total: 4 } } as never)
-      const drawn = result.current.picture
-      clock = 1000 + 600_001
-      await act(async () => { await vi.advanceTimersByTimeAsync(600_001) })
-      for (let i = 0; i < 80 && result.current.picture === drawn; i++) {
-        clock += 1000
-        await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-      }
-      expect(result.current.picture).not.toBe(drawn)
-      expect(result.current.picture?.savedAt).toBe(1000)
-      const ended = clock
-      const reconciles = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => (c[1] as { reconcile?: boolean } | undefined)?.reconcile).length
-      const before = reconciles()
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, pass_asked: 9, pass_done: 9 } as never)
-      // Ten minutes after that read ended (not after the age it kept): the timed read starts.
-      clock = ended + 600_001
-      await act(async () => { await vi.advanceTimersByTimeAsync(600_001) })
-      expect(reconciles()).toBe(before + 1)
-    } finally {
-      warn.mockRestore()
-      vi.useRealTimers()
-    }
-  })
-
   it('a progress poll answered 503 is not asked again', async () => {
     const catching = { ...OVERVIEW, catchup: { done: 10, total: 40 } }
     vi.mocked(api.memoryGraphOverview)

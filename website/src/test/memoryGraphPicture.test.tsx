@@ -1,7 +1,8 @@
 /**
  * The memory graph's stored picture: the record kept in the browser (its check,
  * its bounds, who it belongs to), the one bar's value, and the hook's refresh
- * (one at a time, on a timer, never on a store change).
+ * (one at a time, once when a page first shows a stored picture and on Refresh,
+ * never on a timer or a store change).
  *
  * IndexedDB is the small in-memory stand-in customSoundFiles.test.ts uses, with
  * the async request / transaction-complete shape the module relies on.
@@ -22,7 +23,7 @@ import { ApiError } from '../api/apiError'
 import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
-import { __resetGraphPicturesForTests, __startTimedForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
+import { REFRESH_EVERY_MS, __resetGraphPicturesForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -224,31 +225,36 @@ describe('the picture hook', () => {
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null } as never)
   })
 
-  it('paints a stored record with no request made, and the names arrive with one overview', async () => {
-    // Read just now: no refresh is due yet (an older record starts one at once).
+  it('paints a stored record before any answer, then reads it once, unseen, and the names arrive with one overview', async () => {
     await savePicture(picture('s', { savedAt: 5000 }))
-    vi.mocked(api.memoryGraphOverview).mockReturnValue(new Promise(() => {}) as never)
-    const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 6000 }), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
-    expect(api.memoryGraphNodes).not.toHaveBeenCalled()
-    expect(api.memoryGraphDots).not.toHaveBeenCalled()
-    // The topic has no name until the overview answers: names are never stored.
-    expect(result.current.overview?.clusters?.[0].label).toBeNull()
-    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
+    // Drawn from the browser's store; the one read a page makes of it runs with no bar.
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    expect(result.current.refreshing).toBe(false)
+    await waitFor(() => expect(result.current.overview?.clusters?.[0].label).toBe('topic'))
+    await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0.25), NODE(B, 0.5)], cursor: null }) })
+    expect([...result.current.picture!.xs]).toEqual([0.25, 0.5])
+    expect(result.current.picture?.savedAt).toBe(6000)
   })
 
-  it('asks for the names once: a remount with the names in reads nothing', async () => {
+  it('a remount in the same page reads nothing: the page read its picture once', async () => {
     await savePicture(picture('s', { savedAt: 5000 }))
     const now = () => 5000
     const first = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
     await waitFor(() => expect(first.result.current.overview?.clusters?.[0].label).toBe('topic'))
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(first.result.current.picture?.savedAt).toBe(5000))
+    const asked = vi.mocked(api.memoryGraphOverview).mock.calls.length
     first.unmount()
     const again = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
     // One whole round of the browser's store: anything the remount started has run.
     await act(async () => { await loadPicture('s') })
     expect(again.result.current.overview?.clusters?.[0].label).toBe('topic')
-    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
-    expect(api.memoryGraphNodes).not.toHaveBeenCalled()
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(asked)
+    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
   })
 
   it('reads, draws and keeps the picture with no signed-in person in the query cache', async () => {
@@ -354,20 +360,31 @@ describe('the picture hook', () => {
     expect([...result.current.picture!.xs]).toEqual([0.25, 0.5])
   })
 
-  it('reads again when its timer comes due on the injected clock, not before', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  it('entering the tab with a kept picture older than ten minutes reads it once; a younger one, or staying, reads nothing', async () => {
     let clock = 0
     const now = () => clock
-    const { result } = renderHook(() => useGraphPicture('s', { now, every: 600_000 }), { wrapper: wrapper() })
-    for (let i = 0; i < 20 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    expect(result.current.picture?.savedAt).toBe(0)
-    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
-    clock = 599_000
-    await act(async () => { await vi.advanceTimersByTimeAsync(599_000) })
-    expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads)
-    clock = 600_001
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_001) })
-    expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads + 1)
+    const first = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
+    await waitFor(() => expect(first.result.current.picture?.savedAt).toBe(0))
+    first.unmount()
+    const reads = () => vi.mocked(api.memoryGraphNodes).mock.calls.length
+    const read0 = reads()
+    // Back to the tab after five minutes: the kept picture is drawn, nothing is read.
+    clock = REFRESH_EVERY_MS / 2
+    const young = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
+    await act(async () => { await loadPicture('u1', 's') })
+    expect(reads()).toBe(read0)
+    young.unmount()
+    // Back after eleven minutes: one read, unseen, over the kept picture.
+    clock = REFRESH_EVERY_MS + 60_000
+    const old = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
+    await waitFor(() => expect(reads()).toBe(read0 + 1))
+    expect(old.result.current.refreshing).toBe(false)
+    await waitFor(() => expect(old.result.current.picture?.savedAt).toBe(clock))
+    // Staying on the tab: however long, nothing more.
+    clock += 24 * 3_600_000
+    old.rerender()
+    await act(async () => { await loadPicture('u1', 's') })
+    expect(reads()).toBe(read0 + 1)
   })
 
   it('keeps Refresh due for the store through a forget and a remount, until a read lands', async () => {
@@ -397,45 +414,40 @@ describe('the picture hook', () => {
     await waitFor(() => expect(result.current.due).toBe(true))
   })
 
-  /** The hook over a stored picture read at 0, on an injected clock: its timed read comes due at `every`. */
-  async function timedRead(answer: () => void = () => { vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never) }) {
-    await savePicture(picture('s', { savedAt: 0 }))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const clock = { now: 0 }
-    const view = renderHook(() => useGraphPicture('s', { now: () => clock.now, every: 600_000 }), { wrapper: wrapper() })
-    for (let i = 0; i < 20 && !view.result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    answer()
-    clock.now = 600_001
-    await act(async () => { await vi.advanceTimersByTimeAsync(600_001) })
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
-    return { ...view, clock }
-  }
-
-  it('a timed read over a drawn picture shows no bar; a press during it shows it and starts no second read', async () => {
-    const { result } = await timedRead()
-    expect(result.current.refreshing).toBe(false)
-    expect(result.current.bar).toBeNull()
-    act(() => { result.current.refresh() })
-    expect(result.current.refreshing).toBe(true)
-    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
-  })
-
-  it('a failed timed read keeps the picture and reports its error, with no bar', async () => {
-    const { result } = await timedRead(() => { vi.mocked(api.memoryGraphNodes).mockRejectedValue(new Error('offline')) })
-    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+  it('reads nothing by itself once its picture is in: no timer, however long the page stays open', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let clock = 0
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => clock }), { wrapper: wrapper() })
+    for (let i = 0; i < 20 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     expect(result.current.picture).not.toBeNull()
-    expect(result.current.error).toBeTruthy()
-    expect(result.current.refreshing).toBe(false)
-    expect(result.current.bar).toBeNull()
+    const reads = vi.mocked(api.memoryGraphOverview).mock.calls.length
+    clock = 24 * 3_600_000
+    await act(async () => { await vi.advanceTimersByTimeAsync(24 * 3_600_000) })
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(reads)
+    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
   })
 
-  it('a timed read asks the server to reconcile, so a Refresh during it starts no second read', async () => {
-    const { result } = await timedRead()
-    expect(api.memoryGraphOverview).toHaveBeenLastCalledWith('s', { reconcile: true })
+  it('a Refresh during the unseen read of a stored picture shows its bar, or replaces it to reconcile', async () => {
+    await savePicture(picture('s', { savedAt: 5000 }))
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    expect(result.current.refreshing).toBe(false)
+    // Refresh asks the server to reconcile, which the unseen read does not: it replaces it.
     act(() => { result.current.refresh({ reconcile: true }) })
     expect(result.current.refreshing).toBe(true)
-    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2))
+    expect(api.memoryGraphOverview).toHaveBeenLastCalledWith('s', { reconcile: true })
+  })
+
+  it('a press that asks for no reconcile during the unseen read shows its bar and starts no second read', async () => {
+    await savePicture(picture('s', { savedAt: 5000 }))
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
+    act(() => { result.current.refresh() })
+    expect(result.current.refreshing).toBe(true)
+    await act(async () => {})
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
   })
 
@@ -450,35 +462,40 @@ describe('the picture hook', () => {
     expect(api.memoryGraphOverview).toHaveBeenLastCalledWith('s', { reconcile: true })
   })
 
-  it('a timed read that failed keeps the picture, and the timer reads again `every` later', async () => {
-    const { result, clock } = await timedRead(() => { vi.mocked(api.memoryGraphNodes).mockRejectedValueOnce(new Error('down')) })
-    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-    expect(result.current.error).toBeTruthy()
+  it('a failed read over a drawn picture keeps it and reports its error, with no bar', async () => {
+    await savePicture(picture('s', { savedAt: 0 }))
+    vi.mocked(api.memoryGraphNodes).mockRejectedValue(new Error('down'))
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 0 }), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.error).toBeTruthy())
     expect(result.current.picture?.ids).toEqual([A, B])
-    clock.now = 1_200_000
-    await act(async () => { await vi.advanceTimersByTimeAsync(599_000) })
+    expect(result.current.refreshing).toBe(false)
+    expect(result.current.bar).toBeNull()
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
-    clock.now = 1_200_002
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_002) })
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
   })
 
   it.each([
-    ['a timed read of the same revision keeps them', false, 'R1', true],
-    ['a timed read whose revision moved drops them', false, 'R2', false],
+    ['the unseen read of a stored picture, at the same revision, keeps them', false, 'R1', true],
+    ['the unseen read of a stored picture, whose revision moved, drops them', false, 'R2', false],
     ['a Refresh drops them', true, 'R1', false],
   ] as const)('titles read for views: %s', async (_what, asked, revision, kept) => {
     // A store of more than a page: its picture comes from dots pages, with no titles.
     const big = { ...OVERVIEW, totals: { fact: PAGE_ROWS + 1 } }
     const dot = (id: string, x: number) => ({ id, kind: 'fact', x, y: 0, cluster: 0, weight: 1 })
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...big, revision: 'R1' } as never)
-    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [dot(A, 0), dot(B, 0.5)], cursor: null } as never)
+    let answer: (v: unknown) => void = () => {}
+    const page = { status: 'ready', layout: 'B1.0', nodes: [dot(A, 0), dot(B, 0.5)], cursor: null }
+    const deferred = () => vi.mocked(api.memoryGraphDots).mockReturnValue(new Promise(r => { answer = r }) as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...big, revision } as never)
+    // A Refresh over a picture its first read made; the unseen read over a stored one.
+    if (asked) vi.mocked(api.memoryGraphDots).mockResolvedValue(page as never)
+    else { deferred(); await savePicture(picture('s', { totals: big.totals })) }
     const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
     act(() => { result.current.addDetails([{ ...NODE(A, 0), label: 'read for a view' }], result.current.forgetStamp(), result.current.swapStamp()) })
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...big, revision } as never)
+    const calls = vi.mocked(api.memoryGraphDots).mock.calls.length
+    if (asked) { deferred(); act(() => { result.current.refresh() }) }
+    await waitFor(() => expect(vi.mocked(api.memoryGraphDots).mock.calls.length).toBeGreaterThan(asked ? calls : 0))
     const before = result.current.picture
-    act(() => { if (asked) result.current.refresh(); else __startTimedForTests('s') })
+    await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [dot(A, 0), dot(B, 0.5)], cursor: null }) })
     await waitFor(() => expect(result.current.picture).not.toBe(before))
     expect(result.current.details?.get(A)?.label === 'read for a view').toBe(kept)
   })
@@ -533,23 +550,28 @@ describe('the picture hook', () => {
       expect(result.current.details?.get(A)?.label).toBe('A edited')
     })
 
-    it("path 2, the names for a kept picture: asked before the forget, they are not taken and are asked again", async () => {
+    it("path 2, the names for a kept picture: asked before the forget, they are not taken; the read in flight brings them", async () => {
       await savePicture(picture('s', { savedAt: 5000 }))
       let answer: (v: unknown) => void = () => {}
       vi.mocked(api.memoryGraphOverview).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+      // The one unseen read a stored picture gets at open asks its own overview, then holds.
+      vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
       const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
-      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2))
       act(() => { result.current.forget(A) })
       afterForget()
       await act(async () => { answer(OVERVIEW) })
-      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2))
       await act(async () => {})
+      // Not taken, and not asked again while the open's read runs: that read brings them.
       expect(result.current.overview?.clusters?.[0].label).toBeNull()
+      expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
     })
 
     it("a kept picture's names that cannot be read say so, and the picture stays", async () => {
       await savePicture(picture('s', { savedAt: 5000 }))
       vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new Error('names refused'))
+      // The one unseen read a stored picture gets at open holds: it neither lands nor clears the error.
+      vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
       // One clock for every render, as the tab has: the names are asked once.
       const now = () => 5000
       const { result } = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
@@ -560,11 +582,15 @@ describe('the picture hook', () => {
     it("a names read that succeeds after one failed takes the names and clears that failure", async () => {
       await savePicture(picture('s', { savedAt: 5000 }))
       vi.mocked(api.memoryGraphOverview).mockRejectedValueOnce(new Error('names refused'))
+      // The one unseen read a stored picture gets at open is held until the tab is left.
+      let land: (v: unknown) => void = () => {}
+      vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
       const now = () => 5000
       const first = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
       await waitFor(() => expect((first.result.current.error as Error | null)?.message).toBe('names refused'))
       first.unmount()
-      // Back on the tab: the names are asked again and come this time.
+      await act(async () => { land({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+      // Back on the tab: the names come this time, and the failure is gone.
       const again = renderHook(() => useGraphPicture('s', { now }), { wrapper: wrapper() })
       await waitFor(() => expect(again.result.current.overview?.clusters?.[0].label).toBe('topic'))
       expect(again.result.current.error).toBeNull()
@@ -615,9 +641,12 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
     onTestFinished(() => { vi.mocked(api.memoryGraphNodes).mockImplementation(before ?? (() => undefined as never)) })
   }
-  async function drawn() {
+  /** The stored copy drawn. It is read once, unseen, at open: `hold` keeps that read
+   *  from landing, so the stored copy and its token stay drawn. */
+  async function drawn(hold = true) {
     await savePicture(picture('s', { savedAt: 5000, goneAt: 'G0' }))
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready() as never)
+    if (hold) vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(() => {}) as never)
     const hook = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
     await waitFor(() => expect(hook.result.current.picture?.ids).toEqual([A, B]))
     return hook
@@ -726,11 +755,11 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   })
 
   it('a check the server cannot answer while a read runs stops that read and starts a fresh one; the old answer draws nothing', async () => {
-    const { result } = await drawn()
-    // A read begun before the check: its overview came before the check, so its answer is not trusted either.
+    // A read begun before the check (the unseen read at open): its overview came before
+    // the check, so its answer is not trusted either.
     let land: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
-    act(() => { __startTimedForTests('s') })
+    vi.mocked(api.memoryGraphNodes).mockReset().mockReturnValueOnce(new Promise(r => { land = r }) as never)
+    const { result } = await drawn()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
     holdTiles()
     const plain = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length
@@ -758,11 +787,10 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
 
   it('a memory a check names that the picture does not hold is kept out of a read begun before the check', async () => {
     const C = gid(3)
-    const { result } = await drawn()
-    // A read begun before the check, whose answer holds C.
+    // A read begun before the check (the unseen read at open), whose answer holds C.
     let land: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(r => { land = r }) as never)
-    act(() => { __startTimedForTests('s') })
+    vi.mocked(api.memoryGraphNodes).mockReset().mockReturnValueOnce(new Promise(r => { land = r }) as never)
+    const { result } = await drawn()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1))
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(ready({ gone: [C], gone_at: 'G2' }) as never)
     await act(async () => { await result.current.checkGone() })
@@ -775,7 +803,9 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   })
 
   it('a memory written again under the key of one a check named is drawn by the next read', async () => {
-    const { result } = await drawn()
+    // The read at open lands first, so the Refresh below starts a read of its own.
+    const { result } = await drawn(false)
+    await waitFor(() => expect(result.current.swapStamp()).toBeGreaterThan(0))
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [B], gone_at: 'G2' }) as never)
     await act(async () => { await result.current.checkGone() })
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A]))
@@ -847,7 +877,7 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   })
 
   it('moves `checks` on each picture a read swaps in, so the tab checks it at once', async () => {
-    const { result } = await drawn()
+    const { result } = await drawn(false)
     const checks = result.current.checks
     act(() => { result.current.refresh() })
     await waitFor(() => expect(result.current.checks).toBe(checks + 1))
@@ -872,7 +902,8 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   })
 
   it('a reply that lands after a read swapped in a new picture checks that picture again, from its own token', async () => {
-    const { result } = await drawn()
+    const { result } = await drawn(false)
+    await waitFor(() => expect(result.current.picture?.goneAt).toBe('G1'))
     let late: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphOverview).mockImplementationOnce((() => new Promise(r => { late = r })) as never)
     let checked: Promise<string[] | null | undefined> = Promise.resolve(undefined)
@@ -891,6 +922,8 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   it('asks nothing for a picture an older gateway sent with no token', async () => {
     await savePicture(picture('s', { savedAt: 5000 }))
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready() as never)
+    // The unseen read at open is held: the picture stays the stored one, with no token.
+    vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise(() => {}) as never)
     const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.picture).not.toBeNull())
     const calls = vi.mocked(api.memoryGraphOverview).mock.calls.length
