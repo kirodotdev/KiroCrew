@@ -14933,6 +14933,7 @@
         "tools_count_other": "{{n}} herramientas"
       },
       "memoryGraphTab": {
+        "updated_ago": "Actualizado {{ago}}",
         "loading_graph_data": "Cargando datos del grafo…",
         "memory_graph": "Grafo de memoria",
         "no_memory_data_to_visualize_add_preferences_proj": "No hay datos de memoria para visualizar. Añade primero preferencias, proyectos o lecciones.",

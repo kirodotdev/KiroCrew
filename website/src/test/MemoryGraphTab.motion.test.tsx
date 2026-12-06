@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The graph's position motions (memories opening out of their topic, a re-read
@@ -100,6 +101,8 @@ const cosmos = vi.hoisted(() => {
         requestAnimationFrame(this.tick)
       } else if (this.staged.has('positions')) { this.drawn = this.positions; this.see(now) }
       this.staged.clear()
+      // The patched draw's hook: the tab shows its controls after the first frame of dots.
+      this.signal('kcAfterDraw')
     }
   }
   return { instances, FakeGraph, state }
@@ -107,12 +110,15 @@ const cosmos = vi.hoisted(() => {
 type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 vi.mock('../api/client', () => ({ api: {
-  memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
+  memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
   memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
 } }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { MORPH_MS, MOTION_GRACE_MS, MOTION_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MEMORY_ACTIVITY_EVENT } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
@@ -141,7 +147,7 @@ async function open(whole = false) {
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   // The tab's last swap and last move start at 0: begin a second later, so no throttle reads them as just now.
   vi.advanceTimersByTime(1000)
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const client = graphClient({ staleTime: Infinity })
   onTestFinished(() => { vi.useRealTimers(); client.clear() })
   const tree = (store: string) => <QueryClientProvider client={client}><MemoryGraphTab store={store} /></QueryClientProvider>
   const view = render(tree('s'))
@@ -187,10 +193,10 @@ async function flyIn(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
   expect(g.motion).toBeNull()
 }
 /** A re-read that moves every memory 8 to the right: frames until its morph starts. */
-async function morph(g: FakeGraph, frame: (ms?: number) => Promise<void>, client: QueryClient) {
+async function morph(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
   const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
   vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-  await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+  await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
   await started(g, frame, MORPH_MS)
   return moved
 }
@@ -233,14 +239,14 @@ beforeEach(() => {
 
 describe('a position motion while the view still moves', () => {
   it('keeps a motion through a hover, and draws the hover itself after the motion ends', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
     // A re-read morph with the view still: the hover is the one draw that waits for it.
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     g.cuts = 0
     const before = g.renders.length
@@ -254,13 +260,13 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('keeps a re-read morph through a repaint, and ends it at its places', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
     g.cuts = 0
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     await finish(g, frame, MORPH_MS)
@@ -269,18 +275,11 @@ describe('a position motion while the view still moves', () => {
     expect(g.cuts).toBe(0)
   })
 
-  it.each(['store', 'ready'])('lets the next graph draw after a %s change during a motion', async change => {
-    const { g, frame, client, rerender } = await open()
-    await morph(g, frame, client)
-    if (change === 'store') rerender('other')
-    else {
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ status: 'building' } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-      for (let i = 0; i < 5 && !g.destroyed; i++) await frame()
-      expect(g.destroyed).toBe(true)
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    }
+  it.each(['store'])('lets the next graph draw after a %s change during a motion', async change => {
+    const { g, frame, rerender } = await open()
+    await morph(g, frame)
+    expect(change).toBe('store')
+    rerender('other')
     for (let i = 0; i < 20 && cosmos.instances.at(-1) === g; i++) await frame()
     const next = cosmos.instances.at(-1)!
     expect(next).not.toBe(g)
@@ -296,8 +295,8 @@ describe('a position motion while the view still moves', () => {
   })
 
   it.each(['the end signal is dropped', 'frames stop'])('puts every memory at its place by the deadline when %s, and draws again', async how => {
-    const { g, frame, wait, client } = await open()
-    const moved = await morph(g, frame, client)
+    const { g, frame, wait } = await open()
+    const moved = await morph(g, frame)
     cosmos.state.dropEnd = how === 'the end signal is dropped'
     const deadline = g.startedAt + MORPH_MS + MOTION_GRACE_MS
     if (how === 'frames stop') await wait(deadline - performance.now() + 20)
@@ -313,8 +312,8 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('names and opens the memory under the pointer while a kind change waits for the motion', async () => {
-    const { g, frame, client } = await open()
-    await morph(g, frame, client)
+    const { g, frame } = await open()
+    await morph(g, frame)
     // Facts only: bb leaves the set. The canvas still holds it until the motion ends.
     fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
     await frame()
@@ -333,7 +332,7 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('keeps a recall light on its memory while a forget waits for a morph, then moves it with its memory', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
@@ -343,14 +342,14 @@ describe('a position motion while the view still moves', () => {
     // A re-read moves every memory: a morph.
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     const firstRead = Date.now()
     await started(g, frame, MORPH_MS)
     // While it runs, aa is forgotten: the next re-read leaves bb and cc where they are. Its
     // overview reply is the same as the first's, read at a later time, so the overview effect runs again.
     expect(Date.now()).toBeGreaterThan(firstRead)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved.slice(1), cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     for (let i = 0; i < 10; i++) await frame()
     // Until the morph ends the canvas holds three marks, and the light stays on cc's, the third.
     expect(g.motion?.ms).toBe(MORPH_MS)
@@ -367,18 +366,20 @@ describe('a position motion while the view still moves', () => {
   // The hold the timer belongs to is released before its morph starts, and a motion starts
   // only once a hold is released, so the timer of a hold still waiting finds no motion.
   it('does nothing when a released hold\'s timer fires during a morph', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
     for (let i = 0; i < 3; i++) await frame()
     const lit = () => [...g.activity].flatMap((v, i) => (v >= 0 ? [i] : []))
     expect(lit()).toEqual([2])
+    // The view settles first (its names and links), so the morph is the only change in flight.
+    for (let i = 0; i < 20; i++) await frame(50)
     const timers = vi.spyOn(window, 'setTimeout')
     onTestFinished(() => timers.mockRestore())
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     // The re-read's tiles came back, so its hold is released; its morph runs.
     await started(g, frame, MORPH_MS)
     // The hold-end timer: HOLD_MAX_MS (15 s) plus 50 ms.
@@ -396,12 +397,12 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('sizes and inks the memories for a zoom out that waits on a new pick during a motion', async () => {
-    const { g, frame, client, press } = await open(true)
+    const { g, frame, press } = await open(true)
     for (let n = 0; n < 4; n++) await press('Zoom in')
     for (let i = 0; i < 20; i++) await frame(50)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // While the morph runs, a pan carries the view out of the box the memories were picked
     // for, so every frame of the zoom out that follows asks for a new pick that waits.
@@ -448,47 +449,14 @@ describe('a position motion while the view still moves', () => {
     expect(scaleOf(g)).not.toEqual(before)
   })
 
-  it('keeps a waiting tile swap over a later camera pick of the same memories, and uploads their places at the release', async () => {
-    const { g, frame, client } = await open()
-    await flyIn(g, frame)
-    await finish(g, frame)
-    for (let i = 0; i < 20; i++) await frame(50)
-    const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
-    const reply = { status: 'ready', layout: 'L1', nodes: moved, cursor: null }
-    // The re-read's tiles answer at once, except the margin's far corner, out of view: it
-    // answers during the morph, when the test lets it, and brings the same memories.
-    const late: (() => void)[] = []
-    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) =>
-      box[0] >= 60 && box[1] >= 60 ? new Promise(r => { late.push(() => r(reply)) }) : Promise.resolve(reply)) as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    await started(g, frame, MORPH_MS)
-    expect(late.length).toBeGreaterThan(0)
-    // Their swap waits for the morph; then a zoom settles and its camera pick waits too.
-    // The tile swap is the stronger change.
-    await act(async () => { for (const r of late) r() })
-    for (let i = 0; i < 25; i++) await frame()
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    for (let i = 0; i < 20; i++) await frame()
-    expect(g.motion?.ms).toBe(MORPH_MS)
-    const uploads = g.uploads.length
-    await finish(g, frame, MORPH_MS)
-    for (let i = 0; i < 10; i++) await frame()
-    // The same memories stay drawn, and the tile swap uploads their places again (a camera
-    // pick of the same memories would keep the canvas's positions).
-    const places = moved.flatMap(n => [n.x, n.y])
-    expect([...g.drawn]).toEqual(places)
-    expect(g.uploads.slice(uploads)).toEqual([places])
-  })
-
   it('sizes and inks the memories for a zoom that settled during a motion', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // Two steps in, well past the drawn set, settled while the morph still runs.
     const before = scaleOf(g)
@@ -510,41 +478,9 @@ describe('a position motion while the view still moves', () => {
   })
 })
 
-describe('a re-read that holds the last picture', () => {
-  it('sizes and inks the memories for a zoom that settles while the hold waits for a tile', async () => {
-    const { g, frame, client } = await open()
-    await flyIn(g, frame)
-    await finish(g, frame)
-    for (let i = 0; i < 20; i++) await frame(50)
-    // A write: the store is read again, and every tile's reply waits.
-    const held: unknown[] = []
-    vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { held.push(r) })) as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    for (let i = 0; i < 5; i++) await frame()
-    expect(held.length).toBeGreaterThan(0)
-    // Two pinch steps in, one frame apart (inside one repaint's throttle), past twice the
-    // drawn set's zoom; the view settles while the hold still keeps the picture.
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    const before = scaleOf(g), uploads = g.uploads.length
-    for (let i = 0; i < 2; i++) {
-      const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 })
-      // jsdom's WheelEvent constructor drops these: without them the pinch pans, or zooms about no point.
-      for (const [key, value] of [['ctrlKey', true], ['clientX', 400], ['clientY', 210]] as const) Object.defineProperty(e, key, { value })
-      act(() => { canvas.dispatchEvent(e) }); await frame()
-    }
-    for (let i = 0; i < 10; i++) await frame(50)
-    // The held memories stay, sized and inked for the settled zoom, after the camera's last move.
-    expect(g.uploads.length).toBe(uploads)
-    expect([...g.sizes]).toEqual(kindSizes(NODES))
-    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
-    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
-    expect(before).not.toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
-  })
-})
-
 describe('the names through a re-read morph', () => {
   it('takes the names of moving memories down for the move and places them where it ends; the others stay', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
@@ -558,7 +494,7 @@ describe('the names through a re-read morph', () => {
     // A re-read moves bb toward the middle, where its name still fits; aa keeps its place.
     const moved = NODES.map(n => (n.id === 'bb' ? { ...n, x: n.x - 8 } : n))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // Every frame of the move: only aa is named, by the same name in the same place.
     for (let i = 0; i < Math.floor(MORPH_MS / 16) - 2; i++) {
@@ -578,7 +514,7 @@ describe('the names through a re-read morph', () => {
     // aa and dd stand on one spot, so only one of them is named: aa, the heavier.
     const pair = [{ ...node('aa', -50, 0), weight: 2 }, node('bb', 50, 0, 'lesson'), { ...node('dd', -50, 0.5), weight: 1 }]
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: pair, cursor: null } as never)
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
@@ -588,7 +524,7 @@ describe('the names through a re-read morph', () => {
     // A re-read moves aa a little and makes dd the heavier; dd keeps its place.
     const moved = [{ ...pair[0], x: -49.5, weight: 1 }, pair[1], { ...pair[2], weight: 2 }]
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     expect(shown()).toEqual(['bb text'])
     await finish(g, frame, MORPH_MS)

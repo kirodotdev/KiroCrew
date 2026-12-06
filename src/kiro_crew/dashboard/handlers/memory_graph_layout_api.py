@@ -84,7 +84,7 @@ def _nodes_revision(graph: Any) -> str:
     (:meth:`~kiro_crew.memory_graph_sidecar.LayoutSidecar.nodes_revision`), this
     process, and a digest of the redaction chain's inputs besides the text
     (:func:`kiro_crew.memory_graph_redact.exemptions`: its code and the installed
-    context's two exemption sets). A redacted label and the salted ids depend on
+    context's two exemption sets). A redacted label and record id depend on
     those, so a rule that masks more moves it and the browser asks again."""
     return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{_exempt_digest()}"
 
@@ -97,8 +97,8 @@ def _exempt_digest() -> str:
 
 def _gone(graph: Any, since: str | None) -> dict:
     """``gone_at``, the token a later overview names its removals from, and with
-    *since* (an earlier ``gone_at``) ``gone``: the page ids, spelled as the nodes
-    route spells them, of every row that left the layout after it, or None when
+    *since* (an earlier ``gone_at``) ``gone``: the graph ids (:func:`_graph_id`)
+    of every row that left the layout after it, or None when
     that cannot be told (another build, process or redaction set, a token older
     than the kept removals, or one this route did not write). The page drops a
     gone row from every cached picture at once and reloads on None."""
@@ -111,15 +111,7 @@ def _gone(graph: Any, since: str | None) -> dict:
     body: dict = {"gone_at": f"{built_at}.{removals}.{_PROCESS}.{exempt}"}
     if since is not None:
         salt = graph.sidecar.id_salt() if raws else b""
-        # Through this process's redaction memory only: a forgotten row files nothing.
-        body["gone"] = (
-            None
-            if raws is None
-            else [
-                _salted(r, s, salt)
-                for r, s in zip(raws, graph_redact.redact_many([(r, None) for r in raws]))
-            ]
-        )
+        body["gone"] = None if raws is None else [_graph_id(r, salt) for r in raws]
     return body
 
 
@@ -133,24 +125,18 @@ def _redacted(text: str, cut: int | None = None) -> str:
     return graph_redact.redact(text, cut)
 
 
-def _salted(raw: str, shown: str, salt: bytes) -> str:
-    """*shown* (the redacted *raw*), with the digest :func:`_graph_id` adds when they differ."""
-    if shown == raw:
-        return shown
-    return f"{shown}#{hashlib.blake2b(raw.encode(), digest_size=4, key=salt).hexdigest()}"
-
-
 def _graph_id(raw: str, salt: bytes) -> str:
-    """The id the graph's browser side keys a memory by: *raw* redacted.
+    """The id the graph's browser side keys a memory by: opaque.
 
-    Two ids that differ only inside a redacted secret would redact alike, and the
-    browser keys nodes, links and lights by this id, so one memory would hide the
-    other. A redacted id carries a short digest keyed with *salt*, the layout
-    file's own random key (``id_salt``), which tells them apart; without the key
-    the digest cannot be checked against a guessed id. An id the chain leaves
-    alone is sent as it is.
+    A fact's raw id is its key, words a person or an agent wrote, and a lesson's
+    is a digest of its rule that a guessed rule can be checked against. The
+    browser keeps the graph's ids (its stored picture), so every graph route sends
+    a digest of the raw id keyed with *salt*, the layout file's own random key
+    (``id_salt``): stable for a memory while the file lasts, and without the key
+    it cannot be read back or checked against a guess. The full page's ``record``
+    still carries the redacted raw id the Memories list opens a row by.
     """
-    return _salted(raw, _redacted(raw), salt)
+    return "m" + hashlib.blake2b(raw.encode(), digest_size=8, key=salt).hexdigest()
 
 
 def _bad(message: str) -> web.Response:
@@ -254,6 +240,26 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
     if status != STATUS_READY:
         return web.json_response({"status": status, "nodes": [], "cursor": None})
 
+    def read_dots() -> dict:
+        nodes, nxt = graph.sidecar.nodes_in_box(box, kinds, limit=limit, cursor=cursor)
+        salt = graph.sidecar.id_salt()
+        # What a dot needs and nothing else: an opaque id and no label, link or
+        # record, so the whole-store read that paints the picture carries no memory text.
+        # Places to 1/100 and weights to 1/1000 of a unit: below a pixel at the
+        # deepest zoom, and most of a page's bytes.
+        out = [
+            {
+                "id": _graph_id(n["id"], salt),
+                "kind": n["kind"],
+                "x": round(n["x"], 2),
+                "y": round(n["y"], 2),
+                "cluster": n["cluster"],
+                "weight": round(n["weight"], 3),
+            }
+            for n in nodes
+        ]
+        return {"status": STATUS_READY, "nodes": out, "cursor": nxt}
+
     def read() -> dict:
         nodes, nxt = graph.sidecar.nodes_in_box(box, kinds, limit=limit, cursor=cursor)
         from kiro_crew.memory_graph_service import node_labels
@@ -265,30 +271,31 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
         # process cache and the layout file's: the numbers, the kind and the cursor
         # (weights:weight:rowid) carry no memory text.
         raws = [n["id"] for n in nodes]
-        ids = sorted({*raws, *(o for r in raws for o, _sim in links.get(r, []))})
         store = graph.sidecar.redaction_store
         shown_ids = graph_redact.redact_many(
-            [(i, None) for i in ids], store, [(i, "id") for i in ids]
+            [(i, None) for i in raws], store, [(i, "id") for i in raws]
         )
-        shown = dict(zip(ids, shown_ids))
         shown_labels = graph_redact.redact_many(
             [(labels.get(r, ""), LABEL_CHARS) for r in raws], store, [(r, "label") for r in raws]
         )
-        for n, label in zip(nodes, shown_labels):
+        for n, shown, label in zip(nodes, shown_ids, shown_labels):
             raw = n["id"]
-            n["id"] = _salted(raw, shown[raw], salt)
+            n["id"] = _graph_id(raw, salt)
             # Its related memories, ``[other id, cosine]``: the canvas joins the ones it holds.
-            n["links"] = [[_salted(o, shown[o], salt), sim] for o, sim in links.get(raw, [])]
+            n["links"] = [[_graph_id(o, salt), sim] for o, sim in links.get(raw, [])]
             n["label"] = label
-            # The Memories list's identity of the row, so a click opens it there.
+            # The Memories list's identity of the row, so a click opens it there:
+            # redacted, as the list redacts ids, and never kept by the browser.
             kind = _RECORD_KIND[n["kind"]]
-            # The list redacts ids on its own, without the digest the graph adds.
-            n["record"] = {"kind": kind, "id": shown[raw]}
+            n["record"] = {"kind": kind, "id": shown}
             n["ref"] = record_ref(kind, raw)
         return {"status": STATUS_READY, "nodes": nodes, "cursor": nxt}
 
+    # ``fields=dots``: the graph's own whole-store read; any other value (or none)
+    # the full page, which the tab reads for a view's titles, links and records.
+    reader = read_dots if request.query.get("fields") == "dots" else read
     try:
-        response = web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
+        response = web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, reader))
     except ValueError:
         return _bad("cursor is not one this route returned")
     # A page is up to 2,000 nodes, about 1.3 MB of JSON that gzip takes to a quarter:

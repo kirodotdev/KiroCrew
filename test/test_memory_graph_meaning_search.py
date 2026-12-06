@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
-from test_memory_graph_layout_api import EVERYWHERE, STORES, _get, _ready, _seed, _tier
+from test_memory_graph_layout_api import EVERYWHERE, STORES, _get, _gid, _ready, _seed, _tier
 
 from kiro_crew import memory_edit as edit_core
 from kiro_crew.dashboard.handlers import memory_edit
@@ -54,12 +54,13 @@ async def test_graph_search_by_meaning_lights_what_the_list_lists_per_kind(env, 
             **({"kind": graph_kind} if graph_kind else {}),
         )
         assert graph["meaning"] is True
+        # The graph names each memory by its opaque id; the list by its raw id.
         assert {m["id"]: m["score"] for m in graph["matches"]} == {
-            row["id"]: row["match"] for row in rows["entries"]
+            _gid(env, name, row["id"]): row["match"] for row in rows["entries"]
         }
         assert graph["total"] == rows["total"] > 0
         # "worktree keyword" shares the word, not the meaning: meaning leaves it dark.
-        assert "user.word" not in {m["id"] for m in graph["matches"]}
+        assert _gid(env, name, "user.word") not in {m["id"] for m in graph["matches"]}
         # A box drawn over the lit search counts what the canvas lights.
         selected = await _get(
             env,
