@@ -145,6 +145,7 @@ def test_the_refusal_recovery_prompt_reroutes_instead_of_stopping(answered):
         "rerunning runs your own bug voided to replace them are not (b)",
         # A done report carries no buttons, and that wins over the [OPTIONS:] rule.
         "this outranks the [OPTIONS:] rule",
+        "an offer of extra work or a status report gets no [OPTIONS:]",
         "Act on a ruling already made",
         # A refused protected-branch push takes the pull-request path.
         "a refused push to a protected branch goes to a feature branch and a pull request",

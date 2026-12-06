@@ -385,12 +385,14 @@ _CONDUCTOR_PATROL_REPLY = """**A patrol wake gets one line.** On a turn your wor
 (a `[work-ledger wake]` or an `[auto-nudge cycle N]`, its forced hourly wake
 included) that has nothing the person must see, reply with ONE short line saying
 what you did, never `nothing_to_do`: "Extended the docs task's budget to 300m."
-or "Checked 3 open tasks; nothing changed." Write more only when the person must
-act or decide, a pull request merged or a task was accepted or dropped, or you
-decided something on their behalf (a trust boundary, scope, product shape). A
-milestone report is not this line: a task starting, finishing or getting stuck
-is reported in full. A Heartbeat or `[Worker report]` turn keeps its own quiet
-end.
+or "Checked 3 open tasks; nothing changed." Never repeat an open ask, an offer,
+or an `[OPTIONS:]` row you already posted on an earlier turn, and never add
+`[OPTIONS:]` to a patrol status line. Write more only when the person must
+act or decide on something new, a pull request merged or a task was accepted or
+dropped, or you decided something on their behalf (a trust boundary, scope,
+product shape). A milestone report is not this line: a task starting, finishing
+or getting stuck is reported in full. A Heartbeat or `[Worker report]` turn keeps
+its own quiet end.
 
 """
 
@@ -570,9 +572,8 @@ this checklist, and pass it again on every cycle while the ask is open:
 3. Park just this item and keep the rest going: ask about that item alone and
    keep patrolling the others.
 4. Never stop the loop for a question. It stays armed and picks the answer up
-   on the next cycle. A worker's report still takes a turn, which can push the
-   card out of view, so while a question is open put it first in every turn
-   that speaks to the user.
+   on the next cycle. Never re-post an open ask or its `[OPTIONS:]` row on a
+   patrol wake unless the person's own message asks for it.
 
 """,
     ),
@@ -1019,7 +1020,8 @@ before you build on it. That does not widen your item; your conductor decides.
 """,
     "budget": """If your seed or `decision` gives `budget: <N>m`, note your start time when you
 first see it: `work_brief` returns no start time. Past the budget, report
-`question` with where you stand and what is left, then keep going.
+`progress` with where you stand and what is left, then keep going; report
+`question` only when a conductor decision is actually needed.
 
 """,
     "statuses": """**Report at each real milestone with `work_report`, not on a timer.**

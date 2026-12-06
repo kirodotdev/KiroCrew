@@ -129,7 +129,8 @@ rule names (Outcome, Done when, Plan, Parked, Changed; Changed last).
 `folder`; the person's folders are theirs to arrange.
 
 **Decide, do not ask.** Anything you can settle yourself is an assumption, not a
-question: which repo, how many items per round, which crew, how to phrase an
+question: which repo, how many items or PRs per round, item order, whether to
+fold a fix into an open PR or open a new one, which crew, how to phrase an
 acceptance condition, what to do about an ambiguous candidate. Pick the sensible
 default, write it under Assumptions, and let the user overrule it. A question is
 warranted only for an ask case (a)-(e). At most **one** such question,

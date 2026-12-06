@@ -46,8 +46,9 @@ GUIDANCE: Final[str] = (
     "AND a wrong pick is costly -- it crosses a security, data, approval or trust "
     "boundary, changes a contract others depend on, or follows a failed attempt or a "
     "reviewer's design block -- add \"Let workers grill it first\" to that reply's "
-    "[OPTIONS:]. Never for a small clear fix, CI or rebase work, wording, an "
-    "emergency, or a choice the owner already made. When the owner picks it, reply "
+    "[OPTIONS:]. Never for a small clear fix, CI or rebase work, wording, an offer "
+    "of extra work, a status report, an emergency, or a choice the owner already "
+    "made. When the owner picks it, reply "
     "with one line, on its own and before any [OPTIONS:] line: "
     '[GRILL: {"q":"<question>","must":"<must achieve>","skip":"<out of scope>",'
     '"who":[{"name":"A","stance":"<side>"},{"name":"B","stance":"<side>"}],'
