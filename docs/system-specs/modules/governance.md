@@ -2326,7 +2326,12 @@ Profiles hot-reload via an mtime fingerprint (`ProfileStore`); a schema-invalid
 profile falls back to deny-all (Validation rule 5), **not** the ceiling — unless
 the policy declares a top-level `fallback` profile (see *Configurable fallback*
 below), which is substituted instead. `extends` is monotonic narrowing
-(`compose_profiles`).
+(`compose_profiles`). The substitute carries why it was substituted
+(`Profile.fallback_reason`: the file, and that it could not be read, is not a valid
+profile, or `extends` a parent that is missing or itself extends one), and a refusal
+it makes reads `profile denies: <that reason>` instead of the empty allow-set's
+`'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
+an allow list.
 
 **Configurable fallback (policy-only).** By default the substitute for an unusable
 profile is the most-restrictive deny-all. A policy MAY declare a top-level

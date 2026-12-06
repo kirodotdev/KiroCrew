@@ -841,6 +841,10 @@ class Profile:
     #: Defaults to ``()`` so every existing constructor and ``replace()`` call keeps
     #: working unchanged.
     unknown_scopes: Tuple[str, ...] = ()
+    #: Why the profile store substituted this profile for an unusable file of the
+    #: same name; "" for a profile loaded as written. A denial reports it in place
+    #: of the substitute's own rule, whose empty allow-set reads as a missing entry.
+    fallback_reason: str = ""
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)
