@@ -238,7 +238,6 @@ class TestDatabaseMembersStream:
     def test_a_large_database_streams_in_bounded_memory(
         self, patched_config_dir, tmp_path, monkeypatch
     ):
-        db_size = _grow_memory_db(patched_config_dir)
         # A small copy chunk, so the sink-write bound below is about the chunk and
         # not the database.
         monkeypatch.setattr(portability_export, "_SQLITE_COPY_CHUNK_BYTES", 64 * 1024)
@@ -249,12 +248,24 @@ class TestDatabaseMembersStream:
         out_path = tmp_path / "export.zip"
         writes: list[int] = []
 
-        plan = portability.plan_export()
         with open(out_path, "wb") as out:
 
             def sink(chunk: bytes) -> None:
                 writes.append(len(chunk))
                 out.write(chunk)
+
+            # The same export once, untraced, while the database is still small: the
+            # first run of any code can grow memory the whole process keeps (a lazy
+            # import, or under coverage its table of code objects, whose growth step
+            # can hand tracemalloc a new 5 MiB block), and that memory is not the
+            # stream's. Run on the small database, nothing it keeps can stand in for
+            # the large one.
+            portability.stream_export_zip(sink, portability.plan_export())
+            out.seek(0)
+            out.truncate()
+            writes.clear()
+            db_size = _grow_memory_db(patched_config_dir)
+            plan = portability.plan_export()
 
             tracemalloc.start()
             try:
