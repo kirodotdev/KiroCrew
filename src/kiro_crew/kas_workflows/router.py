@@ -1164,6 +1164,7 @@ class KasWorkflowRouter:
     schedule_reattach = _r_recovery.schedule_reattach
     due_reconnects = _r_recovery.due_reconnects
     slots_driven_by = _r_recovery.slots_driven_by
+    drives_a_run_under = _r_recovery.drives_a_run_under
     reset_reconnect_tries = _r_recovery.reset_reconnect_tries
     _boot_candidates = _r_recovery._boot_candidates
     recover_on_boot = _r_recovery.recover_on_boot
