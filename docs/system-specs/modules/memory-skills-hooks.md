@@ -2754,9 +2754,16 @@ a forget, an edit, a check that cannot answer and a refusal move it, and
 `commit` drops an answer begun under an older one. A drop also stops the read
 in flight, and the fresh read carries on as asked (a person's Refresh stays
 theirs, reconciled first). Every id a gone check names, held by the picture or
-not, and every id forgotten here, joins the store's gone list for the page's
-life; `commit` takes those out of every picture it sets, so a read begun before
-the check cannot draw one. The picture, names and titles are never changed in
+not, and every id forgotten here, joins the store's gone list, marked with how
+many reads had started; `commit` takes those out of every picture it sets, so a
+read begun before the check, or the stored copy, cannot draw one. A read started
+after the mark settles it (`settleGone`): the server forgot the memory before that
+read began and answers only live memories, so an id it still returns was written
+again under the same key (a fact's graph id comes from its key) and is drawn. A
+gone list of many memories leaves the picture in one pass (`withoutDots`, one
+forget, one node-cache pass). Through a re-read the title row is the same element,
+the Card's first child in every state, with the dropped picture's age held unseen
+and Refresh off. The picture, names and titles are never changed in
 place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
 `pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
 one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so

@@ -133,6 +133,16 @@ describe('the memory graph node cache across a store change', () => {
     expect(cache.get('n1')?.id).toBe('n1')
   })
 
+  it('takes many forgotten memories out of every tile in one pass', () => {
+    const cache = new NodeCache()
+    cache.add('a', rows('n', 4))
+    cache.add('b', rows('n', 3))
+    const before = cache.version
+    cache.forgetAll(['n0', 'n2', 'gone'])
+    expect(cache.all().map(r => r.id).sort()).toEqual(['n1', 'n3'])
+    expect(cache.version).toBe(before + 1)
+  })
+
   it('keeps every tile until the needed ones are all read again, then drops the rest and the rows only they held', () => {
     const cache = new NodeCache()
     cache.add('fact|whole', rows('n', 1))
