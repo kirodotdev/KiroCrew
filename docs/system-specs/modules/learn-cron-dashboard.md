@@ -3487,6 +3487,7 @@ surface. The modules of
 | `model_fallback` | session model default and settle, served-model sync, fallback chain, swap and restore probe, refusal fallback hop, the canonical-model backfill and the pinned-model verdict, and the model-access fallback arm of the turn's `except AcpError` chain (`_on_acp_model_access`) |
 | `tool_approval` | PreToolUse block reasons, spec-hook notices, trust and auto-approve policy, name-grant refusals, and the permission arm's own answers (`_on_permission_request`): the hooks, the trust reads, the grants and auto-approve |
 | `kas_step_mode` | how a Kiro Workflows step of the chat reads the chat's approval mode when it asks (`_kas_step_mode_reader`): the flags and precedence `tool_approval` reads for the chat's own tool calls, read at request time |
+| `kas_workflow_turn` | a turn's Kiro Workflows phase once it holds its session (`_turn_kas_workflows`): telling the router which chat the session is and how to read its approval mode, the answer to a reconnect message and to an observe turn the router refuses, and the background reattach of the chat's interrupted run while `agent.kas_workflows` is on; `turn_admission` decides which of those a turn is |
 | `permission_prompt` | a permission request put to the user (`_on_permission_prompt`): the batch-rejection cascade's auto-reject, the approval card, the wait and what the answer does |
 | `elicitation_prompt` | an MCP server's own question put to the user (`_on_elicitation_request`): the elicitation card row, the wait in the slot's approval registry, and the answer sent back (`read_elicitation_answer` maps a Stop or the generic approve onto an elicitation action); no trust tier answers it |
 | `mcp_session` | session MCP report, the session-start notice for Kiro Crew's own servers a session lacks (`_notice_unresolved_control_plane`: the `CONTROL_PLANE_SERVERS` its report lists as unresolved, `_unresolved_control_plane`, and the row's text, `_unresolved_control_plane_notice`; `turn_admission` calls it on a new session, and it posts nothing when the seed-declined notice already names the withheld servers), the session-init OAuth drain and the MCP OAuth banner lifecycle (`_emit_mcp_oauth_request`, its supersede, its expiry when a sign-in attempt ends, and completion) and the scrub of the ACP strings it shows, the stream's MCP arms (`_on_mcp_oauth_request`, `_on_mcp_server_initialized`, `_on_mcp_server_init_failure`), and the KAS consent link that reaches a chat between turns (`_watch_mcp_consent_between_turns`, installed by `turn_admission`; it and the mid-turn arm draw through `_show_mcp_oauth_request`) |
@@ -4403,7 +4404,7 @@ drops the row's stale lists.
 **A queued send keeps its knowledge envelope mark.** A send's
 `meta.knowledge.envelope` (the injected envelope's length and hash) is kept on the
 queue entry as `meta.knowledgeEnvelope`, and nothing else from `meta.knowledge`
-(`chat_delivery.knowledge_meta`, bounded). It rides the `queue_push` frame, each
+(`chat_knowledge_meta.knowledge_meta`, bounded). It rides the `queue_push` frame, each
 slot-detail `queue[]` item and a requeued steer, and the queue card hides exactly
 the envelope that mark matches (`knowledgeEnvelopeEnd`). A card whose text no
 longer matches the mark, or that has none, shows the whole text. The mark has its

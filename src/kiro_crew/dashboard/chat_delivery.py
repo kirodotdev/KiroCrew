@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.chat_knowledge_meta import knowledge_meta
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
@@ -147,12 +148,6 @@ QUOTE_META_KEY = "quote"
 QUOTE_TEXT_MAX_LEN = 2048
 QUOTE_FIELD_MAX_LEN = 256
 QUOTE_ROLES = frozenset({"user", "assistant"})
-
-# Bounds on a knowledge envelope mark (``knowledge_meta``): no envelope is longer
-# than the gateway's 60 MiB request body, and the base36 djb2 hash is 7 characters.
-KNOWLEDGE_ENVELOPE_META_KEY = "knowledgeEnvelope"
-KNOWLEDGE_ENVELOPE_MAX_LEN = 60 * 1024 * 1024
-KNOWLEDGE_HASH_MAX_LEN = 16
 
 # The short display label a scripted ``POST /api/chat`` may carry (``banner`` in
 # the body). It rides on the user row's meta; the row's ``content`` and the turn's
@@ -1802,29 +1797,6 @@ def quote_meta(user_meta: dict | None, *, user_origin: bool = True) -> dict[str,
         return {QUOTE_META_KEY: out}
     redacted = _redact_meta({QUOTE_META_KEY: out})
     return {QUOTE_META_KEY: redacted[QUOTE_META_KEY]}
-
-
-def knowledge_meta(meta: object) -> dict[str, dict[str, Any]]:
-    """``{"knowledgeEnvelope": {"len": ..., "hash": ...}}`` for the queue card, or ``{}``.
-
-    Read off a send's ``meta.knowledge.envelope``, or a queue entry's own key.
-    Only the mark, never the knowledge text: the card needs nothing else to find
-    the envelope at the head of the entry's text, and the client checks the mark
-    against that text, so a mark that does not match the edited text hides nothing.
-    """
-    if not isinstance(meta, dict):
-        return {}
-    mark = meta.get(KNOWLEDGE_ENVELOPE_META_KEY)
-    if mark is None and isinstance(meta.get("knowledge"), dict):
-        mark = meta["knowledge"].get("envelope")
-    if not isinstance(mark, dict):
-        return {}
-    length, digest = mark.get("len"), mark.get("hash")
-    if type(length) is not int or not 0 < length <= KNOWLEDGE_ENVELOPE_MAX_LEN:
-        return {}
-    if not isinstance(digest, str) or not 0 < len(digest) <= KNOWLEDGE_HASH_MAX_LEN:
-        return {}
-    return {KNOWLEDGE_ENVELOPE_META_KEY: {"len": length, "hash": digest}}
 
 
 def attachment_meta(user_meta: dict | None) -> dict[str, list[str]]:

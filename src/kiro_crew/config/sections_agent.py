@@ -30,6 +30,7 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    KAS_WORKFLOWS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
@@ -1486,13 +1487,7 @@ class AgentConfig:
     )
     kas_workflows: bool = field(
         default=False,
-        metadata=_meta(
-            "Kiro Workflows on Kiro Agent",
-            "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
-            "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
-            "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
-            "when it starts. No effect unless the backend is Kiro Agent.",
-        ),
+        metadata=_meta("Kiro Workflows on Kiro Agent", KAS_WORKFLOWS_HELP),
     )
     subagent_mem_buffer_pct: int = field(
         default=20,

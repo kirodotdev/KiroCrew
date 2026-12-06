@@ -16,11 +16,11 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app
 from chat_test_helpers import _make_state as _make_full_state
 
-from kiro_crew.dashboard.chat_delivery import (
+from kiro_crew.dashboard.chat_delivery import queue_entry_view
+from kiro_crew.dashboard.chat_knowledge_meta import (
     KNOWLEDGE_ENVELOPE_MAX_LEN,
     KNOWLEDGE_HASH_MAX_LEN,
     knowledge_meta,
-    queue_entry_view,
 )
 
 _MARK = {"len": 120, "hash": "1x2y3z"}
