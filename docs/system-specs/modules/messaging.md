@@ -7664,6 +7664,9 @@ the refresh once the prompt lands, and `_resume_typing` re-arms it lazily from
 `on_text_chunk` and `on_tool_call`, because nothing reports a decision back to a
 renderer: the driver dispatches `PROMPT_CHOICE` and only then awaits the decider,
 so the next output event is the first news the wait is over.
+An unprompted group turn never arms it (and `_stop_typing` sends no `paused` for it):
+"composing" is a presence the whole group sees, so, like `_react` and the streamed bubble,
+it stays invisible until the turn speaks.
 
 **A timed-out approval is spoken, in place.** `on_prompt_choice` keeps the prompt's
 own message id and registers `approval.PendingApproval.on_timeout`; when the window
