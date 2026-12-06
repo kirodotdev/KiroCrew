@@ -710,6 +710,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # task-end or retry notice carries (``acp/raw_sdk_tasks.py``).
         "acp/raw_sdk_tasks.py",
         "acp/transport_errors.py",
+        # claude's failure text, redacted as it moves off the reply onto the turn's
+        # error; the dashboard row and the channel post of that error are the sinks.
+        "acp/failure_text_hold.py",
         # Split out of transport_errors to keep that file under the line cap; its
         # redact_text call scrubs a compaction-failure reason for the SAME
         # compaction notice, whose display sink is already registered, so it is

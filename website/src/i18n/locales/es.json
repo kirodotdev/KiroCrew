@@ -11186,6 +11186,8 @@
         "archive_failed_turn_cancelled": "No se pudo archivar esta pestaña después de cancelar su turno en curso. La pestaña se conservó, pero ese turno no terminó — envía tu mensaje de nuevo para continuar.",
         "kas_signed_out": "No has iniciado sesión en Kiro. Inicia sesión en Ajustes → Cuenta de Kiro y luego envía tu mensaje de nuevo.",
         "windows_spawn_blocked": "Windows no pudo iniciar el programa del agente ({{binary}}). Probablemente lo bloqueó AppLocker, un producto EDR o una directiva de grupo en este equipo. Pide a tu administrador de TI que permita ese archivo y luego inicia un chat nuevo.",
+        "credentials_refused": "El proveedor del modelo rechazó las credenciales del agente. Actualízalas y luego envía tu mensaje de nuevo. Detalles: {{detail}}",
+        "credentials_reload_failed": "El agente sigue sin poder cargar sus credenciales de la nube después de reiniciarse. Corrígelas primero y luego envía tu mensaje de nuevo. El proveedor dijo: {{detail}}",
         "tools_not_ready": "El agente no pudo iniciarse porque sus herramientas integradas no estuvieron listas a tiempo. Tu mensaje sigue aquí. Vuelve a intentarlo en un momento. Si sigue pasando, el registro de la pasarela tiene los detalles.",
         "kas_route_relay": "Tu agente funciona a través de kiro-cli.",
         "kas_route_bundle": "Tu agente funciona con el motor propio de {{productName}}.",
