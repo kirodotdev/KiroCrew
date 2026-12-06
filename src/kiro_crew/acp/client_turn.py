@@ -22,8 +22,8 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
+``_process``, ``_registered_session``, ``_resolved_model_id``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
 ``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
@@ -1738,6 +1738,7 @@ async def _send_prompt(
         message,
         allow_image=allow_image,
         agent_accepts_image=self._agent_accepts_image,
+        model=self._resolved_model_id or self._model,
         sent_images=staged,
     )
     # A harness whose prompt parser runs ``/<name>`` as its own command can be told,
