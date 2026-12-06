@@ -187,6 +187,21 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
         )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=False):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
+        )
     # Explicit emoji icon. An absent key and an explicit "" both mean the
     # default glyph — create never generates an icon, so there is no
     # behavioral difference between omission and opt-out. A value is stored
@@ -361,6 +376,21 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=True):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # A mate's home folder is managed by the gateway: it can be collapsed and
     # reordered, never renamed, moved or reconfigured. Nothing outside the
