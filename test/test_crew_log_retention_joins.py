@@ -308,6 +308,14 @@ def test_the_tabs_warm_and_resumed_ledger_reads_answer_what_the_joined_cold_fold
     continued = _view(session_ledger.read_state(CHAT, w1))
     units = session_ledger.crew_log_units(tab, w1, alias=CHAT)
     _settle_eager()
+    # The e5 record's eager wake primes the tab's own one-unit list in the background, and
+    # that prime and the joined reads above write the same ``ledger`` savepoint beside
+    # ``w1``. Whichever lands last decides whether the pass below resumes or folds cold,
+    # so the control drops it: the pass below folds cold, and ``resumed`` reads the
+    # savepoint that pass wrote.
+    handle = CrewLog.open(lg.KIND_SESSION, w1)
+    savepoints.discard_slot(handle, ("ledger",))
+    handle.release_ownership()
     colds: list = []
     real_cold = psm._fold_slot_cold
     here = threading.get_ident()
