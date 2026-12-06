@@ -407,7 +407,7 @@ class TeamsRenderer(Renderer):
         ok = stop_reason != "error"
         content, choices, files = await self._display_text()
         if not content and not choices and not files:
-            content = "…" if ok else _ERROR_TEXT
+            content = self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         # Overflow past max_buttons is appended to the body as a numbered list by
         # the shared cap, so the user still learns those choices exist.
         content, kept = apply_options_cap(content, choices, self.capabilities)
