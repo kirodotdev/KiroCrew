@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import i18next from 'i18next'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
@@ -123,7 +124,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
     memoryEditPreview: vi.fn(), memoryEditApply: vi.fn(),
@@ -134,6 +135,9 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { MOTION_MS, SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
@@ -158,7 +162,7 @@ const overview = (count = 3) => ({
 })
 
 function renderTab(jump = vi.fn()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
   return jump
 }
@@ -254,7 +258,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it('refetches the overview when the memory-graph query family is invalidated', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
       await drawn()
@@ -262,7 +266,7 @@ describe('the memory graph over every memory', () => {
       vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
       vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
 
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
 
       expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
       await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
@@ -274,7 +278,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it('keeps the last picture while a new layout is read, then moves every mark from where it was', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
       const g = await drawn()
@@ -284,7 +288,7 @@ describe('the memory graph over every memory', () => {
       vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
       vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
       g.positionHistory.length = 0
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
       // Nothing of the old picture goes while the new tiles are on their way.
       expect(g.positionHistory.every(p => p.length === before.length)).toBe(true)
@@ -302,54 +306,41 @@ describe('the memory graph over every memory', () => {
     }
   })
 
-  it('does not count a box drawn over the held picture on the new layout', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  it('counts a box drawn over the drawn picture while a background read runs', async () => {
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
       await drawn()
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
-      vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
-      vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L2', count: 9 } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+      // Refresh starts a read that never answers: the drawn picture stays usable.
+      vi.mocked(api.memoryGraphOverview).mockReturnValue(new Promise(() => {}) as never)
+      vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 9 } as never)
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       const canvas = screen.getByTestId('memory-graph-canvas')
       pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 200, clientY: 150 })
       pointer('pointerup', window, { clientX: 200, clientY: 150 })
-      // The box was drawn over L1's marks, so L2 cannot count it.
-      await act(async () => {})
-      expect(api.memoryGraphSelect).not.toHaveBeenCalled()
-      expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+      await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     } finally {
       tab.unmount()
       client.clear()
     }
   })
 
-  it('reads the view on the next overview after a relayout whose overview read failed', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-    // The first tile names a newer build, so the tab relayouts; that overview read fails.
+  it('reads the picture again when its layout moves mid-read, and reads it all again on Retry after a failed read', async () => {
+    // The first page names a newer build than the overview: the read starts again; that overview read fails.
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(overview() as never).mockRejectedValueOnce(new Error('offline'))
     vi.mocked(api.memoryGraphNodes).mockResolvedValueOnce({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
-    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
-    try {
-      await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2), LAZY_INIT)
-      await act(async () => { await Promise.resolve() })
-      const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
-      // A Memories-tab write: the same build, so only the effect reads the view again.
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-      // The failed relayout left nothing pending: this overview reads the view again.
-      await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
-      await drawn()
-    } finally {
-      tab.unmount()
-      client.clear()
-    }
+    renderTab()
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
+    fireEvent.click(within(notice.parentElement!).getByRole('button', { name: /Retry/ }))
+    await drawn()
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
   })
 
   it('draws the moved memories when a search reply relayouts a store over the far budget', async () => {
     motion.reduced = true
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(2 * BIG) as never)
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
@@ -378,7 +369,7 @@ describe('the memory graph over every memory', () => {
     const cached = vi.spyOn(NodeCache.prototype, 'all')
     onTestFinished(() => cached.mockRestore())
     motion.reduced = true
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
       const g = await drawn()
@@ -388,7 +379,7 @@ describe('the memory graph over every memory', () => {
       // A text edit leaves the entire overview unchanged, not just its layout.
       vi.mocked(api.memoryGraphOverview).mockResolvedValue((action === 'forget' ? { ...overview(), totals: { fact: 1, episode: 1 }, clusters: [{ ...overview().clusters[0], count: 2 }], bounds: [-60, -60, 60, 45] } : overview()) as never)
       vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: nextNodes, cursor: null } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       await waitFor(() => expect(cached.mock.results.at(-1)?.value).toEqual(nextNodes), LAZY_INIT)
       await waitFor(() => expect([...g.positions]).toEqual(nextNodes.flatMap(n => [n.x, n.y])), LAZY_INIT)
       if (action === 'edit') {
@@ -513,6 +504,42 @@ describe('the memory graph over every memory', () => {
     expect(g.view).toEqual(before)
   })
 
+  it('opens a memory again after closing it, with the app never letting an answer go stale', async () => {
+    motion.reduced = true
+    const client = graphClient({ staleTime: Infinity })
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
+    const g = await drawn()
+    await zoomIn(g, 2)
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const panel = await screen.findByTestId('memory-record-detail')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+    // The same memory again: its cached answer is fresh, and the open still reads it.
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const again = await screen.findByTestId('memory-record-detail')
+    expect(within(again).getByText('bb the whole lesson')).toBeTruthy()
+    expect(api.memoryRecords).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens a memory again while another is open on a wide screen, and reads it again', async () => {
+    motion.reduced = true
+    const aa = { ...RECORD, kind: NODES[0].record.kind, id: NODES[0].record.id, text: 'aa the whole fact' }
+    vi.mocked(api.memoryRecords).mockImplementation((async (_s: string, q: { filters: { ref: string[] } }) =>
+      ({ entries: [q.filters.ref[0] === NODES[0].ref ? aa : RECORD], total: 1, has_more: false })) as never)
+    const client = graphClient({ staleTime: Infinity })
+    render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={vi.fn()}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
+    const g = await drawn()
+    await zoomIn(g, 2)
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await screen.findByTestId('memory-record-detail')
+    // Another memory while the panel is open, then the first again.
+    act(() => g.config.onPointClick!(indexOf('aa')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(2))
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(3))
+    expect(await within(await screen.findByTestId('memory-record-detail')).findByText('bb the whole lesson')).toBeTruthy()
+  })
+
   it('opens the pressed memory when the shown set changes between the press and the click (#46192)', async () => {
     motion.reduced = true
     // cc is a fact here, so the Facts filter leaves aa and cc and moves cc to bb's index.
@@ -531,9 +558,7 @@ describe('the memory graph over every memory', () => {
     expect(vi.mocked(api.memoryRecords).mock.calls.at(-1)![1]).toEqual({ q: '', kind: 'all', filters: { ref: [NODES[1].ref] } })
   })
 
-  it.each(['forget', 'edit'] as const)('refreshes cached nodes after a detail %s with the same layout revision', async action => {
-    const cached = vi.spyOn(NodeCache.prototype, 'all')
-    onTestFinished(() => cached.mockRestore())
+  it.each(['forget', 'edit'] as const)('S11: a detail %s updates its dot alone and starts no graph read', async action => {
     motion.reduced = true
     // Keep the edited memory on screen at the zoom this test preserves.
     const linked = [{ ...NODES[0], links: [['bb', 0.9]] }, { ...NODES[1], x: 10, links: [['aa', 0.9]] }, NODES[2]]
@@ -565,17 +590,24 @@ describe('the memory graph over every memory', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
     fireEvent.click(await within(dialog).findByRole('button', { name: action === 'forget' ? 'Forget selected memories: 1' : 'Apply changes (1)', exact: true }))
     await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledExactlyOnceWith('member-a', 'detail-preview'))
-    await waitFor(() => expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBeGreaterThan(1))
-    await waitFor(() => expect(cached.mock.results.at(-1)?.value).toEqual(nextNodes), LAZY_INIT)
     if (action === 'forget') {
+      // The forget takes the dot off at once, with no read of the graph at all.
       await waitFor(() => expect([...g.positions]).toEqual(nextNodes.flatMap(n => [n.x, n.y])), LAZY_INIT)
       expect([...g.links]).toEqual([])
       await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+      expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
     } else {
-      act(() => g.config.onPointMouseOver!(indexOf('bb')))
-      expect(screen.getByTestId('memory-graph-hover').firstElementChild!.textContent).toBe(changed.text)
+      // An edit reads that one dot's row again, at its place, for its new title.
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+      const box = vi.mocked(api.memoryGraphNodes).mock.calls[1][1] as number[]
+      expect(box[2] - box[0]).toBeLessThan(1)
+      await waitFor(() => {
+        act(() => g.config.onPointMouseOver!(indexOf('bb')))
+        expect(screen.getByTestId('memory-graph-hover').firstElementChild!.textContent).toBe(changed.text)
+      }, LAZY_INIT)
     }
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
+    // Neither starts a whole-store read or a reconcile.
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
     expect(g.view).toEqual(view)
   })
 
@@ -650,6 +682,65 @@ describe('the memory graph over every memory', () => {
     expect(api.memoryEditApply).toHaveBeenCalledExactlyOnceWith('member-a', 'reread-preview')
   })
 
+  it('asks the search again after an edit, so a memory that no longer matches goes dark', async () => {
+    const changed = { ...RECORD, text: 'Updated lesson', revision: 'r2' }
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'search-preview', expires_at: '2026-12-31T12:00:00Z',
+      matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: RECORD, after: changed, operation: 'set' }],
+      preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    vi.mocked(api.memoryEditApply).mockResolvedValue({ changed_count: 1 } as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'bb', x: 50, y: 0 }], total: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'whole' } })
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const panel = await screen.findByTestId('memory-record-detail')
+    // The edit takes the searched word out of the memory.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [], total: 0 } as never)
+    const asked = vi.mocked(api.memoryGraphSearch).mock.calls.length
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: changed.text } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Apply changes (1)', exact: true }))
+    await waitFor(() => expect(vi.mocked(api.memoryGraphSearch).mock.calls.length).toBeGreaterThan(asked))
+    expect(vi.mocked(api.memoryGraphSearch).mock.calls.at(-1)?.[1]).toBe('whole')
+    await waitFor(() => expect(screen.getByTestId('memory-graph-lit').textContent).toBe('0 found'))
+    // Only the edited dot's own row is read again, not the whole picture.
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1)
+  })
+
+  it("says when an edited dot's row cannot be read again, and Retry reads it", async () => {
+    const changed = { ...RECORD, text: 'Updated lesson', revision: 'r2' }
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'reread-dot', expires_at: '2026-12-31T12:00:00Z',
+      matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: RECORD, after: changed, operation: 'set' }],
+      preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    vi.mocked(api.memoryEditApply).mockImplementation(async () => {
+      vi.mocked(api.memoryGraphNodes).mockRejectedValueOnce(new Error('row refused'))
+      return { changed_count: 1 } as never
+    })
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(indexOf('bb')))
+    const panel = await screen.findByTestId('memory-record-detail')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: changed.text } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Apply changes (1)', exact: true }))
+    const notice = await screen.findByTestId('memory-graph-read-error')
+    expect(notice.textContent).toContain('row refused')
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads))
+  })
+
   it('offers the agent hand-off when reading a tapped memory fails', async () => {
     vi.mocked(api.memoryRecords).mockRejectedValue(Object.assign(new Error('Memory read refused'), { status: 403 }))
     renderTab()
@@ -698,39 +789,40 @@ describe('the memory graph over every memory', () => {
     expect(alphaOf(g, 'cc')).toBeGreaterThan(0.1)
   })
 
-  it('draws every memory it read at once on a return to the tab, and reads each tile again in place', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  it('draws the stored picture at once on a return to the tab, and reads nothing', async () => {
+    const client = graphClient({ staleTime: Infinity })
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), revision: 'R1' } as never)
     const tree = <QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>
     const first = render(tree)
     await drawn()
     first.unmount()
-    // On the return every read hangs: the kept memories are drawn all the same.
-    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
-    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
+    // A store written since moves the revision: the return still reads nothing.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), revision: 'R2' } as never)
+    const overviews = vi.mocked(api.memoryGraphOverview).mock.calls.length, reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
     const again = render(tree)
     try {
       await waitFor(() => expect(cosmos.instances).toHaveLength(2), LAZY_INIT)
       await drawn()
-      // And they are read again, as stale.
-      await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads))
+      // The look the return made ends in promise jobs: flushing them is when a read would start.
+      for (let i = 0; i < 10; i++) await act(async () => {})
+      expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(overviews)
+      expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads)
     } finally {
       again.unmount()
       client.clear()
     }
   })
 
-  it('draws nothing in a topic\'s place before any tile lands, then the memories where they are', async () => {
+  it('shows the loading card until the whole picture is in, then every memory at its place in one step', async () => {
     let answer: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
     renderTab()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
-    const g = graph()
-    // No mark stands in for the memories, and no second canvas sits under the graph's own.
-    expect(g.positions.length).toBe(0)
-    expect(screen.getByTestId('memory-graph-canvas').parentElement!.querySelector(':scope > canvas')).toBeNull()
+    // No canvas and no mark stand in for the memories while the first picture is read.
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
+    expect(screen.getByRole('progressbar')).toBeTruthy()
     await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }) })
-    await drawn()
+    const g = await drawn()
     // No opening motion: every memory starts at its own place.
     expect(g.positionHistory.every(p => p.length === 0 || [...p].every((v, i) => v === g.positions[i]))).toBe(true)
     expect(g.renders.every(d => !d)).toBe(true)
@@ -777,7 +869,7 @@ describe('the memory graph over every memory', () => {
   })
 
   it.each(['L1', 'L2'])('after a re-read that moves and reorders the marks (build %s), a recall light stays on its memory only within one build', async layout => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     try {
       const g = await drawn()
@@ -789,7 +881,7 @@ describe('the memory graph over every memory', () => {
       expect(order.indexOf('bb')).not.toBe(indexOf('bb'))
       vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout } as never)
       vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout, nodes: moved, cursor: null } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       await waitFor(() => expect([...g.positions]).toEqual(moved.flatMap(n => [n.x, n.y])), LAZY_INIT)
       const strength = (i: number) => (g.imageIndices[i] >= 0 ? Math.abs(g.imageSizes[i]) % 1 : 0)
       const lit = moved.map((n, i) => ({ id: n.id, s: strength(i) })).filter(x => x.s > 0).sort((x, y) => y.s - x.s)
@@ -808,14 +900,14 @@ describe('the memory graph over every memory', () => {
   })
 
   it('keeps a recall light when the timer of a hold already released runs out', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const client = graphClient({ staleTime: Infinity })
     const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     const timers = vi.spyOn(window, 'setTimeout')
     try {
       const g = await drawn()
       const moved = NODES.map(n => ({ ...n, x: n.x + 10, y: n.y - 5 }))
       vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+      await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       // The re-read tiles came back, so the hold is already released.
       await waitFor(() => expect([...g.positions]).toEqual(moved.flatMap(n => [n.x, n.y])), LAZY_INIT)
       const holdEnd = timers.mock.calls.find(([, ms]) => ms === 15_050)?.[0] as (() => void) | undefined
@@ -954,44 +1046,6 @@ describe('the memory graph over every memory', () => {
     expect(g.activityUploads).toBe(activityUploads + (changed ? 1 : 0))
   })
 
-  it.each([false, true])('keeps recall lights and queued hits when a same-layout tile arrives (queued: %s)', async queued => {
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
-    const near = [node('n1', 'fact', 5, 5), node('n2', 'lesson', 10, 8)]
-    let finishTile!: (v: unknown) => void
-    vi.mocked(api.memoryGraphNodes).mockImplementation((_s, bbox) => {
-      if (bbox[0] === 0 && bbox[1] === 0) return Promise.resolve({ status: 'ready', layout: 'L1', nodes: near, cursor: null }) as never
-      if (bbox[0] === -30 && bbox[1] === 0) return new Promise(r => { finishTile = r }) as never
-      return new Promise(() => {}) as never
-    })
-    renderTab()
-    await waitFor(() => expect(finishTile).toBeTypeOf('function'), LAZY_INIT)
-    const g = graph(), clock = cameraClock()
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    for (let i = 0; i < 4; i++) {
-      fireEvent.keyDown(canvas, { key: '+' })
-      await clock.frame(MOTION_MS)
-      await clock.settle()
-    }
-    expect([...g.positions]).toEqual(near.flatMap(n => [n.x, n.y]))
-    read({ store: 'member-a', kind: 'recall', ids: ['n2'], ts: 1 })
-    await clock.frame(16)
-    const at = g.imageIndices[1], hold = g.imageSizes[1]
-    expect(at).toBeGreaterThanOrEqual(0)
-    const later = node('n3', 'fact', -5, 5)
-    if (queued) read({ store: 'member-a', kind: 'recall', ids: ['n3'], ts: 2 })
-    await act(async () => { finishTile({ status: 'ready', layout: 'L1', nodes: [later], cursor: null }) })
-    // Deliver the swap timer without a frame: the second recall is still queued.
-    act(() => { vi.advanceTimersByTime(250) })
-    expect([...g.positions]).toEqual([...near, later].flatMap(n => [n.x, n.y]))
-    expect(g.imageIndices).toHaveLength(3)
-    expect(g.imageIndices[1]).toBe(at)
-    expect(g.imageSizes[1]).toBe(hold)
-    expect(g.imageIndices[2]).toBe(-1)
-    await clock.frame(16)
-    if (queued) expect(g.imageIndices[2]).toBeGreaterThanOrEqual(0)
-    else expect(g.imageIndices[1]).toBe(at)
-  })
-
   it.each(['kind', 'relayout'])('resets recall activity after a %s change', async change => {
     const reset = vi.spyOn(ActivityRunner.prototype, 'reset')
     onTestFinished(() => reset.mockRestore())
@@ -1014,9 +1068,9 @@ describe('the memory graph over every memory', () => {
     }
     await clock.frame(250)
     await clock.frame(250)
-    // A relayout reads its tiles once React commits the new overview, one step later.
+    // A relayout reads the picture again; a kind change reads nothing: the picture holds every kind.
     await clock.frame(250)
-    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
+    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(change === 'kind' ? 1 : 2)
     expect([...g.positions]).toEqual((change === 'kind' ? [NODES[0]] : NODES).flatMap(n => [n.x, n.y]))
     expect(reset).toHaveBeenCalled()
   })
@@ -1163,21 +1217,21 @@ describe('the memory graph over every memory', () => {
     expect(name.className).toContain('font-semibold')
   })
 
-  it('reads and draws a small selected kind at the overview of a large store', async () => {
+  it('draws a small selected kind of a large store from the picture, reading nothing', async () => {
     const large = { ...overview(100100), totals: { fact: 100000, lesson: 100 } }
     const lessons = Array.from({ length: 100 }, (_, i) => node(`lesson${i}`, 'lesson', i - 50, 0))
     const FACTS_AND_EXPERIENCES = NODES.filter(n => n.kind !== 'lesson')
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(large as never)
-    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, _b: unknown, o: { kinds?: string[] }) => Promise.resolve(
-      { status: 'ready', layout: 'L1', nodes: o.kinds ? lessons : FACTS_AND_EXPERIENCES, cursor: null })) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [...FACTS_AND_EXPERIENCES, ...lessons], cursor: null } as never)
     renderTab()
-    const g = await drawn(2)
+    const g = await drawn(102)
     const view = { ...g.view }
+    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length + vi.mocked(api.memoryGraphDots).mock.calls.length
 
     fireEvent.click(screen.getByRole('radio', { name: /Lessons/ }))
 
     await drawn(100)
-    expect(vi.mocked(api.memoryGraphNodes).mock.calls.at(-1)).toEqual(['member-a', large.bounds, { kinds: ['lesson'], cursor: null }])
+    expect(vi.mocked(api.memoryGraphNodes).mock.calls.length + vi.mocked(api.memoryGraphDots).mock.calls.length).toBe(reads)
     expect([...g.positions]).toEqual(lessons.flatMap(n => [n.x, n.y]))
     expect([...g.shapes]).toEqual(Array(100).fill(1))
     expect(g.view).toEqual(view)
@@ -1235,8 +1289,8 @@ describe('the memory graph over every memory', () => {
       expect(cached).not.toHaveBeenCalled()
       await act(async () => { finish({ status: 'ready', layout: 'L1', nodes: [NODES[1]], cursor: null }) })
       await waitFor(() => expect(cached).toHaveBeenCalledTimes(1))
-      expect(cached.mock.calls[0][1]).toHaveLength(pageCount * PAGE_ROWS + 1)
-      expect(cached.mock.calls[0][1].at(-1)).toEqual(NODES[1])
+      // The picture holds each memory once, however many pages repeated it.
+      expect(cached.mock.calls[0][1].map((r: { id: string }) => r.id)).toEqual([NODES[0].id, NODES[1].id])
       await drawn(2)
     } finally {
       finish({ status: 'ready', layout: 'L1', nodes: [], cursor: null })
@@ -1261,13 +1315,13 @@ describe('the memory graph over every memory', () => {
     expect([...controls.children]).toEqual([fitGroup, zoomGroup])
   })
 
-  it('reports a failed node read and reads it again on Retry', async () => {
+  it('reports a failed first read and reads it again on Retry', async () => {
     vi.mocked(api.memoryGraphNodes).mockRejectedValueOnce(new Error('nodes down'))
     renderTab()
-    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
-    fireEvent.click(within(notice).getByRole('button', { name: /Retry/ }))
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    fireEvent.click(within(notice.parentElement!).getByRole('button', { name: /Retry/ }))
     await drawn()
-    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
   })
 
   it('reports a failed search instead of dimming every memory', async () => {
@@ -1324,19 +1378,6 @@ describe('the memory graph over every memory', () => {
     fireEvent.click(screen.getByRole('button', { name: /Refresh/ }))
     await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(before), { timeout: 3000 })
     await drawn()
-  })
-
-  it('stores a node reply under the filter it was asked for, not the one picked since', async () => {
-    let answer: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphNodes)
-      .mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-      .mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0]], cursor: null } as never)
-    renderTab()
-    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1), LAZY_INIT)
-    fireEvent.click(screen.getByRole('radio', { name: /Facts/ }))
-    await act(async () => { answer({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }) })
-    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.at(-1)?.[2]).toMatchObject({ kinds: ['fact'] }), LAZY_INIT)
-    await drawn(1)
   })
 
   it('drops a box count that comes back after the filter changed', async () => {
@@ -1437,24 +1478,6 @@ describe('the memory graph over every memory', () => {
     pointer('pointerup', window, { clientX: 200, clientY: 150 })
     await waitFor(() => expect([...graph().positions]).toEqual(moved.flatMap(n => [n.x, n.y])), LAZY_INIT)
     expect(screen.queryByText(/77/)).toBeNull()
-  })
-
-  it('reads the tiles in the middle of the view first, and draws the first one that arrives at the fit view', async () => {
-    motion.reduced = true
-    // A store read whole in 16 tiles; only the one at the top right of the middle answers.
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
-    const near = [node('n1', 'fact', 5, 5), node('n2', 'lesson', 10, 8)]
-    vi.mocked(api.memoryGraphNodes).mockImplementation((_s, bbox) => (bbox[0] === 0 && bbox[1] === 0
-      ? Promise.resolve({ status: 'ready', layout: 'L1', nodes: near, cursor: null })
-      : new Promise(() => {})) as never)
-    renderTab()
-    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(4), LAZY_INIT)
-    // The four tiles that meet at the middle of the view went out first.
-    for (const [, bbox] of vi.mocked(api.memoryGraphNodes).mock.calls.slice(0, 4)) {
-      expect(bbox[0] <= 0 && bbox[2] >= 0 && bbox[1] <= 0 && bbox[3] >= 0).toBe(true)
-    }
-    // Nothing waits for the other fifteen tiles: the one that arrived is drawn.
-    await waitFor(() => expect([...graph().positions]).toEqual([5, 5, 10, 8]))
   })
 
   it('keeps every drawn memory on the canvas through a pan and a zoom, reading nothing again', async () => {

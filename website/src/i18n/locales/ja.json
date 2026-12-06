@@ -14211,6 +14211,7 @@
         "tools_count_other": "{{n}} 個のツール"
       },
       "memoryGraphTab": {
+        "updated_ago": "{{ago}}に更新",
         "loading_graph_data": "グラフデータを読み込み中…",
         "memory_graph": "メモリグラフ",
         "no_memory_data_to_visualize_add_preferences_proj": "可視化するメモリデータがありません。まず優先設定、プロジェクト、またはレッスンを追加してください。",

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
@@ -122,7 +123,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
     memoryEditPreview: vi.fn(), memoryEditApply: vi.fn(),
@@ -132,6 +133,9 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 
@@ -147,7 +151,7 @@ const overview = (count = 3) => ({
 })
 
 function renderTab(jump = vi.fn()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
   return jump
 }
@@ -414,38 +418,16 @@ describe('topic names in the memories view', () => {
     vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { release = () => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })) as never)
     renderTab()
     await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
-    const g = graph()
-    // No disc and no name stand in for memories not read yet.
-    expect(g.positions.length).toBe(0)
-    expect(names()).toHaveLength(0)
-    const clock = cameraClock()
+    // No canvas and no name stand in for memories not read yet.
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
     await act(async () => { release() })
+    await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(6), LAZY_INIT)
+    const g = graph()
+    const clock = cameraClock()
     for (let i = 0; i < 30 && names().length === 0; i++) await clock.frame(16)
     expect(g.positions.length).toBe(6)
     expect(names()).toHaveLength(1)
     expect(under(g, names()[0], nodes)).toEqual(['cc'])
-  })
-
-  it('names only the topics with a memory drawn while the rest of the store is still being read', async () => {
-    const west = [mem('wa', 0, -50, 0), mem('wb', 0, -45, 10)], east = [mem('ea', 1, 50, 0), mem('eb', 1, 45, -10)]
-    const nodes = [...west, ...east]
-    // A store over one page is read by tiles: every tile with an east memory waits.
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), clusters: [topic(0, -48, 5, 'west', 2), topic(1, 48, -5, 'east', 2)] } as never)
-    const held: (() => void)[] = []
-    const inBox = (box: number[]) => (r: Row) => r.x >= box[0] && r.x < box[2] && r.y >= box[1] && r.y < box[3]
-    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
-      const page = { status: 'ready', layout: 'L1', cursor: null, nodes: nodes.filter(inBox(box)) }
-      return page.nodes.some(n => n.cluster === 1) ? new Promise(r => { held.push(() => r(page)) }) : Promise.resolve(page)
-    }) as never)
-    renderTab()
-    const g = await drawn(2)
-    const clock = cameraClock()
-    for (let i = 0; i < 30; i++) await clock.frame(16)
-    // The east topic's centre is on screen, but nothing of it is drawn: it has no name.
-    expect(names().map(el => under(g, el, nodes))).toEqual([[expect.stringMatching(/^w/)]])
-    await act(async () => { for (const r of held) r() })
-    for (let i = 0; i < 60 && names().length < 2; i++) await clock.frame(16)
-    expect(names().map(el => under(g, el, nodes)[0][0]).sort()).toEqual(['e', 'w'])
   })
 
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
