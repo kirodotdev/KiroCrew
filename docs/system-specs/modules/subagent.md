@@ -128,7 +128,8 @@ without a cwd and reclaimed when that run ends) is omitted, so the follow-up
 goes where a spawn without a cwd goes (`recorded_cwd_impl`). While that scratch
 directory is still on disk (the gateway stopped with the run in flight, or the
 run left a file in it) it is forwarded like any other directory, and the spawn
-gate admits it although no allowed root holds the workspace: a continuation's
+gate admits it although no allowed root holds the workspace, also when
+`agent.subagent_cwd_allowed_roots` is `[]` or cannot be read: a continuation's
 `cwd` that resolves to exactly `<resolved workspace root>/<the directory name
 derived from its conversation key>` and is a directory passes
 (`session_work_dir.conversation_run_dir`), and the run starts in that resolved
