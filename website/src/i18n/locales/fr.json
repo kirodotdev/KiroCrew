@@ -6683,7 +6683,10 @@
         "reads_kept_after_restart_title": "Mode « Lectures » conservé après un redémarrage",
         "reads_kept_after_restart_body": "{{productName}} a redémarré sans être arrêté, donc « {{chat}} » est toujours en mode « Lectures ». Il reste actif jusqu’à ce que tu choisisses un autre mode ou que tu arrêtes {{productName}}.",
         "reads_turned_off_by_restart_title": "Mode « Lectures » désactivé par un redémarrage",
-        "reads_turned_off_by_restart_body": "{{productName}} a redémarré et « {{chat}} » n’est plus en mode « Lectures », donc ses outils redemandent une approbation. Une boucle ou une tâche qui y tourne encore attend cette approbation. Réactive le mode « Lectures » dans le chat si tu le veux toujours."
+        "reads_turned_off_by_restart_body": "{{productName}} a redémarré et « {{chat}} » n’est plus en mode « Lectures », donc ses outils redemandent une approbation. Une boucle ou une tâche qui y tourne encore attend cette approbation. Réactive le mode « Lectures » dans le chat si tu le veux toujours.",
+        "auto_approve_kept_title": "Approbation automatique conservée après un redémarrage",
+        "auto_approve_kept_until_stop_body": "{{productName}} a redémarré sans être arrêté, donc l’approbation automatique est toujours active. Elle reste active jusqu’à ce que tu arrêtes {{productName}} ou que tu choisisses un autre mode d’approbation.",
+        "auto_approve_kept_timed_body": "{{productName}} a redémarré sans être arrêté, donc l’approbation automatique est toujours active, avec le temps qu’il lui restait ({{minutes}} min)."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

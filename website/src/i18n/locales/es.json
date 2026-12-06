@@ -6683,7 +6683,10 @@
         "reads_kept_after_restart_title": "El modo \"Lecturas\" se mantuvo tras un reinicio",
         "reads_kept_after_restart_body": "{{productName}} se reinició sin haberse detenido, así que \"{{chat}}\" sigue en modo \"Lecturas\". Sigue activo hasta que elijas otro modo o detengas {{productName}}.",
         "reads_turned_off_by_restart_title": "Un reinicio desactivó el modo \"Lecturas\"",
-        "reads_turned_off_by_restart_body": "{{productName}} se reinició y \"{{chat}}\" volvió sin el modo \"Lecturas\", así que sus herramientas vuelven a pedir aprobación. Un bucle o una tarea que siga ejecutándose ahí espera esa aprobación. Vuelve a activar el modo \"Lecturas\" en el chat si todavía lo quieres."
+        "reads_turned_off_by_restart_body": "{{productName}} se reinició y \"{{chat}}\" volvió sin el modo \"Lecturas\", así que sus herramientas vuelven a pedir aprobación. Un bucle o una tarea que siga ejecutándose ahí espera esa aprobación. Vuelve a activar el modo \"Lecturas\" en el chat si todavía lo quieres.",
+        "auto_approve_kept_title": "La aprobación automática se mantuvo tras un reinicio",
+        "auto_approve_kept_until_stop_body": "{{productName}} se reinició sin haberse detenido, así que la aprobación automática sigue activa. Sigue activa hasta que detengas {{productName}} o elijas otro modo de aprobación.",
+        "auto_approve_kept_timed_body": "{{productName}} se reinició sin haberse detenido, así que la aprobación automática sigue activa, con el tiempo que le quedaba ({{minutes}} min)."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",
