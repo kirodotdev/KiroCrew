@@ -22514,7 +22514,7 @@
       "wakatime_unused_hint": "WakaTime अक्षम होने पर इसका उपयोग नहीं होता। WakaTime सक्षम करें या यह प्रविष्टि हटाएँ।",
       "wakatime_oauth_tokens_description": "तुम्हारा WakaTime साइन-इन, जिसे {{productName}} रखता है। WakaTime पैनल में प्रबंधित होता है।",
       "wakatime_oauth_tokens_manage": "WakaTime में प्रबंधित करो",
-      "wakatime_report_link": "WakaTime रिपोर्ट खोलें",
+      "wakatime_report_link": "WakaTime रिपोर्ट खोलो",
       "connections_client_secret_manage": "कनेक्शन में प्रबंधित करो",
       "how_it_works": "यह कैसे काम करता है",
       "type_label": "तुम क्या सहेज रहे हो?",
