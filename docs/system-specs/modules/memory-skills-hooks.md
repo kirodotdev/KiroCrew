@@ -3195,7 +3195,11 @@ ownership without repeating the picker's version badge.
 
 The list defines Facts as saved details, Rules as working guidance, and
 Experiences as recallable events. Narrow Explore memory results use wrapping
-cards that retain memory type, content, member and channel. Restore keeps its
+cards that retain memory type, content, member and channel. The Explore memory
+card lists a group 50 rows at a time, and Show more reads the next page at the
+next offset, as Replaced experiences does, until it has read as many rows as the
+group's count or a page comes back short; a failed next page keeps the rows
+already read under the notice. Restore keeps its
 original control visible while a separate warning, Confirm and Cancel appear.
 
 Copy from another memory (a bot page's ⋯ menu on every width, and its empty
