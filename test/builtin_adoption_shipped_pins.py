@@ -905,11 +905,11 @@ SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "9ad67c679dc532f3aaf1e6fc1816930e96190220",
-        "version": "0.2.4",
-        "treeSha256": "64a3f617ae46492d4f99805ff31095d9f2e85761e5aec205757df4b8cac2040c",
-        "archiveSha256": "0303d146b4fbf3fea8d7b7af3925b06c9348065ab5b47d5a3bb477aa667a7116",
-        "minAppSdkLevel": 58,
+        "commit": "25fc635db029cfde73da364e747c6431296cd24e",
+        "version": "0.2.5",
+        "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
+        "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+        "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
         # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
         # commit that deleted it, its ``agentTools`` grant entry included.
