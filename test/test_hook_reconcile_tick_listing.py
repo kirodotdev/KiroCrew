@@ -27,15 +27,11 @@ from kiro_crew.testing.wait import async_wait_until
 ENABLED = ("auto-improvement", "aws-control")
 #: A shipped app that declares no hooks, enabled too.
 HOOKLESS = "workflows"
-#: Shipped apps that declare hooks and stay disabled.
-DISABLED_WITH_HOOKS = ("issue-radar", "ops-mission-control")
-#: The grant rows each shipped app has in the full listing; two of them are disabled.
-GRANT_KEYS = {
-    "auto-improvement": {"membersGrant"},
-    "aws-control": {"awsCliGrant", "hostDataGrant"},
-    "issue-radar": {"githubCliGrant", "workerAutoApproveGrant"},
-    "ops-mission-control": {"slackGrant"},
-}
+
+
+def _grant_keys(row: dict[str, Any]) -> set[str]:
+    """A listing row's keys that end in ``Grant``, the per-family grant rows' naming."""
+    return {key for key in row if key.endswith("Grant")}
 
 
 @pytest.fixture
@@ -128,24 +124,53 @@ async def test_the_candidate_set_is_the_same_without_the_grant_rows(home, monkey
 
     by_name = {r["name"]: r for r in full}
     assert by_name[HOOKLESS]["enabled"] and not manifest_declares_hooks(by_name[HOOKLESS])
-    for name in DISABLED_WITH_HOOKS:
-        assert not by_name[name]["enabled"] and manifest_declares_hooks(by_name[name]), name
     with_rows = await _scheduled(monkeypatch, full)
     without_rows = await _scheduled(monkeypatch, light)
-
     assert with_rows == sorted(ENABLED), "premise: the enabled shipped apps are the candidates"
     assert without_rows == with_rows
 
+    # A disabled app that declares hooks and has grant rows is no candidate either way.
+    apps_manager.disable_app(ENABLED[1])
+    full = apps_manager.list_apps()
+    off = {r["name"]: r for r in full}[ENABLED[1]]
+    assert not off["enabled"] and manifest_declares_hooks(off) and _grant_keys(off), "premise"
+    with_rows = await _scheduled(monkeypatch, full)
+    without_rows = await _scheduled(monkeypatch, apps_manager.list_apps(grant_rows=False))
+    assert with_rows == without_rows == [ENABLED[0]]
 
-def test_only_the_per_family_grant_rows_are_left_out(home):
+
+def _spy_builder_keys(monkeypatch: pytest.MonkeyPatch, keys: dict[str, set[str]]) -> None:
+    """Record, per app, the keys the grant row builders return."""
+    for target, name in BUILDERS:
+        real = getattr(target, name)
+
+        def spy(app: str, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            result = _real(app, *args, **kwargs)
+            keys.setdefault(app, set()).update(result)
+            return result
+
+        monkeypatch.setattr(target, name, spy)
+
+
+def test_only_the_per_family_grant_rows_are_left_out(home, monkeypatch):
+    """The keys left out are exactly what the builders returned, for an enabled app and
+    for a disabled one (``ENABLED[1]`` is disabled here for that)."""
+    apps_manager.disable_app(ENABLED[1])
     light = apps_manager.list_apps(grant_rows=False)  # before any full listing
+    returned: dict[str, set[str]] = {}
+    _spy_builder_keys(monkeypatch, returned)
     full = apps_manager.list_apps()
 
+    by_name = {r["name"]: r for r in full}
+    assert by_name[ENABLED[0]]["enabled"] and not by_name[ENABLED[1]]["enabled"], "premise"
+    assert returned.get(ENABLED[0]) and returned.get(ENABLED[1]), ("premise: grant rows", returned)
+    assert set(returned) <= set(by_name), "the spy keyed each result by its app"
+    assert all(k.endswith("Grant") for keys in returned.values() for k in keys), returned
     assert [r["name"] for r in light] == [r["name"] for r in full]
     assert any("adoption" in r for r in light), "premise: the adoption row is built"
     for full_row, light_row in zip(full, light):
         left_out = set(full_row) - set(light_row)
-        assert left_out == GRANT_KEYS.get(full_row["name"], set()), full_row["name"]
+        assert left_out == returned.get(full_row["name"], set()), full_row["name"]
         assert light_row == {k: v for k, v in full_row.items() if k not in left_out}
         assert list(light_row) == [k for k in full_row if k not in left_out], "key order"
 
@@ -331,9 +356,11 @@ async def test_one_tick_lists_the_real_apps_without_the_grant_rows(home, monkeyp
         task.cancel()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=30)
 
-    rows = {r["name"]: r for r in seen[0]}
-    assert set(GRANT_KEYS) <= set(rows)
-    assert not any(k.endswith("Grant") for r in rows.values() for k in r)
+    full = real()
+    assert any(_grant_keys(r) for r in full), "premise: the full listing has grant rows"
+    assert any(not r["enabled"] for r in full), "premise: some listed app is disabled"
+    assert [r["name"] for r in seen[0]] == [r["name"] for r in full], "every app, disabled too"
+    assert [set(r) for r in seen[0]] == [set(f) - _grant_keys(f) for f in full]
     monkeypatch.setattr(hr, "reconcile_once", real_pass)
     assert await _scheduled(monkeypatch, seen[0]) == sorted(ENABLED)
 
