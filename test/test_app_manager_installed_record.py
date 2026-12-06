@@ -228,29 +228,17 @@ class TestInstalledApp:
         assert meta.lifecycle == "gateway"
         assert meta.schemaVersion == 2
 
-    def test_migrate_managed_kirocrew_local_source(self):
-        """Old managed='kirocrew' with filesystem source → origin='local'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "/Users/dev/my-tool",
-            }
-        )
-        assert meta.origin == "local"
-        assert meta.resources == "gateway"
-        assert meta.lifecycle == "gateway"
-
-    def test_migrate_managed_kirocrew_registry_source(self):
-        """Old managed='kirocrew' with registry: source → origin='registry'."""
-        meta = InstalledApp.from_dict(
-            {
-                "name": "old",
-                "managed": "kirocrew",
-                "source": "registry:my-app",
-            }
-        )
-        assert meta.origin == "registry"
+    @pytest.mark.parametrize(
+        "source, origin",
+        [
+            pytest.param("/Users/dev/my-tool", "local", id="local_source"),
+            pytest.param("registry:my-app", "registry", id="registry_source"),
+        ],
+    )
+    def test_migrate_managed_kirocrew_source(self, source, origin):
+        """Old managed='kirocrew' takes its origin from the source's form."""
+        meta = InstalledApp.from_dict({"name": "old", "managed": "kirocrew", "source": source})
+        assert meta.origin == origin
         assert meta.resources == "gateway"
         assert meta.lifecycle == "gateway"
 
