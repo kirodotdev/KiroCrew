@@ -1,14 +1,17 @@
 /**
- * The three chat rows the gateway writes to drive a KAS workflow turn that
- * sends the model no prompt of its own (`kas_workflows/router.py`), read back
- * from a message:
+ * The three chat rows that drive a KAS workflow turn which sends the model no
+ * prompt of its own (`kas_workflows/router.py`), read back from a message:
  *
- *   Start workflow `name` in `/path` (launch <token>)      — a dashboard launch
- *   Reconnect workflow runs (reconnect <token>)              — after a restart
+ *   Start workflow `name` in `/path` (launch <token>)        a dashboard launch
+ *   Reconnect workflow runs (reconnect <token>)                after a restart
  *   [Workflow `name` completed] Kiro Agent's reply follows (observe <token>)
  *
- * The shapes are the router's own regexes, so nothing a person types can pass
- * for one unless it carries a 32-hex token too. `KasTurnMarker.tsx` draws them;
+ * The gateway writes the reconnect and observe rows. It writes no launch row:
+ * a launch starts its run on the chat's own session at once. The launch shape
+ * is read only for transcripts that already hold such a row.
+ *
+ * The shapes are the gateway's own, so nothing a person types can pass for
+ * one unless it carries a 32-hex token too. `KasTurnMarker.tsx` draws them;
  * the pinned prompt (`utils/pinnedPrompt.ts`) leaves them out, since a person
  * did not type them.
  */

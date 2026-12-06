@@ -834,7 +834,9 @@ Stop only.
   approval, a loop out of passes) shows under the card folded or not, several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
-  the launch and reconnect rows and KAS's other workflow tools draw as short
+  the reconnect row, a launch row a transcript already holds (a launch writes
+  none, since it starts its run on the chat's session at once), and KAS's
+  other workflow tools draw as short
   lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
   Workflow result Kiro Agent judged invalid reads invalid, and its line opens
   and closes the errors Kiro Agent wrote, or the raw output when it lists none,

@@ -1,10 +1,11 @@
 /**
- * The chat rows of a KAS workflow: the gateway's launch and reconnect turn
- * rows (read by `kasTurnMarkers.ts`) as one quiet notice line instead of a user
- * bubble with a token in it, and its run-end and step-note rows
- * (`meta.kas_event`). An observe turn's own row draws nothing: the router writes
- * the run's end or the step's note as its own row (`KasEventMarkerRow`) before
- * every observe turn, and that row is the line.
+ * The chat rows of a KAS workflow: the launch and reconnect turn rows (read by
+ * `kasTurnMarkers.ts`) as one quiet notice line instead of a user bubble with a
+ * token in it, and the run-end and step-note rows (`meta.kas_event`). The
+ * gateway writes no launch row, so a launch line is drawn only for a
+ * transcript that already holds one. An observe turn's own row draws nothing:
+ * the router writes the run's end or the step's note as its own row
+ * (`KasEventMarkerRow`) before every observe turn, and that row is the line.
  */
 import { useState } from 'react'
 import { ChevronDown, PanelRightOpen, Workflow } from 'lucide-react'

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { KasRunCard } from './KasRunView'
 import { kasApproval, kasControls, kasFailedRow, kasRow } from '../../../test/kasFixtures'
@@ -227,6 +228,18 @@ describe('KasRunCard — reconnect and chat', () => {
     renderWithProviders(<KasRunCard row={kasRow({ driven: false })} approvals={[]} />)
     fireEvent.click(button(/reconnect/i))
     await waitFor(() => expect(reconnect).toHaveBeenCalledWith('chat-abc'))
+  })
+
+  it("a Reconnect refused because Pause all holds the chat shows the route's sentence under the controls", async () => {
+    // Given: the reconnect route answers 409 crew_paused, as it does for a chat Pause all holds
+    const paused = 'This crew is paused. Resume it from the Board.'
+    reconnect.mockRejectedValue(new ApiError(409, paused, JSON.stringify({ error: paused, code: 'crew_paused' })))
+    renderWithProviders(<KasRunCard row={kasRow({ driven: false })} approvals={[]} />)
+    // When: the person presses Reconnect
+    fireEvent.click(button(/reconnect/i))
+    // Then: the card's failure notice, titled as a failed workflow request, says why
+    expect(await screen.findByText(paused)).toBeInTheDocument()
+    expect(screen.getByText('Workflow request failed')).toBeInTheDocument()
   })
 
   it('hides Reconnect while a live process drives the run', () => {
