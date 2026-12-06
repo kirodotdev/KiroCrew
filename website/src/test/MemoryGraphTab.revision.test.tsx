@@ -550,21 +550,18 @@ describe('a forget drops every graph answer started before it and asks again (on
     }
   }
 
-  it('a memory forgotten from its detail after a rebuild named it anew leaves the canvas', async () => {
+  it('closes an opened detail when a rebuild named every memory anew, so no edit or forget reaches the old id', async () => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview() as never)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null } as never)
     renderTab()
     const g = await drawn()
-    const forgetCc = await openCc(g)
+    act(() => g.config.onPointClick!(1))
+    expect(await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)).toBeTruthy()
     // Refresh adopts a rebuilt layout: every memory has a new graph id, the same record.
-    const reads = vi.mocked(api.memoryGraphNodes).mock.calls.length
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES.map(n => ({ ...n, id: `${n.id}-2` })), cursor: null } as never)
     fireEvent.click(screen.getByTestId('memory-graph-refresh'))
-    await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
-    await waitFor(() => expect(within(screen.getByTestId('memory-graph-age')).queryByRole('progressbar')).toBeNull(), LAZY_INIT)
-    // The detail finds cc gone: the graph forgets it under the id the drawn picture gives it.
-    await forgetCc()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
   })
 
   it('drops a hover and a keyboard focus when a rebuild named every memory anew', async () => {
@@ -584,6 +581,7 @@ describe('a forget drops every graph answer started before it and asks again (on
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES.map(n => ({ ...n, id: `${n.id}-2` })), cursor: null } as never)
     fireEvent.click(screen.getByTestId('memory-graph-refresh'))
     await waitFor(() => expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads), LAZY_INIT)
+    await waitFor(() => expect(within(screen.getByTestId('memory-graph-age')).queryByRole('progressbar')).toBeNull(), LAZY_INIT)
     // Neither still names a mark of the old build.
     await waitFor(() => expect(screen.queryByTestId('memory-graph-hover')).toBeNull(), LAZY_INIT)
     await waitFor(() => expect(g.config.focusedPointIndex ?? -1).toBe(-1), LAZY_INIT)
@@ -903,6 +901,79 @@ describe('a memory forgotten anywhere leaves the drawn graph at the next gone ch
     act(() => { shown('visible') })
     await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
     await waitFor(() => expect(g.positions.length).toBe(4), LAZY_INIT)
+  })
+})
+
+describe('the one new-picture path: a dropped picture, or one of another build, leaves no holder of an old id', () => {
+  const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+    Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+    act(() => { target.dispatchEvent(event) })
+  }
+  const dragBox = () => {
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 200, clientY: 150 })
+    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+  }
+  const selected = (n: number) => i18nT('memoryPage.graph_selected', { count: n, formatted: String(n) })
+  const found = (n: number) => i18nT('memoryPage.graph_found', { count: n, formatted: String(n) })
+  const shown = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  afterEach(() => { Reflect.deleteProperty(document, 'visibilityState') })
+  /** Every plain overview names token G1; a gone check answers what `check` gives. */
+  let check: () => Promise<unknown> = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+  beforeEach(() => {
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+      o?.goneSince ? check() : Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1' })) as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'aa', x: -50, y: 0, cluster: 0, score: 1 }], total: 1 } as never)
+  })
+  /** The picture goes: a gone check that could not answer, or a Refresh of a rebuilt layout. */
+  const PATHS = {
+    'a gone check that failed': async () => {
+      check = () => Promise.reject(new Error('down'))
+      act(() => { shown('hidden') }); act(() => { shown('visible') })
+    },
+    'a rebuild': async () => {
+      vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+        Promise.resolve({ ...overview(), layout: 'L2', revision: 'R2', gone_at: 'G2', ...(o?.goneSince ? { gone: null } : {}) })) as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES.map(n => ({ ...n, id: `${n.id}-2` })), cursor: null } as never)
+      fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    },
+  } as const
+
+  it.each(Object.keys(PATHS))('after %s: the box selection and its count go', async path => {
+    renderTab()
+    await drawn()
+    dragBox()
+    expect(await screen.findByText(selected(2), {}, LAZY_INIT)).toBeTruthy()
+    await PATHS[path as keyof typeof PATHS]()
+    await waitFor(() => expect(screen.queryByText(selected(2))).toBeNull(), LAZY_INIT)
+  })
+
+  it.each(Object.keys(PATHS))('after %s: an opened detail closes', async path => {
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(1))
+    expect(await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)).toBeTruthy()
+    await PATHS[path as keyof typeof PATHS]()
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
+  })
+
+  it.each(Object.keys(PATHS))('after %s: the search hits of the old picture go, and the search is asked again', async path => {
+    renderTab()
+    await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aa' } })
+    expect(await screen.findByText(found(1), {}, LAZY_INIT)).toBeTruthy()
+    vi.mocked(api.memoryGraphSearch).mockReturnValue(new Promise(() => {}) as never)
+    const asks = vi.mocked(api.memoryGraphSearch).mock.calls.length
+    await PATHS[path as keyof typeof PATHS]()
+    await waitFor(() => expect(screen.queryByText(found(1))).toBeNull(), LAZY_INIT)
+    await waitFor(() => expect(vi.mocked(api.memoryGraphSearch).mock.calls.length).toBeGreaterThan(asks), LAZY_INIT)
   })
 })
 

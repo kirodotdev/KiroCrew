@@ -630,7 +630,7 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     expect(result.current.addDetails([{ id: B, kind: 'fact', x: 0.5, y: 0.5, cluster: 0, weight: 1, label: 'b', ref: 'r', record: { kind: 'fact', id: 'b' } } as never], stamp, result.current.swapStamp())).toBeNull()
   })
 
-  it('drops the picture and reads it again when the server cannot say what left', async () => {
+  it('drops the picture and reads it again when the server cannot say what left (gone: null)', async () => {
     const { result } = await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: null, gone_at: 'G2' }) as never)
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
@@ -639,6 +639,62 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     expect(ids).toBeNull()
     expect(result.current.picture).toBeNull()
     expect(await loadPicture('s')).toBeNull()
+  })
+
+  it.each([
+    ['a network error or a timeout', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a reply that is not a success (503)', () => Promise.reject(new ApiError(503, 'unavailable', '{}'))],
+    ['a sign-in that lapsed (401)', () => Promise.reject(new ApiError(401, 'sign in', '{}'))],
+    ['a reply with no gone list', () => Promise.resolve(ready())],
+    ['a gone list that is not a list of ids', () => Promise.resolve(ready({ gone: [1, 2] }))],
+    ['a layout being rebuilt (building)', () => Promise.resolve({ status: 'building' })],
+    ['a token older than the kept removals, or another build (gone: null)', () => Promise.resolve(ready({ gone: null }))],
+  ])('fails closed on %s: the picture goes, here and stored, and a fresh read starts', async (_what, answer) => {
+    const { result } = await drawn()
+    const plain = vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length
+    vi.mocked(api.memoryGraphOverview).mockImplementationOnce((() => answer()) as never).mockReturnValue(new Promise(() => {}) as never)
+    let ids: string[] | null | undefined = []
+    await act(async () => { ids = await result.current.checkGone() })
+    expect(ids).toBeNull()
+    expect(result.current.picture).toBeNull()
+    expect(result.current.drops).toBe(1)
+    expect(await loadPicture('s')).toBeNull()
+    // The fresh read asked its own overview, with no token.
+    expect(vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => !(c[1] as { goneSince?: string } | undefined)?.goneSince).length).toBe(plain + 1)
+  })
+
+  it('shows the load error with Retry only when the fresh read after a failed check fails too', async () => {
+    const { result } = await drawn()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new TypeError('Failed to fetch'))
+    await act(async () => { await result.current.checkGone() })
+    await waitFor(() => expect(result.current.error).toBeTruthy())
+    expect(result.current.picture).toBeNull()
+  })
+
+  it('a refusal (403) ends as any refused read does: nothing kept, the refusal shown', async () => {
+    const { result } = await drawn()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new ApiError(403, 'owner authorization required', '{"code":"owner_only"}'))
+    await act(async () => { expect(await result.current.checkGone()).toBeNull() })
+    expect(result.current.picture).toBeNull()
+    expect(result.current.error).toBeTruthy()
+    expect(await loadPicture('s')).toBeNull()
+  })
+
+  it('a reply that lands after a read swapped in a new picture checks that picture again, from its own token', async () => {
+    const { result } = await drawn()
+    let late: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphOverview).mockImplementationOnce((() => new Promise(r => { late = r })) as never)
+    let checked: Promise<string[] | null | undefined> = Promise.resolve(undefined)
+    act(() => { checked = result.current.checkGone() })
+    // A Refresh brings a new picture (token G5) while the check waits.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ totals: { fact: 2 }, gone_at: 'G5' }) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', cursor: null, nodes: [{ id: A, kind: 'fact', x: 0, y: 0, cluster: 0, weight: 1 }, { id: B, kind: 'fact', x: 0.5, y: 0.5, cluster: 0, weight: 1 }] } as never)
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.picture?.goneAt).toBe('G5'))
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [B], gone_at: 'G6' }) as never)
+    await act(async () => { late(ready({ gone: [], gone_at: 'G1' })); await checked })
+    expect(vi.mocked(api.memoryGraphOverview).mock.calls.at(-1)).toEqual(['s', { goneSince: 'G5' }])
+    expect(result.current.picture?.ids).toEqual([A])
   })
 
   it('asks nothing for a picture an older gateway sent with no token', async () => {
