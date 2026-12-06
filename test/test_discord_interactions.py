@@ -645,7 +645,6 @@ class TestInteractions:
         """A long-running bot keeps at most the cap of full choices; the oldest go first."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         monkeypatch.setattr(rc, "_FULL_CHOICES_MAX", 3)
         refs = []
         for n in range(5):
@@ -660,11 +659,10 @@ class TestInteractions:
         for ref, text, label in refs[2:]:
             assert rc.full_choice_text("a" * 12, ref, label) == text
 
-    def test_a_choice_past_the_length_ceiling_is_not_kept(self, monkeypatch) -> None:
+    def test_a_choice_past_the_length_ceiling_is_not_kept(self) -> None:
         """The map is bounded in characters too: an oversized choice is never stored."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         huge = "y" * (rc._FULL_CHOICE_MAX_CHARS + 1)
         at_cap = "z" * rc._FULL_CHOICE_MAX_CHARS
         buttons = rc.build_option_components([huge, at_cap], "b" * 12)[0]["components"]

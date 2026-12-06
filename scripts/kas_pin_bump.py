@@ -214,7 +214,9 @@ def open_pr(new: dict[str, str], base: str) -> None:
     if prs:
         print(f"{branch} already has PR #{prs[0]['number']} ({prs[0]['state']}); nothing to do")
         return
-    base_text = _git("show", f"origin/{base}:{PIN_FILE.as_posix()}").stdout
+    # In full: git reads a short origin/<base> as a local branch or tag of that name first.
+    base_ref = f"refs/remotes/origin/{base}"
+    base_text = _git("show", f"{base_ref}:{PIN_FILE.as_posix()}").stdout
     old = read_pin(base_text)
     if old == new:
         print(f"origin/{base} already pins {new['version']}{new['al2_suffix']}; nothing to do")
@@ -225,7 +227,7 @@ def open_pr(new: dict[str, str], base: str) -> None:
     else:
         # Only the pin file is reset: it is rewritten from the base's copy below.
         _git("checkout", "HEAD", "--", str(PIN_FILE))
-        _git("checkout", "-B", branch, f"origin/{base}")
+        _git("checkout", "-B", branch, base_ref)
         (REPO / PIN_FILE).write_text(rewrite(base_text, new), encoding="utf-8")
         _git("add", "--", str(PIN_FILE))
         # --only: whatever else is staged in this checkout stays out of the bot's commit.

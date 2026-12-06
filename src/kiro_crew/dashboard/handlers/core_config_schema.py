@@ -655,6 +655,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The extraction pool's own harness, in ``agent.acp_backend``'s stored vocabulary
+    # and allowlist; the pool judges a pick as it judges that key, and the schema
+    # endpoint offers only the harnesses it can run now (``extraction_backend.choices``).
+    "knowledge.extraction_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
     "knowledge.extraction_pool_size": {
         "type": "int",
         "min": EXTRACTION_POOL_SIZE_MIN,

@@ -442,6 +442,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
 #: Kiro Crew's own pinned engine bundle, ``acp.harness.kas.KasHarness.resolve_spawn``); a
 #: different binary with its own update cadence is a different program, so a
 #: bool flip here is code exec, not a widen or tighten.
+#: ``knowledge.extraction_backend`` picks the harness program the Knowledge
+#: Library's extraction workers run, so it is code exec for the reason
+#: ``agent.acp_backend`` is.
 #: ``dashboard.remote_editor.host`` is the machine the user's own editor connects
 #: to over SSH with the user's keys, so an agent that sets it picks where those
 #: keys are offered.
@@ -451,6 +454,7 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         "agent.kas_bundle",
         "dashboard.remote_editor.host",
         "dashboard.terminal.shell",
+        "knowledge.extraction_backend",
         "session.pool_agent",
         # The Coder deployment and the template a session's workspace is built
         # from decide which machine runs that session's commands, and the

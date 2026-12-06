@@ -13,12 +13,14 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
+from kiro_crew import platform_compat
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_restore as snap_restore
 
@@ -116,6 +118,22 @@ def _restore(bundle: Path) -> int:
     )
 
 
+def _rmtree_failing_on(tree: Path) -> Callable[..., None]:
+    r"""``shutil.rmtree`` that fails on *tree*: the replace dies clearing that live tree.
+
+    The path is folded before it is compared: on Windows ``rmtree_force`` walks the
+    extended-length ``\\?\`` spelling of the tree, which never equals *tree* itself.
+    """
+    real_rmtree = snap.shutil.rmtree
+
+    def rmtree(path, *a, **k):
+        if Path(platform_compat.strip_extended_length_prefix(path)) == tree:
+            raise OSError("disk full partway through the replace")
+        return real_rmtree(path, *a, **k)
+
+    return rmtree
+
+
 def test_replace_installs_the_bundles_rows_over_a_live_wal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wal_template: Path
 ) -> None:
@@ -146,18 +164,11 @@ def test_a_failed_replace_puts_the_live_database_back_with_its_wal(
 ) -> None:
     home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
-    md = home / "workspace" / "memory"
-    real_rmtree = snap.shutil.rmtree
 
-    def boom(path, *a, **k):
-        if Path(path) == md:
-            raise OSError("disk full partway through the replace")
-        return real_rmtree(path, *a, **k)
-
-    monkeypatch.setattr(snap.shutil, "rmtree", boom)
-    # The payload carries no workspace/memory, but replace clears memory's trees anyway.
-    rc = _restore(bundle)
-    monkeypatch.setattr(snap.shutil, "rmtree", real_rmtree)
+    with monkeypatch.context() as mp:
+        mp.setattr(snap.shutil, "rmtree", _rmtree_failing_on(home / "workspace" / "memory"))
+        # The payload carries no workspace/memory, but replace clears memory's trees anyway.
+        rc = _restore(bundle)
 
     assert rc != 0
     assert _rows(home / "memory.db").count("live") == _LIVE_ROWS
@@ -191,14 +202,7 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
     """A second failure in recovery must leave the saved database and its log together."""
     home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
-    md = home / "workspace" / "memory"
-    real_rmtree = snap.shutil.rmtree
     real_copy = snap_restore.pinned_fs.copy_file_pinned
-
-    def boom(path, *a, **k):
-        if Path(path) == md:
-            raise OSError("disk full partway through the replace")
-        return real_rmtree(path, *a, **k)
 
     def full_disk_on_rollback(src, *a, **k):
         if "pre-restore-" in str(src) and str(src).endswith("memory.db"):
@@ -206,7 +210,7 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
         return real_copy(src, *a, **k)
 
     with monkeypatch.context() as mp:
-        mp.setattr(snap.shutil, "rmtree", boom)
+        mp.setattr(snap.shutil, "rmtree", _rmtree_failing_on(home / "workspace" / "memory"))
         mp.setattr(snap_restore.pinned_fs, "copy_file_pinned", full_disk_on_rollback)
         rc = _restore(bundle)
 

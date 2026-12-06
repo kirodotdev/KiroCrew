@@ -217,6 +217,11 @@ beforeEach(() => {
   mockApi.createWorkspace.mockResolvedValue({ name: 'staging' })
   mockApi.memoryPreferences.mockResolvedValue({ content: '' })
   mockApi.memoryProjects.mockResolvedValue({ content: '' })
+  // Reset, not clear: clearAllMocks keeps a queued ...Once refusal, so a test that
+  // stops before its preview or Save consumes it would hand it to the next test.
+  mockCaps.get.mockReset()
+  mockCaps.preview.mockReset()
+  mockCaps.save.mockReset()
   mockCaps.get.mockResolvedValue(CAPS_VIEW)
   mockCaps.preview.mockResolvedValue({ ...CAPS_VIEW, preview_token: 'tok-1', impact: [] } as CapabilityPreview)
   mockCaps.save.mockResolvedValue(CAPS_VIEW)
