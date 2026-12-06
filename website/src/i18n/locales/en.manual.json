@@ -11386,7 +11386,7 @@
         "label": "Notifications"
       },
       "overview": {
-        "description": "System health, activity, and usage & memory at a glance",
+        "description": "System health, activity, and usage at a glance",
         "label": "Overview"
       },
       "security": {
