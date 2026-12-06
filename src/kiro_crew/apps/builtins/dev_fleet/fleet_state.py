@@ -49,9 +49,10 @@ def _build_pending() -> bool:
 
 # --- GitHub PR status (TTL-cached, best-effort) ---
 _PR_CACHE: dict[str, dict] = {}
-# One `gh pr list` per non-merged branch per TTL. 300 s keeps today's real refresh:
+# A non-merged branch is asked again once per TTL; a fleet rebuild asks all of its
+# expired branches in one batch (_pr_statuses). 300 s keeps today's real refresh:
 # before the git facts cache a fleet pass took 330-370 s, so 55 s never fired
-# sooner. With ~1 s cached passes, 55 s would mean ~2,700 `gh` calls an hour.
+# sooner.
 _PR_TTL = 300
 
 _OWNER_REPO: str | None = None
@@ -148,7 +149,7 @@ def _pr_payload(owner_repo: str, pr: dict) -> dict:
 async def _fetch_pr_status(branch: str, rows: list[dict] | None = None) -> dict | None:
     """Query GitHub PR via gh CLI: upstream repo first, then ancestor-verified
     legacy-remote repos (pre-rename PRs stay visible and prunable). *rows* is
-    this head's upstream batch from the prune preview (``worktree_ops._fetch_pr_rows``);
+    this head's upstream batch from the prune preview or the fleet rebuild (``_fetch_pr_rows``);
     it replaces the upstream query only, so the legacy repos are still asked one by one."""
     owner_repo = await _get_owner_repo()
     if not owner_repo or not branch:
@@ -194,6 +195,59 @@ async def _head_contained_in_pr(path: str, branch_oid: str, pr_head_oid: str) ->
 _PR_HEAD_LOOKUP_LIMIT = 10
 
 
+#: Heads per ``_fetch_pr_rows`` request: 50 connections of at most
+#: ``_PR_HEAD_LOOKUP_LIMIT + 1`` rows stay far inside GitHub's GraphQL limits.
+_PR_BATCH_HEADS = 50
+# The connection ``gh pr list --head <b> --state all`` itself queries, so the
+# rows come back in its newest-first order, with every field either lookup reads.
+_PR_BATCH_FIELD = (
+    "h{i}: pullRequests(headRefName: $h{i}, states: [OPEN, CLOSED, MERGED], first: {n}, "
+    "orderBy: {{field: CREATED_AT, direction: DESC}}) "
+    "{{ nodes {{ number state url isDraft title body headRefOid baseRefName }} }}"
+)
+
+
+async def _fetch_pr_rows(branches: list[str | None]) -> dict[str, list[dict]]:
+    """Every upstream PR on each of *branches*: one ``gh api graphql`` call per
+    ``_PR_BATCH_HEADS`` heads instead of one or two ``gh pr list`` calls a head.
+
+    A head's rows are what ``gh pr list --head <head> --state all`` returns, up to
+    the saturation sentinel, so ``_fetch_pr_status`` and
+    ``_fetch_pr_head_oid`` rule on them exactly as on their own query. A head
+    whose request failed is left out, and its lookups query it alone.
+    """
+    owner_repo = await _get_owner_repo()
+    heads = sorted({b for b in branches if b and b != repository.BASE_BRANCH})
+    if not owner_repo or not heads:
+        return {}
+    owner, name = owner_repo.split("/", 1)
+    found: dict[str, list[dict]] = {}
+    for start in range(0, len(heads), _PR_BATCH_HEADS):
+        chunk = heads[start : start + _PR_BATCH_HEADS]
+        params = "".join(f", $h{i}: String!" for i in range(len(chunk)))
+        fields = " ".join(
+            _PR_BATCH_FIELD.format(i=i, n=_PR_HEAD_LOOKUP_LIMIT + 1) for i in range(len(chunk))
+        )
+        query = (
+            f"query($owner: String!, $name: String!{params}) "
+            f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        )
+        # Heads travel as raw-string variables (-f), never spliced into the query.
+        argv = ["gh", "api", "graphql", "-f", f"query={query}"]
+        argv += ["-f", f"owner={owner}", "-f", f"name={name}"]
+        for i, head in enumerate(chunk):
+            argv += ["-f", f"h{i}={head}"]
+        rc, stdout, _ = await runtime._run_cmd(argv, timeout=15)
+        if rc != 0:
+            continue
+        try:
+            repo_rows = json.loads(stdout)["data"]["repository"]
+            found.update({head: repo_rows[f"h{i}"]["nodes"] for i, head in enumerate(chunk)})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
 #: The terminal PR states a head-OID lookup may be gated on. OPEN is never one:
 #: an open PR is live work, so no destructive caller may be handed its head.
 _PR_HEAD_LOOKUP_STATES = frozenset({"MERGED", "CLOSED"})
@@ -220,7 +274,7 @@ async def _fetch_pr_head_oid(
       (a) FRESH -- reads no cache, so a stale cached MERGED verdict cannot
           leak in here: it runs ``gh``, or rules on *rows*, this head's
           upstream rows the prune preview fetched in the same pass
-          (``worktree_ops._fetch_pr_rows``). No removal path passes *rows*.
+          (``_fetch_pr_rows``). No removal path passes *rows*.
       (b) STATE AND HEAD OID FROM THE SAME RESPONSE -- both come out of one
           JSON row (``gh pr list``, or the batch), so the OID always describes
           the PR whose state was checked, never a different fetch.
@@ -300,6 +354,21 @@ async def _fetch_pr_head_oid(
     return None
 
 
+def _pr_cache_fresh(ent: dict, head_oid: str | None, now: float) -> bool:
+    """True when the cached PR entry *ent* still answers for *head_oid* at *now*.
+
+    Only MERGED is permanently terminal: a CLOSED PR can be reopened, so every
+    other entry expires via the normal TTL. A MERGED entry is stale when the
+    caller supplies a head OID that differs from the one recorded at cache-write
+    time (or the entry was written without one): a changed head means the branch
+    was reused for new work, and the old MERGED verdict does not describe the
+    current commits.
+    """
+    if (ent.get("data") or {}).get("state") == "MERGED":
+        return not head_oid or ent.get("cached_head") == head_oid
+    return (now - ent["ts"]) < _PR_TTL
+
+
 async def _pr_status_cached(
     branch: str, head_oid: str | None = None, rows: list[dict] | None = None
 ) -> dict | None:
@@ -316,26 +385,9 @@ async def _pr_status_cached(
     """
     if not branch or branch == repository.BASE_BRANCH:
         return None
-    now = time.time()
     ent = _PR_CACHE.get(branch)
-    if ent:
-        # Only MERGED is permanently terminal — a CLOSED PR can be reopened,
-        # so its cache entry must expire via the normal TTL.
-        is_terminal = (ent.get("data") or {}).get("state") == "MERGED"
-        if is_terminal:
-            # Invalidate a MERGED entry when the caller supplies a head OID
-            # that differs from the one recorded at cache-write time.  A changed
-            # head means the branch was reused for new work; the old MERGED
-            # verdict does not describe the current commits.
-            cached_head = ent.get("cached_head")
-            if head_oid and cached_head != head_oid:
-                # Head changed (or entry was written without a head OID) —
-                # fall through to a fresh fetch below.
-                pass
-            else:
-                return ent.get("data")
-        elif (now - ent["ts"]) < _PR_TTL:
-            return ent.get("data")
+    if ent is not None and _pr_cache_fresh(ent, head_oid, time.time()):
+        return ent.get("data")
     data = await _fetch_pr_status(branch, rows)
     if data and data.get("state") == "MERGED" and head_oid and data.get("_head_oid") != head_oid:
         # GitHub may return the old merged PR when a branch name is reused
@@ -593,8 +645,8 @@ async def _context_cached(
 # --- fleet cache ---
 _FLEET_TTL = 10.0
 _FLEET_CACHE: dict[str, Any] = {"data": None, "ts": 0.0}
-# The single in-flight rebuild. A rebuild costs one `gh pr` round-trip per
-# branch, so the background revalidate and every `fresh=1` request coalesce onto
+# The single in-flight rebuild. A rebuild can cost a `gh` round-trip, so the
+# background revalidate and every `fresh=1` request coalesce onto
 # the SAME task instead of each starting their own. Holding the reference here
 # also keeps a fire-and-forget rebuild from being garbage-collected mid-flight.
 _FLEET_INFLIGHT: asyncio.Task[dict] | None = None
@@ -1215,6 +1267,27 @@ def _completed_cutover_undo_target(
     )
 
 
+async def _pr_statuses(heads: list[tuple[str | None, str | None]]) -> list[dict | None]:
+    """``_pr_status_cached`` for each ``(branch, head_oid)`` of *heads*, in order.
+
+    Every branch whose cached answer is missing or stale is asked in one
+    ``_fetch_pr_rows`` batch first, instead of one ``gh pr list`` each; a head the
+    batch did not answer is asked alone. One stale branch gains nothing from a
+    batch and keeps its own lookup. The answers are read right after the batch,
+    so the entries written together expire together and are batched again.
+    """
+    now = time.time()
+    stale = {
+        b
+        for b, head_oid in heads
+        if b
+        and b != repository.BASE_BRANCH
+        and ((ent := _PR_CACHE.get(b)) is None or not _pr_cache_fresh(ent, head_oid, now))
+    }
+    rows = await _fetch_pr_rows(list(stale)) if len(stale) > 1 else {}
+    return [(await _pr_status_cached(b, h, rows.get(b))) if b else None for b, h in heads]
+
+
 async def _build_fleet() -> dict:
     # Pointer state is answered by the gateway (the pointer file is masked from this
     # backend). A broker outage must not take the whole fleet view down with it: the
@@ -1257,14 +1330,18 @@ async def _build_fleet() -> dict:
     legacy_prefixes = tuple(
         f"{r.split('/')[-1].lower()}-wt-" for r in (repository._FALLBACK_REPOS or [])
     )
+    # Cached on a stat-only key: a poll with nothing changed runs no git here.
+    facts = [await git_facts._git_facts(wt.get("path", "")) for wt in worktrees]
+    # Every expired PR answer is asked in one batch, instead of one `gh pr list`
+    # per branch every `_PR_TTL`.
+    prs = await _pr_statuses(
+        [(wt.get("branch"), g.get("head_oid")) for wt, (g, _) in zip(worktrees, facts)]
+    )
     wts = []
-    for wt in worktrees:
+    for wt, (g, facts_key), pr in zip(worktrees, facts, prs):
         path = wt.get("path", "")
         branch = wt.get("branch")
         is_main = wt.get("is_main", False)
-        # Cached on a stat-only key: a poll with nothing changed runs no git here.
-        g, facts_key = await git_facts._git_facts(path)
-        pr = (await _pr_status_cached(branch, g.get("head_oid"))) if branch else None
         name = Path(path).name if not is_main else repository.BASE_BRANCH
 
         # Pod status (best-effort)
@@ -1800,6 +1877,7 @@ __all__ = (
     "_extract_issue_refs",
     "_extract_ticket_ids",
     "_fetch_pr_head_oid",
+    "_fetch_pr_rows",
     "_fetch_pr_status",
     "_fleet_build",
     "_fleet_cached",
