@@ -118,9 +118,7 @@ def _warm_read() -> str:
     return _value(crew_log.read_slot_projection(SLOT, FOLD, cold=False))
 
 
-# --------------------------------------------------------------------------- #
 # the real child, end to end
-# --------------------------------------------------------------------------- #
 
 
 def test_a_real_child_stages_a_savepoint_the_gateway_admits_and_resumes(monkeypatch):
@@ -169,9 +167,7 @@ def test_a_unit_that_grew_after_the_child_resumes_to_the_cold_value():
     assert warm == _cold_value()
 
 
-# --------------------------------------------------------------------------- #
 # a staged file the gateway must refuse
-# --------------------------------------------------------------------------- #
 
 
 def test_a_staged_file_for_another_unit_list_is_refused():
@@ -243,9 +239,7 @@ def test_a_stale_staged_file_is_swept_before_the_next_child(tmp_path):
     assert not os.path.exists(stale)
 
 
-# --------------------------------------------------------------------------- #
 # the child failing
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -294,9 +288,7 @@ def test_only_one_child_runs_at_a_time():
         child._running.release()
 
 
-# --------------------------------------------------------------------------- #
 # off
-# --------------------------------------------------------------------------- #
 
 
 def test_off_by_default_and_by_switch(monkeypatch):
@@ -420,9 +412,7 @@ def test_a_slot_at_the_threshold_still_spawns_and_resumes(monkeypatch):
     assert _warm_read() == expected
 
 
-# --------------------------------------------------------------------------- #
 # the child's own code, in this process
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture

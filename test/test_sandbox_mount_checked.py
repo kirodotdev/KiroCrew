@@ -188,9 +188,7 @@ def _staged(libc: _Libc, run: program.Launch) -> list[bytes]:
     ]
 
 
-# --------------------------------------------------------------------------
 # Behavioural assertions
-# --------------------------------------------------------------------------
 
 
 @_LINUX_ONLY
@@ -379,9 +377,7 @@ def test_a_window_no_one_vouched_for_is_skipped_not_refused(tmp_path: Path) -> N
     assert message is None, f"an unvouched window was refused: {message}"
 
 
-# --------------------------------------------------------------------------
 # No mount site skips the guard
-# --------------------------------------------------------------------------
 
 
 def _is_mount_call(node: ast.AST) -> bool:
@@ -550,9 +546,7 @@ def test_break_arm_reintroduce_raw_is_caught_by_the_tier_sweep() -> None:
     assert guarded == _GUARDED_SITES - 1
 
 
-# --------------------------------------------------------------------------
 # Seal before hide: a hidden leaf under a sealed parent
-# --------------------------------------------------------------------------
 
 
 def _nested_pair(tmp_path: Path) -> tuple[str, str]:
@@ -661,9 +655,7 @@ def test_break_arm_hide_before_seal_is_caught(tmp_path: Path) -> None:
     assert hide < self_bind < remount, "the composed stages did not reorder the mounts"
 
 
-# --------------------------------------------------------------------------
 # Write carve-out: the ONE access-WIDENING pair, and it fails OPEN
-# --------------------------------------------------------------------------
 
 
 def _carveout_home(tmp_path: Path) -> str:
