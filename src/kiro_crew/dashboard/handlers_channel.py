@@ -96,9 +96,25 @@ _DEFAULT_PRESETS = [
 
 
 def _mgr(request: web.Request) -> ChannelManager:
+    """The channel manager, or a 503 "retry shortly" while the dashboard boots.
+
+    The listener binds before the session restore, and the manager is built
+    after it, so a page opened during a slow restore reaches these routes
+    first. That window is a normal boot state, not a server fault.
+    """
     state: DashboardState = request.app["state"]
     mgr = getattr(state, "channel_manager", None)
-    assert mgr is not None, "ChannelManager not initialized"
+    if mgr is None:
+        raise web.HTTPServiceUnavailable(
+            text=json.dumps(
+                {
+                    "error": "Channels are not ready yet; retry shortly",
+                    "code": "channels_unavailable",
+                }
+            ),
+            content_type="application/json",
+            headers={"Retry-After": "2"},
+        )
     return mgr
 
 
