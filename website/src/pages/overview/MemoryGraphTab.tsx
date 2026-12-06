@@ -1310,11 +1310,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
               clearSelection(); return
             }
             setSelectPending(false)
-            setPicked(r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
+            takeSelection(gen, r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
           })
             .catch(error => {
               if (gen !== selectGen.current) return
-              setSelectPending(false); setPicked(null)
+              setSelectPending(false); takeSelection(gen, null)
               // The search already says meaning is not ready; a Retry here would only refuse again.
               if (askMode === 'meaning' && apiErrorCode(error) === 'meaning_unavailable') { setMeaningUnavailable(error); return }
               setLiveError({ error, retry: () => select(again) })
@@ -1542,7 +1542,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         {!phone && <div className="absolute right-1 top-1/2 -translate-y-1/2"><SearchModeSwitch mode={mode} onChange={setMode} /></div>}
       </div>
       {phone && <div className="basis-full"><SearchModeSwitch wide mode={mode} onChange={setMode} /></div>}
-      <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); setPicked(null) }} />
+      <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); clearSelection() }} />
     </div>
     {failed && isError && <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
