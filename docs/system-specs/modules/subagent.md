@@ -677,6 +677,11 @@ so every later admission charges a row at the price it was admitted at:
   why a dedicated start does not share (`_SharingPlan.reason`, the predicate's own
   reason left on `SubagentInfo._placement_reason`), and `_run_inner` logs one INFO
   line per run, `Subagent <id> session shared: ...` or `... dedicated: <reason>`.
+  When `is_session_sharing_eligible` says no, the reason names the check that
+  failed, read from the session manager's `session_sharing_refusal`: the parent
+  session is not open, it loaded member capabilities, its harness hosts no
+  sub-agent sessions, or, on KAS, the first term of
+  `kas_subagent_sharing.subagent_host_refusal` that fails.
   Only a real `True` prices a start shared; an unknown answer is priced dedicated. Native
   subtasks (kiro-cli `use_subagent` and similar) never reach this gate.
 - **Remote child.** A child of a remote session (`_parent_runs_remotely`, the
