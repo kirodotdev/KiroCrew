@@ -1043,7 +1043,12 @@ Stop only.
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`);
   in a chat Pause all holds the reason is "This crew is paused. Resume it from
-  the Board.".
+  the Board.". A Split View pane draws no dock, so it refuses `/workflow-run` as
+  it refuses `/fork` ("/workflow-run only works on the Chat page. Your message
+  is still in the chat box.", `pages.chatPage.command_not_available_here`) and
+  its slash menu leaves it out (`PANE_REFUSED_COMMANDS` in
+  `useChatPaneSend.ts`); a run started elsewhere still shows its step requests
+  in a pane.
   When several share the name, the reason asks for the workflow's full path,
   the source Kiro Agent lists for a user workflow, which launches that one. A
   name or path with spaces goes in double quotes (`/workflow-run "<name>"
@@ -1080,10 +1085,7 @@ a Stop, whatever a step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
 button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
-and it never animates. Stop run, Delete and Run again ask for a confirm first;
-one a run's "..." menu item opens takes focus once the menu has closed and
-hands it back to that "..." when it closes (`useMenuOpensDialog`,
-`ConfirmOptions.returnFocusTo`). A failed control, approval answer,
+and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to, titled with what failed and with the reason as it came as
 its message: "Workflow request failed" for a refused run, step or loop control,
