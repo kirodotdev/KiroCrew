@@ -585,7 +585,7 @@ Agent submission, which `init()` registers.
 | `slack/events_slash.py` | `/kirocrew` and its sub-commands: `SLASH_REGISTRY`, the handlers, `_handle_slash` |
 | `slack/events_home_tab.py` | The App Home tab (`_publish_home_tab`) |
 | `slack/events_voice.py` | Voice memo download, transcription and the no-words note |
-| `slack/events_inbound.py` | The inbound-event checks the listener and the router share: `SeenCache`, the trusted-bot turn ledger, thread-follow admission, the single-session DM check and the key a Stop there addresses, `message_deleted` handling |
+| `slack/events_inbound.py` | The inbound-event checks the listener and the router share: `SeenCache`, the trusted-bot turn ledger, thread-follow admission, the single-session DM check and the key a Stop there addresses, `message_deleted` handling, the capability re-read on each socket connect |
 | `slack/interactions_context.py` | What every handler shares: `_orch`, `VIEW_REGISTRY`, `ack_button` and the cron/subagent acks, the tracked-channel scope probe |
 | `slack/interactions_modals.py` | View submissions, the Forward to Agent shortcut, the config-panel and voice-config modals |
 | `slack/interactions_settings.py` | Channels modal, user and channel pickers, default-agent selector, allowlist and track-channel approvals |
@@ -1827,7 +1827,7 @@ Available to all allowed users.
 
 ## File Attachment Processing
 
-Slack `file_share` messages are processed in `_route_message()` after dedup + auth. The classes (from `messaging.attachments`) are handled in order:
+Slack `file_share` messages are processed in `_route_message()` after dedup + auth. A file shared in a Slack Connect conversation arrives as its id and `"file_access": "check_file_info"` alone, so before the voice and file passes `resolve_file_references` (`slack/files.py`) replaces each such entry with the file's own entry from `SlackClientOps.file_info()` (`files.info`), for at most the per-message attachment cap; a reference Slack will not describe stays as it came and the ingest reports it as a file with no download URL. The classes (from `messaging.attachments`) are handled in order:
 
 ### Voice / Audio (`kiro_crew/transcribe.py`)
 - **Mimetypes**: `audio/*`, `video/webm`
