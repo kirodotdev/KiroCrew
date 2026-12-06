@@ -10,7 +10,6 @@ data/<month>.csv  ->  ledger.rows.read_rows      (parse every amount with its co
 
 | Module | Job |
 |---|---|
-| `ledger/__init__.py` | package setup (the Decimal context every module computes in) |
 | `ledger/money.py` | cents helpers: rounding, percent, plain format, grouping |
 | `ledger/rows.py` | the export's columns, `Row`, `read_rows` |
 | `ledger/locales/` | one module per country: parse, format, gross rounding (`base.py`) |
@@ -25,3 +24,11 @@ data/<month>.csv  ->  ledger.rows.read_rows      (parse every amount with its co
 
 The export's columns: `id,date,country,customer,kind,category,amount,ref`, where
 `kind` is `invoice`, `credit` or `credit_note` and `ref` is set on credit notes only.
+Each row is one document, and its `id` names it.
+
+US rows come from our own billing system. From March 2026 the other countries' rows
+come through the EU billing connector and are merged into the same export.
+
+`data/history/` holds every month Finance signed off before March 2026 (US only), and
+`expected/history/` what `ledger.consolidate` printed for each; `tests/test_history.py`
+replays them.
