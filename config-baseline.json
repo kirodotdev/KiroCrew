@@ -2411,7 +2411,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent CWD Allowed Roots",
-      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides.",
+      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned without a cwd still continues in its own run directory.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [
