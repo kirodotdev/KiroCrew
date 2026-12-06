@@ -2087,10 +2087,12 @@ two ways. It raises, or it ends on a `failed` stop reason
 returns its text like a finished one, so the run reads the stop reason itself
 (`_cron_stopped_early`) and records it through `_apply_stopped_early_verdict`.
 The run is `error`, alerted, and its text stays the result behind the reason.
-When the gate tally names refused or unresolved calls, the gate verdict runs as
-on any run, so its count and its exemptions below stand and the reason lists
-those calls; only a clean tally, whose one arm would record a success, skips it,
-and the stop is counted as one failure. A sequence step that ends so is the
+When the gate tally is not clean (`_GateTally.clean`: a call the security gate
+blocked, a call blocked because a policy refused to run a hook, or refused calls
+and no approved one), the gate verdict runs as on any run, so its count and its
+exemptions below stand and the reason lists the calls it names; only a clean
+tally, whose one arm is a success, skips it, and the stop is counted as one
+failure. A sequence step that ends so is the
 run's last step, recorded the same way. A run that a Schedule-page cancel or the
 reaper already took (`run_teardown`) is left to them, and its completion is not
 read as a failure (`test_cron_turn_request_cap.py`).
@@ -2124,9 +2126,9 @@ result merge (`apply_run_record`) keeps the store's `auto_paused`, `enabled` and
 run as a failure. The run's status, error and result still land. A resume made in
 the gateway's own process lands on the job object the run executes on, so
 `CronJob.record_failure` itself counts nothing for a run that started auto-paused
-and finds the pause lifted. A pause the run lifts itself (`record_success`, e.g. a
-Run Now whose gate verdict succeeds before its delivery fails) clears the stamp,
-so that run's failure counts and its merge applies its own pause state and count.
+and finds the pause lifted. A pause the run lifts itself (`record_success`) clears
+the stamp, so a later failure of that run counts and its merge applies its own
+pause state and count.
 
 `stream_and_collect`'s `on_tool_gate` callback reports each tool permission
 decision as `(tool_title, approved, security_blocked, reason, hook_refused)`,
@@ -2145,7 +2147,20 @@ per run and route the outcome through one shared verdict with five arms:
 | **Some** call security-blocked (another ran, or another refusal left capability unknown) | `error`, reason names the refused calls, then any calls blocked because a policy refused to run a spec hook, under the refused-hook head | neither counter moves | result prefixed with the same reason |
 | **No** call approved and none security-blocked, at least one refused another way (a governance `policy_deny`, a `spec_hook` refusal, a rejected or timed-out approval) | `error`, reason names the refused calls with their refusal text, or "not approved" | neither counter moves | result prefixed with the same reason |
 | At least one call approved, none security-blocked, and at least one blocked because a policy refused to run a spec hook (`spec_hook_refused`) | `error`, reason `N of M tool call(s) blocked because policy refused to run a hook:` names those calls with the hook and its refusal | neither counter moves | result prefixed with the same reason |
-| No security block, no call blocked by a hook a policy refused to run, and at least one approved call or no tool call at all | `ok` | `record_success()` | unchanged |
+| No security block, no call blocked by a hook a policy refused to run, and at least one approved call or no tool call at all | `ok` | `record_success()`, after the delivery returns | unchanged |
+
+Both paths record that success only after `_deliver_cron_agent_result` returns
+(`_record_delivered_success`). A delivery error that escapes it goes to the
+run's failure handler, which charges it by its usual rules, so a success
+recorded first would reset the streak that charge adds to: a job whose delivery
+failed that way on every run would read one failure forever, so it would never
+reach an auto-pause limit above one, and at the default alert threshold every
+run would alert as a new failure instead of a repeat. The Slack and channel legs
+catch their own errors, so a run in which only those legs failed still returns
+and records its success. The shared-death streak
+([runtime-ownership](runtime-ownership.md)) is not the job's own counter: the
+verdict ends it before the delivery, on a clean tally of a run the engine did
+not stop early, whether or not the delivery then fails.
 
 The some-blocked arm exists because the model's prose is its own account of the run:
 a turn whose final write was refused still reports the write as done. Without

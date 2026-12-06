@@ -350,6 +350,7 @@ class _Scenario:
     *reply_at_first_step*. *replies*, when set, is every stream's reply of a run in
     order instead, for a run that streams a step more than once. *reset_error* is
     what the run's first session reset raises after it ended the session.
+    *shared_deaths_before* is the job's shared-death streak before its first run.
     """
 
     claims: tuple[Any, ...] = ()
@@ -362,6 +363,7 @@ class _Scenario:
     reply_at_first_step: bool = False
     replies: tuple[Any, ...] | None = None
     reset_error: BaseException | None = None
+    shared_deaths_before: int = 0
 
 
 def _alert(error: str) -> tuple[str, str]:
@@ -559,6 +561,19 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
             (_alert("RuntimeError: boom"), _repeat("RuntimeError: boom")),
         ),
     ),
+    # The turn landed each time, but a run whose delivery raised is no success,
+    # so the second run's error repeats the first and reaches the limit.
+    "a delivery error, two runs in a row": (
+        _Scenario(delivery_error=RuntimeError("delivery failed"), runs=2),
+        _Outcome(
+            "error",
+            "",
+            2,
+            True,
+            False,
+            (_alert("RuntimeError: delivery failed"), _repeat("RuntimeError: delivery failed")),
+        ),
+    ),
 }
 
 
@@ -572,6 +587,8 @@ def _no_runtime_deaths() -> Iterator[None]:
 def _run(tmp_path: Path, agents: list[str], scenario: _Scenario) -> tuple[_Outcome, _Arm]:
     # Both arms run the same job, and a shared death's streak is kept per job.
     runtime_death._reset_for_tests()
+    for _ in range(scenario.shared_deaths_before):
+        runtime_death.note_shared_death(f"cron:{_JOB_ID}")
     claims = list(scenario.claims)
     if scenario.at_last_step:
         # The sequence's earlier steps each claim once, and that claim succeeds.
@@ -771,3 +788,20 @@ def test_a_delivery_error_after_a_landed_re_run_is_reported_and_charged_as_itsel
     assert _steps(arm) == ["alpha", "beta", "beta"]
     assert (outcome.status, outcome.failures) == ("error", 1)
     assert outcome.notes == (_alert("RuntimeError: delivery failed"),)
+
+
+def test_a_clean_turn_ends_its_shared_death_streak_even_when_its_delivery_fails(
+    tmp_path: Path,
+) -> None:
+    """A clean run the engine did not stop early ends the job's shared-death streak before
+    its delivery, so a failed delivery keeps only the job's own count from clearing."""
+    scenario = _Scenario(shared_deaths_before=1, delivery_error=RuntimeError("delivery failed"))
+
+    single, _ = _run(tmp_path / "single", _SINGLE, scenario)
+    single_streak = runtime_death.shared_deaths(f"cron:{_JOB_ID}")
+    sequence, _ = _run(tmp_path / "sequence", _SEQUENCE, scenario)
+    sequence_streak = runtime_death.shared_deaths(f"cron:{_JOB_ID}")
+
+    assert sequence == single
+    assert (single.status, single.failures, single.paused) == ("error", 1, False)
+    assert (single_streak, sequence_streak) == (0, 0)

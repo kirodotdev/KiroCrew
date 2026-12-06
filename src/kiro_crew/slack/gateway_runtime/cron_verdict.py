@@ -5,9 +5,10 @@ summary it names, the banner put in front of a partially blocked result, the
 reason a turn the engine stopped early is a failed run, and the
 volatile-stripped hash and reminder windows that result dedup compares against.
 
-Recording the verdict on the job (``_apply_gate_verdict``) is in ``runtime_charge``,
-beside the shared-death streak it clears and the runtime-death attribution that
-counts it: the runtime-death audit reads them together.
+Recording the verdict on the job (``_apply_gate_verdict``, and
+``_record_delivered_success`` for a success after the delivery returns) is in
+``runtime_charge``, beside the shared-death streak the verdict clears and the
+runtime-death attribution that counts it: the runtime-death audit reads them together.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -226,6 +227,18 @@ class _GateTally:
         is reported, but a policy state is not evidence of a job that cannot
         work, so it spends nothing from the failure budget."""
         return bool(self.hook_refused) and self.approved > 0 and not self.refused
+
+    @property
+    def clean(self) -> bool:
+        """None of the four outcomes above: no security block, no call blocked
+        because a policy refused to run a hook, and at least one approved call or
+        no tool call at all. Only a run with such a tally can be a success."""
+        return not (
+            self.all_blocked
+            or self.partially_blocked
+            or self.none_approved
+            or self.hook_refused_some
+        )
 
     def refusal_summary(self) -> str:
         """One redacted, capped line naming what the gate refused.

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         _defer_cron_before_dispatch,
         _GateTally,
         _normalize_slot_key,
+        _record_delivered_success,
         _result_hash,
         acp_error_is_session_not_found,
         agent_sequence_dispatches,
@@ -636,9 +637,11 @@ async def _cron_run_single(
             _gate_counted = _apply_gate_verdict(job, _gate)
 
         # Session cleanup happens in finally block
-        return await self._deliver_cron_agent_result(
+        stored_result = await self._deliver_cron_agent_result(
             job, session_key, client, result_text, rh, _ctx_reading, _turn_stats
         )
+        _record_delivered_success(job, _gate, _stopped_early)
+        return stored_result
     except Exception as exc:
         # The retry and deferral rules are the ones the sequence's steps ask too.
         if _cron_turn_closing_defers(exc, prompt_dispatched=_prompt_dispatched):

@@ -628,6 +628,7 @@ from kiro_crew.slack.gateway_runtime.runtime_charge import (
     _charge_failure,
     _cron_auth_expiry,
     _cron_failure_attribution,
+    _record_delivered_success,
     _streak_after_charge,
 )
 from kiro_crew.slack.gateway_runtime.service_boot import (
