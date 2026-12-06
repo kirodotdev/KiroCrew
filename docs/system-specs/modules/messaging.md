@@ -2320,7 +2320,9 @@ turn records once it holds the session (in its `prepare` hook) and only that tur
 removes. It is not the published renderer: that is built before the acquire, so a
 turn still waiting for the key has one too. A message from another channel queues,
 and on a `unified` key a turn with no record (another channel's, a dashboard turn,
-an injected event) or one a reset replaced is not steered into either.
+an injected event) or one a reset replaced is not steered into either. Teams keeps
+the same record as `_turn_conversations` (`teams/turn_conversations.py`), written in
+`_bind_provider` once the turn holds the session.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;

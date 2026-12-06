@@ -133,6 +133,7 @@ from kiro_crew.teams.session_resume import (
     TeamsSessionResume,
 )
 from kiro_crew.teams.transport import TEAMS_CAPABILITIES, allowed_emails_from_config
+from kiro_crew.teams.turn_conversations import TurnConversations
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -401,6 +402,7 @@ class TeamsDispatcher:
         # answered and resolve an option chip against the labels that turn
         # actually offered. Read by _handle_card_action.
         self._active_renderers: dict[str, TeamsRenderer] = {}
+        self._turn_conversations = TurnConversations()  # the conversation a held turn answers in
         # Owner-only dashboard-session picker + the durable resume binding. Constructed
         # here (not in the gateway) so `handle_message` can route every message through
         # it; the gateway only attaches `dashboard_state` afterwards.
@@ -807,6 +809,7 @@ class TeamsDispatcher:
             nonlocal bound
             bound = True
             self._active_renderers[session_key] = renderer
+            self._turn_conversations.hold(session_key, renderer, inbound, provider)
             renderer.authorize_scratch_root(str(getattr(provider, "work_scratch_dir", None) or ""))
 
         # The turn skeleton lives once in messaging.dispatch; only the Teams pieces
@@ -866,6 +869,7 @@ class TeamsDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._turn_conversations.release(session_key, renderer)
             # An approval window the driver never awaited -- the card went out and
             # the turn then ended before the decider -- has no wait of its own to
             # close it, so it would outlive this turn with its nonce still armed
@@ -1033,7 +1037,7 @@ class TeamsDispatcher:
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                live
+                (live and self._turn_conversations.steers(session_key, inbound, provider))
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)
