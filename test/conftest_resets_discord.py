@@ -31,3 +31,25 @@ def _forget_discord_intent_answers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_discord_option_selects():
+    """Start and end each test with no registered Discord ``[OPTIONS:]`` select.
+
+    ``renderer_components._OPTION_SELECTS`` maps a select nonce to the choices one
+    prompt offered and drops older entries per origin tag, so a select one test
+    registered could answer, or be dropped by, the next test's prompt.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.discord.renderer_components")
+        if module is not None:
+            with module._OPTION_SELECTS_LOCK:
+                module._OPTION_SELECTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
