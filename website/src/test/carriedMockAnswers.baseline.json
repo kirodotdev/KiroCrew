@@ -1257,7 +1257,6 @@
     ],
     "src/test/CrewEditorNextDialog.test.tsx": [
       "leaveSpy",
-      "mockCaps.preview",
       "mockKit.get"
     ],
     "src/test/CrewRoster.test.tsx": [
