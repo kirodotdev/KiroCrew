@@ -504,7 +504,8 @@ finished one and one with no live process hold nothing.
 
 `src/kiro_crew/dashboard/handlers/kas_workflows.py` serves `/api/workflows/kas/*`
 (the feature map's Kiro Workflows row names the main ones) and is the router's caller;
-turn admission (`src/kiro_crew/dashboard/chat_turn/turn_admission.py`) wires a
+turn admission (`src/kiro_crew/dashboard/chat_turn/turn_admission.py`, then
+`chat_turn/kas_workflow_turn.py` once the turn holds its session) wires a
 chat's turns to it. `GET /api/workflows/engine` (`handlers/workflows.py`) tells the
 dashboard which engine serves workflows: `kas` only when the gate holds, else
 `crew`.
