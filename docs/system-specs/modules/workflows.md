@@ -2023,11 +2023,14 @@ so a preview is never labelled `json`. A result `json.dumps` cannot serialize is
 as its `str()` form, in a `text` block too. The message also lists the files the
 result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
 Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
-whose folder names may hold a space between words, parentheses or `~`. The first
-complete file ends that path, so a later relative path in the prose is not joined to
-it; a file name with a space is not listed, since it cannot be told from prose that
-names a file further on. On Windows a POSIX path right after a drive colon is not
-listed either, so a drive path or URL the grammar rejects never shows as `/x/y.md`.
+whose folder names may hold a space between words, parentheses, `~` or a dot
+(`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
+folders as it can and then the file, so prose after a file (`and/or`, `km/h`) never
+drops it. The trade-off: a relative path written after a space has a folder's shape,
+so `C:\a\x.py and test\y.py` is listed as one path. A file name with a space is not
+listed, since it cannot be told from prose that names a file further on. On Windows
+a POSIX path right after a drive colon is not listed either, so a drive path or URL
+the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by

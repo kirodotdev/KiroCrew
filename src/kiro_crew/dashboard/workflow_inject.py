@@ -63,14 +63,19 @@ _PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})
 # The Windows spelling, read on a Windows gateway only: a drive-letter path
 # (`C:\work\Q3 plans\report.md`, `C:/Program Files (x86)/app/r.md`). Folder names
 # may hold a space between words and parentheses; `~` is a short name (`RUNNER~1`).
-# The folder loop is lazy, so the first complete file ends the path and a later
-# `docs\x.md` in the prose is not glued onto it. A file name with a space is not
-# read: it cannot be told from prose that names a file further on. The POSIX branch
-# never starts right after a drive colon, so a drive path this grammar rejects (or
-# `https://host/C:/x/y.md`) is not listed as the `/x/y.md` that opens nothing.
+# The folder loop is greedy, so a folder holding a dot (`v1.2.3`, `Node.js Projects`)
+# stays inside the path, and it gives folders back until a file fits: prose after a
+# file (`and/or`, `km/h`) never drops it. A folder word cannot end in a dot, as on
+# Windows, so `notes.md. Next see docs\x.md` ends at `notes.md`. The cost:
+# `C:\a\x.py and test\y.py` reads as one path, since it has a folder's shape. A file
+# name with a space is not read: it cannot be told from prose that names a file
+# further on. The POSIX branch never starts right after a drive colon, so a drive
+# path this grammar rejects (or `https://host/C:/x/y.md`) is not listed as the
+# `/x/y.md` that opens nothing.
 _WINDOWS_PATH_RE = re.compile(
-    r"(?<![\w./\\])([A-Za-z]:[\\/](?:[\w.+\-~()]+(?: [\w.+\-~()]+)*[\\/])*?"
-    r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w\\/])"
+    r"(?<![\w./\\])([A-Za-z]:[\\/]"
+    r"(?:[\w.+\-~()]*[\w+\-~()](?: [\w.+\-~()]*[\w+\-~()])*[\\/])*"
+    r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w+\-~\\/]|\.[\w+\-~])"
     r"|(?<![A-Za-z]:)" + _PATH_RE.pattern
 )
 

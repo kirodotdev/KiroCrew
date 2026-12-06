@@ -33,8 +33,22 @@ def windows_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
         ("wrote C:/Program Files (x86)/app/r.md", "C:/Program Files (x86)/app/r.md"),
         ("wrote C:\\Program Files (x86)\\app\\r.md", "C:\\Program Files (x86)\\app\\r.md"),
         ("wrote C:\\Users\\RUNNER~1\\Temp\\r.md", "C:\\Users\\RUNNER~1\\Temp\\r.md"),
-        ("Updated C:\\repo\\src\\main.py and test\\test_main.py", "C:\\repo\\src\\main.py"),
         ("Saved to C:\\work\\notes.md. Next see docs\\x.md", "C:\\work\\notes.md"),
+        ("wrote C:\\work\\v1.2.3\\report.md", "C:\\work\\v1.2.3\\report.md"),
+        ("wrote C:\\work\\Node.js Projects\\app\\x.md", "C:\\work\\Node.js Projects\\app\\x.md"),
+        ("wrote C:\\work\\v1.2 notes\\x.md", "C:\\work\\v1.2 notes\\x.md"),
+        ("(see C:\\work\\b.md)", "C:\\work\\b.md"),
+        ("Wrote C:\\a\\r.md and/or updated it", "C:\\a\\r.md"),
+        ("Wrote C:\\a\\r.md at 50 km/h", "C:\\a\\r.md"),
+        ("Wrote C:\\a\\r.md - 1/2 done", "C:\\a\\r.md"),
+        ("Wrote C:\\a\\r.md and test\\y", "C:\\a\\r.md"),
+        ("Wrote C:\\a\\r.md (see docs\\)", "C:\\a\\r.md"),
+        # The cost of reading `Node.js Projects\` as a folder: a relative path written
+        # after a space has the same shape, so it is read into the path.
+        (
+            "Updated C:\\repo\\src\\main.py and test\\test_main.py",
+            "C:\\repo\\src\\main.py and test\\test_main.py",
+        ),
     ],
     ids=[
         "backslash",
@@ -47,8 +61,17 @@ def windows_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
         "parentheses-forward",
         "parentheses-backslash",
         "short-name",
-        "prose-then-relative-path",
         "sentence-then-relative-path",
+        "version-folder",
+        "dotted-spaced-folder",
+        "version-spaced-folder",
+        "in-parentheses",
+        "prose-and-or",
+        "prose-km-h",
+        "prose-fraction",
+        "prose-relative-folder",
+        "prose-folder-in-parentheses",
+        "space-then-relative-path-joins",
     ],
 )
 def test_a_drive_letter_file_is_listed_whole(
@@ -107,8 +130,21 @@ def test_a_posix_gateway_reads_paths_as_before(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize(
-    "unit",
-    ["a ", "a\\", ".-", "C:\\a ", "a a\\", "(a) ", "a.~"],
+    "unit, expected",
+    [
+        ("a ", []),
+        ("a\\", []),
+        (".-", []),
+        ("C:\\a ", []),
+        ("a a\\", []),
+        ("(a) ", []),
+        ("a.~", []),
+        # The one file at the front is listed; the words after it never reach a separator.
+        ("a.b ", ["C:\\a.b"]),
+        # Every unit is a folder, so the path runs to the last file that fits.
+        ("a.b x\\", None),
+        ("a a.b\\", []),
+    ],
     ids=[
         "spaced-words",
         "folders",
@@ -117,12 +153,15 @@ def test_a_posix_gateway_reads_paths_as_before(monkeypatch: pytest.MonkeyPatch) 
         "spaced-folders",
         "parentheses",
         "short-name",
+        "spaced-file-words",
+        "dotted-spaced-folders",
+        "spaced-dotted-folders",
     ],
 )
-def test_a_long_path_with_no_file_is_rejected_without_backtracking(
-    windows_gateway: None, unit: str
+def test_a_long_pathlike_run_is_read_without_backtracking(
+    windows_gateway: None, unit: str, expected: list[str] | None
 ) -> None:
     def reject(text: str) -> None:
-        assert _paths(text) == []
+        assert _paths(text) == (expected if expected is not None else [text[: -len(" x\\ !")]])
 
     assert_rejected_without_backtracking(reject, lambda n: "C:\\" + unit * n + " !")
