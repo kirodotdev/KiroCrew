@@ -86,6 +86,23 @@ def test_the_kind_is_raised_only_through_propose_hook():
     assert KIND not in {k["id"] for k in catalog.list_kinds()}
 
 
+def test_propose_change_for_a_hook_names_propose_hook(tmp_path, monkeypatch):
+    state = _State(tmp_path)
+
+    async def go(c):
+        r = await c.post(
+            "/api/cards/agent/propose",
+            json={"kind": KIND, "params": _params()},
+            headers=AGENT,
+        )
+        return r.status, await r.json()
+
+    status, body = _run(state, go, monkeypatch)
+    assert (status, body["code"]) == (403, "use_propose_hook")
+    assert "propose_hook" in body["error"]
+    assert state._hook_store.list_all() == []
+
+
 def test_preview_shows_the_whole_command_and_plans_the_card_create():
     long_script = "\n".join(f"echo line {i}" for i in range(80))
     preview = _preview(_params(command=long_script))
@@ -134,7 +151,7 @@ def test_the_does_row_sits_above_the_command_and_is_not_stored():
     # What happens when it matches is the system's, from the event, never agent text.
     assert preview["changes"][2] == {
         "field": "hook_effect",
-        "label": "When it matches",
+        "label": "What it does",
         "after": "can_stop",
     }
     assert "does" not in preview["apply"][0]["body"]

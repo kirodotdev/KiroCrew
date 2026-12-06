@@ -292,7 +292,7 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     out["changes"] = [
         {"field": MATCHER_FIELD, "label": "Runs before", "after": p["matcher"]},
         {"field": DOES_FIELD, "label": "Does", "after": p["does"]},
-        {"field": EFFECT_FIELD, "label": "When it matches", "after": EFFECT_CAN_STOP},
+        {"field": EFFECT_FIELD, "label": "What it does", "after": EFFECT_CAN_STOP},
         {"field": COMMAND_FIELD, "label": "Command", "after": p["command"]},
         {
             "field": SCOPE_OFFER_FIELD,
