@@ -169,6 +169,7 @@ jobs:
           CHECK_SUITE_ID: ${{ github.event.workflow_run.check_suite_id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
+          notice() { printf '::%s::%s\n' notice "$*"; }
           set -euo pipefail
           if [ "$SOURCE_CONCLUSION" = "cancelled" ]; then
             # A time limit and a by-design cancel both end the run `cancelled`;
@@ -201,7 +202,7 @@ jobs:
             --color B60205 \
             --description "A scheduled workflow run failed; filed by scheduled-failure-watch.yml" \
             >/dev/null \
-            || echo "::notice::Could not ensure the scheduled-failure label (continuing); it may already exist or label writes may be refused."
+            || notice "Could not ensure the scheduled-failure label (continuing); it may already exist or label writes may be refused."
           # `--label` reads the issues API directly (no search-index lag); the jq
           # equality selects. Only an open issue whose title IS the fixed title is
           # the tracking issue.

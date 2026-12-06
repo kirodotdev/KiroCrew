@@ -163,6 +163,7 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          notice() { printf '::%s::%s\n' notice "$*"; }
           set -euo pipefail
           export TITLE="adoption_pin.py verify is failing on main"
           label="adoption-pin-verify"
@@ -229,7 +230,7 @@ jobs:
                 --color B60205 \
                 --description "adoption_pin.py verify is red on main; filed by adoption-pin-verify.yml" \
                 >/dev/null \
-                || echo "::notice::Could not ensure the $label label (continuing); it may already exist or label writes may be refused."
+                || notice "Could not ensure the $label label (continuing); it may already exist or label writes may be refused."
               gh issue create --repo "$REPO" --title "$TITLE" --label "$label" --body-file "$body"
               ;;
             comment)
