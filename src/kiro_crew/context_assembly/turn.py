@@ -779,6 +779,7 @@ def interactive_guidance(
     agent: str | None,
     minimal_context: bool,
     producer_is_user_facing: bool = False,
+    conductor_thread: bool = False,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -790,6 +791,10 @@ def interactive_guidance(
     *producer_is_user_facing* says a person sent this turn on a dashboard
     slot. It defaults to False, the applier's own default, so a caller that
     does not say is never offered a tool the applier refuses.
+
+    *conductor_thread* says the session conducts a Slack Conductor thread: the
+    guidance then carries that surface's patrol-reply rule
+    (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -808,6 +813,10 @@ def interactive_guidance(
             "be sent alone, so never write a choice that merely modifies a sibling "
             '("Include the stop button too"); fold the base action into it.)'
         )
+        if conductor_thread:
+            from kiro_crew import agent as agent_mod
+
+            _interactive_guidance.append(agent_mod._CONDUCTOR_THREAD_REPLY)
         # Situational nudges for tools that may otherwise never surface with
         # MCP Tool Search. Gated on having a dashboard tab open, because
         # both tools need a card surface to render into — which a
