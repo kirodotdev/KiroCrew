@@ -19,22 +19,29 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import logging
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePath
 from types import ModuleType
-from typing import Any, cast
+from typing import IO, Any, cast
 
 from kiro_crew import pinned_fs
+from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
 from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, _caller_name, is_product_tree_database
 
 _FACADE = "kiro_crew.portability"
+
+logger = logging.getLogger("kiro_crew.portability")
 
 
 def _facade() -> ModuleType:
@@ -124,12 +131,102 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
     ``0600``. ``force_zip64`` because the size is not known when the local header goes
     out, like `_add_from_fd`.
     """
-    _pf = _facade()
+    with _open_sqlite_member(zf, arcname) as dest:
+        return int(_facade()._backup_sqlite(src, dest))
+
+
+def _open_sqlite_member(zf: zipfile.ZipFile, arcname: str) -> IO[bytes]:
+    """Open the member *arcname* a database backup is written into, as `_add_sqlite_member` does."""
     info = zipfile.ZipInfo(arcname, date_time=time.localtime(time.time())[:6])
     info.compress_type = zf.compression
     info.external_attr = 0o600 << 16
-    with zf.open(info, "w", force_zip64=True) as dest:
-        return _pf._backup_sqlite(src, dest)
+    return zf.open(info, "w", force_zip64=True)
+
+
+def _is_walked_file(walked: os.stat_result, real: str) -> bool:
+    """Does *real* still name the file the walk opened, whose ``fstat`` is *walked*?"""
+    try:
+        now = os.stat(real)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino) == (walked.st_dev, walked.st_ino)
+
+
+def _add_walked_database(zf: zipfile.ZipFile, fd: int, real: str, arcname: str) -> bool:
+    """Back up the walked database *fd*, at *real*, into *zf*; ``False`` if it was swapped.
+
+    The backup opens *real* by name, because SQLite cannot back up a WAL database from
+    an open descriptor (it finds the ``-wal`` and ``-shm`` beside the path). So the name
+    is checked against the descriptor the walk verified right before the backup opens
+    it and again after it, and the copy is staged in a temp file and archived only when
+    both checks hold: a file swapped in at that name in between is left out.
+    shortcut: this narrows the swap window, it cannot close it; closing it needs a
+    backup that reads from the verified descriptor.
+    """
+    walked = os.fstat(fd)
+    with tempfile.TemporaryFile() as staged:
+        unchanged = _is_walked_file(walked, real)
+        if unchanged:
+            try:
+                _facade()._backup_sqlite(Path(real), staged)
+            except sqlite3.Error:
+                # A swap inside the backup's own open fails it; any other failure is real.
+                if _is_walked_file(walked, real):
+                    raise
+            unchanged = _is_walked_file(walked, real)
+        if not unchanged:
+            logger.warning("export: left out %s, replaced while it was being copied", arcname)
+            return False
+        staged.seek(0)
+        with _open_sqlite_member(zf, arcname) as dest:
+            shutil.copyfileobj(staged, dest)
+    return True
+
+
+def _keep_tree_member(rel: PurePath) -> bool:
+    """`_keep_for_export` for the export's trees, minus a product database's sidecars.
+
+    A product database inside a tree (`is_product_tree_database`: the Knowledge library)
+    is written through the backup API (`_add_walked_member`), which yields a
+    self-contained file, so its ``-wal``, ``-shm`` and ``-journal`` stay behind: archived
+    beside that copy, a log would be replayed into a database it never belonged to. A
+    file named like the sidecar of anything else is the operator's own and travels.
+    Lexical only, like the filter it extends.
+    """
+    posix = rel.as_posix()
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        if posix.endswith(suffix) and is_product_tree_database(posix[: -len(suffix)]):
+            return False
+    return bool(_facade()._keep_for_export(rel))
+
+
+def _add_walked_member(zf: zipfile.ZipFile, fd: int, rel: PurePath, arcname: str) -> bool:
+    """Write the walked file *fd*, at *rel*, into *zf* as *arcname*; ``False`` if skipped.
+
+    A product database goes through the backup API (`_add_walked_database`): the gateway
+    holds it open under WAL, and a raw copy of the file and then of its log can straddle
+    a checkpoint, which the import refuses as unsound. It is skipped when its descriptor
+    names no real path to back up from, or when that path stops naming it. Every other
+    file is copied as it is.
+    """
+    if is_product_tree_database(rel.as_posix()):
+        real = pinned_fs.fd_real_path(fd)
+        if real is None:
+            return False
+        return _add_walked_database(zf, fd, real, arcname)
+    else:
+        _facade()._add_from_fd(zf, fd, arcname)
+    return True
+
+
+def _walked_member_size(fd: int, rel: PurePath) -> int | None:
+    """The bytes `_add_walked_member` writes for *fd* at *rel*; ``None`` when it skips it."""
+    if is_product_tree_database(rel.as_posix()):
+        real = pinned_fs.fd_real_path(fd)
+        if real is None:
+            return None
+        return int(_facade()._sqlite_logical_size(Path(real)))
+    return os.fstat(fd).st_size
 
 
 def _build_export_zip(
@@ -207,11 +304,12 @@ def _build_export_zip(
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
         count = 0
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
                 # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
                 # it from depending on ``ZipInfo`` rewriting ``os.sep``.
-                _pf._add_from_fd(zf, fd, f"{prefix}/{rel.as_posix()}")
+                if not _add_walked_member(zf, fd, rel, f"{prefix}/{rel.as_posix()}"):
+                    continue
             finally:
                 os.close(fd)
             count += 1
@@ -234,14 +332,8 @@ def _build_export_zip(
             mc_real, PurePath(MEMORY_STORES_DIR_NAME), _pf._keep_store_for_export, fenced_ok=True
         ):
             try:
-                arcname = f"{prefix}/{rel.as_posix()}"
-                if is_product_tree_database(rel.as_posix()):
-                    real = pinned_fs.fd_real_path(fd)
-                    if real is None:
-                        continue
-                    _add_sqlite_member(zf, Path(real), arcname)
-                else:
-                    _pf._add_from_fd(zf, fd, arcname)
+                if not _add_walked_member(zf, fd, rel, f"{prefix}/{rel.as_posix()}"):
+                    continue
             finally:
                 os.close(fd)
             if len(rel.parts) > 1:
@@ -356,29 +448,26 @@ def _measure_nonsession_footprint(
 
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
-                members += 1
-                nbytes += os.fstat(fd).st_size
+                size = _walked_member_size(fd, rel)
             finally:
                 os.close(fd)
+            if size is not None:
+                members += 1
+                nbytes += size
 
     with hold_stores_for_read(Path(mc_real) / MEMORY_STORES_DIR_NAME):
         for rel, fd in _pf._walk_contained(
             mc_real, PurePath(MEMORY_STORES_DIR_NAME), _pf._keep_store_for_export, fenced_ok=True
         ):
             try:
-                if is_product_tree_database(rel.as_posix()):
-                    real = pinned_fs.fd_real_path(fd)
-                    if real is None:
-                        continue
-                    members += 1
-                    nbytes += _pf._sqlite_logical_size(Path(real))
-                else:
-                    members += 1
-                    nbytes += os.fstat(fd).st_size
+                size = _walked_member_size(fd, rel)
             finally:
                 os.close(fd)
+            if size is not None:
+                members += 1
+                nbytes += size
 
     if include_agent_templates and not memory_only:
         carried, _past_cap = _pf.bundled_agent_templates()

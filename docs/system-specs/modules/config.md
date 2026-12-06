@@ -1754,6 +1754,13 @@ names but leaves out, and, on import, the ones of those a machine has not set up
 `portability.<name>` reaches every owner holding the name. The archive builders
 (`create_export_zip`, `stream_export_zip`, `plan_export`) live in `portability_stream.py`,
 which the facade re-exports and which reads these names as `portability.<name>`.
+The Knowledge library (`workspace/knowledge/knowledge.db`, a product database inside the
+workspace tree) is written through the same SQLite backup as the root databases, never a
+file copy, and its `-wal`, `-shm` and `-journal` files are not archived: the gateway holds
+it open under WAL, and a copy of the file and then of its log can straddle a checkpoint,
+which the import refuses as unsound. The backup opens such a database, and a named store's,
+by name, since SQLite cannot back up a WAL database from a descriptor, so a name that stops
+naming the file the walk verified, before the backup or after it, leaves that file out.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
