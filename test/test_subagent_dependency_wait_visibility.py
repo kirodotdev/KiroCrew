@@ -536,13 +536,15 @@ def test_every_built_in_scope_folds_to_a_named_family():
         *(f"{prefix}capacity" for prefix in dep_mod.INFRA_SCOPE_PREFIXES),
     ]
     assert "other" not in {ev.subagent_dependency_wait_scope(s) for s in scopes}
-    assert ev.SUBAGENT_DEPENDENCY_WAIT_SCOPES == {
+    # The folded scope values are the telemetry schema of the scope attribute of
+    # kirocrew.subagent.dependency_waits: adding or dropping one is a schema change.
+    assert ev.SUBAGENT_DEPENDENCY_WAIT_SCOPES == {  # flake-ok: telemetry schema
         "provider",
         "mcp_gateway",
         "http",
         "github",
         "other",
-    }
+    }, "the dependency_waits scope values are a telemetry schema; change them on purpose"
 
 
 def test_the_kind_values_are_the_kinds_a_run_can_wait_on_and_other():
