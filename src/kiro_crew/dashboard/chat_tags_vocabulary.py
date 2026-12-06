@@ -327,10 +327,13 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         or body.get("confirm_carried", "add-only") not in ("add-only", "add-remove")
         or body.get("decline_carried", "add-only") not in ("add-only", "add-remove")
     ):
-        _audit_refused("request carries fields other than status")
+        _audit_refused("request body is not a valid adoption")
         return web.json_response(
             {
-                "error": "This action accepts only the tag's current status.",
+                "error": (
+                    "This action accepts the tag's current status and at most one"
+                    " restored-permission decision."
+                ),
                 "code": "invalid_adoption",
             },
             status=400,
