@@ -39,7 +39,7 @@ Gateway session auth (token/cookie) gates the proxy entrance as with all builtin
 4. **Prune** — safely remove merged/empty worktrees with PR-shipped verification
 5. **Rebase** — rebase feature branches onto the resolved base branch with conflict
    detection + abort (refused while that base is a guess — see Base Branch Resolution)
-6. **GitHub PR status** — TTL-cached `gh pr list` queries for merge state
+6. **GitHub PR status** — TTL-cached, batched `gh` queries for merge state
 7. **Make Live** — repoint the live gateway at another worktree via a
    live-target pointer file (the installed unit file is never edited)
 
@@ -836,12 +836,17 @@ failure reason); the preview dialog maps the kept-list verdict codes to human-re
 reasons so users can see why a worktree is a candidate or is kept.
 
 **Scan feedback:** the preview that opens that dialog (`prune-candidates`) runs `git` per
-worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `_fetch_pr_rows` fetches every
+worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `fleet_state._fetch_pr_rows` fetches every
 upstream PR of every head up front, in one `gh api graphql` call of aliased
 `pullRequests(headRefName:)` connections, the same newest-first rows
 `gh pr list --head <branch> --state all` returns. Each verdict rules on its head's rows
 exactly as on its own query; a head whose batch failed, and a PR found only in a legacy
 repo, are still looked up alone, and the removal re-check never reads the batch. The
+fleet rebuild uses the same batch for the branches whose cached answer is missing or
+stale (`_pr_statuses`, one freshness rule `_pr_cache_fresh` shared with
+`_pr_status_cached`), so the background refresher asks for its stale branches in one
+batch per `_PR_BATCH_HEADS` heads rather than once per branch; a single stale branch, and
+a head a failed batch did not answer, keep their own `gh pr list`. The
 per-worktree verdicts run concurrently, bounded by `_PRUNE_CONCURRENCY` (the same bound
 the parallel prune workers use), because a serial scan of a large fleet exceeds the
 gateway app proxy's 30s `_PROXY_TIMEOUT` and returns a 504. The scan is read-only git
@@ -1252,8 +1257,9 @@ refuse to stop if that refresh fails.
   `dev_fleet_auto_prune`. Cancelled on `dev_fleet_cleanup`.
 - **Fleet cache** — 10s TTL. Cold requests block on fresh data; warm requests serve stale
   and background-refresh. Concurrent rebuilds (the background revalidate plus any number
-  of `?fresh=1` requests) coalesce onto a single in-flight build, so a rebuild never costs
-  more than one `gh pr` round-trip per branch. A successful `_worktree_remove` evicts that
+  of `?fresh=1` requests) coalesce onto a single in-flight build, so a rebuild costs at
+  most one batched PR lookup per `_PR_BATCH_HEADS` stale branches, plus one `gh pr list`
+  per branch the batch did not answer. A successful `_worktree_remove` evicts that
   worktree from the cached snapshot and zeroes the timestamp, so the next response stops
   listing a removed worktree without waiting for a rebuild. An eviction also tombstones the
   name against an eviction counter: a rebuild that started before the removal still read the
