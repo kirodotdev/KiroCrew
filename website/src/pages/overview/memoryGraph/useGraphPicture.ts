@@ -17,6 +17,8 @@ import {
   applyDetails, barValue, namesFor, pictureOverview, readPicture, withoutDot,
   type Picture, type ReadProgress,
 } from './graphPicture'
+import { fmtNumber } from '../../../i18n/format'
+import { i18nT } from '../../../i18n/t'
 import { graphBuildSteps } from './graphBuildSteps'
 import type { GraphLoadSteps } from './GraphLoading'
 import { layoutBuild } from './nodeCache'
@@ -54,6 +56,13 @@ const startedBeforeForget = (key: string, stamp: number) => forgetCount(key) !==
 const swaps = new Map<string, number>()
 const swapCount = (key: string) => swaps.get(key) ?? 0
 const jobs = new Map<string, Job>()
+/** The tiles' read as one stage: `Reading memories`, memories read of the store's total. */
+function readingSteps(p: ReadProgress | null): GraphLoadSteps | null {
+  if (!p || typeof p.read !== 'number' || !p.of) return null
+  const label = i18nT('pages.overview.memoryGraphTab.build_phase_read')
+  const count = i18nT('pages.overview.memoryGraphTab.build_count', { done: fmtNumber(p.read), total: fmtNumber(p.of) })
+  return { title: i18nT('pages.overview.memoryGraphTab.loading_graph_data'), current: label, stages: [{ id: 'read', label, state: 'current', count }] }
+}
 const failures = new Map<string, unknown>()
 /** When a key's last read failed, on the hook's clock: the timer counts from it too. */
 const failedAt = new Map<string, number>()
@@ -295,8 +304,8 @@ export type GraphPicture = {
   refreshing: boolean
   /** The one bar's value while a read runs (null: no number yet, the bar sweeps). */
   bar: number | null
-  /** While a shown read waits for a layout build: the build's stages for under
-   *  the bar. None while the tiles are read, and none for an unseen read. */
+  /** While a shown read runs: the build's stages while it waits for a layout
+   *  build, then the memories read of the store's total. None for an unseen read. */
   steps: GraphLoadSteps | null
   /** The browser's store was not looked at yet, or the first read runs. */
   waiting: boolean
@@ -403,7 +412,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     details: entry?.details ?? null,
     refreshing: shown,
     bar: shown ? job.bar : null,
-    steps: shown ? graphBuildSteps(job.progress?.building ?? undefined) : null,
+    steps: shown ? graphBuildSteps(job.progress?.building ?? undefined) ?? readingSteps(job.progress) : null,
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,
