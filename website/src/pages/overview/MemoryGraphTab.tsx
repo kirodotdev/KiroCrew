@@ -1453,7 +1453,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const onKey = (e: React.KeyboardEvent) => {
     const dirs: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
-    const items = shown.items.map(n => ({ id: n.id, at: toScreen(view, size, n) }))
+    // Only a dot a person may act on takes keyboard focus (and has its title announced).
+    const items = shown.items.filter(n => live(n.id)).map(n => ({ id: n.id, at: toScreen(view, size, n) }))
     const onScreen = items.filter(p => p.at.x >= 0 && p.at.y >= 0 && p.at.x <= size.width && p.at.y <= size.height)
     if (e.key in dirs) {
       e.preventDefault()
