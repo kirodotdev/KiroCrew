@@ -348,8 +348,8 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # by the gateway's launch grant, ever starts it. No value lets an agent launch anything.
         "dashboard.terminal.external_app",
         "dashboard.terminal.reuse_current",
-        # Text for the tool-free title turn only: it shapes a session's name and
-        # reaches no other prompt.
+        # Text for the tool-free title turns only (a dashboard chat's, and a Slack or
+        # Telegram conversation's name): it shapes a name and reaches no other prompt.
         "dashboard.title_instructions",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",

@@ -3634,6 +3634,14 @@ default install no Slack session was ever LLM-titled.
   `str.splitlines` line break (so it cannot start a line and forge a `user:` /
   `assistant:` role label) and has its angle brackets escaped in all forms (so it
   cannot close its own wrapper even with the token known).
+- **The owner's naming style applies.** Each naming turn reads
+  `dashboard.title_instructions` off the loop (`_title_instructions`; a failed read
+  names in the built-in style), and `build_title_prompt` puts a non-empty value in
+  place of the built-in 3-6 word line, outside the tags and before the SKIP rule,
+  followed by `_TITLE_REPLY_LIMITS`: the limits `clean_title` enforces
+  (`TITLE_MAX_WORDS`, `TITLE_PROSE_MAX_UNSPACED_CHARS`, `TITLE_MAX_CHARS`, never a
+  sentence). Empty keeps the built-in line. The dashboard places the same setting
+  the same way (`dashboard/chat_title_prompt.py`).
 - **No model id, anywhere.** The turn runs through `llm_helpers.background_turn`,
   so the model is whatever the shared background session was created with
   (`agent.role_models.background`, default `"auto"`). Spend is labelled
