@@ -6,17 +6,17 @@ model turn ("A workflow you launched … completed"). With a real chat as the
 parent that turn is the run's summary, in a conversation the user can continue,
 instead of a hidden turn nobody reads.
 
-So a run is started from INSIDE its chat's turn pipeline, on the chat's own KAS
-process (:func:`launch_from_turn`): the dashboard opens a chat, registers a
-pending launch here (:meth:`KasWorkflowRouter.prepare_launch`) and sends the
-chat a launch message; the turn that message starts claims the chat's session,
-and this module sends ``_kiro/workflow/new`` + ``invoke`` on that process with
-the chat's ACP session as the parent. No model turn runs for the launch itself.
+So a run is started on its chat's own KAS process, with the chat's ACP session
+as the parent: the dashboard checks the launch here
+(:meth:`KasWorkflowRouter.launch_request`, which keeps nothing) and this module
+sends ``_kiro/workflow/new`` + ``invoke`` on that process
+(:meth:`KasWorkflowRouter.start_in_session`). No model turn runs for the launch
+itself.
 
 When the run ends, KAS's wake turn on the chat's session is started by KAS, not
 by a prompt, so nothing in the chat would read it. On the run's ``run_complete``
 the router sends the chat an OBSERVE message (:meth:`KasWorkflowRouter.prepare_observe`,
-single-use like a launch's); that turn claims the session and, instead of
+single-use like a reconnect's); that turn claims the session and, instead of
 prompting, reads the engine's turn through the ordinary chat-turn pipeline
 (:func:`observe_from_turn`, :meth:`~kiro_crew.acp.session_handle.AcpSessionHandle.observe_turn`),
 so its reply shows and its approvals follow the chat's mode.
@@ -84,7 +84,6 @@ from kiro_crew.kas_workflows.mirror import (
 # Every name router_base defines, so ``router.<name>`` keeps resolving for the
 # callers and tests that read it there.
 from kiro_crew.kas_workflows.router_base import (  # noqa: F401
-    _LAUNCH_RE,
     _MAX_DISPLAY_CHARS,
     _MAX_OPTION_NAME,
     _MAX_PLAN_CHARS,
@@ -100,7 +99,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     BOOT_RECOVERY_SLACK_SECS,
     BOOT_RECOVERY_TURN_SECS,
     CONTROL_METHODS,
-    LAUNCH_TTL_SECS,
+    MARKER_TTL_SECS,
     MAX_CHAT_SESSIONS_LISTED,
     MAX_DEFINITION_BYTES,
     MAX_GRANT_SESSIONS,
@@ -109,8 +108,8 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     MAX_OBSERVED_RUNS,
     MAX_PATHS_PER_DEFINITION,
     MAX_PENDING_APPROVALS,
-    MAX_PENDING_LAUNCHES,
     MAX_PENDING_OBSERVES,
+    MAX_PENDING_RECONNECTS,
     MAX_PROMPT_CHARS,
     METHOD_REQUEST_PERMISSION,
     METHOD_USER_INPUT,
@@ -127,10 +126,10 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     KasWorkflowError,
     ModeReader,
     PendingApproval,
-    PendingLaunch,
     RuntimeFactory,
     StepNotStarted,
     TurnStarter,
+    WorkflowLaunch,
     _alive,
     _allow_once,
     _audit_auto_approval,
@@ -275,7 +274,6 @@ class KasWorkflowRouter:
         #: Runs whose step tree was read with ``inspect`` (or is being read).
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
-        self._launches: dict[str, PendingLaunch] = {}
         #: Observe turns issued and not yet taken:
         #: ``{token: (slot_key, createdAt, parentSessionId)}``.
         self._observes: dict[str, tuple[str, float, str]] = {}
@@ -1192,14 +1190,8 @@ class KasWorkflowRouter:
 
     # ── Launching ──
 
-    def _expire_launches(self) -> None:
-        cutoff = self._clock() - LAUNCH_TTL_SECS
-        for token in [t for t, la in self._launches.items() if la.created_at < cutoff]:
-            self._launches.pop(token, None)
-
-    def prepare_launch(
+    def launch_request(
         self,
-        slot_key: str,
         cwd: str,
         source: str,
         inputs: Mapping[str, str],
@@ -1207,9 +1199,10 @@ class KasWorkflowRouter:
         run_label: str | None = None,
         model: str | None = None,
         effort: str | None = None,
-    ) -> PendingLaunch:
-        """Register a run for *slot_key*'s next launch turn to start.
+    ) -> WorkflowLaunch:
+        """The launch for :meth:`start_in_session`, or :class:`KasWorkflowError` past a bound.
 
+        Keeps nothing: the caller starts the launch it gets back, or drops it.
         *model* / *effort* become the run's default for its steps (a step's own
         override still wins; KAS ``_kiro/workflow/new`` ``modelId`` /
         ``effortLevel``).
@@ -1226,28 +1219,14 @@ class KasWorkflowRouter:
             for k, v in inputs.items()
         ):
             raise KasWorkflowError("The workflow inputs are too many or too long.")
-        self._expire_launches()
-        if len(self._launches) >= MAX_PENDING_LAUNCHES:
-            raise KasWorkflowError("Too many workflow launches are waiting to start.")
-        launch = PendingLaunch(
-            token=secrets.token_hex(16),
-            slot_key=slot_key,
+        return WorkflowLaunch(
             cwd=cwd,
             source=source,
             inputs=dict(inputs),
             run_label=run_label,
-            created_at=self._clock(),
             model=model or None,
             effort=effort or None,
         )
-        self._launches[launch.token] = launch
-        return launch
-
-    @staticmethod
-    def launch_token(message: str) -> str | None:
-        """The token of a launch message, or None for any other message."""
-        match = _LAUNCH_RE.fullmatch(message or "")
-        return match.group(1) if match else None
 
     @staticmethod
     def reconnect_token(message: str) -> str | None:
@@ -1257,20 +1236,11 @@ class KasWorkflowRouter:
 
     @classmethod
     def is_turn_action(cls, message: str) -> bool:
-        """Whether *message* is a launch or reconnect the chat turn answers itself."""
-        return cls.launch_token(message) is not None or cls.reconnect_token(message) is not None
-
-    def take_launch(self, slot_key: str, token: str) -> PendingLaunch | None:
-        """The launch *token* names, consumed, only when it was issued for *slot_key*."""
-        self._expire_launches()
-        launch = self._launches.get(token)
-        if launch is None or launch.slot_key != slot_key:
-            return None
-        self._launches.pop(token, None)
-        return launch
+        """Whether *message* is a reconnect the chat turn answers itself."""
+        return cls.reconnect_token(message) is not None
 
     async def start_in_session(
-        self, runtime: Any, session_id: str, launch: PendingLaunch
+        self, runtime: Any, session_id: str, launch: WorkflowLaunch
     ) -> dict[str, Any]:
         """Create and start *launch*'s run with *session_id* as its parent."""
         try:
@@ -1316,7 +1286,7 @@ class KasWorkflowRouter:
         self._turn_starter = starter
 
     def _expire_observes(self) -> None:
-        cutoff = self._clock() - LAUNCH_TTL_SECS
+        cutoff = self._clock() - MARKER_TTL_SECS
         for token in [t for t, held in self._observes.items() if held[1] < cutoff]:
             self._observes.pop(token, None)
 
@@ -1648,7 +1618,6 @@ class KasWorkflowRouter:
                 logger.debug("kas workflow query runtime kill failed", exc_info=True)
         self._pending.clear()
         self._questions.clear()
-        self._launches.clear()
         self._observes.clear()
 
 
@@ -1697,40 +1666,29 @@ def _definition_steps(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-async def launch_from_turn(slot_key: str, message: str, provider: Any) -> str | None:
-    """Start the launch *message* names on the chat's own session.
+async def reconnect_from_turn(slot_key: str, message: str, provider: Any) -> str | None:
+    """Reattach the chat's runs when *message* is a reconnect issued for *slot_key*.
 
     Called by the chat turn once it has claimed the slot's session. Returns the
     reply the chat shows in place of a model turn, or None when *message* is not
-    a launch message (the turn then proceeds normally).
+    a reconnect message (the turn then proceeds normally).
     """
     router = get_router()
-    reconnect = router.reconnect_token(message)
-    if reconnect is not None:
-        return await _reconnect_from_turn(router, slot_key, reconnect, provider)
-    token = router.launch_token(message)
+    token = router.reconnect_token(message)
     if token is None:
         return None
-    launch = router.take_launch(slot_key, token)
-    if launch is None:
-        return "That workflow launch has expired or belongs to another chat; nothing was started."
+    if not router._take_reconnect(slot_key, token):
+        return "That reconnect request has expired or belongs to another chat; nothing was done."
     binding = session_binding(provider)
     if binding is None:
-        return (
-            "This chat is not running on Kiro Agent, so it cannot start a Kiro "
-            "Workflow. Switch the agent to Kiro Agent and launch it again."
-        )
-    runtime, session_id = binding
+        return "This chat is not running on Kiro Agent, so its workflow runs cannot reconnect."
     try:
-        row = await router.start_in_session(runtime, session_id, launch)
+        lines = await router.reattach(slot_key, *binding)
     except KasWorkflowError as exc:
-        return f"The workflow could not start: {_redact(str(exc))}"
-    name = row.get("name") or launch.source
-    return (
-        f"Started workflow **{_redact(str(name))}** (run `{row.get('workflowId')}`). "
-        "Its steps run in Kiro Agent; step approvals appear in the run view. "
-        "Kiro Agent posts a summary here when the run ends."
-    )
+        return f"Reconnecting failed: {_redact(str(exc))}"
+    if not lines:
+        return "No unfinished workflow runs needed reconnecting."
+    return "\n".join(f"- {line}" for line in lines)
 
 
 def is_observe_turn(message: str) -> bool:
@@ -1768,23 +1726,6 @@ def observe_from_turn(slot_key: str, message: str, provider: Any, *, is_new: boo
             "connected to, so its reply cannot be shown here."
         )
     return None
-
-
-async def _reconnect_from_turn(
-    router: KasWorkflowRouter, slot_key: str, token: str, provider: Any
-) -> str:
-    if not router._take_reconnect(slot_key, token):
-        return "That reconnect request has expired or belongs to another chat; nothing was done."
-    binding = session_binding(provider)
-    if binding is None:
-        return "This chat is not running on Kiro Agent, so its workflow runs cannot reconnect."
-    try:
-        lines = await router.reattach(slot_key, *binding)
-    except KasWorkflowError as exc:
-        return f"Reconnecting failed: {_redact(str(exc))}"
-    if not lines:
-        return "No unfinished workflow runs needed reconnecting."
-    return "\n".join(f"- {line}" for line in lines)
 
 
 async def _spawn_query_runtime() -> KasRuntime:
@@ -1897,15 +1838,15 @@ __all__ = [
     "DashboardHooks",
     "KasWorkflowError",
     "KasWorkflowRouter",
-    "PendingLaunch",
+    "WorkflowLaunch",
     "close_router",
     "dashboard_hooks",
     "get_router",
     "install_dashboard_hooks",
     "install_turn_starter",
     "is_observe_turn",
-    "launch_from_turn",
     "observe_from_turn",
+    "reconnect_from_turn",
     "STALE_RUNNING_PAUSE_REASON",
     "session_binding",
     "turn_starter_installed",

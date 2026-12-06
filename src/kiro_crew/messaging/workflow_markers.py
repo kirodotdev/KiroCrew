@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+#: Launch rows already in transcripts; a new launch writes none.
 _LAUNCH_RE = re.compile(r"^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$")
 _RECONNECT_RE = re.compile(r"^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$")
 _OBSERVE_RE = re.compile(r"^\[Workflow `([^`\n]*)` ([a-z]+)\] .* \(observe [0-9a-f]{32}\)\s*$")
