@@ -3171,6 +3171,7 @@
         "launch_name": "दिखने वाला नाम",
         "launch_options": "शुरू करने के विकल्प",
         "launch_step_default": "चरण का डिफ़ॉल्ट",
+        "launched": "नई चैट में शुरू हो गया।",
         "loading_recipes": "वर्कफ़्लो लोड हो रहे हैं…",
         "loading_step": "चरण लोड हो रहा है…",
         "loop_exhausted_group": "{{loop}}: दोहराव खत्म",

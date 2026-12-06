@@ -3162,6 +3162,7 @@
         "launch_name": "表示名",
         "launch_options": "起動オプション",
         "launch_step_default": "ステップの既定値",
+        "launched": "新しいチャットで開始しました。",
         "loading_recipes": "ワークフローを読み込み中…",
         "loading_step": "ステップを読み込み中…",
         "loop_exhausted_group": "{{loop}}: 反復回数の上限",

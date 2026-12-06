@@ -3353,6 +3353,7 @@
         "launch_name": "Отображаемое имя",
         "launch_options": "Параметры запуска",
         "launch_step_default": "По умолчанию для шага",
+        "launched": "Запущено в новом чате.",
         "loading_recipes": "Загрузка рабочих процессов…",
         "loading_step": "Загрузка шага…",
         "loop_exhausted_group": "{{loop}}: итерации закончились",

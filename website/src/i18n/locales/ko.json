@@ -3162,6 +3162,7 @@
         "launch_name": "표시 이름",
         "launch_options": "실행 옵션",
         "launch_step_default": "단계 기본값",
+        "launched": "새 채팅에서 시작했습니다.",
         "loading_recipes": "워크플로를 불러오는 중…",
         "loading_step": "단계를 불러오는 중…",
         "loop_exhausted_group": "{{loop}}: 반복 횟수 소진",

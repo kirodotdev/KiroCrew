@@ -3262,6 +3262,7 @@
         "launch_name": "Nombre visible",
         "launch_options": "Opciones de inicio",
         "launch_step_default": "Predeterminado del paso",
+        "launched": "Iniciado en un chat nuevo.",
         "loading_recipes": "Cargando flujos de trabajo…",
         "loading_step": "Cargando el paso…",
         "loop_exhausted_group": "{{loop}}: sin iteraciones restantes",

@@ -3254,6 +3254,7 @@
         "launch_name": "Anzeigename",
         "launch_options": "Startoptionen",
         "launch_step_default": "Standard des Schritts",
+        "launched": "In einem neuen Chat gestartet.",
         "loading_recipes": "Workflows werden geladen…",
         "loading_step": "Schritt wird geladen…",
         "loop_exhausted_group": "{{loop}}: keine Durchgänge mehr",
