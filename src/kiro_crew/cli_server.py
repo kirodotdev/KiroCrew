@@ -1014,9 +1014,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_server_update import (  # noqa: F401
         _DETACHED_BRANCH_ORDER,
+        _UPDATE_RUNNING,
+        _already_on_release_message,
         _detached_upstream_branch,
+        _finish_or_report,
         _gateway_holds_update_lock,
         _head_oid,
+        _install_checked_out_revision,
         _is_release_tag,
         _is_shallow_clone,
         _refresh_agent_config,
@@ -1028,6 +1032,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _snapshot_memory_or_exit,
         _untracked_collisions,
         _update,
+        _update_checkout,
         _update_managed_venv,
         _update_wheel,
     )
@@ -1037,4 +1042,4 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS  # noqa: F401
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
-    from kiro_crew.platform import release_apply  # noqa: F401
+    from kiro_crew.platform import release_apply, update_pending  # noqa: F401

@@ -42,7 +42,7 @@ from kiro_crew.git_divergence import (
 )
 from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
-from kiro_crew.platform import release_apply
+from kiro_crew.platform import release_apply, update_pending
 from kiro_crew.platform.update_capability import (
     EXTERNALLY_MANAGED_MESSAGES,
     MANAGED_BY_GIT,
@@ -207,13 +207,14 @@ def _release_tag_checkout(proj: str, env: dict[str, str]) -> tuple[str, list[str
 
 def _release_update_tag(
     proj: str, fetch_env: dict[str, str], release: str, head_tags: list[str]
-) -> str | None:
-    """The release tag ``kirocrew update --release`` moves a release-tag checkout to.
+) -> tuple[str, bool]:
+    """The release tag for ``kirocrew update --release``, and whether to move to it.
 
-    The first of ``release_refs(release)`` origin has. ``None`` when that tag is
-    not strictly newer than every release tag at HEAD: an update never moves to
-    an older release. Exits 1 when no tag maps onto *release* or origin has none
-    of them, before anything is fetched.
+    The tag is the first of ``release_refs(release)`` origin has. The flag is
+    ``False`` when that tag is not strictly newer than every release tag at HEAD:
+    an update never moves to an older release, and the caller reports the checkout
+    as already on it (:func:`_already_on_release_message`). Exits 1 when no tag
+    maps onto *release* or origin has none of them, before anything is fetched.
     """
     from kiro_crew.dashboard.handlers.updates_verdict import _is_newer
     from kiro_crew.release_channel import release_refs
@@ -231,14 +232,17 @@ def _release_update_tag(
         print(f"      {', '.join(candidates)}")
         sys.exit(1)
     if not all(_is_newer(tag[1:], at[1:]) is True for at in head_tags):
-        print(
-            f"\n✅ This checkout is already on release {tag} or a newer one ({', '.join(head_tags)})."
-        )
-        return None
+        return tag, False
     print(
         f"  ℹ  This checkout is on release {', '.join(head_tags)}; updating to release tag {tag}."
     )
-    return tag
+    return tag, True
+
+
+def _already_on_release_message(tag: str, head_tags: list[str]) -> str:
+    return (
+        f"\n✅ This checkout is already on release {tag} or a newer one ({', '.join(head_tags)})."
+    )
 
 
 def _untracked_collisions(proj: str, target: str, env: dict[str, str]) -> list[str] | None:
@@ -413,7 +417,20 @@ def _update(force: bool = False, release: str | None = None) -> None:
         return
 
     print(f"  📂 {proj}")
+    with update_pending.UpdateHold() as hold:
+        _update_checkout(proj, force, release, hold)
 
+
+def _update_checkout(
+    proj: str, force: bool, release: str | None, hold: update_pending.UpdateHold
+) -> None:
+    """The git-checkout path of :func:`_update`: fetch, judge, reset and install *proj*.
+
+    *hold* is this run's one-update-per-checkout lock (``update_pending``). The reset takes
+    it just before the memory snapshot; a "nothing to pull" exit takes it only when it finds
+    an unfinished update to finish (:func:`_finish_or_report`). It is released when this
+    returns or raises.
+    """
     from kiro_crew.platform.update_governance import (
         git_command_env,
         repo_exec_config_reason,
@@ -490,9 +507,11 @@ def _update(force: bool = False, release: str | None = None) -> None:
         and (at_release := _release_tag_checkout(proj, _git_env)) is not None
     ):
         release_head, head_tags = at_release
-        release_tag = _release_update_tag(proj, _fetch_env, release, head_tags) or ""
-        if not release_tag:
+        offered, newer = _release_update_tag(proj, _fetch_env, release, head_tags)
+        if not newer:
+            _finish_or_report(proj, hold, _git_env, _already_on_release_message(offered, head_tags))
             return
+        release_tag = offered
         # Only that tag: origin's branches share no history with it. Depth 1 only
         # on a shallow clone: on a complete one `--depth` would make it shallow.
         # No leading `+`, so a local tag of that name is never overwritten (a
@@ -596,7 +615,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("  ⚠️  git diff timed out — continuing to the divergence check")
         up_to_date = False
     if up_to_date:
-        print("\n✅ Already up to date!")
+        _finish_or_report(proj, hold, _git_env, "\n✅ Already up to date!")
         return
 
     # Divergence guard. The hard reset below discards local COMMITTED work,
@@ -654,15 +673,15 @@ def _update(force: bool = False, release: str | None = None) -> None:
             return "diverged", ahead, behind
         return "fast_forward", ahead, behind
 
-    def _report_up_to_date(ahead: int) -> None:
+    def _up_to_date_message(ahead: int) -> str:
         suffix = f" ({ahead} local commit(s) ahead of {upstream})" if ahead else ""
-        print(f"\n✅ Already up to date!{suffix}")
+        return f"\n✅ Already up to date!{suffix}"
 
     verdict, ahead, behind = _divergence_verdict()
     if verdict == "unreadable":
         sys.exit(1)
     if verdict == "up_to_date":
-        _report_up_to_date(ahead)
+        _finish_or_report(proj, hold, _git_env, _up_to_date_message(ahead))
         return
     if verdict == "diverged":
         if not force:
@@ -777,7 +796,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     if verdict == "up_to_date":
         # Not an error: the operator's own commits made the update unnecessary.
         # Unresettable even under --force, exactly as in the first pass.
-        _report_up_to_date(ahead)
+        _finish_or_report(proj, hold, _git_env, _up_to_date_message(ahead))
         return
     if verdict == "diverged" and not force:
         print(f"  ⚠️  Refusing to reset: {ahead} local commit(s) appeared on HEAD while")
@@ -810,7 +829,32 @@ def _update(force: bool = False, release: str | None = None) -> None:
         )
         sys.exit(1)
 
+    # One update at a time per checkout, from here to the end of the install: a
+    # second run would otherwise find this run's marker and start a second
+    # install into the same interpreter. Taken before the snapshot, so a run that
+    # loses the race changes nothing. A lock that cannot be taken for another
+    # reason does not stop the update; it runs as it would without the lock.
+    try:
+        hold.acquire(update_pending.git_path(proj, update_pending.LOCK_NAME, _git_env))
+    except BlockingIOError:
+        print(_UPDATE_RUNNING)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"  ⚠️  Could not lock this checkout for the update ({exc}); continuing without it.")
     _snapshot_memory_or_exit()
+    # The record that the reset ran and the install has not finished: every
+    # "nothing to pull" exit reads git state only, so without it an update stopped
+    # after the reset looks done to every later run (_finish_or_report).
+    marker = update_pending.git_path(proj, update_pending.MARKER_NAME, _git_env)
+    try:
+        if marker is None:
+            raise OSError("git named no location for it")
+        update_pending.write(marker, target)
+    except OSError as exc:
+        print(
+            f"  ⚠️  Could not record this update as in progress ({exc}); if it is"
+            " interrupted, the next kirocrew update will not notice."
+        )
     print(f"  🔄 git reset --hard {upstream} ({target[:12]})…")
     try:
         result = subprocess.run(
@@ -832,6 +876,74 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print(f"  ❌ git reset failed:\n{result.stderr.strip()}")
         sys.exit(1)
 
+    _install_checked_out_revision(proj, marker)
+
+
+#: What a run prints when another ``kirocrew update`` holds this checkout's lock.
+_UPDATE_RUNNING = (
+    "  ❌ Another kirocrew update is running on this checkout."
+    " Run kirocrew update again after it ends."
+)
+
+
+def _finish_or_report(
+    proj: str,
+    hold: update_pending.UpdateHold,
+    git_env: dict[str, str],
+    message: str,
+) -> None:
+    """At a "nothing to pull" exit: finish an update that stopped after its reset.
+
+    With no marker the exit is exactly what it always was: it prints its own *message*, and
+    the lock is never touched. With one, the lock is taken without waiting and the marker
+    looked at again under it, so a run that started after another finished it reports as
+    usual. The finish re-reads the repo-named driver config, since every check before it
+    ran before the fetch, and then runs the post-reset sequence on the checkout as it is on
+    disk. Nothing is reset or discarded.
+    """
+    from kiro_crew.platform.update_governance import repo_exec_config_reason
+
+    marker = update_pending.git_path(proj, update_pending.MARKER_NAME, git_env)
+    if marker is None or not update_pending.present(marker):
+        print(message)
+        return
+    try:
+        hold.acquire(update_pending.git_path(proj, update_pending.LOCK_NAME, git_env))
+    except BlockingIOError:
+        print(_UPDATE_RUNNING)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"  ❌ Could not lock this checkout for the update ({exc}).")
+        sys.exit(1)
+    if not update_pending.present(marker):
+        hold.release()
+        print(message)
+        return
+    print(
+        "  ⚠️  The last update stopped before its install and dashboard build finished."
+        " Finishing it now…"
+    )
+    target = update_pending.read_target(marker)
+    head = _head_oid(proj, git_env)
+    if target and head and target != head:
+        print(f"      It was updating to {target[:12]}; this checkout is now at {head[:12]}.")
+    _exec_config = repo_exec_config_reason(proj, git="git", human_transport=True)
+    if _exec_config:
+        print(f"  🛡️  Update refused: {_exec_config}, which git would run during the update.")
+        print("      Remove it from the checkout's git config, then retry.")
+        sys.exit(1)
+    _install_checked_out_revision(proj, marker)
+
+
+def _install_checked_out_revision(proj: str, marker: Path | None) -> None:
+    """Everything after the reset: kiro-cli, Node.js, the dashboard build, the install.
+
+    Run by the update right after its reset, and by :func:`_finish_or_report` for an update
+    that stopped before this finished. *marker* is the in-progress record
+    (``update_pending``), removed once the install and the build have succeeded; any other
+    way out leaves it, so the next run finishes the update again. ``None`` when it has no
+    location.
+    """
     # Update the optional kiro-cli backend if present. Pinned to an absolute
     # path from the known install directories, with the inherited PATH excluded:
     # a bare argv0 is re-resolved inside exec against a PATH that can lead with
@@ -938,6 +1050,15 @@ def _update(force: bool = False, release: str | None = None) -> None:
         see_log = "; see the log above" if build.tail else ""
         print(f"      Do not restart the gateway until the dashboard builds{see_log}.")
         sys.exit(1)
+
+    if marker is not None:
+        try:
+            update_pending.remove(marker)
+        except OSError as exc:
+            print(
+                f"  ⚠️  Could not clear the in-progress record ({exc});"
+                " the next kirocrew update will finish this one again."
+            )
 
     print("\n✅ Kiro Crew updated!")
 

@@ -888,7 +888,21 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # outlive and REPLACE the gateway (kill + respawn + own session), which a
         # scoped/sandboxed child cannot do.
         "service/gateway_backends.py::default_detached_spawn",
+        # The update command (`_update`), its git-checkout path's fetch,
+        # rev-parse, diff, status and reset (`_update_checkout`) and the kiro-cli
+        # self-update after the reset (`_install_checked_out_revision`). Literal
+        # argv plus the commit pinned right after the fetch, the update's own git
+        # env, cwd the detected checkout, stdin=DEVNULL, each call timed out; the
+        # kiro-cli binary is an absolute pin from the known install directories,
+        # never a PATH lookup.
         "cli_server_update.py::_update",
+        "cli_server_update.py::_update_checkout",
+        "cli_server_update.py::_install_checked_out_revision",
+        # `git rev-parse --git-path <fixed name>` for the in-progress record and
+        # the update lock: literal argv, the update's own git env, cwd the
+        # detected checkout, stdin=DEVNULL, 10s timeout, read-only. Pinned by
+        # test_cli_update_finish_interrupted.py.
+        "platform/update_pending.py::git_path",
         # `git ls-remote` for a checkout on no branch, split out of _update: the
         # same `git` the fetch runs, under the same env, after the same source-pin
         # and exec-config checks. The argv is literals plus the refs asked about:

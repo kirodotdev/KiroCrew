@@ -384,8 +384,12 @@ revision's dependencies, then stops before restarting, names that file (or, with
 no log, says so: run `npm ci` and `npm run build` in `website/` to see the
 output), and the gateway keeps running its current version: a restart would
 pair the new backend with the previous dashboard bundle. The checkout already
-holds the new revision, so a second update reports it up to date: fix the cause
-the log names, then run the frontend and stage steps below before restarting. A clone with no `website/` or no `npm` skips the build and keeps its
+holds the new revision, but the update recorded itself as unfinished in the
+clone's git directory, so the next `kirocrew update` with nothing new to pull runs
+the build and the install again instead of reporting the clone up to date: fix the
+cause the log names, then run `kirocrew update` again. An update stopped after its
+reset in any other way (Ctrl-C, a closed terminal, a failed install) is finished
+the same way, and only one update runs on a clone at a time. A clone with no `website/` or no `npm` skips the build and keeps its
 shipped bundle, as before. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.
