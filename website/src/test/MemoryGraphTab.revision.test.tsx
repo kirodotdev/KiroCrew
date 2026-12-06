@@ -289,7 +289,7 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(cosmos.instances).toHaveLength(1)
   })
 
-  it('lists the build stages under the Refresh bar while a Refresh meets a build, and none while the tiles are read', async () => {
+  it('lists the build stages under the Refresh bar while a Refresh meets a build, then the memories read', async () => {
     renderTab()
     await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'building', progress: 0.4, phase: 'link', rows: 3, done: 1, total: 3 } as never)
@@ -299,8 +299,8 @@ describe('the memory graph reads its store only for a refresh', () => {
     const age = screen.getByTestId('memory-graph-age')
     const list = await within(age).findByTestId('memory-graph-build')
     expect(list.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('link')
-    // The build is in and the tiles are read: the bar stays, with no stage list.
-    await waitFor(() => expect(within(age).queryByTestId('memory-graph-build')).toBeNull(), { timeout: 4000 })
+    // The build is in and the tiles are read: the bar stays, with that one stage.
+    await waitFor(() => expect(within(age).getByTestId('memory-graph-build').querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read'), { timeout: 4000 })
     expect(within(age).getByRole('progressbar')).toBeTruthy()
   })
 

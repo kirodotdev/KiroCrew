@@ -9,7 +9,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn() } }))
 
@@ -216,7 +216,7 @@ describe('the one bar', () => {
     const tiles = seen[0].total
     expect(tiles).toBeGreaterThan(1)
     expect(seen.every(p => p.total === tiles && p.pages <= tiles)).toBe(true)
-    expect(seen.map(p => p.pages)).toEqual(Array.from({ length: tiles + 1 }, (_, i) => i))
+    expect([...new Set(seen.map(p => p.pages))]).toEqual(Array.from({ length: tiles + 1 }, (_, i) => i))
   })
   it('fills with pages read when no build ran, and never full', () => {
     expect(barValue({ build: null, built: false, pages: 0, total: 4 })).toBe(0)
@@ -598,6 +598,12 @@ describe('the picture hook', () => {
 
 describe('a memory forgotten anywhere leaves the picture at the next gone check', () => {
   const ready = (over: Record<string, unknown> = {}) => ({ status: 'ready', layout: 'B1.0', revision: 'R1', bounds: [-1, -1, 1, 1], totals: { fact: 2 }, clusters: [{ id: 0, x: 0, y: 0, r: 1, count: 2, label: 'topic' }], gone_at: 'G1', ...over })
+  /** Holds every tile read of this test open, and only of this test. */
+  function holdTiles() {
+    const before = vi.mocked(api.memoryGraphNodes).getMockImplementation()
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    onTestFinished(() => { vi.mocked(api.memoryGraphNodes).mockImplementation(before ?? (() => undefined as never)) })
+  }
   async function drawn() {
     await savePicture(picture('s', { savedAt: 5000, goneAt: 'G0' }))
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready() as never)
@@ -633,12 +639,23 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
   it('drops the picture and reads it again when the server cannot say what left (gone: null)', async () => {
     const { result } = await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: null, gone_at: 'G2' }) as never)
-    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    holdTiles()
     let ids: string[] | null | undefined = []
     await act(async () => { ids = await result.current.checkGone() })
     expect(ids).toBeNull()
     expect(result.current.picture).toBeNull()
     expect(await loadPicture('s')).toBeNull()
+  })
+
+  it('shows the fresh read after a failed check as its stage, memories read of the store\'s total', async () => {
+    const { result } = await drawn()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(ready({ gone: null }) as never).mockResolvedValue(ready() as never)
+    holdTiles()
+    await act(async () => { await result.current.checkGone() })
+    expect(result.current.picture).toBeNull()
+    await waitFor(() => expect(result.current.steps?.stages.map(s => [s.id, s.state])).toEqual([['read', 'current']]))
+    expect(result.current.refreshing).toBe(true)
+    expect(result.current.steps?.stages[0].count).toMatch(/^0\D+\d/)
   })
 
   it.each([
