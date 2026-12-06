@@ -17,7 +17,6 @@ import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
 import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { GraphControls } from './memoryGraph/GraphControls'
-import { GraphRereading } from './memoryGraph/GraphRereading'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
@@ -136,6 +135,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const jump = useJumpToMemories()
   /** The memory a tap or Enter opened, shown over the graph (MemoryGraphDetail). */
   const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster'> & { at?: string }) | null>(null)
+  /** The opened detail's edit box is open: its typed text outlives a drop or a new build. */
+  const editingRef = useRef(false)
+  /** A drop kept the opened detail; the fresh picture decides (see the effect below). */
+  const keptThroughDrop = useRef(false)
 
   const [height, setHeight] = useState(MIN_CANVAS)
   const [kind, setKind] = useState<KindTab>('all')
@@ -1331,7 +1334,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return () => { live = false }
   }, [search, mode, kinds, ready, store, flyTo, reloads, overview?.layout])
   // The one new-picture path (dropped, or another build): nothing that held the old picture's ids stays.
-  useNewPicture(pic.picture, pic.drops, () => { clearSelection(); setOpened(null); setLit(null); flownFor.current = null; setReloads(n => n + 1); hoveredRef.current = null; hoverShownRef.current = false; setHover(null); setLabels([]) })
+  useNewPicture(pic.picture, pic.drops, () => {
+    // A drop keeps the opened detail (its edit box and typed text) until the fresh
+    // picture says whether it still holds that memory; a new build names every memory
+    // anew, so it keeps the detail only while its edit box is open.
+    if (!picRef.current.picture) keptThroughDrop.current = true
+    else setOpened(o => (o && editingRef.current ? o : null))
+    clearSelection(); setLit(null); flownFor.current = null; setReloads(n => n + 1); hoveredRef.current = null; hoverShownRef.current = false; setHover(null); setLabels([]) })
 
   /** Light the new set (or clear it): the dots light in the point shader, by
    *  rank (ActivityRunner.setSearch); here only the links between hits follow,
@@ -1423,6 +1432,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A memory gone since the picture was read leaves it, here and in what is stored. */
   const gone = useCallback((id: string) => { forgotten(id); picRef.current.forget(id) }, [forgotten])
   // A memory forgotten anywhere leaves at the next check; an opened detail of one closes.
+  // The fresh picture after a drop: the opened detail stays when it holds the memory,
+  // or while its edit box is open (saving then meets the gone memory's own error).
+  useEffect(() => {
+    if (!keptThroughDrop.current || !pic.picture) return
+    keptThroughDrop.current = false
+    const held = pic.picture.ids
+    setOpened(o => (o && (editingRef.current || held.includes(o.id)) ? o : null))
+  }, [pic.picture])
   useEffect(() => { if (pic.answering) { const held = heldHoverRef.current; heldHoverRef.current = null; held?.() } }, [pic.answering])
   useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { if (ids.length) { cacheRef.current.forgetAll(ids); if (cosmosRef.current) liveFns.current.refreshShown('tiles') } setOpened(o => (o && ids.includes(o.id) ? null : o)) })
   /** The opened memory as the drawn picture names it: its id under the build it was
@@ -1526,25 +1543,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div></Card>
-  if (rereading) {
-    const t = shownTotals.current!
-    return <Card className="mb-0 max-w-none">{title}<GraphRereading controls={controls({ fact: t.fact || 0, directive: t.lesson || 0, episode: t.episode || 0 }, { off: true })} height={height} bar={pic.bar} steps={pic.steps} /></Card>
-  }
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
-  if (!overview) return <Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}</Card>
-  if (!ready) return <Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
+  if (!overview && !rereading) return <Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}</Card>
+  if (!ready && !rereading) return <Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p></Card>
 
-  const counts = { fact: totals.fact || 0, directive: totals.lesson || 0, episode: totals.episode || 0 }
+  // While a dropped picture is read again, the controls keep the counts last drawn.
+  const shown = rereading ? shownTotals.current! : totals
+  const counts = { fact: shown.fact || 0, directive: shown.lesson || 0, episode: shown.episode || 0 }
   // Until the canvas's first frame of dots the controls hold their place unseen
   // and the wait shows over the canvas (it enters after 300 ms, so a quick return shows none).
-  const held = !drawn && canvasError == null
+  const held = !rereading && !drawn && canvasError == null
   return <Card className="mb-0 max-w-none">
     {title}
-    {controls(counts, { hidden: held })}
+    {controls(counts, rereading ? { off: true } : { hidden: held })}
     {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
         through Retry too, while the bar under Refresh shows that read. */}
-    {!!pic.error && loadError}
+    {!rereading && !!pic.error && loadError}
     {meaningUnavailable != null && <ErrorNotice askAgent testId="memory-graph-meaning-unavailable" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
@@ -1553,11 +1568,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
-      <div ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
+      {/* A dropped picture read again: nothing of it is drawn or takes input; only the
+          canvas is cleared, and the read's step shows inside it (after 300 ms,
+          `animate-rise-late`). The frame, the title row, the controls (off) and an
+          opened detail with its edit box stay mounted. */}
+      {rereading ? <div key="cleared" data-testid="memory-graph-canvas-cleared" className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated" style={{ height }} />
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's
+      : <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
-        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />
+        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />}
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
           title={i18nT('pages.overview.memoryGraphTab.canvas_unavailable')} message={errMessage(canvasError) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} />
@@ -1571,6 +1591,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
+      {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && !touch && <p data-testid="memory-graph-pan-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.hold_space_to_pan')}</p>}
       {drawn && canvasError == null && <div className="absolute bottom-3 right-3 flex flex-col items-center gap-2">
         <IconButtonGroup>
@@ -1583,7 +1604,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>}
       {/* One mount per open (keyed by the memory), so every open reads that memory again. */}
       {opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-        onClose={() => setOpened(null)}
+        onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
         // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.
         onForgotten={() => { const now = openedNow(opened); gone(now ? now.id : opened.id); if (!now) pic.refresh() }}
         onEdited={() => { picRef.current.edited(); const now = openedNow(opened); if (now) rereadDot(now.id); else pic.refresh() }} />}

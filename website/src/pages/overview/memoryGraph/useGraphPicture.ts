@@ -336,13 +336,14 @@ function untrusted(store: string, now: () => number, error: unknown): null {
 
 /** Ask which memories left the store's layout since the picture's token, wherever
  *  they were forgotten, and take each out at once. Gives the ids taken out, or
- *  null when the check could not answer and the picture was dropped to read again:
- *  it fails CLOSED. A failed request, an answer that is not a ready overview with
- *  a gone list, and a token the server cannot answer (`gone: null`) all drop the
- *  picture. A refusal ends as any refused read does. An answer for a picture since
- *  replaced is checked again for the new one at once. Undefined when nothing was
- *  asked: no picture, a check of it already in flight, or a picture from a gateway
- *  that sends no token (none ships with this page). */
+ *  null when the server could not say what left and the picture was dropped to
+ *  read again: an answer that is not a ready overview with a gone list, or a token
+ *  the server cannot answer (`gone: null`). A failed request is no answer: the
+ *  picture stays as drawn and the next check asks again (undefined). A refusal
+ *  ends as any refused read does. An answer for a picture since replaced is
+ *  checked again for the new one at once. Undefined when nothing was asked: no
+ *  picture, a check of it already in flight, or a picture from a gateway that
+ *  sends no token (none ships with this page). */
 async function checkGone(store: string, now: () => number): Promise<string[] | null | undefined> {
   const key = store
   const entry = pictures.get(key)
@@ -354,10 +355,12 @@ async function checkGone(store: string, now: () => number): Promise<string[] | n
     o = await api.memoryGraphOverview(store, { goneSince: entry.token })
   } catch (error) {
     checking.delete(key)
-    // A refusal is not told apart here: the fresh read meets it too and ends as
-    // any refused read does (dropRefused).
+    // Refused for this session: what was kept goes, as for any refused read.
+    if (refused(error)) { dropRefused(store, error); return null }
     const e = pictures.get(key)
-    return e && e.picture === asked ? untrusted(store, now, error) : checkGone(store, now)
+    // A failed request is not an answer: the picture stays as drawn, with no notice,
+    // and the page's next check (`useGoneCheck`'s poll, or the next picture) asks again.
+    return e && e.picture === asked ? undefined : checkGone(store, now)
   }
   checking.delete(key)
   const e = pictures.get(key)

@@ -2676,8 +2676,12 @@ one stage `Reading memories` with the memories read of the overview's total
 check runs, nothing of the dropped picture is drawn or takes input, and nothing
 moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
 fieldset, with the last kind counts), only the canvas is cleared, and the same
-stage shows inside it (`GraphRereading`), entering after 300 ms so a read that
-ends sooner shows only the cleared canvas. The bar under Refresh follows the
+stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
+entering after 300 ms so a read that ends sooner shows only the cleared canvas.
+An opened detail stays mounted through it, with its edit box and typed text; when
+the fresh picture lands it stays if that picture holds the memory, or while its
+edit box is open (saving a memory gone meanwhile meets the edit's own error), and
+closes otherwise. A new build closes it unless its edit box is open. The bar under Refresh follows the
 loading card's rules: an empty track before a number, a sweep only after 3 s
 with none, and a sweep fades before a fill. The drawn picture stays usable
 (pan, zoom, tap, search, box select) until the read is done; then the new one is
@@ -2735,11 +2739,14 @@ the check asks one overview with `gone_since`, whose `gone` names the graph id
 of every row that left since (`LayoutSidecar.removed_since`, one snapshot). Each
 leaves through the same path as a forget on the page (`useGraphPicture`'s
 `checkGone`), so the forget count moves everything above, and an opened detail
-of it closes. The check fails closed: a failed request (network, timeout, any
-reply that is not a success), an answer that is not a ready overview with a list
-of ids (a layout being rebuilt, a missing or malformed list), and `gone: null`
-(another build, process or redaction set, a token older than the kept removals)
-all drop the picture, here and in the browser's store, and read it again; only
+of it closes. A failed request (network, timeout, any reply that is not a
+success) is no answer: the picture stays as drawn, with no notice, and the next
+check (the page's poll, or the next picture) asks again; a refusal ends as any
+refused read does. When the server answers but cannot say what left, the check
+fails closed: an answer that is not a ready overview with a list of ids (a layout
+being rebuilt, a missing or malformed list), and `gone: null` (another build,
+process or redaction set, a token older than the kept removals) drop the picture,
+here and in the browser's store, and read it again; only
 when that read fails too, or the check on that fresh read's own picture fails
 too, does the load error show, with Retry, and no further read starts until
 Retry. An answer for a picture since replaced checks the new one at once, and
