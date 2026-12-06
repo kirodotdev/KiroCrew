@@ -274,7 +274,7 @@ from kiro_crew.dashboard.chat_turn.session_events import (
     _restore_refused_text,
 )
 from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset  # noqa: F401
-from kiro_crew.dashboard.chat_turn.session_reset import _pending_reset_stops_session  # noqa: F401
+from kiro_crew.dashboard.chat_turn.session_reset import _owed_teardown_stops_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
     _turn_release_session,

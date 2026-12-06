@@ -517,31 +517,6 @@ def rearm_first_turn(self: SessionManager, key: str, provider: Any, *, resumed: 
         session.first_turn = FirstTurnState.RESUMED if resumed else FirstTurnState.FRESH
 
 
-def take_first_turn(self: SessionManager, key: str, provider: Any) -> bool | None:
-    """Take the first-turn observation of *key*'s live session for work started on it with no turn.
-
-    A Kiro Workflows run the dashboard's launch route starts on a chat's session
-    lives in that session's process, as one a chat turn started does. Taking the
-    observation leaves the session as that turn's claim left it: the next claim
-    reads it as a session in use (so the run-end turn reads what Kiro Agent did
-    on it), and :meth:`remove_if_unclaimed` keeps it as a claimed session instead
-    of tearing it down as a pre-warm. Only while *provider* is still the live session's. Answers whether
-    the observation taken was a resume, or None when none was armed; the caller
-    then owes the session-start context to the next turn, as a turn that sent no
-    prompt does.
-    """
-    from kiro_crew.session_parts.record import FirstTurnState
-
-    session = self._sessions.get(self._fold_key(key))
-    if session is None or session.provider is not provider:
-        return None
-    taken = session.first_turn
-    if taken is FirstTurnState.NOTHING_ARMED:
-        return None
-    session.first_turn = FirstTurnState.NOTHING_ARMED
-    return taken is FirstTurnState.RESUMED
-
-
 def record_effort_override(self: SessionManager, key: str, level: str) -> None:
     """Record *level*, picked on *key*'s live session, as its effort override.
 

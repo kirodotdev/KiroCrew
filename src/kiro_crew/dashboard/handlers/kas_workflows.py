@@ -751,10 +751,10 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     First what a chat turn runs before it claims its session, so the run starts
     on a session with the chat's current project, agent and Kiro account: a
     session reset the chat owes lands when no turn holds the chat, and a session
-    left on a previous account is retired. A session still marked for retiring,
-    or owing a reset that would tear it down (``_pending_reset_stops_session``),
-    is not used, since the chat's next turn would stop a run started on it; the
-    background start stands down for it the same way.
+    left on a previous account is retired. A session that still owes a teardown
+    (``_owed_teardown_stops_session``: a retirement, a conversation discard, or a
+    reset that would tear it down) is not used, since that teardown would stop a
+    run started on it; the background start stands down for it the same way.
 
     A chat whose turn runs, or whose process is up while it is idle, has one,
     read without a claim as the KAS local commands read it. Otherwise the
@@ -765,7 +765,7 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     """
     from kiro_crew.dashboard.chat_runner import (
         _consume_pending_reset,
-        _pending_reset_stops_session,
+        _owed_teardown_stops_session,
         _retire_sessions_on_identity_change,
         schedule_eager_spawn,
     )
@@ -777,7 +777,7 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     if not slot.running:
         await _consume_pending_reset(state, slot)
     await _retire_sessions_on_identity_change(state)
-    if _pending_reset_stops_session(state, slot) or state.sessions.is_retiring(key) is True:
+    if _owed_teardown_stops_session(state, slot):
         return None
     provider = await _inspect_live_provider(state, key)
     if provider is not None:
@@ -798,43 +798,6 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
             if not start.cancelled():
                 raise  # this request was cancelled, not the start
     return await _inspect_live_provider(state, key)
-
-
-async def _take_first_turn_for_the_run(state: Any, slot: Any, provider: Any) -> None:
-    """Leave *slot*'s session, which a run now lives on, as a chat turn's claim leaves it.
-
-    A session no turn has claimed is a pre-warm the session manager may tear
-    down (the resume pre-warm's 600 s limit, the eviction past the host's
-    allowance), and the run-end turn would read it as started afresh. So its
-    first-turn observation is taken (``SessionManager.take_first_turn``) and its
-    session-start context is handed to the chat's next turn, as turn admission
-    does for a turn that sends no prompt: a history replay for a fresh session,
-    the member's reinjection for a resumed one. The member activity row and Bot
-    harness notice a first claim writes are written here for the same reason.
-    """
-    from kiro_crew.bot_chat_app_tools import deliver_harness_notice
-    from kiro_crew.dashboard.chat_runner import record_activity
-    from kiro_crew.dashboard.chat_utils import effective_session_key
-
-    key = effective_session_key(slot)
-    resumed = state.sessions.take_first_turn(key, provider)
-    if resumed is None:
-        return
-    if resumed:
-        state.sessions.mark_needs_reinjection(key)
-    else:
-        state.sessions.mark_provider_switch_replay(key)
-    await deliver_harness_notice(slot, key)
-    if slot.agent:
-        await asyncio.to_thread(
-            record_activity,
-            slot.agent,
-            key,
-            slot.memory_mode or "",
-            project=slot.project or "",
-            via="chat",
-            dedupe_session=True,
-        )
 
 
 async def api_kas_run_start(request: web.Request) -> web.Response:
@@ -914,7 +877,6 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
-    await _take_first_turn_for_the_run(state, slot, provider)
     workflow_id = row.get("workflowId")
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(

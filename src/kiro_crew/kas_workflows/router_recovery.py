@@ -190,6 +190,19 @@ def slots_driven_by(self: KasWorkflowRouter, runtime: Any) -> frozenset[str]:
     return frozenset(slots)
 
 
+def drives_a_run_under(self: KasWorkflowRouter, runtime: Any, session_id: str) -> bool:
+    """Whether *runtime* drives a run, finished or not, whose parent session is *session_id*.
+
+    That process then holds the turn Kiro Agent starts on *session_id* at the
+    run's end, even on a first claim of the session: the dashboard's launch
+    route starts a run on a chat's session without claiming it.
+    """
+    return any(
+        ref() is runtime and self.mirror.parent_of(wid) == session_id
+        for wid, ref in self._run_runtime.items()
+    )
+
+
 def due_reconnects(self: KasWorkflowRouter, only: Collection[str] | None = None) -> list[str]:
     """Chats whose undriven runs are due an automatic reconnect turn, marked tried.
 
