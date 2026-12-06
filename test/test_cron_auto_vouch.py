@@ -20,11 +20,11 @@ from kiro_crew.cron_service.owner_grant import migrate_owner_grants
 
 
 @pytest.fixture(autouse=True)
-def _outside_sandbox(monkeypatch):
+def _outside_sandbox(_floor_monkeypatch):
     """A host process: no marker, no launch mark, no kernel or cgroup confinement."""
-    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
-    monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", False)
-    monkeypatch.setattr(
+    _floor_monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    _floor_monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", False)
+    _floor_monkeypatch.setattr(
         "kiro_crew.sandbox_unavailable.agent_confinement_evidence", lambda *a, **k: None
     )
 
