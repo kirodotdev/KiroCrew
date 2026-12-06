@@ -315,6 +315,33 @@ async def test_a_busy_chat_is_left_to_its_own_turn(monkeypatch):
     assert result == [("w1", "chat-1", "False")]
 
 
+async def test_a_chat_pause_all_holds_gets_no_reconnect_turn_and_keeps_its_runs(monkeypatch):
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Given: an idle chat that Pause all holds, with an interrupted run of its own
+    router, _reader = _router([_run("w1", "chat-1", **STALE)], ["chat-1"])
+    slot = SimpleNamespace(key="chat-1", project="", running=False, task=None)
+    slot.enqueue_or_run_prompt = lambda *_a, **_k: pytest.fail("a paused chat gets no turn")
+    state = SimpleNamespace(
+        get_slot=lambda k: slot if k == "chat-1" else None, push_slots_update=lambda: None
+    )
+    monkeypatch.setattr(router_mod, "get_router", lambda: router)
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda held: held is slot)
+
+    async def sleep(_secs: float) -> None:
+        return None
+
+    # When: the boot pass reaches the chat
+    outcomes = await handlers.recover_runs_on_boot(
+        state, sleep=sleep, load_config=lambda: _config("kas", True)
+    )
+
+    # Then: no reconnect turn was queued, and the run waits for the chat's next turn
+    assert outcomes == [("w1", "chat-1", "skipped: its chat could not take the turn")]
+    assert router._undriven_live("chat-1") == ["w1"]
+
+
 async def test_a_turn_started_while_a_cold_chat_reads_its_window_is_left_to_itself(monkeypatch):
     from kiro_crew.dashboard.handlers import kas_workflows as handlers
 

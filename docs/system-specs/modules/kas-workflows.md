@@ -25,7 +25,8 @@ plus the seams in the ACP layer named below. Kiro Crew's own engine, which runs
   Without the turn starter nothing could answer a run's steps or read its end, so
   the switch turns nothing on.
 
-The dashboard calls the router's entry points (`router.launch_from_turn`,
+The dashboard calls the router's entry points (`KasWorkflowRouter.launch_request`
+and `start_in_session`, `router.reconnect_from_turn`,
 `router.observe_from_turn`, `KasWorkflowRouter.recover_on_boot`,
 `router.install_turn_starter` and `router.install_dashboard_hooks`) and the chat
 helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
@@ -45,8 +46,8 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
 | `src/kiro_crew/kas_workflows/launch_setting.py` | A dashboard chat's "Use workflows" option (`workflowLaunch`): reading it, the person's remembered pick, and setting it on a new session ("Use workflows, per chat", below). |
-| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launch and observe turns, `reattach`, the redaction sites. |
-| `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`PendingLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
+| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launches, reconnect and observe turns, `reattach`, the redaction sites. |
+| `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`WorkflowLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
 | `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
 | `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a run's project, a step transcript. |
@@ -218,16 +219,19 @@ render; each move calls `DashboardHooks.changed`, which must return at once) and
 
 Every run has a visible parent, the chat it belongs to:
 
-- **Launch.** The dashboard registers a pending launch (`prepare_launch`, single
-  use, 600 s, at most 32 pending) and sends the chat a marker message,
-  `Start workflow ... (launch <token>)` with a 32-hex token. The turn that message
-  starts claims the chat's session, and `launch_from_turn` sends
-  `_kiro/workflow/new` and `invoke` on the chat's own process with the chat's ACP
-  session as `parentSessionId`. No model prompt is sent for the launch. When the
-  launch is a new chat's first turn, the project pick before it armed a deferred
-  session reset; that reset spends itself with no teardown because the session
-  already runs in the chat's project, so the run is not stopped at the turn's end
-  (session.md, "Session Resume (SessionMap)").
+- **Launch.** `launch_request` checks a launch against its bounds (the source
+  against `MAX_DEFINITION_BYTES`, each field against 4,096 characters, the inputs
+  against `MAX_LAUNCH_INPUTS`) and returns a `WorkflowLaunch`, or refuses with a
+  `KasWorkflowError` whose text is safe to show. `start_in_session` sends
+  `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
+  chat's ACP session as `parentSessionId`. The router stores no launch and writes
+  no marker message, and no model prompt is sent for the launch. The dashboard's
+  launch route calls both at once on the chat's live session, beside a turn the
+  chat may be running, after awaiting the chat's background start when it has no
+  session. It refuses with a 409 when Pause all holds the chat, no session comes
+  up or the session is not on Kiro Agent, and writes the chat one Started row once
+  the run starts ("The dashboard", below). Nothing waits in the chat's queue and
+  nothing is kept for later.
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -247,9 +251,11 @@ Every run has a visible parent, the chat it belongs to:
 - **Rows in the chat.** Each run end and each step note to the parent writes one
   `notice` row in the chat (`DashboardHooks.append_marker`), and each held ask
   posts one critical bell note (`DashboardHooks.notify`) that is marked read once
-  the ask is gone. A linked channel thread echoes the three marker messages and the
-  notice rows as plain English lines (`workflow_markers.mirror_line`,
-  `workflow_markers.event_line`), never with the token or the working directory.
+  the ask is gone. A linked channel thread echoes the reconnect and observe
+  markers, any launch row (`Start workflow ... (launch <token>)`) a transcript
+  still holds, and the notice rows as plain English lines
+  (`workflow_markers.mirror_line`, `workflow_markers.event_line`), never with the
+  token or the working directory.
 
 ### A step's request
 
@@ -512,7 +518,9 @@ any other reason, a finished one and one with no live process hold nothing.
   sent nothing. `schedule_reattach` runs it in the background on an ordinary chat
   turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
   chat every 120 s and three tries per loss; with `only` it names, and marks tried,
-  only the chats given.
+  only the chats given. The automatic reconnects (the crash pass, boot recovery)
+  skip a chat whose turn runs or that Pause all holds, and its next ordinary turn
+  reattaches its runs; for a held chat that turn comes after Resume all.
 - `slots_driven_by(runtime)` names the chats of the unfinished runs routed to a
   process, alive or not, so it still answers when read at that process's death.
   With `due_reconnects(only=...)` it serves the dashboard's crash pass: after a Kiro
@@ -562,25 +570,41 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   recipe directory's check, a launch runs in its
   chat's own project, every answer passes the dashboard's recursive redaction, and
   the module is a registered redaction sink.
-- A launch (`POST /api/workflows/kas/runs`) names an open chat. The route registers
-  the pending launch (`prepare_launch`), queues the launch marker as that chat's next
-  turn and answers 202; the run starts on the chat's own session when that turn runs.
-  Before it queues, it loads the chat's transcript window off the loop
-  (`load_window_off_loop`) and answers 400 `invalid_slot` if the chat closed
-  meanwhile. The observe starter loads it the same way: for a chat restored at
-  gateway start the observe turn is queued once the window is loaded, after the
+- A launch (`POST /api/workflows/kas/runs`) names an open chat and starts the run
+  at once on that chat's own Kiro Agent session. After the body checks (400s), a
+  chat Pause all holds is refused with 409 `crew_paused` and the send's text,
+  `bot_pause.paused_text(slot, "send")`. The route then loads the chat's transcript
+  window off the loop (`load_window_off_loop`), since the Started row is written
+  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It reads the
+  chat's live provider without claiming it (`state.sessions.get_provider` on
+  `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
+  chat's background start still in flight, else starts one at once
+  (`schedule_eager_spawn` with no debounce, resuming a resumable session, at the
+  owner's start priority), and reads again. Then come `launch_request`,
+  `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
+  A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
+  session came up ("The workflow could not start: this chat has no running
+  session. Send a message first, then run `/workflow-run` again."), the session is
+  not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
+  500 `kas_workflow_failed`. A started run writes the chat one assistant row
+  ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
+  approvals appear in the run view. Kiro Agent posts a summary here when the run
+  ends."), records `workflow.kas.start allowed` and answers 200
+  `{slot, workflowId, run}`, `run` being the router's row for the run. No turn is
+  queued and nothing is kept. The observe starter loads the window too: for a chat
+  restored at gateway start the observe turn is queued once the window is loaded, after the
   same closed and busy checks, and its token is dropped when it does not start. A
   chat that Pause all holds counts as busy there, so no observe turn waits in its
   queue for the pause to lift.
-  Turn admission knows a launch, reconnect or observe marker only as the whole
-  prompt, so a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
+  Turn admission knows a reconnect or observe marker only as the whole prompt, so
+  a marker queued behind a busy turn drains alone (`DRAINS_ALONE_META`),
   never merged with another queued message, whatever
   `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader) before the turn can
-  start a run, so a launched run and one the model starts both find their chat. The
-  launch and reconnect markers are answered by `launch_from_turn` and the observe
-  marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
+  start a run, so a run the model starts finds its chat (the launch route names the
+  session itself). The reconnect marker is answered by `reconnect_from_turn` and the
+  observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval
   window, and a steer sent during an observe turn is queued as the chat's next turn.
@@ -611,21 +635,25 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
   No read sends a turn or decides a held approval. `POST .../slots/{slot}/reconnect`
-  sends a chat its reconnect turn at once and resets its automatic tries. Every
+  sends a chat its reconnect turn at once and resets its automatic tries. For a
+  chat Pause all holds it answers 409 `crew_paused` with the send's text,
+  `bot_pause.paused_text(slot, "send")` ("This crew is paused. Resume it from the
+  Board."), queues nothing and leaves the tries as they were. Every
   reconnect turn (this route, the crash pass, boot recovery) goes through
   `_send_reconnect`, which loads a chat's transcript window off the loop first
   (`load_window_off_loop`), since a chat restored at gateway start has not read it.
   The crash pass and boot recovery load it before they check whether the chat is
-  busy or the gateway is stopping, so a turn the person starts during the read is
-  seen and gets no reconnect turn queued behind it.
+  busy, held by Pause all (`_busy_or_paused`) or the gateway is stopping, so a turn
+  the person starts during the read is seen and gets no reconnect turn queued
+  behind it.
 - When a Kiro Agent process crashes (`runtime_death.subscribe`, a death whose
   `expected` is False), the dashboard waits `EXIT_RECONNECT_WAIT_SECS` (45 s: KAS's
   30 s claim on the dead process's runs plus 15 s) and sends a reconnect turn to
   each chat whose runs that process drove (`slots_driven_by`) and that
   `due_reconnects(only=...)` names (`kas_workflow_triggers.reconnect_after_process_exit`),
   after waiting up to `BOOT_RECOVERY_TURN_SECS` for a chat's running turn; a chat
-  still busy is left to its next ordinary turn. A crash inside the wait moves the one
-  pass to the same delay after it. A teardown the gateway chose, an idle expiry
+  still busy, or one Pause all holds, is left to its next ordinary turn. A crash
+  inside the wait moves the one pass to the same delay after it. A teardown the gateway chose, an idle expiry
   included, sends nothing, nor does anything while the gateway stops or with the
   switch off.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
@@ -636,7 +664,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
   `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
-  chat busy with a turn gets no extra one: that turn reattaches its runs.
+  chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
+  chat Pause all holds: its runs wait for its first turn after Resume all.
 - The rewind, edit-resend and regenerate routes refuse with the rewind guard's 409
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
@@ -1116,7 +1145,7 @@ cannot be read refuses the edit too. The refusal lists each live run's id and na
 
 `src/kiro_crew/security_posture_sinks_gateway.py` registers three sinks:
 `kas_workflows/router.py` (run and step names, step notes, held approval titles,
-commands and plan text, the launch and reconnect replies), `kas_workflows/asks.py`
+commands and plan text, the reconnect replies), `kas_workflows/asks.py`
 (question text, answer labels, plan task text) and
 `kas_workflows/step_transcripts.py` (a step's conversation, redacted as it is
 rendered). Each redacts where the text is built or served, before any chat row,
@@ -1127,8 +1156,8 @@ bell note, security log row or card sees it.
 | Limit | Value | Where |
 |---|---|---|
 | Held approvals | 64 | `MAX_PENDING_APPROVALS` |
-| Pending launches, pending observes | 32 each | `MAX_PENDING_LAUNCHES`, `MAX_PENDING_OBSERVES` |
-| Launch and reconnect token life | 600 s | `LAUNCH_TTL_SECS` |
+| Pending reconnects, pending observes | 32 each | `MAX_PENDING_RECONNECTS`, `MAX_PENDING_OBSERVES` |
+| Reconnect and observe token life | 600 s | `MARKER_TTL_SECS` |
 | Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
 | Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |
