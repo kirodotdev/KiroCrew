@@ -159,10 +159,10 @@ SHIPPED_PINS = [
     {
         "name": "issue-radar",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar",
-        "commit": "51a5dc353fae29c5af25d272dd119174998c174f",
-        "version": "0.1.4",
-        "treeSha256": "84fff92e3400e8ddc31722fcc9fa626be8aaac78d8a1a69eab48215bba8b6a78",
-        "archiveSha256": "23f9c60ec17786111f5bc41573f873f0fea8eff035ebd2076892ded03370380a",
+        "commit": "2143e8f37b908d86132a1ff6ba6e3af6bf5822dd",
+        "version": "0.1.5",
+        "treeSha256": "0e17d474493a79b80c309f193b7dab9cf2420101eca205c72a5b786bc7bff9af",
+        "archiveSha256": "16a8b01e1c085d640682e098638a7bd2281b3479d1f8d011f41f476449689b6f",
         "minAppSdkLevel": 53,
         "legacyNav": {"route": "/issue-radar", "icon": "Radar"},
         # ``adoption_pin.py freeze issue-radar``: the copy at the parent of the commit
