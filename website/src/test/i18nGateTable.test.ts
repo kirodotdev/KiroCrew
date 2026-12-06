@@ -397,3 +397,15 @@ describe('a script that never finishes ends the run instead of holding it silent
     expect(res).toEqual({ status: 3, text: 'outerr' })
   })
 })
+
+describe('the passthrough script exits on its own, not through process.exit', () => {
+  // `process.exit()` stops V8's worker threads before the heap, so a background compile
+  // waiting on a main-thread GC can hang the exit until the watchdog above kills the
+  // script. The race is too rare to drive here, so this pins the exit shape.
+  const src = readFileSync(resolve(__dirname, '../../scripts/check-untranslated-values.mjs'), 'utf-8')
+
+  it('sets the exit code instead of calling process.exit(0)', () => {
+    expect(src).not.toMatch(/^\s*process\.exit\(0\)/m)
+    expect(src).toMatch(/^process\.exitCode = 0$/m)
+  })
+})
