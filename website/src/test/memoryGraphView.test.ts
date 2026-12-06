@@ -156,6 +156,15 @@ describe('memory names on the canvas', () => {
       .toBe('A shell command blocked with "unresolved shell variable"')
   })
 
+  it.each([
+    ['a danda', 'Deploy हो गया। Rollback owner is Priya', 'Deploy हो गया'],
+    ['a double danda', 'रिलीज़ तैयार है॥ Rollback owner is Priya', 'रिलीज़ तैयार है'],
+    ['the Urdu full stop', 'ریلیز تیار ہے۔ Rollback owner is Priya', 'ریلیز تیار ہے'],
+    ['the Arabic question mark', 'هل الإصدار جاهز؟ Rollback owner is Priya', 'هل الإصدار جاهز؟'],
+  ])('ends an experience\'s first clause at %s', (_mark, label, title) => {
+    expect(canvasLabel({ kind: 'episode', label, record: { id: 'e7' } })).toBe(title)
+  })
+
   it('wraps a title over two lines of whole words, or leaves it unnamed rather than cut it', () => {
     expect(memoryLines('cli help probe is policy blocked', w)).toEqual(['cli help probe is', 'policy blocked'])
     expect(memoryLines('Inside the sandbox', w)).toEqual(['Inside the sandbox'])
