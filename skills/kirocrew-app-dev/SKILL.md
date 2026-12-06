@@ -464,7 +464,7 @@ schedule configuration visible in the app UI and README.
 **A 5-minute schedule gets no jitter from the platform, so add your own.**
 `compute_jitter` (`src/kiro_crew/cron_service/schedule.py`; `cron.py` only
 aliases it as `_compute_jitter`) returns `0.0` for a `strict_schedule` job, a
-one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
+`notify_only` reminder, a one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
 expands (via croniter) to `*` or to more than one value, so ranges, lists and
 steps all count; only hourly schedules get spread (0 to 5 minutes) and daily
 ones (0 to 59).
