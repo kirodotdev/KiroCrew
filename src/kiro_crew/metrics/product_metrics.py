@@ -210,8 +210,8 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _CHAT_RUNTIME_SHARE
 )
 
-#: Names held back from EVERY network destination until a privacy review signs
-#: off what their points add up to. A PENDING name below only stays out of the
+#: Names held back from EVERY network destination until a privacy sign-off
+#: clears what their points add up to. A PENDING name below only stays out of the
 #: product allowlist, so a destination with no ``allow`` would still send it; a
 #: held name is dropped for each destination ``provider._build_otlp_reader``
 #: builds, whatever its ``allow`` says (none, a preset, or a list that names it),

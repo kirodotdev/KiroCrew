@@ -3339,7 +3339,7 @@ Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
 
 The attributes above are what the emit sites pass. The nine `kirocrew.app.*` lifecycle, session,
-run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the last three rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
+run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the `kirocrew.tips.feedback`, `kirocrew.feature_video.status` and `kirocrew.milestone.*` rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
 subset of `PRODUCT_METRICS`). On the live provider `MetricsRecorder` creates them on
 a second meter with scope `kiro.crew` (every other metric uses `kiro_crew`) and
 reshapes their attributes on the way in, so every sink sees: `Feature` (`tips`,
