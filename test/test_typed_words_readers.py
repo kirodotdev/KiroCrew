@@ -103,12 +103,14 @@ READERS: dict[str, Reader] = {
         "reads the user segments `_segment_user_span` made, and a turn marked injected " "has none",
     ),
     "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_turn_build_prompt": Reader(
-        {"_jev_route_text": 2, "user_typed_len": 2},
+        {"_jev_route_text": 2, "user_typed_len": 2, "user_typed_message": 1, "SOURCE_USER": 1},
         0,
         "the typed span the context build marks as the user segment, which "
-        "`_segment_user_span` replaces for a turn marked injected, the memory recall "
-        "query, and the skill triggers, which pre-load the skills the turn's ask names: "
-        "a launch's text is its ask, and a skill asks the person for nothing",
+        "`_segment_user_span` replaces for a turn marked injected, narrowed to the "
+        "message's own user segment when its producer marked the rest as context, the "
+        "memory recall query, and the skill triggers, which pre-load the skills the "
+        "turn's ask names: a launch's text is its ask, and a skill asks the person for "
+        "nothing",
     ),
     "src/kiro_crew/dashboard/chat_turn/queue_drain.py::_start_next_queued_turn": Reader(
         {"deliver_as_typed": 4},
@@ -124,10 +126,12 @@ READERS: dict[str, Reader] = {
         "dashboard sent as sent from Kiro Crew; it grants nothing",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_admission.py::_turn_admit": Reader(
-        {"user_typed_len": 1, "user_typed_message": 3},
+        {"SOURCE_USER": 1, "user_typed_len": 1, "user_typed_message": 3},
         0,
-        "records the typed form before expansion, and the session log's accepted body "
-        "on a refused expansion; the log names the actor apart",
+        "records the typed form before expansion, the session log's accepted body "
+        "on a refused expansion, where the log names the actor apart, and the early "
+        "recall embed, which reads only the user segment the build ranks; none grants "
+        "anything",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py::_turn_dispatch_gates": Reader(
         {
@@ -155,6 +159,13 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is composed, not typed",
+    ),
+    "src/kiro_crew/dashboard/openai_compat.py::_flatten_messages": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "writes the last user message as the one user segment and the request's history "
+        "as injected; `_segment_user_span` replaces every segment of a turn marked "
+        "injected",
     ),
     "src/kiro_crew/dashboard/openai_compat.py::api_completions": Reader(
         {"_message_is_typed": 1},
