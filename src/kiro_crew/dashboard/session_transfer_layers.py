@@ -54,14 +54,20 @@ def _read_chained_history(
     :func:`build_transfer_bundle_async`.
 
     Read through the DERIVATION seam
-    (:meth:`ConversationLog.derive_messages_chained_with_keys`), which validates
+    (:meth:`ConversationLog.derive_messages_chained_full_with_keys`), which validates
     the file's own privacy contract and returns the exact chained membership under
     the same lock as the rows. The callers carry those keys to their publication
     hold so an assembled bundle is refused if that membership changes before
     egress. Test doubles without the keyed seam retain their single-key behavior.
+
+    The full corpus puts each chain member's size-rotated archive head before its
+    live rows, the same rows the chat's earlier-history paging shows, so a chat
+    past the rotation size is not handed over as its newest rows alone.
     """
     if state.conversation_log:
-        keyed_reader = getattr(state.conversation_log, "derive_messages_chained_with_keys", None)
+        keyed_reader = getattr(
+            state.conversation_log, "derive_messages_chained_full_with_keys", None
+        )
         if callable(keyed_reader):
             return keyed_reader(session_key)
         return state.conversation_log.derive_messages_chained(session_key), (session_key,)

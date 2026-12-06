@@ -1486,6 +1486,19 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    except OSError:
+        # The transcript or its rotated archive would not read. Shipping without
+        # the archive would drop the chat's oldest rows, so nothing is sent; the
+        # History view answers the same condition with a retryable 503.
+        logger.warning("send_session: could not read slot=%s", slot.key, exc_info=True)
+        _audit("send_session", "failure", request_id=instance_id, error="transcript unreadable")
+        return web.json_response(
+            {
+                "error": "the session could not be copied consistently right now; please retry",
+                "code": "transfer_snapshot_unstable",
+            },
+            status=503,
+        )
 
     def _recheck_before_post() -> dict | None:
         # Serialising a large session takes long enough for the privacy line to

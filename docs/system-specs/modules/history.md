@@ -400,7 +400,11 @@ When a chain member after the first has rotated-archive segments, the archived
 block sits between rows the page serves, so slot detail serves that page through
 `read_messages_chained_full` rather than leaving the block unreachable. A
 rotated-archive read that fails answers the retryable `503 history_corpus_unreadable`
-instead of a page that silently omits the archive.
+instead of a page that silently omits the archive. The transfer bundle (send and file
+export) reads the same full chain (`derive_messages_chained_full_with_keys`), so a chat
+past the rotation size travels with its archived rows, oldest first. An archive that
+will not read sends nothing: the send answers the retryable `503
+transfer_snapshot_unstable` and the export its `500 export_failed`, both audited.
 A transcript whose metadata line carries a `display_floor` (a row `ts`;
 `dashboard/display_floor.py`) is served without the rows stamped at or before it:
 every slot-detail route's composed page, the no-limit one included, and the resume
