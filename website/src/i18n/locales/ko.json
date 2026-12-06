@@ -1907,6 +1907,8 @@
     "statusSeen": "확인됨",
     "statusUnavailable": "사용 불가",
     "stopBtn": "실행 중지",
+    "stoppingBtn": "중지 중…",
+    "stoppingStatus": "중지 중 — 현재 변경을 마친 후 실행이 종료됩니다.",
     "title": "Auto-Improvement",
     "toggleDetail": "발견 항목 상세 보기",
     "truncated": "생략됨",

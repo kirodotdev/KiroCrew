@@ -1619,6 +1619,8 @@
     "components.crewIcons.name_music": "One option in the remote crew icon picker (Settings > Remote Crew): the picture of a music note. Read aloud and shown as a tooltip; a noun naming the picture.",
     "pages.membersPage.goals_checkin_off": "Bot Schedules tab (Proactive section), the check-in tile under a switch that is turned off (Daily Goal Reminder / Weekly report / Monthly review): the state word \"Off\", shown where an on tile shows its run time.",
     "pages.membersPage.goals_reports_none_turn_on": "Bot Goals tab, Reports card with no report yet. <schedules/> is replaced by the Schedules tab's name as a link to that tab, where the Weekly report and Monthly review check-ins are switched on; keep the tag as is. Use the same names those switches use.",
-    "pages.membersPage.checkins_reports_on_goals": "Bot Schedules tab, one link line under the Check-ins card: the weekly and monthly reports those check-ins write are listed on the Goals tab; tapping it opens that tab. Followed by a chevron icon."
+    "pages.membersPage.checkins_reports_on_goals": "Bot Schedules tab, one link line under the Check-ins card: the weekly and monthly reports those check-ins write are listed on the Goals tab; tapping it opens that tab. Followed by a chevron icon.",
+    "autoImprovement.stoppingBtn": "Label of the busy button that replaces \"Stop run\" after the user pressed it, while the run winds down. The button stays focusable but does nothing when pressed again. Present progressive of the verb \"stop\" (the run is being stopped), ending in an ellipsis.",
+    "autoImprovement.stoppingStatus": "Status line next to that button while the run winds down after Stop. \"Change\" is the code change the run is currently testing; the run finishes it and then ends. No placeholders."
   }
 }

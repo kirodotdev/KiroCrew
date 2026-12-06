@@ -1953,6 +1953,8 @@
     "statusSeen": "Gesehen",
     "statusUnavailable": "Nicht verfügbar",
     "stopBtn": "Lauf stoppen",
+    "stoppingBtn": "Wird gestoppt…",
+    "stoppingStatus": "Wird gestoppt — die aktuelle Änderung wird abgeschlossen, dann endet der Lauf.",
     "title": "Selbstverbesserung",
     "toggleDetail": "Befunddetails anzeigen",
     "truncated": "gekürzt",

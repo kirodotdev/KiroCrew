@@ -1999,6 +1999,8 @@
     "statusSeen": "Vu",
     "statusUnavailable": "Indisponible",
     "stopBtn": "Arrêter",
+    "stoppingBtn": "Arrêt en cours…",
+    "stoppingStatus": "Arrêt en cours — la modification actuelle se termine, puis l’exécution prend fin.",
     "title": "Auto-amélioration",
     "toggleDetail": "Afficher les détails du constat",
     "truncated": "tronqué",

@@ -1999,6 +1999,8 @@
     "statusSeen": "Visto",
     "statusUnavailable": "Indisponível",
     "stopBtn": "Parar execução",
+    "stoppingBtn": "Parando…",
+    "stoppingStatus": "Parando — concluindo a alteração atual, depois a execução termina.",
     "title": "Automelhoria",
     "toggleDetail": "Mostrar detalhes da constatação",
     "truncated": "truncado",

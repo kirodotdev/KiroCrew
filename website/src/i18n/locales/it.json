@@ -1999,6 +1999,8 @@
     "statusSeen": "Visto",
     "statusUnavailable": "Non disponibile",
     "stopBtn": "Ferma esecuzione",
+    "stoppingBtn": "Arresto in corso…",
+    "stoppingStatus": "Arresto in corso — completamento della modifica attuale, poi l’esecuzione termina.",
     "title": "Automiglioramento",
     "toggleDetail": "Mostra i dettagli del rilievo",
     "truncated": "troncato",
