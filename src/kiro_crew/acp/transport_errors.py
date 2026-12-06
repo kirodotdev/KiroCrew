@@ -282,7 +282,13 @@ class AcpProcessDied(AcpError):  # noqa: N818
     An ambiguous death is never transient: a retry ladder that re-sends on a
     transient verdict would replay exactly the prompt that may have run, so the
     verdict is pinned False rather than left to the message's wording.
+
+    ``scope_start_refused`` is the client's twin of ``AcpRuntimeDead``'s: the
+    process exited during scope admission while the user manager was not up
+    (``acp.user_manager_exit``). Set only by the client's ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False, **kwargs: object) -> None:
         # Forward transient/code to AcpError so AcpRegistrationRateLimited (which

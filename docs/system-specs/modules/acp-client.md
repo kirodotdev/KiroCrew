@@ -7279,6 +7279,39 @@ writes anything to the agent's stdin:
   failed. `scope_admission.exit_evidence` waits for the tail and the exit status
   the same way as for an `initialize` death, and publishes the tail only through
   `safe_stderr_tail` (`scope_admission.published_stderr_tail`).
+- An exit during the wait while the user manager is not up is a scope that could
+  not be made, so the agent never ran. On that exit `_admit_scope` reads
+  `systemctl --user is-system-running` once (`user_manager_exit.manager_unavailable`):
+  any word but `running` or `degraded`, or none (no bus), marks the death
+  `scope_start_refused = True` (`AcpRuntimeDead` on the runtime, `AcpProcessDied`
+  on the client). The decision reads no stderr, so it holds for an incognito or
+  temporary session too, and for every way systemd-run words it: how far the
+  manager's exit got decides whether it prints a transaction refused as
+  `destructive`, `Failed to connect to bus: <errno>`, or a cancelled job. A scope
+  refused by a manager that is up (a bad property, a cgroup limit, a policy) is
+  not marked, and fails as before. The commonest cause is a manager whose exit is
+  running or just ended (the account's last logout with linger off, a restart of
+  `user@<uid>.service`), and a killed chat's recovery respawns inside that
+  window. `acp/user_manager_exit.py` owns the retry.
+  `spawn_riding_out_manager_exit`, which `_spawn_admitted_rederiving_once` calls
+  for each attempt, runs `settle` and starts once more after
+  `_revive_after_failed_start`. A second refusal propagates with the sandbox's
+  own sentence for a user manager that is not running appended
+  (`sandbox_cgroup._CGROUP_LINGER_REMEDY`, which names `loginctl enable-linger`),
+  and so does a
+  refusal on a remote-workspace handle, whose relay the failed start closed. The
+  KAS engine retries do not count a refused scope as an engine failure
+  (`runtime_spawn_entry._engine_start_failure`), so it never moves a chat off the
+  engine. `settle` waits
+  while `systemctl --user is-system-running` says `stopping`, it reads it again
+  every 0.25 s, for at most `SETTLE_BOUND_S` (30 s). Whatever it read, it then expires the cgroup
+  probe's cached answer (`sandbox_cgroup.expire_cgroup_scope_probe`), because the
+  dead manager's socket files can outlive it and look live to every stat. The respawn reads the probe afresh: under the next manager it is
+  scoped, and with no manager it goes unscoped, the probe's existing fallback
+  with its SECURITY log line. `AcpClient.ensure_ready` already retries a start
+  once. When the first attempt's death is marked `scope_start_refused`, it awaits
+  `settle` before that retry. Pinned by `test/test_acp_user_manager_exit.py` and
+  `test/test_acp_client_scope_admission.py`.
 
 `AcpClient` runs the same stage on its own spawn path. `_spawn` names the scope
 `kirocrew-cl-<process instance>.scope` (`scope_unit_name` and `name_scope_unit`

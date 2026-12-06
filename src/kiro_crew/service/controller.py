@@ -376,6 +376,12 @@ def install_service(headless: "bool | None" = None) -> int:
         linger = linux.enable_service_account_linger()
         if linger is not None:
             print(f"   {'' if linger[0] else 'Warning: '}{linger[1]}")
+        # The gateway's one-time catch-up for older installs reads this record.
+        from kiro_crew.service import linger_keep
+
+        linger_keep.note_install_step(
+            "not_needed" if linger is None else ("turned_on" if linger[0] else "refused")
+        )
         _print_headless_auth_warning()
         _print_dropped_host_env_warning(plat)
         print()
