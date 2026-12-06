@@ -68,7 +68,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_kas_shutdown_unconfirmed": ("data", False, "", ""),
     "_kas_unconfirmed_runtime": ("data", False, "", ""),
     "_kas_unconfirmed_session_id": ("data", False, "", ""),
-    "_load_session_with_retry": ("function", True, "52b40c9d529b", "acp_runtime_start"),
+    "_load_session_with_retry": ("function", True, "4e45b8d1ee8b", "acp_runtime_start"),
     "_member_session_key": ("function", False, "bb418bb7ece8", "acp_runtime_start"),
     "_note_zero_tool_servers": ("function", True, "b60c5fea256e", "acp_runtime_start"),
     "_owning_channel_id": ("function", False, "f21e39ec5ffb", "acp_runtime_start"),
