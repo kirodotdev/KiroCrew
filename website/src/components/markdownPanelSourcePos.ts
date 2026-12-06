@@ -264,3 +264,28 @@ export function selectedMarkdownSource(root: HTMLElement, content: string, saved
   if (start > end) return undefined
   return content.slice(starts[start - 1], ends[end - 1])
 }
+
+/**
+ * The 1-based source line of the block at the top edge of `viewport`, read from
+ * the rendered preview under `root`: the deepest stamped element that crosses the
+ * top edge, else the first one below it. Prose carries `data-sourcepos` (shifted
+ * by its `[data-block-start]` group) and a fenced code block `data-source-lines`.
+ *
+ * The line is a block's FIRST line, not the exact row the reader sees: the
+ * preview only knows where each block starts, and soft wrapping breaks any finer
+ * correspondence. That is close enough to open the editor where the reader was.
+ */
+export function topVisibleSourceLine(root: HTMLElement, viewport: HTMLElement): number | undefined {
+  const top = viewport.getBoundingClientRect().top
+  let crossing: number | undefined
+  let below: number | undefined
+  for (const el of root.querySelectorAll('[data-sourcepos], [data-source-lines]')) {
+    const rect = el.getBoundingClientRect()
+    if (rect.height === 0 && rect.width === 0) continue
+    const lines = el.hasAttribute('data-source-lines') ? fenceLines(el) : sourceLines(el, root)
+    if (!lines) continue
+    if (rect.top <= top && rect.bottom > top) crossing = lines[0]
+    else if (rect.top > top) { below = lines[0]; break }
+  }
+  return crossing ?? below
+}
