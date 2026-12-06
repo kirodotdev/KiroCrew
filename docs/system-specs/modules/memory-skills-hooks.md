@@ -2368,26 +2368,109 @@ nearest the middle when the file has none. A row placed later, or placed again
 free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
 the build's count per topic kept as `slots` in the file's meta), so the slot a
 moved row leaves is filled by its topic's next placement and a topic keeps one
-filled round between builds; once a topic's slots are all taken, a row keeps
-the place its map gave it. The file holds positions, the
+filled round between builds. A slot counted free is still tested against the
+dots really there (any dot within half a spacing of it, held by a neighbouring
+slot or between slots, makes it taken). Once a topic's slots are all taken, a
+row goes between them, inside its own disc (`_Slots._between`): the point of the
+sunflower of four times the disc's slots nearest its place that is at least half
+a slot spacing from every dot of the file; the disc does not grow, so it never
+reaches a neighbour (a full sunflower leaves about two such points per slot).
+Only with none left does the disc take the next slot of its own sunflower, one
+past its last (`_Slots.grow`: the radius goes to `r * sqrt((n + 1) / n)`, which
+leaves every slot it had where it was). So no row lands on another and no disc
+grows into another. The no-topic disc takes slots the same way. A file built before `slots` was kept gets the
+counts worked out once by the background pass (`derived_slots`: a build gives a
+disc of `count` rows the radius `DISC_UNIT * sqrt(count)`). Once per build,
+after its placements, the pass also corrects dots already in a wrong place
+(`LayoutSidecar.misplaced_plan`): a dot no slot of its own disc reaches (half a
+slot spacing), and every dot but the nearest (ties: the smallest id) on a slot
+another holds, takes the free slot of its own topic nearest it, or with none
+free a place between its slots as above; every other dot keeps its place, no
+topic is re-packed, the token sums a later row is placed by move with the dots
+(as a build makes them from where its rows ended), and meta `slots_checked`
+names the build the pass planned on. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
 before opening databases (`memory_graph_files.is_graph_layout_file`,
 `snapshot_archive._staging_ignore`), so a hot layout journal cannot fail a backup.
 Redaction keeps the same exclusion as defence in depth
-(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. Each graph read first
-reconciles the file with the store (`StoreGraph.refresh`, keyed on the store
-file's stat and a 16-byte fingerprint of each row's vector): new rows are
-placed through their cluster's stored linear map, gone rows are removed, and
-when more rows were placed this way than 20% of the rows the last build laid
-out (`REBUILD_DRIFT`; a build of an empty store counts as one row), or the layout
-version or vector width changed, a full build runs in the background while the
-old file keeps serving. The finished build of an open store is reconciled with the store in its own
-work file before it replaces the served one, so a graph read, which runs outside
-the store's lock, is never answered from rows that miss the writes made while the
-child ran; a reconcile that fails there leaves the build for the next read or memory pass to
-finish, not to a new build. Drift waits while the store is still embedding (its count
+(`snapshot_redact._is_derived_index`); the next graph read rebuilds the layout. A graph
+read never waits for the file to catch up with the store: it answers from the file
+as it is (`StoreGraph.serve`: two stats, the file's meta row and the store's revision
+counter, nothing that grows with the store). When the store's files moved since the
+last catch-up, a build exited, the weights' day or decay settings changed, or the
+read is forced (Refresh, `reconcile=1`), it asks for a background catch-up and
+answers. The page's progress poll (`poll=1`) reads the state and asks for none, so
+a store whose files move with every recall is not caught up again for every poll.
+After a pass that placed and removed nothing, a read whose store moved with no new
+revision (an access stamp, a vector) asks for none for `IDLE_PASS_SECS` (20 s); a
+real add, edit or forget moves the revision counter and is asked for at once. One
+catch-up thread runs per store (`memory-graph-upkeep-<store>`); a read during it
+starts none and waits for none, and a change that lands during it is caught up by
+one more pass after it, which nobody forced waits `PASS_GAP_SECS` (2 s) after the
+last one (a forced ask wakes it). The worker decides it has nothing more to do and
+stops being the store's worker in one step, so an ask as it ends starts a new one;
+`forget_graphs` stops each graph before it leaves the registry, and keeps (and logs)
+a graph whose pass has not ended within `STOP_JOIN_SECS` (60 s), so no second graph
+works on that file beside it. Passes are numbered per store: a forced read is told
+the number of the pass that covers it (`pass_asked`, the next pass to start, which
+reads its plan after the ask) and every overview carries the last one that ended
+(`pass_done`). Every write of a pass, its two meta writes (`ensure_slots`,
+`note_content`) included, starts through one helper
+(`memory_graph_sidecar.begin_write`): the write transaction first (`BEGIN
+IMMEDIATE`), then the check that the file is still the build its plan was read
+from (`same_build`, the file's `built_at`), so no other writer comes between
+the check and the writes; a file another build or graph replaced makes the write raise
+`LayoutReplaced`, write nothing and end the pass (logged). A failed pass leaves
+no stamp, so the next pass redoes its work. A pass (`StoreGraph._pass`, under the store's
+upkeep lock, which an adoption also takes, so a build and a catch-up never write the
+file together) adopts a finished build, checks the store's vector width (a scan, so
+never in a read), and reconciles the file with the store, keyed on the store file's
+stat and a 16-byte fingerprint of each row's vector. The finished build of an open store is reconciled with the store in its own work file before it replaces the served one (`StoreGraph._finish_build`), so a graph read is never answered from rows that miss the writes made while the child ran; a reconcile that fails there leaves the build for the next read or pass to finish, not to a new build. A pass, and the background starter (both hold the upkeep lock), reconcile it with the store's lock let go, so requests answer from the served file meanwhile and nobody else finishes that build; they take the store's lock again to adopt it, and adopt nothing when the store's build changed meanwhile (`stop`). With no file served yet, the request that finds the build finished does this itself, under the store's lock: there is no file a request could answer from until it ends. The comparison runs inside
+SQLite with the store attached read-only to the layout file
+(`LayoutSidecar.catch_up_plan`, once per pass, outside the file's lock): only
+counts, the ids to remove and the ids of the rows to place come back. New rows are
+placed through their cluster's stored linear map, `PLACE_BATCH` (512) rows at a
+time: each batch's vectors are read from the store and its places computed outside
+the file's lock, which only the batch's few writes take, so a read waits for one
+batch's writes at most; gone rows are removed in one transaction; a store that
+does not fade weighs every experience in one statement. Every set goes to SQLite as
+one JSON value and comes back as one aggregated value, because each row a statement
+returns is a step that gives up the interpreter lock, and taking it back can cost a
+5 ms switch interval per busy thread in the process. A pass stops at its next batch
+on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), which
+joins its thread; no pass starts after it. While a pass runs, the overview carries
+`catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
+Topic names come from the layout file as it is; the pass that removes a forgotten
+row clears the names of the topics it was in. Until that pass, a topic that still
+holds a row the store forgot goes unnamed in every overview, a poll's too
+(`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
+file attached), since its name may be made of that memory's words. Which rows the
+store forgot since the last pass is read from its revision and event logs after
+the marks that pass recorded in the layout's meta (`forget_marks`: each log's last
+id and that row's time, `memory_graph_forgotten.store_marks`). When a marked row
+is not the one recorded, the database was replaced since (a snapshot restore, a
+copy of an older store), so the store and the layout are compared whole until the
+next pass records new marks. A forget that writes neither log (a write that
+bypasses the store's own writers) is not seen this way: the next pass removes it.
+A failed pass is reported as `catchup: {failed: true}`, logged, and asked again
+after `BUILD_RETRY_SECS` or at once by a forced read (Refresh, and every Retry on
+the tab). The SQL needs SQLite 3.24 with the
+JSON functions (the task queue's floor) and no `UPDATE ... FROM`; a SQLite without
+the JSON functions is logged once and every graph read answers 503, with no build;
+a background pass or build start refuses the same way, and the page's progress poll
+stops at a 503.
+A node page is sorted after its rows are decoded, and its cursor compares the
+stored weight of the cursor's row. A node page leaves out a node whose
+memory was forgotten since the last catch-up (the label read takes live rows only),
+so its id and text never come back; a dots page leaves it out too, a link to it is
+left out with it, and a box (`memory_edit._with_box`) takes only live rows, so no
+count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
+the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
+as one row), or the layout version changed (both read from the file's meta by the
+read itself), or the vector width changed (seen by the pass), a full build runs in
+the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
 the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
@@ -2663,13 +2746,17 @@ its first frame of dots the age, Refresh and the controls hold their place unsee
 and the wait shows over the canvas (entering after 300 ms). The picture is read
 again in the background every 10 minutes after it was read or after the last
 read failed (`REFRESH_EVERY_MS`), at once on a stored one older than that, and on
-Refresh; both ask the server to reconcile first (`reconcile=1`). One read at a
+Refresh; both ask the server to reconcile first (`reconcile=1`) and take the
+layout once the server's catch-up is done, so the picture is swapped once; a
+first read takes the file as it is and never waits for the catch-up. One read at a
 time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
 a press during a timed read makes it show. While such a read waits for a layout
 build, the build's stages are listed under its bar (the loading card's, or the
-one under Refresh, `GraphBar`), as during any build; while the tiles are read,
-one stage `Reading memories` with the memories read of the overview's total
+one under Refresh, `GraphBar`), as during any build; while it waits for the
+catch-up, one stage `Laying out N memories` (N, the rows the server places) with
+its rows placed of N (`build_title`, `build_count`); while the tiles are read, one
+stage `Reading memories` with the memories read of the overview's total
 (`build_phase_read`, `build_count`). While the fresh read after a failed gone
 check runs, nothing of the dropped picture is drawn or takes input, and nothing
 moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
@@ -2679,7 +2766,26 @@ entering after 300 ms so a read that ends sooner shows only the cleared canvas.
 An opened detail stays mounted through it, with its edit box and typed text; when
 the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
-closes otherwise. A new build closes it unless its edit box is open. The bar under Refresh follows the
+closes otherwise. A new build closes it unless its edit box is open. A catch-up the server runs while no read waits
+on it (after a first read, under a timed read) shows beside the age as the same bar
+with the same stage and counts, polled each second (`CATCH_UP_POLL_MS`, `poll=1`;
+a failed poll is asked again); when it
+ends the bar goes and nothing on the page moves: its places show at the next
+Refresh or open. The names an answer carries are taken as they are (an empty set
+is "no topic named"). Refresh polls (asking for no pass) until
+`pass_done` reaches its `pass_asked`, whatever other readers or writes do, for at
+most `REFRESH_WAIT_MS` (60 s), after which it logs one console line and reads the
+layout as it is; a gateway that numbers no passes is waited on until no catch-up
+runs. A poll of the read (the build's, or Refresh's wait) whose answer is lost (the
+network, a 500, 502 or 504) is asked again, each wait twice the last up to 8 s, for at
+most `REFRESH_WAIT_MS` after the first loss; a 503 (a gateway that cannot serve the
+graph), another refusal and a pass the server reports failed are answers, not losses. A Refresh that meets a failed catch-up keeps the
+picture and shows the load error with Retry. A catch-up nobody waits on that failed
+shows nothing: the picture stays as drawn, with its age, and the page asks the
+overview again quietly, at most three times a minute apart (`CATCH_UP_TRIES`,
+`CATCH_UP_RETRY_MS`; the server runs a failed pass again on a request a minute or
+more later, `BUILD_RETRY_SECS`). A notice whose reason is unknown shows its title
+as its one line. The bar under Refresh follows the
 loading card's rules: an empty track before a number, a sweep only after 3 s
 with none, and a sweep fades before a fill. The drawn picture stays usable
 (pan, zoom, tap, search, box select) until the read is done; then the new one is
@@ -2734,7 +2840,18 @@ layout file records every row that leaves it (`LayoutSidecar.remove` writes
 `removed`, keeping the newest `REMOVED_KEEP` = 20,000), the picture keeps the
 overview's `gone_at` it was read under (`goneAt`, so `PICTURE_VERSION` 4), and
 the check asks one overview with `gone_since`, whose `gone` names the graph id
-of every row that left since (`LayoutSidecar.removed_since`, one snapshot). Each
+of every row that left since (`LayoutSidecar.removed_since`, one snapshot), and
+of every row the store forgot that the file still holds until the catch-up
+removes it (`memory_graph_forgotten.forgotten_in`; named at every check until
+then, and taken out only when the picture holds it). Every graph route that
+answers with memories passes its rows through one exit last,
+`memory_graph_forgotten.only_live`: the ids live in the store at that moment.
+The dots page and the full page (its rows and every link), the search hits and
+the box count use it, so a memory forgotten while the route read the layout
+file, even one a catch-up placed in between, is not returned. The overview's
+topic names take the forgotten rows read before and again after the names, so
+such a memory's topic goes unnamed (`test_memory_graph_live_exit.py`, with one
+test that fails when a route skips the exit). Each
 leaves through the same path as a forget on the page (`useGraphPicture`'s
 `checkGone`), so the forget count moves everything above, and an opened detail
 of it closes. A failed request (network, timeout, any reply that is not a
@@ -2922,8 +3039,8 @@ request was not slower (median 17-27 ms with or without a build). A store must p
 passes (`require_memory_ready`, so a store whose recovery failed is refused) and the
 same `require_memory_store` check the repair pass makes, asked only when the pass is about to act on it (adopt
 a finished build, or probe a store not yet asked), or the pass skips it. The pass first finishes every
-build of those stores whose child has exited, under the store's lock as a graph read
-does: reconciles it with the open store and adopts it (or, for a store not open, adopts
+build of those stores whose child has exited, as an upkeep pass does: reconciles it
+with the open store (the store's lock let go) and adopts it under the store's lock (or, for a store not open, adopts
 it alone), logs it, or logs the failure and leaves the retry to the next graph read
 (`BUILD_RETRY_SECS`). Then, unless any build child runs, it starts the build of the
 first store in that order that has memories and no usable
@@ -5644,7 +5761,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`). With `fields=dots` each carries only `id`, `kind`, `x`, `y` (to 1/100), `cluster` and `weight` (to 1/1000): no label, link or record, so the read that paints the whole store carries no memory text |
 | GET | `/api/memory/graph/search` | Laid-out points of the rows the Memories list lists for `q` in `mode` (`words`, the default, or `meaning`; 409 `meaning_unavailable` without a model); optional `kind`; each match carries `x`, `y`, `cluster` and `score` (1 for a word match, the meaning `match` otherwise); at most 50,000 matches plus the `total` and `meaning` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused |
+| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |

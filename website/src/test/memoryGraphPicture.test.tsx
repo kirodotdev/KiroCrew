@@ -600,6 +600,20 @@ describe('a memory forgotten anywhere leaves the picture at the next gone check'
     expect(result.current.addDetails([{ id: B, kind: 'fact', x: 0.5, y: 0.5, cluster: 0, weight: 1, label: 'b', ref: 'r', record: { kind: 'fact', id: 'b' } } as never], stamp, result.current.swapStamp())).toBeNull()
   })
 
+  it('takes out only memories the picture holds: one the file still holds after a forget is named every check', async () => {
+    const { result } = await drawn()
+    const stamp = result.current.forgetStamp()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [gid(99)], gone_at: 'G0' }) as never)
+    let ids: string[] | null | undefined
+    await act(async () => { ids = await result.current.checkGone() })
+    expect(ids).toEqual([])
+    expect(result.current.startedBeforeForget(stamp)).toBe(false)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: [gid(99), B], gone_at: 'G0' }) as never)
+    await act(async () => { ids = await result.current.checkGone() })
+    expect(ids).toEqual([B])
+    expect(result.current.picture?.ids).toEqual([A])
+  })
+
   it('drops the picture and reads it again when the server cannot say what left (gone: null)', async () => {
     const { result } = await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(ready({ gone: null, gone_at: 'G2' }) as never)

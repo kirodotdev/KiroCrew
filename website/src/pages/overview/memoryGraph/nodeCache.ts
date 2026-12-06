@@ -4,6 +4,7 @@
  * and kept, for a store of any size: every memory is drawn at every zoom.
  */
 import type { GraphBbox, GraphNodeRow } from '../../../api/client/memory'
+import type { Size, View } from './graphView'
 
 /** Tiles across the layout's longer side. The grid is fixed per layout, so
  *  panning and zooming reuse what is cached and never read a tile twice. */
@@ -134,4 +135,18 @@ export class NodeCache {
   get(id: string) { return this.nodes.get(id) }
   get size() { return this.nodes.size }
   clear() { this.tiles.clear(); this.nodes.clear(); this.refs.clear(); this.stale.clear(); this.forgotten.clear(); this.moving.clear(); this.readAt.clear(); this.version++ }
+}
+
+export type Tile = { key: string; box: GraphBbox }
+
+/**
+ * The one "tile" the cache holds per kind filter: the whole stored picture. The
+ * picture is in this page already (useGraphPicture), so it is taken whole, in the
+ * server's order; the canvas still gets only the memories around the view
+ * (drawnInBox). The other parameters stay for the callers' shape.
+ */
+export function neededTiles(_view: View, _size: Size, kinds: string[] | undefined, bounds: GraphBbox | undefined, _total: number, _inView: boolean) {
+  const kindKey = kinds?.join(',') || 'all'
+  if (!bounds) return { kindKey, tiles: [] as Tile[] }
+  return { kindKey, tiles: [{ key: 'whole', box: bounds }] }
 }
