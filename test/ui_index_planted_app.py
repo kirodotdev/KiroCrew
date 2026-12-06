@@ -1,9 +1,10 @@
 """Plant the one packaged app a ``find_ui`` question names, for one test.
 
-``ui_index`` takes an app's name out of a question ("uninstall <app>") only for the
-display names of the packaged built-in apps it reads from ``apps/builtins``. A test
-that names a real built-in breaks the day that app leaves the package, so these tests
-plant a manifest of their own and point the reader at it instead.
+``ui_index`` takes an app's name out of a question ("uninstall <app>") for the display
+names of the packaged built-in apps it reads from ``apps/builtins`` and of the apps
+installed on this host. A test that names a real built-in breaks the day that app
+leaves the package, so these tests plant a packaged manifest of their own and point
+the reader at it instead. The test's fresh data home records no installed app.
 """
 
 from __future__ import annotations
