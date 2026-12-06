@@ -795,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "9eb46b5fa9ce4409a9de87027b02620588cecef3",
-      "version": "1.0.1",
-      "treeSha256": "d23805a2bb02bd372e45f14cfeb0b8cc9cf6857ba82e8eea1a84d25699ff76ce",
-      "archiveSha256": "03a7a476e1d52a3fc58819d9489d77eb42147efb08c99187255c6e217ec5c7d6",
-      "minAppSdkLevel": 7,
+      "commit": "8078e6d0918e2d6b94247793803193b7681eff14",
+      "version": "1.0.2",
+      "treeSha256": "09481d96db85e65060448419f8ca2cc6ae5a3a49326b88d6f75538e720a1b5e9",
+      "archiveSha256": "b6031e02b89cbb414b6c45643b7861545283871362f87c828dca90b8778a36ad",
+      "minAppSdkLevel": 34,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"
