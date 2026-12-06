@@ -22,6 +22,7 @@ import logging
 import re
 from typing import Any
 
+from ..spine.proposer import _disambig
 from . import store
 
 logger = logging.getLogger(__name__)
@@ -66,12 +67,39 @@ def _target_slug(target: str) -> str:
     never a substring of ``c6_wide_contracts_py_Proposal_2cbc5716`` — so the join
     silently failed for every deeply-nested finding and the UI showed a diff with no
     defect/hypothesis, and progress rows carried no PR link. Kept in step with
-    ``_short``'s 48-char cap so both sides truncate identically.
+    ``_short``'s 48-char cap so both sides truncate identically. The two spell a plain
+    ASCII name alike, not a ``-``, a ``__`` or a non-ASCII letter, which is why
+    :func:`cand_matches_target` trusts the digest first.
     """
 
     base = target.split("/")[-1]
     slug = re.sub(r"[^a-z0-9]+", "_", base.lower()).strip("_")
     return slug[:48]
+
+
+#: The digest ``spine.proposer._disambig`` ends every candidate id with.
+_CAND_DIGEST_RE = re.compile(r"_([0-9a-f]{8})$")
+
+
+def cand_matches_target(cand_id: str, target: str) -> bool:
+    """Whether the candidate id was built for exactly this target.
+
+    The slug alone is a substring test, so ``util.py::parse`` also matched the candidates of
+    ``util.py::parse_url`` and of ``other/util.py::parse``. An id ending in this target's
+    digest (the proposer's ``_disambig`` of the full target) is this target's, whatever its
+    slug spells: ``_short`` keeps a ``-`` or a non-ASCII letter that the slug folds. Any
+    other id is matched by the slug only when it was written before the digest existed: it
+    has no digest, or it ends in the slug itself (a symbol whose own name ends in 8 hex).
+    """
+    tail = _CAND_DIGEST_RE.search(cand_id)
+    if tail is not None and tail.group(1) == _disambig(target):
+        return True
+    slug = _target_slug(target)
+    if not slug:
+        return False
+    if tail is None:
+        return slug in cand_id.lower()
+    return cand_id.lower().endswith("_" + slug)
 
 
 def read_ruler() -> dict[str, Any]:
@@ -179,15 +207,15 @@ def read_progress() -> dict[str, Any]:
 
     # PR reference per finding, so a chart marker can link to its pull request.
     #
-    # Keyed by BOTH fingerprint and a target slug, because the archive row and the
+    # Keyed by BOTH fingerprint and target, because the archive row and the
     # ledger have no shared id: a row's ``diff_ref`` is a candidate id
     # (``c1_wide_search_py_negamax_root_<hash>.diff``) while the ledger keys on a
     # content fingerprint (``b8cdaa63…``). Joining on fingerprint alone — which is
     # what the shape suggests — silently never matches, so every chart marker came
-    # back with an empty PR link. The target slug embedded in the candidate id is
-    # the one thing both sides share.
+    # back with an empty PR link. The target embedded in the candidate id (its slug
+    # and the digest of the full target) is the one thing both sides share.
     pr_by_fp: dict[str, str] = {}
-    pr_by_slug: dict[str, str] = {}
+    pr_by_target: dict[str, str] = {}
     for finding in read_findings():
         if str(finding.get("status") or "") not in _FILED_STATUSES:
             continue
@@ -195,9 +223,9 @@ def read_progress() -> dict[str, Any]:
         if not ref:
             continue
         pr_by_fp[str(finding.get("fp") or "")] = ref
-        slug = _target_slug(str(finding.get("target") or ""))
-        if slug:
-            pr_by_slug.setdefault(slug, ref)
+        target = str(finding.get("target") or "")
+        if _target_slug(target):
+            pr_by_target.setdefault(target, ref)
 
     points: list[dict[str, Any]] = []
     for row in _archive_rows():
@@ -224,11 +252,11 @@ def read_progress() -> dict[str, Any]:
         ref_id = str(row.get("diff_ref") or "").removesuffix(".diff")
         cand_id = str(row.get("cand_id") or ref_id)
         # Direct fingerprint hit first (a future writer may key them the same),
-        # then fall back to the target slug carried inside the candidate id.
+        # then fall back to the target carried inside the candidate id.
         pr_ref = pr_by_fp.get(ref_id) or ""
         if not pr_ref:
-            for slug, candidate_pr in pr_by_slug.items():
-                if slug and slug in cand_id.lower():
+            for target, candidate_pr in pr_by_target.items():
+                if cand_matches_target(cand_id, target):
                     pr_ref = candidate_pr
                     break
         points.append(
