@@ -1617,6 +1617,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CAP_MAX_ROWS,
         _CAP_MAX_STR,
         _CAP_MAX_VERSION_STR,
+        _NO_ANSWER_CODES,
         _PEER_SLOT_BOOL_FIELDS,
         _PEER_SLOT_PARENT_FIELDS,
         _PEER_SLOT_STR_FIELDS,
