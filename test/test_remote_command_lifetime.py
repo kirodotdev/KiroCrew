@@ -88,7 +88,7 @@ def test_a_group_that_ignores_term_is_killed_after_the_grace(
     monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
     marker = tmp_path / "bg.pid"
     ws = wt.Workspace(str(tmp_path))
-    cmd = f"trap '' TERM; sleep 300 & echo $! > {marker}; sleep 300"
+    cmd = f"trap '' TERM; sleep 300 & echo $! > {shlex.quote(str(marker))}; sleep 300"
     out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
     assert out.endswith("[timed out after 1s]")
     pid = _background_pid(marker)
@@ -106,7 +106,7 @@ def test_a_child_that_ignores_term_is_killed_after_the_shell_exits(
     monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
     marker = tmp_path / "bg.pid"
     ws = wt.Workspace(str(tmp_path))
-    cmd = f"(trap '' TERM; sleep 300) & echo $! > {marker}; wait"
+    cmd = f"(trap '' TERM; sleep 300) & echo $! > {shlex.quote(str(marker))}; wait"
     out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
     assert out.endswith("[timed out after 1s]")
     pid = _background_pid(marker)
