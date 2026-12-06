@@ -84,33 +84,28 @@ class TestRenderRichTextElements:
 
 
 class TestExtractBlocksText:
-    def test_rich_text_section(self):
+    @pytest.mark.parametrize(
+        "kind, text, expected",
+        [
+            pytest.param("rich_text_section", "hello world", "hello world", id="section"),
+            pytest.param(
+                "rich_text_preformatted",
+                "code block content",
+                "code block content",
+                id="preformatted",
+            ),
+            pytest.param("rich_text_quote", "quoted text", "> quoted text", id="quote_with_prefix"),
+            pytest.param("rich_text_section", "   \n  ", "", id="whitespace_only_returns_empty"),
+        ],
+    )
+    def test_rich_text(self, kind, text, expected):
         blocks = [
             {
                 "type": "rich_text",
-                "elements": [
-                    {
-                        "type": "rich_text_section",
-                        "elements": [{"type": "text", "text": "hello world"}],
-                    }
-                ],
+                "elements": [{"type": kind, "elements": [{"type": "text", "text": text}]}],
             }
         ]
-        assert _extract_blocks_text(blocks) == "hello world"
-
-    def test_rich_text_preformatted(self):
-        blocks = [
-            {
-                "type": "rich_text",
-                "elements": [
-                    {
-                        "type": "rich_text_preformatted",
-                        "elements": [{"type": "text", "text": "code block content"}],
-                    }
-                ],
-            }
-        ]
-        assert _extract_blocks_text(blocks) == "code block content"
+        assert _extract_blocks_text(blocks) == expected
 
     def test_rich_text_list_with_bullet_markers(self):
         blocks = [
@@ -129,20 +124,6 @@ class TestExtractBlocksText:
         ]
         result = _extract_blocks_text(blocks)
         assert result == "- item 1\n- item 2"
-
-    def test_rich_text_quote_with_prefix(self):
-        blocks = [
-            {
-                "type": "rich_text",
-                "elements": [
-                    {
-                        "type": "rich_text_quote",
-                        "elements": [{"type": "text", "text": "quoted text"}],
-                    }
-                ],
-            }
-        ]
-        assert _extract_blocks_text(blocks) == "> quoted text"
 
     def test_section_block(self):
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "section text"}}]
@@ -171,17 +152,6 @@ class TestExtractBlocksText:
     def test_actions_blocks_ignored(self):
         blocks = [
             {"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "Click"}}]}
-        ]
-        assert _extract_blocks_text(blocks) == ""
-
-    def test_whitespace_only_returns_empty(self):
-        blocks = [
-            {
-                "type": "rich_text",
-                "elements": [
-                    {"type": "rich_text_section", "elements": [{"type": "text", "text": "   \n  "}]}
-                ],
-            }
         ]
         assert _extract_blocks_text(blocks) == ""
 

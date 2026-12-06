@@ -240,26 +240,19 @@ class TestMcpCoreUserActions:
 
     # -- task_run: user says "run this task spec" --
 
-    def test_task_run_from_file(self):
+    @pytest.mark.parametrize(
+        "task_id, spec",
+        [
+            pytest.param("my-task_123", "/path/to/TASK.md", id="from_file"),
+            pytest.param(
+                "inline_123", "__inline__:# Goal\nRefactor the session module", id="inline"
+            ),
+        ],
+    )
+    def test_task_run(self, task_id, spec):
         with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "my-task_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "/path/to/TASK.md",
-                },
-            )
-        assert "Task runner started" in result
-
-    def test_task_run_inline(self):
-        with patch("kiro_crew.mcp_core._post") as mock_post:
-            mock_post.return_value = {"task_id": "inline_123"}
-            result = self._simulate_tool_call(
-                "task_run",
-                {
-                    "spec": "__inline__:# Goal\nRefactor the session module",
-                },
-            )
+            mock_post.return_value = {"task_id": task_id}
+            result = self._simulate_tool_call("task_run", {"spec": spec})
         assert "Task runner started" in result
 
     # -- unknown tool: should return clean error --
