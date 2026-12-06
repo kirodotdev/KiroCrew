@@ -377,10 +377,14 @@ documents arrive only when the agent submits text. Its uri `agent://` is a contr
 not a URL, so `POST /api/knowledge/sources/{id}/sync` never hands it to the
 web-page fetch, whose failure would leave the row in a sticky `error`. The request
 answers 409 `source_not_syncable` and the row's status is unchanged. `GET
-/api/knowledge/sources` carries the same rule as a per-row `syncable` flag (false only
-for this row), and the Sources list offers Sync from that flag, so the button and the
-refusal cannot drift apart. In place of the "manual" hint, which points at the Sync
-button, the row says "added by agent", with a tooltip saying there is nothing to sync.
+/api/knowledge/sources` carries the same rule as a per-row `syncable` flag (false for
+this row and for an uploaded document's row, whose uri `upload://<name>` names a file
+that no longer exists), and the Sources list offers Sync from that flag, so the button
+and the refusal cannot drift apart. In place of the "manual" hint, which points at the
+Sync button, the Auto-added row says "added by agent", with a tooltip saying there is
+nothing to sync; an upload row keeps its own type's hint. A manual Sync on an upload row answers 409 `source_not_syncable` with its status
+and items unchanged: the staged copy is removed when the upload ends, so there is
+nothing to read again.
 
 **Ownership is recorded from inside the ingest, not after it returns.** The items become
 durable during `ingest_file`; `ingest_file` therefore takes an `on_committed` callback and
