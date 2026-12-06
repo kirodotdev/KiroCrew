@@ -1431,8 +1431,8 @@ The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which ho
 `spawn_impl` and binds its other members by name from three sibling owners:
 `gate_execution.py` (`resolve_spawn_execution`, the execution a spawn runs under),
 `gate_pressure.py` (the macOS kernel memory-pressure hold) and `gate_reporting.py`
-(the done-callback announce and the crew-log pin and entries of a dispatch, a start
-and a spawn approval prompt). Each owner's member is a module-level function taking
+(the done-callback announce, the crew-log pin and entries of a dispatch, a start
+and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the
 owner; nothing reads either. New work for one of those concerns goes to its owner.
 
