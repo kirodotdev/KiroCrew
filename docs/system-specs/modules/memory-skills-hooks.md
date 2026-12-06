@@ -2734,14 +2734,18 @@ reply that is not a success), an answer that is not a ready overview with a list
 of ids (a layout being rebuilt, a missing or malformed list), and `gone: null`
 (another build, process or redaction set, a token older than the kept removals)
 all drop the picture, here and in the browser's store, and read it again; only
-when that read fails too does the load error show, with Retry. A refusal ends as
-any refused read does. An answer for a picture since replaced checks the new one
+when that read fails too does the load error show, with Retry. An answer for a picture since replaced checks the new one
 at once. Every drop, and every swap to a picture of another build, runs the tab's
 one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
 a drop is seen even when the next picture lands before a render without one):
 the box selection and its count, an opened detail, the search hits (asked again),
 the hover title and the canvas names go; a new build's first draw drops a
-keyboard focus. The
+keyboard focus. A mark can outlive its memory until the canvas redraws (after a
+running motion, or the next tile swap): the hover title, the keyboard focus row,
+arrow keys, a tap, Enter and the names placed on the canvas all go through one
+lookup of live memories (`memoryGraph/liveMarks.ts`, `liveMark`: the memory is in
+the current picture), so such a mark is draw-only. A refusal of the check is not
+told apart: the fresh read meets it and ends as any refused read does. The
 tab checks once as soon as a picture is drawn, a stored one included, then every
 30 s while the page is shown (`MEMORY_PAGE_POLL_MS`, `pollWhileVisible`). Until
 that first check lands, a stored picture can draw a dot of a memory forgotten
