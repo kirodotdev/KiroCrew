@@ -8511,10 +8511,6 @@
       "connecting": "Connecting…",
       "reconnecting": "Reconnecting…",
       "stat_cron_jobs": "Cron Jobs",
-      "stat_lessons": "Lessons",
-      "stat_messages": "Messages",
-      "stat_sessions": "Sessions",
-      "stat_subagents": "Subagents",
       "stat_uptime": "Uptime"
     },
     "popoutFrame": {
@@ -11319,6 +11315,7 @@
       "load_error": "Could not load secrets: {{error}}",
       "wakatime_oauth_tokens_description": "Your WakaTime sign-in, kept by {{productName}}. Managed in the WakaTime panel.",
       "wakatime_oauth_tokens_manage": "Manage in WakaTime",
+      "wakatime_report_link": "Open WakaTime report",
       "connections_client_secret_manage": "Manage in Connections"
     },
     "tabs": {

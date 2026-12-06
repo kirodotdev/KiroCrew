@@ -6,7 +6,7 @@
  * them: the session filter rows and sort menu in `chat-sidebar/SearchDock.tsx`, and the
  * reasoning-effort levels in `lib/effort.ts` (the `强度 High` in the bug report).
  *
- * The Overview status tiles (`UPTIME` / `SESSIONS` / … above the big numbers) had a
+ * The Overview status tiles (`UPTIME` / `CRON JOBS` above the big numbers) had a
  * different cause with the same symptom: their labels sat in an inline array, so they
  * WERE counted — 6 `object-prop` findings against `pages/OverviewPage.tsx` — and were
  * simply deferred. Converting them here drives that file's ceiling to zero.
