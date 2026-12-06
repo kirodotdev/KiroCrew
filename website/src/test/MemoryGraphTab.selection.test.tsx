@@ -202,8 +202,8 @@ describe('the box selection: one clear, one writer', () => {
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
@@ -218,8 +218,8 @@ describe('the box selection: one clear, one writer', () => {
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     fireEvent.keyDown(target === 'page' ? document.body : canvas, { key: 'Escape' })
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
@@ -227,12 +227,12 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
-  /** A box drawn and let go: its count is asked. */
+  /** A box drawn over a disc and let go: its count is asked. */
   const drawBox = (from = 10) => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: from, clientY: from })
-    pointer('pointermove', window, { clientX: from + 190, clientY: from + 140 })
-    pointer('pointerup', window, { clientX: from + 190, clientY: from + 140 })
+    pointer('pointermove', window, { clientX: from + 440, clientY: from + 290 })
+    pointer('pointerup', window, { clientX: from + 440, clientY: from + 290 })
   }
   // Every gesture that clears or replaces the selection: a count asked before it
   // and answered after it does not bring the selection back.
