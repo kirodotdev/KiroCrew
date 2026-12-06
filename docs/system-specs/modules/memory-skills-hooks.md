@@ -6281,6 +6281,25 @@ by an earlier gateway process, gets the line once on its next turn instead
 (`pinned_memory_upkeep.intro_due`). While it is off, neither appears, so a session
 where it is off is not told to pin anything.
 
+- **Auto-pin (`dashboard/handlers/cron_lesson_autopin.py`).** While the feature is
+  on, a lesson the agent's own `learn_add` saves on a turn a person opened in a
+  dashboard chat is pinned to that chat, through `handlers/pinned_memory.pin_lesson`
+  (the route's lock and every check an agent's pin runs). Asked only for internal
+  auth with a session key the transport attests (`session_key_is_attested`), a turn a
+  person is in (its frozen opener, `slot._turn_row`, is a person's by
+  `memory_origin_gate.classify_turn`, or a person's steer that the turn has read,
+  `steerState` `consumed`, is in it; a steer still `written`, `requeued` or taken back
+  does not count), a
+  key (the row the save wrote, or on an exact repeat the row that already holds it:
+  `LessonWriteResult.match_key`), and a stored row that is a standing rule (its own
+  `applies` unstated or `always`; an `on_topic` finding is not pinned). A lesson a
+  stored one contains or resembles (`DEDUPED`) carries no `match_key` and pins
+  nothing: that row can say the opposite ("Never use tabs" contains "use tabs").
+  `remember_and_pin` (`pin_follows`) pins on its own and is not asked. A new pin draws
+  the one "Pinned: ..." row and the lessons route draws no "Lesson saved" row; the
+  route answers `pin` with the outcome and `learn_add` says it. A pin whose lesson was
+  replaced by one the chat already pins is dropped with no notice (`_settle`).
+
 - **Upkeep reminder (`pinned_memory_upkeep.py`).** While the feature is on, a chat's
   next turn carries one `[Kiro Crew pinned memory]` line at each of four stages; no
   extra turn runs and nothing is shown to the person. `warn`: the context reading

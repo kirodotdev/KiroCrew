@@ -1685,3 +1685,158 @@ def test_a_chat_row_shows_a_fact_by_its_value_and_other_kinds_whole():
     assert pm.row_text("fact", "user.target", "user.target: staging-2") == "staging-2"
     assert pm.row_text("directive", "lesson.a", "lesson.a: x") == "lesson.a: x"
     assert pm.row_text("fact", "user.target", "staging-2") == "staging-2"
+
+
+class TestAutoPin:
+    """A lesson a person taught is pinned to their chat (``cron_lesson_autopin``)."""
+
+    def test_pin_lesson_pins_once_then_says_already_pinned(self, world, monkeypatch):
+        route = _patch_route(world, monkeypatch)
+        store = world.store("")
+        saved = store.write_lesson("Reply in Chinese", "knowledge", None, "user_explicit")
+        state = SimpleNamespace(conversation_log=world.log)
+        assert asyncio.run(route.pin_lesson(state, _KEY, saved.key)) == "pinned"
+        assert asyncio.run(route.pin_lesson(state, _KEY, saved.key)) == "already_pinned"
+        assert [p.id for p in pm.load(_KEY).pins] == [saved.key]
+
+    def test_a_repeat_names_the_row_that_holds_it(self, world):
+        store = world.store("")
+        first = store.write_lesson("Reply in Chinese", "knowledge", None, "user_explicit")
+        again = store.write_lesson("Reply in Chinese", "knowledge", None, "user_explicit")
+        assert again.outcome.value == "unchanged" and again.key is None
+        assert again.match_key == first.key
+
+    def test_a_lesson_a_stored_one_contains_names_no_row(self, world):
+        store = world.store("")
+        assert store.algorithm_version != "v2"
+        store.write_lesson("Never use tabs for indentation", "knowledge", None, "user_explicit")
+        taught = store.write_lesson("Use tabs for indentation", "knowledge", None, "agent")
+        assert (taught.outcome.value, taught.reason) == ("deduped", "substring_covered")
+        assert taught.match_key is None
+
+    def test_a_replacement_already_pinned_drops_the_old_pin_quietly(self, world):
+        store = world.store("")
+        old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
+        new = store.write_lesson("Never push without review", "knowledge", None, "user_explicit")
+        _pin_now(world, "directive", old.key)
+        _pin_now(world, "directive", new.key)
+        store.delete_semantic(old.key, "user_explicit", superseded_by=new.key)
+        assert "Never push without review" in pm.compaction_block(_KEY)
+        assert [p.id for p in pm.load(_KEY).pins] == [new.key]
+        assert world.log.notices() == []
+
+
+class TestAutoPinDecision:
+    """Whether the lessons route asks for the pin at all."""
+
+    def _ask(self, monkeypatch, *, turn="human", attested=True, mode=None, **kw):
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
+        from kiro_crew.dashboard.handlers import pinned_memory as route
+        from kiro_crew.shared_crew import memory_changes
+
+        calls: list[str] = []
+
+        async def _pin(state, sk, key):
+            calls.append(key)
+            return "pinned"
+
+        monkeypatch.setattr(route, "pin_lesson", _pin)
+        monkeypatch.setattr(pm, "configured_mode", lambda: mode or pm.MODE_ENFORCE)
+        from kiro_crew.memory_origin_gate import HUMAN_TURN_META_KEY
+
+        meta = {HUMAN_TURN_META_KEY: True} if turn == "human" else {}
+        row = {"role": "user", "content": "hi", "meta": meta}
+        monkeypatch.setattr(
+            memory_changes, "slot_for_session", lambda state, sk: SimpleNamespace(_turn_row=row)
+        )
+        monkeypatch.setattr(
+            "kiro_crew.member_memory_auth.session_key_is_attested", lambda r, sk: attested
+        )
+        flags = {"internal_auth": kw.pop("internal", True)}
+        request = SimpleNamespace(get=lambda k, d=None: flags.get(k, d))
+        tier = kw.pop("tier", None)
+        value = json.dumps({"rule": "r", **({"applies": tier} if tier else {})})
+        vectors = SimpleNamespace(get_semantic=lambda key: {"value_json": value})
+        args = {"stored": True, "key": "lesson.abc", "vectors": vectors, **kw}
+        body = args.pop("body", {})
+        session = args.pop("session", _KEY)
+        out = asyncio.run(auto.maybe_pin(request, None, session, body, **args))
+        return out, calls
+
+    @pytest.mark.parametrize("tier", [None, "always"])
+    def test_a_person_s_standing_lesson_is_pinned(self, monkeypatch, tier):
+        assert self._ask(monkeypatch, tier=tier) == ("pinned", ["lesson.abc"])
+
+    def test_the_tier_is_read_from_the_stored_row(self, world):
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
+
+        store = world.store("")
+        finding = store.write_lesson(
+            "The CI cache is flaky on Mondays",
+            "knowledge",
+            None,
+            "user_explicit",
+            applies="on_topic",
+        )
+        rule = store.write_lesson("Reply in Chinese", "knowledge", None, "user_explicit")
+        assert auto._stored_tier(store, finding.key) == "on_topic"
+        assert auto._stored_tier(store, rule.key) in auto._STANDING
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"turn": "agent"},
+            {"attested": False},
+            {"mode": pm.MODE_OFF},
+            {"internal": False},
+            {"stored": False},
+            {"key": None},
+            {"tier": "on_topic"},
+            {"vectors": None},
+            {"body": {"pin_follows": True}},
+            {"session": "slack:C1:1.2"},
+        ],
+    )
+    def test_nothing_is_asked_otherwise(self, monkeypatch, kw):
+        assert self._ask(monkeypatch, **kw) == ("", [])
+
+    def test_a_person_s_steer_into_an_automatic_turn_counts(self):
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
+        from kiro_crew.memory_origin_gate import (
+            HUMAN_TURN_META_KEY,
+            TURN_HUMAN,
+            classify_turn,
+        )
+
+        nudge = {"role": "nudge", "content": "cycle", "meta": {}}
+        person = {"role": "user", "content": "always X", "meta": {HUMAN_TURN_META_KEY: True}}
+        earlier = dict(person)
+        slot = SimpleNamespace(_turn_row=nudge, messages=[earlier, nudge, person])
+        assert auto._person_in_turn(slot, classify_turn, TURN_HUMAN)
+        alone = SimpleNamespace(_turn_row=nudge, messages=[earlier, nudge])
+        assert not auto._person_in_turn(alone, classify_turn, TURN_HUMAN)
+
+    @pytest.mark.parametrize(
+        "steer_state, counts",
+        [("consumed", True), ("written", False), ("requeued", False), ("retracted", False)],
+    )
+    def test_a_steer_counts_only_once_the_turn_read_it(self, steer_state, counts):
+        from kiro_crew.dashboard.handlers import cron_lesson_autopin as auto
+        from kiro_crew.memory_origin_gate import (
+            HUMAN_TURN_META_KEY,
+            TURN_HUMAN,
+            classify_turn,
+        )
+
+        nudge = {"role": "nudge", "content": "cycle", "meta": {}}
+        meta = {HUMAN_TURN_META_KEY: True, "steer": True, "steerState": steer_state}
+        steer = {"role": "user", "content": "always X", "meta": meta}
+        slot = SimpleNamespace(_turn_row=nudge, messages=[nudge, steer])
+        assert auto._person_in_turn(slot, classify_turn, TURN_HUMAN) is counts
+
+    def test_the_answer_says_what_the_pin_did(self):
+        from kiro_crew.mcp_tools import learn
+
+        assert learn._with_pin_note({}, "Saved.") == "Saved."
+        assert learn._with_pin_note({"pin": "pinned"}, "Saved.") != "Saved."
+        assert "pins_full" in learn._with_pin_note({"pin": "pins_full"}, "Saved.")
