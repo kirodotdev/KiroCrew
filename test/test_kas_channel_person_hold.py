@@ -451,13 +451,14 @@ class TestWorkflowMarkerLines:
         assert mirror_text(text) == text
 
     def test_the_rows_the_router_writes_are_recognized(self):
-        """Pinned to the router's own builders, so a reworded row fails here."""
+        """Pinned to the router's own patterns, so a reworded row fails here.
+
+        The router writes reconnect and observe rows; a launch row is read only
+        from a transcript that holds one, which the cases above cover.
+        """
         from kiro_crew.kas_workflows import router
         from kiro_crew.messaging.workflow_markers import mirror_line
 
-        assert router._LAUNCH_RE.match(
-            f"Start workflow `n` in `/p` (launch {_TOKEN})"
-        ) and mirror_line(f"Start workflow `n` in `/p` (launch {_TOKEN})")
         assert router._RECONNECT_RE.match(
             f"Reconnect workflow runs (reconnect {_TOKEN})"
         ) and mirror_line(f"Reconnect workflow runs (reconnect {_TOKEN})")
