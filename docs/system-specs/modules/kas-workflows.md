@@ -220,7 +220,7 @@ render; each move calls `DashboardHooks.changed`, which must return at once) and
 Every run has a visible parent, the chat it belongs to:
 
 - **Launch.** `launch_request` checks a launch against its bounds (the source
-  against `MAX_DEFINITION_BYTES`, each field against 4,096 characters, the inputs
+  against `MAX_DEFINITION_BYTES`, each field against `_MAX_LAUNCH_FIELD_CHARS`, the inputs
   against `MAX_LAUNCH_INPUTS`) and returns a `WorkflowLaunch`, or refuses with a
   `KasWorkflowError` whose text is safe to show. `start_in_session` sends
   `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
@@ -575,18 +575,33 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   chat Pause all holds is refused with 409 `crew_paused` and the send's text,
   `bot_pause.paused_text(slot, "send")`. The route then loads the chat's transcript
   window off the loop (`load_window_off_loop`), since the Started row is written
-  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It reads the
+  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It first runs
+  what a chat turn runs before its claim: the session reset the chat owes
+  (`_consume_pending_reset`, only while no turn holds the chat) and the Kiro account
+  check (`_retire_sessions_on_identity_change`); a session that still owes a reset
+  or a retirement counts as no session, since the chat's next turn would stop a
+  run started on it. It reads the
   chat's live provider without claiming it (`state.sessions.get_provider` on
   `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
   chat's background start still in flight, else starts one at once
   (`schedule_eager_spawn` with no debounce, resuming a resumable session, at the
-  owner's start priority), and reads again. Then come `launch_request`,
+  owner's start priority), and reads again. Pause all is read once more there,
+  since bringing a cold chat's session up takes seconds: a chat held by then gets
+  the same 409 `crew_paused`. Then come `launch_request`,
   `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running
-  session. Send a message first, then run `/workflow-run` again."), the session is
+  session. Send a message first, then start it again.", which names no command
+  because a form's Launch reaches it too), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
-  500 `kas_workflow_failed`. A started run writes the chat one assistant row
+  500 `kas_workflow_failed`. Once the run starts, the route takes the session's
+  first-turn observation (`SessionManager.take_first_turn`), as the claim of the
+  chat turn that started a run did: the session then reads as claimed, so the
+  resume pre-warm's 600 s limit and the pre-warm eviction (`remove_if_unclaimed`)
+  keep it, and the run-end observe turn reads it as the session the run lives on. The session-start context goes to the chat's next turn as for a
+  turn that sends no prompt (a history replay for a fresh session, the member's
+  reinjection for a resumed one), with a first claim's member activity row and Bot
+  harness notice. A started run writes the chat one assistant row
   ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
   approvals appear in the run view. Kiro Agent posts a summary here when the run
   ends."), records `workflow.kas.start allowed` and answers 200
@@ -795,7 +810,10 @@ Stop only.
   the project's runs: its whole run history from Kiro Agent, each row replaced
   by its live copy (`useProjectRunRows`). A launch from either form creates a
   chat in the Workflows folder, starts the run in it and opens that chat
-  (`useOpenChat`); a refused launch keeps the form, its inputs and the reason
+  (`useOpenChat`) only while the person is still where they launched: a person
+  who opened another chat meanwhile (`forkMayOpen`, the rule a create or a fork
+  follows) or left the form's page stays there, and the chat is listed in its
+  folder; a refused launch keeps the form, its inputs and the reason
   under "Couldn't start the run". Customize draws them as cards
   (`KasRunView.tsx`). In the Task Runner they are the fourth tab, Workflows,
   after Compose, From Spec and From YAML (`KasTaskRunnerSection.tsx`), with no
@@ -861,7 +879,10 @@ Stop only.
   the steps tree, Open run, the last of its controls, opens the run in the side
   panel, and what waits on the person (a step parked for a reply, a question, an
   approval, a loop out of passes) shows under the card folded or not, several live
-  runs gather in the dock above the composer (`KasChatDock.tsx`), a
+  runs gather in the dock above the composer (`KasChatDock.tsx`), and so does a
+  single live run whose card the transcript does not draw (one `/workflow-run`
+  or a launch form started, which writes only its Started row), as one card with
+  its line and controls, a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the reconnect row, a launch row a transcript already holds (a launch writes
   none, since it starts its run on the chat's session at once), and KAS's
@@ -1005,8 +1026,8 @@ Stop only.
   goes to the model as it does without the feature. `/workflow-run <name>
   key=value…` starts the one workflow of the chat's project whose name or
   source is `<name>` in the chat it is typed in, on that chat's own session,
-  and makes no new chat; the chat then shows the run's card and the
-  "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
+  and makes no new chat; the chat then shows the run's card in the dock above
+  the composer and the "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`);

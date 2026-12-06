@@ -446,7 +446,9 @@ class _Chat(SimpleNamespace):
     """An open chat with a project, which keeps the rows written to it."""
 
     def __init__(self, project: str, **extra) -> None:
-        super().__init__(key="chat-1", project=project, rows=[], **extra)
+        fields = {"running": False, "_pending_reset_history_key": None, "agent": ""}
+        fields.update(extra)
+        super().__init__(key="chat-1", project=project, rows=[], memory_mode="", **fields)
 
     def append(self, role, content, cls="", **_kwargs) -> None:
         self.rows.append((role, content, cls))
@@ -456,12 +458,22 @@ class _Chat(SimpleNamespace):
 
 
 class _Sessions:
-    """The session registry: *provider* is the chat's live session, or there is none."""
+    """The session registry: *provider* is the chat's live session, or there is none.
 
-    def __init__(self, provider=None, *, resumable: bool = False) -> None:
+    ``first_turn`` is that session's first-turn observation (a pre-warm no turn
+    claimed holds FRESH or RESUMED), taken as the real manager takes it; the
+    context marks a taker leaves for the next turn are kept in ``marks``.
+    """
+
+    def __init__(self, provider=None, *, resumable: bool = False, first_turn: str = "") -> None:
+        from kiro_crew.session_parts.record import FirstTurnState
+
         self.provider = provider
         self.resumable = resumable
+        self.retiring = False
         self.reads = 0
+        self.first_turn = FirstTurnState[first_turn or "NOTHING_ARMED"]
+        self.marks: list[str] = []
 
     def get_provider(self, _key):
         self.reads += 1
@@ -472,6 +484,25 @@ class _Sessions:
 
     def resumable_hint(self, _key) -> bool:
         return self.resumable
+
+    def is_retiring(self, _key) -> bool:
+        return self.retiring
+
+    def take_first_turn(self, key, provider):
+        from kiro_crew.session_parts import claims
+
+        live = SimpleNamespace(provider=self.provider, first_turn=self.first_turn)
+        manager = SimpleNamespace(_sessions={key: live}, _fold_key=lambda k: k)
+        taken = claims.take_first_turn(manager, key, provider)
+        self.first_turn = live.first_turn
+        return taken
+
+    def mark_provider_switch_replay(self, _key) -> bool:
+        self.marks.append("replay")
+        return True
+
+    def mark_needs_reinjection(self, _key) -> None:
+        self.marks.append("reinjection")
 
 
 def _kas_session(workflow_id: str = "w1") -> tuple[FakeRuntime, _Sessions]:
@@ -726,9 +757,48 @@ async def test_a_launch_where_no_session_comes_up_is_refused(kas, tmp_path, monk
     assert (resp.status, body["code"]) == (409, "kas_workflow_error")
     assert body["error"] == (
         "The workflow could not start: this chat has no running session. Send a message "
-        "first, then run `/workflow-run` again."
+        "first, then start it again."
     )
     assert chat.rows == [] and kas.audits == []
+
+
+async def test_a_pause_that_lands_while_the_session_starts_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: an open chat with no session, and Pause all pressed while its
+    # background start brings the session up
+    rt, live = _kas_session()
+    sessions = _Sessions()
+    held: list[object] = []
+
+    def schedule(_state, slot, **_kwargs):
+        async def start() -> None:
+            held.append(slot)
+            sessions.provider = live.provider
+
+        return asyncio.get_running_loop().create_task(start())
+
+    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", schedule)
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
+    chat = _Chat(str(tmp_path))
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: main's paused-crew refusal, and nothing reached Kiro Agent or the chat
+    assert resp.status == 409
+    assert body == {
+        "error": "This crew is paused. Resume it from the Board.",
+        "code": "crew_paused",
+    }
+    assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
 async def test_a_launch_into_a_chat_on_another_agent_is_refused_unsent(kas, tmp_path):
@@ -750,6 +820,142 @@ async def test_a_launch_into_a_chat_on_another_agent_is_refused_unsent(kas, tmp_
         "This chat is not running on Kiro Agent, so it cannot start a Kiro Workflow. "
         "Switch the agent to Kiro Agent and launch it again."
     )
+    assert rt.calls == [] and chat.rows == []
+
+
+@pytest.mark.parametrize(
+    "first_turn, mark", [("FRESH", "replay"), ("RESUMED", "reinjection")], ids=["fresh", "resumed"]
+)
+async def test_a_launch_on_a_prewarmed_session_takes_its_first_turn_as_a_turn_would(
+    kas, tmp_path, first_turn, mark
+):
+    # Given: an idle chat whose live session is a pre-warm no turn has claimed
+    rt, sessions = _kas_session()
+    sessions.first_turn = type(sessions.first_turn)[first_turn]
+    chat = _Chat(str(tmp_path))
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        assert resp.status == 200, await resp.text()
+
+    # Then: the run started on it, its first-turn observation is taken, and its
+    # session-start context is left to the chat's next turn
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+    assert sessions.first_turn.name == "NOTHING_ARMED"
+    assert sessions.marks == [mark]
+
+
+async def test_a_prewarm_a_run_was_started_on_is_kept_and_read_as_claimed(tmp_path):
+    from eager_spawn_helpers import _stub_factory
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    # Given: a real session manager holding a released pre-warm no turn has claimed
+    cfg = KiroCrewConfig()
+    cfg.agent.provider = "acp"
+    cfg.session.pool_size = 0
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    mgr = SessionManager(cfg, provider_factory=_stub_factory())
+    chat = _Chat(str(tmp_path))
+    key = effective_session_key(chat)
+    provider, _new, _resumed = await mgr.get_or_create(key, speculative=True)
+    mgr.release(key)
+
+    # When: the launch route leaves the session as a run's parent
+    await kas_handlers._take_first_turn_for_the_run(SimpleNamespace(sessions=mgr), chat, provider)
+
+    # Then: the pre-warm teardown keeps it, and the next claim reads it as in use
+    # while still owing it the session-start context
+    assert await mgr.remove_if_unclaimed(key) is False
+    assert key in mgr._sessions
+    _p, is_new, _r = await mgr.get_or_create(key)
+    mgr.release(key)
+    assert is_new is False
+    assert mgr.provider_switch_replay_pending(key) is True
+
+
+async def test_a_launch_into_a_chat_owing_a_reset_its_turn_holds_is_refused_unsent(kas, tmp_path):
+    # Given: a chat whose turn runs on a live Kiro Agent session that owes a
+    # project-change reset, which lands only when the turn ends
+    rt, sessions = _kas_session()
+    chat = _Chat(str(tmp_path), running=True, _pending_reset_history_key="dashboard:chat-1")
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: the no-session refusal, and nothing reached the session the reset will stop
+    assert (resp.status, body["code"]) == (409, "kas_workflow_error"), body
+    assert body["error"].startswith("The workflow could not start: this chat has no running")
+    assert rt.calls == [] and chat.rows == []
+
+
+async def test_an_idle_chats_owed_reset_lands_before_the_run_starts(kas, tmp_path, monkeypatch):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: an idle chat whose live session owes a project-change reset, and
+    # whose background start brings up the session in the new project
+    old_rt, sessions = _kas_session()
+    new_rt, started = _kas_session()
+    _background_start(monkeypatch, sessions, started.provider)
+    chat = _Chat(str(tmp_path), _pending_reset_history_key="dashboard:chat-1")
+    consumed = []
+
+    async def consume(_state, slot, **_kwargs):
+        consumed.append(slot.running)
+        slot._pending_reset_history_key = None
+        sessions.provider = None
+        return True
+
+    monkeypatch.setattr(chat_runner, "_consume_pending_reset", consume)
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        assert resp.status == 200, await resp.text()
+
+    # Then: the reset landed first and the run started on the session started after it
+    assert consumed == [False]
+    assert old_rt.calls == []
+    assert [method for method, _p in new_rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+
+
+async def test_a_launch_on_a_session_left_on_a_previous_account_is_refused_unsent(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a chat whose live session the Kiro account check marked for retiring
+    rt, sessions = _kas_session()
+    checks = []
+
+    async def check(state, **_kwargs):
+        checks.append(state.sessions)
+        sessions.retiring = True
+
+    monkeypatch.setattr(chat_runner, "_retire_sessions_on_identity_change", check)
+    chat = _Chat(str(tmp_path))
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: the account check ran first, and the launch got the no-session refusal unsent
+    assert checks == [sessions]
+    assert (resp.status, body["code"]) == (409, "kas_workflow_error"), body
     assert rt.calls == [] and chat.rows == []
 
 

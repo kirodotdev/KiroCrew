@@ -40,9 +40,11 @@ vi.mock('framer-motion', async importOriginal => {
 
 import { api } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
-import { renderWithProviders } from '../../../test/helpers'
+import { appendMessage, setActiveSlot } from '../../../store/chatSlice'
+import { createTestStore, renderHookWithProviders, renderWithProviders } from '../../../test/helpers'
 import { kasAwaitingRow, kasIncludeRow, kasRow } from '../../../test/kasFixtures'
-import { KasChatDockView } from './KasChatDock'
+import type { ChatMessage } from '../../../types'
+import { KasChatDockView, useTranscriptRunCards } from './KasChatDock'
 
 const runs = () => [kasAwaitingRow(), kasIncludeRow(), kasRow({ workflowId: 'wf-3', name: 'Docs pass' })]
 const FOLDED = JSON.stringify({ height: 0, opacity: 0 })
@@ -233,6 +235,52 @@ describe('combined', () => {
     const rows = screen.getAllByTestId('kas-dock-row')
     // Then: the waiting run is the last row, right above the summary line
     expect(rows.at(-1)).toHaveAttribute('data-workflow-id', 'wf-await')
+  })
+})
+
+describe('a single live run', () => {
+  it.each(['stack', 'combined'] as const)(
+    'with no card in the transcript, the %s dock draws it as one card with its line and controls',
+    mode => {
+      // Given: one live run in the chat, started by /workflow-run, so the transcript holds only its Started row
+      renderWithProviders(<KasChatDockView runs={[kasRow({ workflowId: 'wf-3', name: 'Docs pass' })]} slotKey="chat-abc" mode={mode} />)
+      // When: the dock is drawn
+      const dock = screen.getByTestId('kas-dock')
+      // Then: one card holds the run's row, its open target and its controls, with no toggle
+      const rows = within(dock).getAllByTestId('kas-dock-row')
+      expect(rows.map(r => r.dataset.workflowId)).toEqual(['wf-3'])
+      expect(within(rows[0]).getByRole('button', { name: i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Docs pass' }) })).toBeTruthy()
+      expect(within(rows[0]).getByRole('button', { name: /^pause$/i })).toBeTruthy()
+      expect(within(dock).queryByTestId('kas-dock-toggle')).toBeNull()
+    },
+  )
+
+  it('whose card the transcript draws, draws nothing here', () => {
+    // Given: one live run in the chat, started by the chat's model, whose card is in the transcript
+    renderWithProviders(
+      <KasChatDockView runs={[kasRow({ workflowId: 'wf-3', name: 'Docs pass' })]} slotKey="chat-abc" mode="stack" carded={new Set(['wf-3'])} />,
+    )
+    // When / Then: the dock draws nothing
+    expect(screen.queryByTestId('kas-dock')).toBeNull()
+  })
+})
+
+describe('useTranscriptRunCards', () => {
+  const runWorkflowRow = (id: string): ChatMessage =>
+    ({ role: 'tool', content: 'Tool: Run Workflow', meta: { output: `Workflow '${id}' started successfully. Status: running.` } }) as unknown as ChatMessage
+
+  it("names the runs whose card the chat's transcript draws, and none for another chat", () => {
+    // Given: the page holds chat-abc's transcript, with a Started row and one run_workflow row
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('chat-abc'))
+    store.dispatch(appendMessage({ role: 'assistant', content: 'Started workflow **Docs pass** (run `wf_00000000000000aa`).' } as ChatMessage))
+    store.dispatch(appendMessage(runWorkflowRow('wf_00000000000000bb')))
+    // When: the dock of chat-abc, and of another chat, read them
+    const own = renderHookWithProviders(() => useTranscriptRunCards('chat-abc'), { store })
+    const other = renderHookWithProviders(() => useTranscriptRunCards('chat-xyz'), { store })
+    // Then: only the run_workflow row's run counts, and only for the chat the page holds
+    expect([...own.result.current]).toEqual(['wf_00000000000000bb'])
+    expect([...other.result.current]).toEqual([])
   })
 })
 

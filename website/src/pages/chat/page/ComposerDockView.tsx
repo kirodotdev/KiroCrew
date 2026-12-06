@@ -609,8 +609,9 @@ export default function ComposerDockView({
                   onSkip={() => knowledgeFetch.clearResults()}
                 />
               ) : null}
-              {/* Several live KAS workflows in this chat gather here, collapsed
-                  (KasChatDock draws nothing for fewer than two, or off KAS). */}
+              {/* Several live KAS workflows in this chat gather here, collapsed,
+                  and a single one shows here when the transcript has no card
+                  for it (KasChatDock draws nothing otherwise, or off KAS). */}
               <div className="px-4 pb-2 mx-auto w-full empty:hidden" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
                 <KasChatDock slotKey={activeSlot} />
               </div>

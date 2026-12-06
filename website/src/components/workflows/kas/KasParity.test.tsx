@@ -247,8 +247,9 @@ describe('4. several workflows in one chat', () => {
     expect(head.className).toMatch(/\bborder\b/)
   })
 
-  it('one live run draws no dock; the headline pluralises', () => {
-    renderWithProviders(<KasChatDockView runs={[kasRow()]} slotKey="chat-abc" mode="combined" />)
+  it('one live run whose card the transcript draws draws no dock; the headline pluralises', () => {
+    const row = kasRow()
+    renderWithProviders(<KasChatDockView runs={[row]} slotKey="chat-abc" mode="combined" carded={new Set([row.workflowId])} />)
     expect(screen.queryByTestId('kas-dock')).toBeNull()
     expect(dockHeadline(1, 0)).toBe('1 workflow')
     expect(dockHeadline(2, 2)).toBe('2 workflows · 2 need you')

@@ -721,9 +721,39 @@ _NOT_ON_KIRO_AGENT = (
     "Switch the agent to Kiro Agent and launch it again."
 )
 
+#: Why a launch whose chat has no session to start the run on did nothing. It
+#: names no command: the person may have typed `/workflow-run` or pressed Launch
+#: on a form.
+_NO_SESSION_TO_START = (
+    "The workflow could not start: this chat has no running session. "
+    "Send a message first, then start it again."
+)
+
+
+def _paused_refusal(slot: Any) -> web.Response | None:
+    """The 409 ``crew_paused`` answer for a chat Pause all holds, else None.
+
+    Main's send text (``bot_pause.paused_text(slot, "send")``): no run starts
+    inside a crew the person paused.
+    """
+    from kiro_crew import crew_pause
+
+    if not crew_pause.holds_slot(slot):
+        return None
+    from kiro_crew.bot_pause import paused_text
+
+    return _error(paused_text(slot, "send"), "crew_paused", 409)
+
 
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
     """*slot*'s live session provider, brought up by the chat's background start when it has none.
+
+    First what a chat turn runs before it claims its session, so the run starts
+    on a session with the chat's current project, agent and Kiro account: a
+    session reset the chat owes lands when no turn holds the chat, and a session
+    left on a previous account is retired. A session that still owes either is
+    not used, since the chat's next turn would stop a run started on it; the
+    background start stands down for it the same way.
 
     A chat whose turn runs, or whose process is up while it is idle, has one,
     read without a claim as the KAS local commands read it. Otherwise the
@@ -732,12 +762,21 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     at once, resuming the chat's saved session when it has one. None when no
     session came up (the background start stood down or failed).
     """
-    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_runner import (
+        _consume_pending_reset,
+        _retire_sessions_on_identity_change,
+        schedule_eager_spawn,
+    )
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
     from kiro_crew.dashboard.request_priority import owner_start_priority
 
     key = effective_session_key(slot)
+    if not slot.running:
+        await _consume_pending_reset(state, slot)
+    await _retire_sessions_on_identity_change(state)
+    if slot._pending_reset_history_key or state.sessions.is_retiring(key) is True:
+        return None
     provider = await _inspect_live_provider(state, key)
     if provider is not None:
         return provider
@@ -757,6 +796,43 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
             if not start.cancelled():
                 raise  # this request was cancelled, not the start
     return await _inspect_live_provider(state, key)
+
+
+async def _take_first_turn_for_the_run(state: Any, slot: Any, provider: Any) -> None:
+    """Leave *slot*'s session, which a run now lives on, as a chat turn's claim leaves it.
+
+    A session no turn has claimed is a pre-warm the session manager may tear
+    down (the resume pre-warm's 600 s limit, the eviction past the host's
+    allowance), and the run-end turn would read it as started afresh. So its
+    first-turn observation is taken (``SessionManager.take_first_turn``) and its
+    session-start context is handed to the chat's next turn, as turn admission
+    does for a turn that sends no prompt: a history replay for a fresh session,
+    the member's reinjection for a resumed one. The member activity row and Bot
+    harness notice a first claim writes are written here for the same reason.
+    """
+    from kiro_crew.bot_chat_app_tools import deliver_harness_notice
+    from kiro_crew.dashboard.chat_runner import record_activity
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    key = effective_session_key(slot)
+    resumed = state.sessions.take_first_turn(key, provider)
+    if resumed is None:
+        return
+    if resumed:
+        state.sessions.mark_needs_reinjection(key)
+    else:
+        state.sessions.mark_provider_switch_replay(key)
+    await deliver_harness_notice(slot, key)
+    if slot.agent:
+        await asyncio.to_thread(
+            record_activity,
+            slot.agent,
+            key,
+            slot.memory_mode or "",
+            project=slot.project or "",
+            via="chat",
+            dedupe_session=True,
+        )
 
 
 async def api_kas_run_start(request: web.Request) -> web.Response:
@@ -795,16 +871,13 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     options = _launch_options(body)
     if isinstance(options, web.Response):
         return options
-    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_runner import _kas_step_mode_reader
-    from kiro_crew.dashboard.kas_local_commands import _NO_SESSION
     from kiro_crew.dashboard.state import load_window_off_loop
     from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
-    if crew_pause.holds_slot(slot):
-        from kiro_crew.bot_pause import paused_text
-
-        return _error(paused_text(slot, "send"), "crew_paused", 409)
+    paused = _paused_refusal(slot)
+    if paused is not None:
+        return paused
     # The Started row is written to the chat's transcript window, which a chat
     # restored at gateway start has not read yet: off the loop first, as
     # _send_reconnect does. The chat must still be open after the await.
@@ -814,10 +887,16 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     router = get_router()
     try:
         provider = await _live_chat_provider(request, state, slot)
+    except Exception as exc:  # noqa: BLE001
+        return _router_error(exc)
+    # Bringing a cold chat's session up takes seconds: a Pause all pressed
+    # meanwhile holds the chat before its run would start.
+    paused = _paused_refusal(slot)
+    if paused is not None:
+        return paused
+    try:
         if provider is None:
-            raise KasWorkflowError(
-                "The workflow could not start: " + _NO_SESSION.format("/workflow-run")
-            )
+            raise KasWorkflowError(_NO_SESSION_TO_START)
         binding = session_binding(provider)
         if binding is None:
             raise KasWorkflowError(_NOT_ON_KIRO_AGENT)
@@ -833,6 +912,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
+    await _take_first_turn_for_the_run(state, slot, provider)
     workflow_id = row.get("workflowId")
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(
@@ -1041,16 +1121,14 @@ async def api_kas_slot_reconnect(request: web.Request) -> web.Response:
     refusal = await _refusal(request, "workflow.kas.reconnect")
     if refusal is not None:
         return refusal
-    from kiro_crew import crew_pause
     from kiro_crew.kas_workflows.router import get_router
 
     state = request.app.get("state")
     slot_key = request.match_info["slot"]
     slot = state.get_slot(slot_key) if state is not None else None
-    if slot is not None and crew_pause.holds_slot(slot):
-        from kiro_crew.bot_pause import paused_text
-
-        return _error(paused_text(slot, "send"), "crew_paused", 409)
+    paused = _paused_refusal(slot) if slot is not None else None
+    if paused is not None:
+        return paused
     router = get_router()
     router.reset_reconnect_tries(slot_key)
     if not await _send_reconnect(state, router, slot_key):

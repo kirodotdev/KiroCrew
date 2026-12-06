@@ -17,6 +17,8 @@ import { useKasLaunch } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
 import { useImeGuard } from '../../../hooks/useImeGuard'
+import { useAppStore } from '../../../store'
+import { captureForkOrigin, forkMayOpen } from '../../../store/chatSlice'
 import { KAS_QUERY_PREFIX } from './useKasWorkflows'
 
 /**
@@ -84,7 +86,10 @@ export function KasProjectDirInput({
 /**
  * Collect a recipe's inputs and launch it: the form creates a chat in the
  * "Workflows" folder, starts the run there and opens that chat, where the run's
- * card and its Started row show. A refused launch keeps the form and its inputs.
+ * card and its Started row show. The chat opens only while the person is still
+ * where they launched, by the rule a create or a fork follows (`forkMayOpen`);
+ * one who left the form or opened another chat meanwhile stays there, and the
+ * new chat is listed in its folder. A refused launch keeps the form and its inputs.
  */
 export function KasLaunchForm({
   recipe,
@@ -97,14 +102,14 @@ export function KasLaunchForm({
 }) {
   const launch = useKasLaunch()
   const openChat = useOpenChat()
+  const store = useAppStore()
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [options, setOptions] = useState<LaunchOptions>({ name: '', model: '', effort: '' })
   const queryClient = useQueryClient()
   const mutation = useMutation({
     mutationFn: () => launch({ recipe, project, inputs, ...options }),
-    onSuccess: result => {
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
-      openChat(result.slot)
     },
   })
   const pending = mutation.isPending
@@ -114,7 +119,16 @@ export function KasLaunchForm({
   // already created. Launch stays blocked until each declared input is filled.
   const missingInputs = recipe.inputs.filter(input => !(inputs[input.name] ?? '').trim())
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !recipe.launchable
-  const submit = () => mutation.mutate()
+  const submit = () => {
+    const origin = captureForkOrigin(store.getState())
+    // A per-call callback: TanStack Query skips it once the form has unmounted,
+    // so a person who left the page keeps the page they went to.
+    mutation.mutate(undefined, {
+      onSuccess: result => {
+        if (forkMayOpen(store.getState(), origin)) openChat(result.slot)
+      },
+    })
+  }
 
   return (
     <form

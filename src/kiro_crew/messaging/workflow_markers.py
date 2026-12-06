@@ -1,8 +1,9 @@
 """Workflow marker rows, as a linked channel thread should read them.
 
 The workflow router (``kas_workflows/router.py``) drives the turns it starts
-with three machine-written chat rows, each carrying a 32-hex token that only
-authorizes the turn::
+with machine-written chat rows, each carrying a 32-hex token that only
+authorizes the turn. It writes the reconnect and observe rows; a launch row is
+read only from a transcript that already holds one::
 
     Start workflow `name` in `/path` (launch <token>)
     Reconnect workflow runs (reconnect <token>)
