@@ -98,13 +98,14 @@ describe('KasStepComposer', () => {
     expect(got.slotApprovalChrome).toBe(false)
   })
 
-  it("puts the step's Mark done and Mark failed in the box's control row", () => {
+  it("puts the step's Mark done and Mark failed in the box's ⋯ menu, not its control row", () => {
     // Given: a step that offers Mark done and Mark failed
     const actions = <span data-testid="decision" />
     // When: its composer renders
     renderComposer({ actions })
-    // Then: they reach the shared composer as what follows the approval-mode chip, the main chat's place for mode chips
-    expect(seen.props!.afterApprovalMode).toBe(actions)
+    // Then: they reach the shared composer as rows of its ⋯ menu, and nothing is added after the approval-mode chip
+    expect(seen.props!.moreMenuRows).toBe(actions)
+    expect(seen.props!).not.toHaveProperty('afterApprovalMode')
   })
 
   it('locks the box with the reason while the step is not waiting for a reply', () => {

@@ -6,8 +6,8 @@
  *   - the run's latest plan change (applied, rejected, dropped);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - per step: Mark done / Mark failed on a paused step, each confirmed
- *     first, Retry on a failed one.
+ *   - per step: Mark done / Mark failed on a paused step, rows of the step
+ *     composer's ⋯ menu, each confirmed first; Retry on a failed one.
  *
  * Stop is the run's alone, once per run in its card or view header
  * (`KasRunControls.tsx`): a running step's row offers none. Retry (every
@@ -22,7 +22,9 @@ import { AlertTriangle, Check, CirclePlay, RotateCcw, X } from 'lucide-react'
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { Glass } from '../../../components/Glass'
+import { useComposerMoreMenuLayer } from '../../../components/chat-input/ComposerMoreMenu'
+import { DROPDOWN_ROW } from '../../../components/PromptStashBadge'
+import { DropdownMenuItem } from '../../../components/ui/dropdown-menu'
 import { i18nT } from '../../../i18n/t'
 import {
   GRANT_DEFAULT,
@@ -175,53 +177,62 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
   )
 }
 
-/** The composer chip recipe Mark done and Mark failed share with the chat's
- *  conductor mode chip: grey at rest, the text colour on hover. */
-const DECISION_CHIP =
-  'inline-flex items-center gap-1.5 shrink-0 rounded-lg border px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted disabled:cursor-default disabled:opacity-60'
+/** One mark as a row of the step composer's ⋯ menu. The menu closes on the
+ *  pick, so the confirm opens through the menu's focus helper. The row sits
+ *  inside the composer's form, so it is `type="button"`: a submit would also
+ *  send the reply draft. */
+function KasStepMarkRow({ mark, onMark, busy, hint }: { mark: KasStepMark; onMark: () => void; busy: boolean; hint?: string }) {
+  const layer = useComposerMoreMenuLayer()
+  const done = mark === 'completed'
+  const Icon = done ? Check : X
+  return (
+    <DropdownMenuItem asChild disabled={busy} onSelect={() => layer.openLayer(onMark)}>
+      <button type="button" className={DROPDOWN_ROW} title={hint} data-testid={done ? 'kas-mark-done' : 'kas-mark-failed'}>
+        <Icon size={14} className="w-4 shrink-0 text-muted lucide-inline group-data-[disabled]:opacity-40" aria-hidden="true" />
+        <span className="min-w-0 text-[12px] font-medium text-text group-data-[disabled]:opacity-40">
+          {done ? i18nT('apps.workflows.kas.mark_done') : i18nT('apps.workflows.kas.mark_failed')}
+        </span>
+      </button>
+    </DropdownMenuItem>
+  )
+}
 
 /**
- * Mark a paused step done or failed, so the run moves on: two chips for the
- * step composer's control row, and a failed mark's message for under its box,
- * both from one request. Each chip first asks the confirm that says what the
- * mark does (`KasStepMarkConfirm.tsx`) and sends only on its yes. The chips sit
- * inside the composer's form, so each is `type="button"`: a submit would also
- * send the reply draft. `chips` is null when the step can be neither marked
- * done nor failed.
+ * Mark a paused step done or failed, so the run moves on: two rows for the
+ * step composer's ⋯ menu, and what goes under its box, both from one request:
+ * a failed mark's message, and the confirm each row first asks, which says
+ * what the mark does (`KasStepMarkConfirm.tsx`) and sends only on its yes. The
+ * confirm is drawn under the box because the menu unmounts its rows when it
+ * closes. `menuRows` is null when the step can be neither marked done nor
+ * failed.
  */
-export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { chips: ReactNode; failure: ReactNode } {
+export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { menuRows: ReactNode; failure: ReactNode } {
   const { step } = useKasParityActions()
   const { confirmMark, confirmDialog } = useKasStepMarkConfirm(row, node)
-  // No hand-off: this sits under the step's reply composer, whose draft is not sent.
-  const failure = <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+  const failure = (
+    <>
+      {/* No hand-off: this sits under the step's reply composer, whose draft is not sent. */}
+      <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
+      {confirmDialog}
+    </>
+  )
   const canDone = !!node && nodeCan(node, 'complete')
   const canFail = !!node && nodeCan(node, 'fail')
-  if (!node || (!canDone && !canFail)) return { chips: null, failure }
+  if (!node || (!canDone && !canFail)) return { menuRows: null, failure }
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
   const mark = async (status: KasStepMark) => {
     if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
   }
   // A step waiting for a reply: the tooltip says that marking it sends none,
-  // so neither chip reads as answering or as picking an option.
+  // so neither row reads as answering or as picking an option.
   const hint = stepAwaitsReply(row, node) ? i18nT('apps.workflows.kas.end_step_no_reply') : undefined
-  const chips = (
-    <span className="inline-flex items-center gap-0.5 shrink-0" data-testid="kas-step-decision">
-      {canDone ? (
-        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('completed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-text`} data-testid="kas-mark-done">
-          <Check size={13} className="shrink-0" aria-hidden="true" />
-          {i18nT('apps.workflows.kas.mark_done')}
-        </Glass>
-      ) : null}
-      {canFail ? (
-        <Glass as="button" variant="chip" radius={8} type="button" onClick={() => void mark('failed')} disabled={busy} title={hint} className={`${DECISION_CHIP} hover:text-danger-text`} data-testid="kas-mark-failed">
-          <X size={13} className="shrink-0" aria-hidden="true" />
-          {i18nT('apps.workflows.kas.mark_failed')}
-        </Glass>
-      ) : null}
-      {confirmDialog}
-    </span>
+  const menuRows = (
+    <>
+      {canDone ? <KasStepMarkRow mark="completed" onMark={() => void mark('completed')} busy={busy} hint={hint} /> : null}
+      {canFail ? <KasStepMarkRow mark="failed" onMark={() => void mark('failed')} busy={busy} hint={hint} /> : null}
+    </>
   )
-  return { chips, failure }
+  return { menuRows, failure }
 }
 
 /** The parts of a STEPS tree row's Retry: the button for the row's last cell,

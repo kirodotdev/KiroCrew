@@ -79,8 +79,8 @@ function ModelLabel({ model, effort }: { model: string; effort: string | null })
  * while the step waits for one: Kiro Agent has no way to steer a step that is
  * not parked (a `session/prompt` on a running step would land as an unrelated
  * chat turn), so otherwise the box is locked and says why. Mark done and Mark
- * failed (`actions`) sit in the box's control row, where the main chat has its
- * mode chips, so a waiting step's box sits where a finished step's does.
+ * failed (`actions`) are rows of the box's ⋯ menu, so the control row holds
+ * only the main chat's own controls.
  */
 export function KasStepComposer({
   workflowId,
@@ -111,9 +111,9 @@ export function KasStepComposer({
   modelFields?: Pick<KasStepTranscript, 'model' | 'effort' | 'defaultEffort' | 'modelOptions' | 'effortOptions'>
   /** The person's earlier replies to this step, oldest first, for ↑ recall. */
   replies: readonly string[]
-  /** Mark done / Mark failed, in the composer's control row. */
+  /** Mark done / Mark failed, as rows of the composer's ⋯ menu. */
   actions?: ReactNode
-  /** A failed Mark done / Mark failed, under the box. */
+  /** A failed Mark done / Mark failed and the marks' confirm, under the box. */
   actionsError?: ReactNode
 }) {
   const [draft, setDraft] = useState('')
@@ -191,7 +191,7 @@ export function KasStepComposer({
               agentBadge={agent ? <AgentLabel agent={agent} /> : undefined}
               {...picker.chipProps}
               modelBadge={!picker.chipProps && shownModel ? <ModelLabel model={shownModel} effort={shownEffort} /> : undefined}
-              afterApprovalMode={actions}
+              moreMenuRows={actions}
             />
           </Composer>
         </SlotProvider>

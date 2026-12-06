@@ -229,7 +229,7 @@ function ChatInput({
   approvalMode,
   approvalModeRemote,
   approveForMe,
-  afterApprovalMode,
+  afterApprovalMode, moreMenuRows,
   reasoningEffort,
   effortIsDefault = false,
   effortNotOffered = '',
@@ -1700,14 +1700,14 @@ function ChatInput({
                 discard row, the only way out of a full stash, would be
                 unreachable. A touch host with a "+" menu keeps them there and
                 gains no control. Optimize joins it on the same hosts; there it
-                takes the place of the send-cluster button it replaced. */}
-            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow) && (
+                takes the place of the send-cluster button it replaced. A host's `moreMenuRows` mount it too. */}
+            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow || !!moreMenuRows) && (
               <ComposerMoreMenu
                 directFilePicker={directFilePicker && collapsible} stashInOverflow={stashInOverflow} hasUpload={!!onUploadFiles} uploading={uploading}
                 moreMenuLayer={moreMenuLayer} setSketchOpen={setSketchOpen} collapseMenuRow={collapseMenuRow}
                 optimizeOffered={optimizeInOverflow} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
                 optimizeRowLabel={optimizeRowLabel} optimizeRowTitle={optimizeRowTitle} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
-                appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />}
+                appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />} moreMenuRows={moreMenuRows}
               />
             )}
             {/* The wrapper exists for the edge cues: absolutely-positioned

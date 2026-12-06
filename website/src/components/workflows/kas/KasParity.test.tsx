@@ -25,6 +25,8 @@ import { KasApprovalCard, KasRunCard } from './KasRunView'
 import { KasRunDetail } from './KasRunDetail'
 import { KasStepsTree } from './KasStepsTree'
 import { KasLoopExhaustedControls, KasPauseReasonLine, useKasStepDecision } from './KasParityControls'
+import { ComposerMoreMenuShell } from '../../chat-input/ComposerMoreMenu'
+import { useMenuOpensDialog } from '../../../hooks/useMenuOpensDialog'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasChatDockView, dockHeadline } from './KasChatDock'
 import { KasDockModeSetting } from './KasWorkflowSettings'
@@ -97,15 +99,21 @@ describe('1. loop exhausted', () => {
   })
 })
 
-/** What the run view draws for one step's decision: its chips, then a failed mark's notice. */
+/** What the run view draws for one step's decision: its rows in a ⋯ menu, then a failed mark's notice. */
 function Decision({ row, node }: { row: KasRunRow; node: KasRunNode }) {
-  const { chips, failure } = useKasStepDecision(row, node)
+  const { menuRows, failure } = useKasStepDecision(row, node)
+  const layer = useMenuOpensDialog()
   return (
     <>
-      {chips}
+      {menuRows ? <ComposerMoreMenuShell layer={layer}>{menuRows}</ComposerMoreMenuShell> : null}
       {failure}
     </>
   )
+}
+
+/** Opens the decision's ⋯ menu. */
+function openMarks(): void {
+  fireEvent.keyDown(screen.getByTestId('composer-more-trigger'), { key: 'Enter' })
 }
 
 describe('2. mark done / failed, and no Stop on a step', () => {
@@ -113,10 +121,12 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
     renderWithProviders(<Decision row={row} node={review} />)
-    fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark failed/i }))
     await confirmMark(/mark failed/i)
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'failed' }))
-    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark done/i }))
     await confirmMark(/mark done/i)
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
   })
@@ -127,23 +137,26 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     const row = kasAwaitingRow()
     renderWithProviders(<Decision row={row} node={findNode(row.nodes, 'review')!} />)
     // When: the person marks it done and confirms
-    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark done/i }))
     await confirmMark(/mark done/i)
     // Then: the refusal is a visible notice with its message
     expect(await screen.findByTestId('kas-parity-error')).toHaveTextContent('This step is not paused.')
   })
 
-  it("on a step waiting for a reply, the chips' tooltip says marking sends no reply", () => {
+  it("on a step waiting for a reply, the rows' tooltip says marking sends no reply", () => {
     // Given: a step waiting for a reply, and the same step once it waits for nothing
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
     const { unmount } = renderWithProviders(<Decision row={row} node={review} />)
-    // When / Then: waiting, both chips say ending the step sends no reply
+    // When / Then: waiting, both rows say ending the step sends no reply
+    openMarks()
     expect(screen.getByTestId('kas-mark-done')).toHaveAttribute('title', 'Ending the step this way sends no reply.')
     expect(screen.getByTestId('kas-mark-failed')).toHaveAttribute('title', 'Ending the step this way sends no reply.')
     unmount()
     const notWaiting = { ...review, actions: ['complete' as const, 'fail' as const] }
     renderWithProviders(<Decision row={row} node={notWaiting} />)
+    openMarks()
     expect(screen.getByTestId('kas-mark-done')).not.toHaveAttribute('title')
   })
 
@@ -151,8 +164,9 @@ describe('2. mark done / failed, and no Stop on a step', () => {
     const row = kasAwaitingRow()
     const review = { ...findNode(row.nodes, 'review')!, actions: ['reply' as const, 'complete' as const] }
     renderWithProviders(<Decision row={row} node={review} />)
-    expect(screen.getByRole('button', { name: /mark done/i })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /mark failed/i })).toBeNull()
+    openMarks()
+    expect(screen.getByRole('menuitem', { name: /mark done/i })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /mark failed/i })).toBeNull()
   })
 
   it("a running step's row offers no Stop, even where Kiro Agent lets that step be cancelled", () => {
@@ -368,7 +382,8 @@ describe('7b. a refused step or loop control is a titled notice', () => {
     const row = kasAwaitingRow()
     renderWithProviders(<Decision row={row} node={findNode(row.nodes, 'review')!} />)
     // When: the person marks it done and confirms
-    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark done/i }))
     await confirmMark(/mark done/i)
     // Then: the notice carries the title and the refusal
     const notice = await screen.findByTestId('kas-parity-error')
@@ -520,10 +535,12 @@ describe('10. a step that needs the person', () => {
     )
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
     fireEvent.change(box, { target: { value: 'not ready to send' } })
-    // When: the person marks the step done, then failed, confirming each
-    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    // When: the person marks the step done, then failed, from the box's ⋯ menu, confirming each
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark done/i }))
     await confirmMark(/mark done/i)
-    fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
+    openMarks()
+    fireEvent.click(screen.getByRole('menuitem', { name: /mark failed/i }))
     await confirmMark(/mark failed/i)
     // Then: both marks reach the step and the draft stays in the box, unsent
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
@@ -532,11 +549,17 @@ describe('10. a step that needs the person', () => {
     expect(box.value).toBe('not ready to send')
   })
 
-  it('the run detail puts Mark done / Mark failed by the reply box of the paused step', () => {
+  it("the run detail keeps Mark done / Mark failed under a ⋯ menu while the paused step's chat loads", () => {
+    // Given: the run view of the paused step, whose transcript is not read yet
+    vi.spyOn(api, 'kasStepTranscript').mockReturnValue(new Promise<never>(() => {}))
     renderWithProviders(
       <KasRunDetail row={kasAwaitingRow()} approvals={[]} slotKey="chat-abc" selectedNodeId="review" onSelectStep={() => {}} onBack={() => {}} />,
     )
-    expect(screen.getByTestId('kas-step-decision')).toBeInTheDocument()
+    // When: the person opens the ⋯ menu where the box will be
+    openMarks()
+    // Then: it lists both marks, and the pause line says the step needs the person
+    expect(screen.getByRole('menuitem', { name: /mark done/i })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /mark failed/i })).toBeInTheDocument()
     expect(screen.getByTestId('kas-pause-reason')).toHaveTextContent('Review needs you.')
   })
 })

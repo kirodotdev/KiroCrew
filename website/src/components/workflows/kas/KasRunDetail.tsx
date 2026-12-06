@@ -223,7 +223,7 @@ export function KasRunDetail({
           runName={title}
           model={step?.model ?? null}
           effort={step?.effort ?? null}
-          stepActions={decision.chips}
+          stepActions={decision.menuRows}
           stepActionsError={decision.failure}
         />
       </div>

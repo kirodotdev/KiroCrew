@@ -919,10 +919,12 @@ Stop only.
   the Workflows tab drops its bottom padding (`ActivityViewer.tsx`), both keyed
   on the composer's `data-panel-bottom-bar` attribute (`PANEL_BOTTOM_BAR`), so
   the step's box sits level with the main chat's. Mark done and Mark failed are
-  chips in the box's control row, where the main chat has its mode chips, so a
-  waiting step's box sits where a finished step's does; while the step waits
+  rows of the box's ⋯ menu (`moreMenuRows`, after the app rows), so the box's
+  control row shows only the controls the main chat's has; while no composer
+  is drawn (the step's transcript not read yet, or not readable) they are rows
+  of a ⋯ menu of their own where the box will be. While the step waits
   for a reply their tooltip says ending the step this way sends no reply, and a
-  refused mark's notice shows under the box (`useKasStepDecision`). Each chip
+  refused mark's notice shows under the box (`useKasStepDecision`). Each row
   first asks for a confirm (`useKasStepMarkConfirm`, `KasStepMarkConfirm.tsx`)
   that names the step and says what the mark does: the step ends (or fails)
   with no reply sent, a run whose only step it is completes (or fails) at once,
@@ -959,7 +961,9 @@ Stop only.
   (Kiro Agent takes a reply only from a parked step, and the run has one Stop),
   the automation, Crew Mode, environment, app session controls and memory
   chips, follow-ups, and the context meter (the gateway keeps no context
-  reading for a step session). The tab's chip and the session row in the
+  reading for a step session). It adds no control to the main chat's control
+  row: the step's two marks are rows of its ⋯ menu, each asking its confirm
+  first. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`); the row names
   the run, or how many of the chat's runs need the person when more than one does.
 - While the switch is on, the composer handles `/workflow-run`,

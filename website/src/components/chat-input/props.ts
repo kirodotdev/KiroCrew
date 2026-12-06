@@ -382,6 +382,9 @@ export interface ChatInputProps {
   approveForMe?: boolean
   /** Drawn directly right of the approval-mode picker (the mid-chat conductor mode chip). */
   afterApprovalMode?: React.ReactNode
+  /** Rows a host adds to the ⋯ menu, after the app rows; given, the menu
+   *  mounts. A row that opens a dialog reads `useComposerMoreMenuLayer`. */
+  moreMenuRows?: React.ReactNode
   reasoningEffort?: string
   /** True when `reasoningEffort` is the configured default rather than a
    *  per-slot pick. Only the chip's hover / accessible name says so: outside

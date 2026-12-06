@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import type { KasRunNode } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
+import { DropdownMenuItem } from '../../ui/dropdown-menu'
 import { createConnectedTestStore, createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
@@ -736,7 +737,7 @@ describe('KasStepChat — reply composer', () => {
     expect(screen.queryByTestId('composer-model-chip')).toBeNull()
   })
 
-  it("puts the composer last in the step chat, under the scrolling chat, with Mark done in the box's control row and nothing under the box", async () => {
+  it("puts the composer last in the step chat, under the scrolling chat, with Mark done in the box's ⋯ menu and nothing under the box", async () => {
     // Given: a step that offers Mark done
     renderChat(
       <KasStepChat
@@ -747,7 +748,7 @@ describe('KasStepChat — reply composer', () => {
         canReply
         chatTitle={null}
         agent="planner"
-        stepActions={<button type="button">Mark done</button>}
+        stepActions={<DropdownMenuItem>Mark done</DropdownMenuItem>}
       />,
     )
     // When: its chat draws
@@ -766,7 +767,9 @@ describe('KasStepChat — reply composer', () => {
     expect(form).toHaveAttribute('data-panel-bottom-bar')
     expect(form.className).not.toMatch(/\bborder-t\b/)
     const controls = within(form).getByTestId('composer-control-row')
-    expect(within(controls).getByRole('button', { name: 'Mark done' })).toBeInTheDocument()
+    expect(within(controls).queryByText('Mark done')).toBeNull()
+    fireEvent.keyDown(within(form).getByTestId('composer-more-trigger'), { key: 'Enter' })
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Mark done' })).toBeInTheDocument()
     // A parked step's turn is over: its meta line is in the chat, not under the composer.
     expect(scroll).toContainElement(screen.getByTestId('turn-stats'))
     expect(within(form).queryByTestId('turn-stats')).toBeNull()

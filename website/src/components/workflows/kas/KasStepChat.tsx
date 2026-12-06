@@ -36,9 +36,11 @@ import type { KasStepEntry, KasStepTranscript } from '../../../api/client'
 import { apiErrorCode } from '../../../api/apiError'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { ComposerMoreMenuShell } from '../../../components/chat-input/ComposerMoreMenu'
 import { loadChatConfig } from '../../../pages/chat/ChatSettings'
 import { TurnStatsLine, type TurnStats } from '../../../pages/chat/TurnStatsLine'
 import { useChatSetting } from '../../../hooks/useChatSetting'
+import { useMenuOpensDialog } from '../../../hooks/useMenuOpensDialog'
 import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { foldReplies, parseParentMessage, stepReplies, type StepChip } from './kasModel'
@@ -343,9 +345,10 @@ export function KasStepChat({
   /** The step's model / effort from the run tree, for a step whose session reported none yet. */
   model?: string | null
   effort?: string | null
-  /** Controls on this step (Mark done / Mark failed); drawn in the composer's control row. */
+  /** Controls on this step (Mark done / Mark failed): rows of the composer's ⋯
+   *  menu, or of a ⋯ menu alone while no composer is drawn. */
   stepActions?: ReactNode
-  /** A failed step control, under the composer's box. */
+  /** A failed step control and the controls' confirm, under the composer's box. */
   stepActionsError?: ReactNode
 }) {
   const query = useKasStepTranscript(workflowId, nodeId, path)
@@ -361,6 +364,8 @@ export function KasStepChat({
   // reply's line waits for its turn.
   const showTurnStats = useChatSetting('showTurnStats')
   const stats = transcript && showTurnStats && (canReply || !running) ? stepTurnStats(transcript, model) : null
+  // The focus helper of the ⋯ menu the marks keep while no composer is drawn.
+  const menuLayer = useMenuOpensDialog()
 
   let body
   if (!nodeId) {
@@ -464,8 +469,12 @@ export function KasStepChat({
           actionsError={stepActionsError}
         />
       ) : stepActions ? (
+        // The step's transcript is not read (yet), so no composer is drawn:
+        // the marks keep a ⋯ menu of their own where the box will be.
         <div className="shrink-0 pt-2 pb-1 border-t border-border">
-          <div className="flex justify-end">{stepActions}</div>
+          <div className="flex justify-end">
+            <ComposerMoreMenuShell layer={menuLayer}>{stepActions}</ComposerMoreMenuShell>
+          </div>
           {stepActionsError}
         </div>
       ) : null}
