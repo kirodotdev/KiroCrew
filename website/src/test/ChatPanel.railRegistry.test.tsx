@@ -55,6 +55,8 @@ vi.mock('../api/client', () => ({
     optimizerInstructions: () => Promise.resolve({
       framing: 'Fixed framing.\n\n', default_instructions: 'Rules.', max_chars: 4000,
     }),
+    // The Title instructions editor renders once the built-in prompt loads.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     patchConfig: () => Promise.resolve({}),
     updateDashboardConfig: () => Promise.resolve({}),
     updateVoiceConfig: () => Promise.resolve({}),
