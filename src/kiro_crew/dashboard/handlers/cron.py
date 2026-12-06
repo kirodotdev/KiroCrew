@@ -146,6 +146,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HISTORY_PAGE_MAX,
         _ack_job,
         _history_page,
+        _member_own_job_guard,
         _run_target_missing,
         api_cron_ack,
         api_cron_cancel,
@@ -250,6 +251,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         timeout_secs_from_body,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        RouteGuard,
         _blocks_reads_session,
         _get_active_workspace,
         _get_lessons,
@@ -258,7 +260,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _owner_denial_response,
         _probe_persisted_session,
         _redact_memory_field,
+        dashboard_owner_surface_guard,
         guard_owner_surface_routes,
+        internal_memory_scope,
+        member_request_scope,
+        member_scope_denied_refusal,
         owner_surface_guard,
         read_bounded_json,
         require_owner_dashboard_request,

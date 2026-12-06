@@ -1,0 +1,111 @@
+"""A member session may run and read the history of the cron jobs its own session made.
+
+The cron MCP server names the calling session on ``cron_trigger`` and on the
+``cron_list`` history read. For a member bound to a private store that turns the
+call into a member call, and the owner-surface check refuses every member call.
+``api_cron_run`` and ``api_cron_history`` therefore admit a member session to a
+job whose ``session_key`` is that session, and keep the owner-surface refusal for
+every other job id.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from member_memory_helpers import env  # noqa: F401  (fixture)
+from member_memory_helpers import make_request
+
+from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
+from kiro_crew.dashboard.handlers import cron
+
+pytestmark = pytest.mark.asyncio
+
+_JOBS = {
+    "own": SimpleNamespace(
+        id="own", name="mine", created_by="", session_key="dashboard:alice", enabled=True
+    ),
+    "other": SimpleNamespace(
+        id="other", name="theirs", created_by="", session_key="dashboard:owner", enabled=True
+    ),
+}
+
+
+def _crons(get_job_async: AsyncMock) -> SimpleNamespace:
+    history = SimpleNamespace(get_job_history=AsyncMock(return_value=([], 0)))
+    return SimpleNamespace(
+        get_job=_JOBS.get,
+        get_job_async=get_job_async,
+        get_history=lambda: history,
+        trigger_run=lambda _job_id: True,
+    )
+
+
+def _history_request(env, job_id: str):  # noqa: F811
+    return make_request(
+        env.state,
+        f"/api/crons/{job_id}/history",
+        internal=True,
+        session="dashboard:alice",
+        match_info={"job_id": job_id},
+    )
+
+
+async def test_a_member_reads_the_history_of_its_own_job(env) -> None:  # noqa: F811
+    env.state.crons = _crons(AsyncMock(side_effect=lambda job_id, **_kw: _JOBS.get(job_id)))
+    response = await cron.api_cron_history(_history_request(env, "own"))
+    assert response.status == 200, response.text
+    assert json.loads(response.text)["total"] == 0
+
+
+@pytest.mark.parametrize("job_id", ["other", "missing"])
+async def test_a_member_is_refused_another_job_or_a_missing_one(
+    env, job_id: str  # noqa: F811
+) -> None:
+    env.state.crons = _crons(AsyncMock(side_effect=lambda jid, **_kw: _JOBS.get(jid)))
+    response = await cron.api_cron_history(_history_request(env, job_id))
+    assert response.status == 403, response.text
+    assert json.loads(response.text)["code"] == "member_scope_denied"
+
+
+async def test_a_member_runs_its_own_job_and_not_another(env) -> None:  # noqa: F811
+    env.state.crons = _crons(AsyncMock(side_effect=lambda jid, **_kw: _JOBS.get(jid)))
+    env.state.push_refresh = lambda _name: None
+    own = make_request(
+        env.state,
+        "/api/crons/own/run",
+        method="POST",
+        internal=True,
+        session="dashboard:alice",
+        match_info={"job_id": "own"},
+    )
+    assert (await cron.api_cron_run(own)).status == 200
+    other = make_request(
+        env.state,
+        "/api/crons/other/run",
+        method="POST",
+        internal=True,
+        session="dashboard:alice",
+        match_info={"job_id": "other"},
+    )
+    refused = await cron.api_cron_run(other)
+    assert refused.status == 403
+    assert json.loads(refused.text)["code"] == "member_scope_denied"
+
+
+@pytest.mark.parametrize(
+    "error, code",
+    [(CronStoreBusy("held"), "cron_store_busy"), (CronStoreUnreadable("bad"), None)],
+)
+async def test_a_store_that_cannot_confirm_the_owner_never_admits(
+    env, error: Exception, code: str | None  # noqa: F811
+) -> None:
+    lookup = AsyncMock(side_effect=error)
+    env.state.crons = _crons(lookup)
+    response = await cron.api_cron_history(_history_request(env, "own"))
+    assert response.status == 409, response.text
+    if code is not None:
+        assert json.loads(response.text)["code"] == code
+    assert lookup.await_args.kwargs == {"strict": True}
