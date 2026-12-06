@@ -578,9 +578,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   there, and answers 400 `invalid_slot` if the chat closed meanwhile. It first runs
   what a chat turn runs before its claim: the session reset the chat owes
   (`_consume_pending_reset`, only while no turn holds the chat) and the Kiro account
-  check (`_retire_sessions_on_identity_change`); a session that still owes a reset
-  or a retirement counts as no session, since the chat's next turn would stop a
-  run started on it. It reads the
+  check (`_retire_sessions_on_identity_change`); a session that still owes a
+  retirement, or a reset that would tear it down (`_pending_reset_stops_session`:
+  not one only a project pick armed while the session already runs in the chat's
+  project, which is spent with no teardown), counts as no session, since the
+  chat's next turn would stop a run started on it. It reads the
   chat's live provider without claiming it (`state.sessions.get_provider` on
   `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
   chat's background start still in flight, else starts one at once
