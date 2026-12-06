@@ -124,6 +124,57 @@ def _reply_message_id(d: dict[str, Any]) -> str:
     return raw if isinstance(raw, str) and raw.isdigit() else ""
 
 
+#: Application-command type of a message command (right-click a message -> Apps).
+_COMMAND_TYPE_MESSAGE = 3
+
+
+@dataclass(frozen=True)
+class DiscordTargetMessage:
+    """The message a message command was run on, as Discord resolved it.
+
+    Anyone can have written it: another member, a bot or a webhook. So it is
+    data for a turn, never a command, and only its text and counts are kept:
+    the attachments themselves are never read.
+    """
+
+    message_id: str
+    author_id: str = ""
+    author_is_bot: bool = False
+    from_webhook: bool = False
+    text: str = ""
+    attachment_count: int = 0
+    embed_count: int = 0
+
+
+def _snowflake(raw: Any) -> str:
+    """*raw* when it is a Discord id (digits only), else ""."""
+    return raw if isinstance(raw, str) and raw.isdigit() else ""
+
+
+def _target_message(data: dict[str, Any]) -> DiscordTargetMessage | None:
+    """A message command's target from ``data.resolved.messages``, or None."""
+    target_id = _snowflake(data.get("target_id"))
+    resolved = data.get("resolved")
+    messages = resolved.get("messages") if isinstance(resolved, dict) else None
+    raw = messages.get(target_id) if target_id and isinstance(messages, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    author = raw.get("author")
+    author = author if isinstance(author, dict) else {}
+    content = raw.get("content")
+    attachments = raw.get("attachments")
+    embeds = raw.get("embeds")
+    return DiscordTargetMessage(
+        message_id=target_id,
+        author_id=_snowflake(author.get("id")),
+        author_is_bot=author.get("bot") is True,
+        from_webhook=bool(_snowflake(raw.get("webhook_id"))),
+        text=content if isinstance(content, str) else "",
+        attachment_count=len(attachments) if isinstance(attachments, list) else 0,
+        embed_count=len(embeds) if isinstance(embeds, list) else 0,
+    )
+
+
 @dataclass
 class DiscordInteraction:
     """Normalized INTERACTION_CREATE dispatch — a button press or a command.
@@ -160,11 +211,21 @@ class DiscordInteraction:
     #: order, or empty for a button. Data the dispatcher checks against what the
     #: menu offered (``renderer_components.take_option_select``), never text.
     values: list[str] = field(default_factory=list)
+    #: Application-command type (``kind == 2`` only): ``1`` a slash command,
+    #: ``3`` a message command; ``0`` for anything else.
+    command_type: int = 0
+    #: The message a message command was run on, or None.
+    target: DiscordTargetMessage | None = None
 
     @property
     def is_command(self) -> bool:
-        """True for an application (slash) command invocation."""
+        """True for an application command invocation: a slash or a message command."""
         return self.kind == _INTERACTION_APPLICATION_COMMAND
+
+    @property
+    def is_message_command(self) -> bool:
+        """True for a message command (right-click a message -> Apps)."""
+        return self.is_command and self.command_type == _COMMAND_TYPE_MESSAGE
 
     @property
     def is_autocomplete(self) -> bool:
@@ -488,6 +549,19 @@ def _on_dispatch(self: DiscordClient, event: str, d: dict) -> None:
             options=_command_options(data.get("options")),
             focused_option=_focused_option(data.get("options")),
             values=_select_values(data.get("values")),
+            # A component's ``data.type`` is its component type, so it is read
+            # only on a command.
+            command_type=(
+                data["type"]
+                if kind == _INTERACTION_APPLICATION_COMMAND and type(data.get("type")) is int
+                else 0
+            ),
+            target=(
+                _target_message(data)
+                if kind == _INTERACTION_APPLICATION_COMMAND
+                and data.get("type") == _COMMAND_TYPE_MESSAGE
+                else None
+            ),
         )
         task = asyncio.create_task(self._invoke_interaction(interaction))
         self._handler_tasks.add(task)
