@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -718,6 +719,10 @@ class DashboardState:
                 i18n={"id": "turn_limit", "params": {"surface": surface}},
             )
         )
+        # A pinned-memory send runs on a prompt-build thread; its notices go through
+        # the chat's live window, so they render at once and are saved with it.
+        pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))
+        pinned_memory.set_live_source(pinned_memory_notices.live_source_for(self))
         self._slots: dict[str, _ChatSlot] = {}
         self._slot_registry = SlotRegistry()
         # Slot key -> (owning slot, its armed deferred-reset retry task); see

@@ -251,6 +251,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MONITOR_STOP_SCHEMA,
         MONITOR_UPDATE_SCHEMA,
         MONITOR_WATCH_SCHEMA,
+        PINNED_MEMORY_SCHEMA,
         RESOURCE_STATUS_SCHEMA,
         SESSION_LEDGER_READ_SCHEMA,
         SESSION_LEDGER_RECORD_SCHEMA,

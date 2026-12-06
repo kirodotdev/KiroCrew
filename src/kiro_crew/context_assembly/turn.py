@@ -235,6 +235,14 @@ def lessons_parts(
 
     parts: list[str] = []
     _essentials = essentials
+    # The session's pinned memory goes first and whole (spec: memory-skills-hooks,
+    # Pinned memory). It is not part of the rule budget, so the ranked block below
+    # is the one session start sent.
+    _reminders, _pinned_keys = pinned_memory_send(
+        session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
+    )
+    if _reminders:
+        parts.append(_reminders)
     _prefs_ctx = _store_admission.compaction_preferences_block(
         builder,
         private=private_owner,
@@ -267,6 +275,10 @@ def lessons_parts(
         essentials=_essentials,
         query_text=query_text,
         session_key=session_key,
+        reserved=len(_reminders),
+        # A lesson the pinned block just sent whole is not ranked again: no second
+        # copy, and its budget goes to the next lesson.
+        exclude_keys=_pinned_keys,
     )
     if _lessons_ctx:
         per_turn = ctx.KiroCrewConfig.load().memory.inject_lessons_per_turn
@@ -283,6 +295,112 @@ def lessons_parts(
             + "\n[END REINJECTED]\n\n"
         )
     return parts
+
+
+def pinned_memory_part(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+) -> str:
+    """The session's pinned memory in its re-sent frame, ``""`` when there is none."""
+    return pinned_memory_send(
+        session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
+    )[0]
+
+
+def pinned_memory_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+) -> tuple[str, frozenset[str]]:
+    """:func:`pinned_memory_part` and the keys of the lessons it sends whole."""
+    block, keys = _reminders_send(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=True,
+    )
+    if not block:
+        return "", frozenset()
+    framed = "[REINJECTED AFTER COMPACTION — pinned memory]\n" + block + "[END REINJECTED]\n\n"
+    return framed, keys
+
+
+def _reminders_block(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    send: bool,
+) -> str:
+    """:func:`_reminders_send`'s block alone."""
+    return _reminders_send(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=send,
+    )[0]
+
+
+def _reminders_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    send: bool,
+) -> tuple[str, frozenset[str]]:
+    """The pinned memory block, under the gates of the blocks each kind belongs to.
+
+    Nothing on a read-blocked turn. A pinned lesson needs the lessons group and a
+    pinned fact or episode the memory group, as config or the caller's groups give
+    them; a kind withheld is neither sent nor unpinned. Records which kinds this
+    build may carry, for the mid-turn send; *send* off only records.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew import pinned_memory
+
+    if not session_key:
+        return "", frozenset()
+    kinds: frozenset[str] = frozenset()
+    if not blocks_reads:
+        groups = ctx._config_scoped_groups(context_groups)
+        if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_LESSONS):
+            kinds |= pinned_memory.LESSON_KINDS
+        if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_MEMORY):
+            kinds |= pinned_memory.MEMORY_KINDS
+    if not kinds or not send:
+        pinned_memory.remember_render(session_key, kinds)
+        return "", frozenset()
+    return pinned_memory.compaction_send(session_key, kinds)
+
+
+def note_reminders_gate(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    minimal_context: bool,
+    context_groups: frozenset[str] | None,
+) -> None:
+    """Record whether this turn may carry pinned memory, for a mid-turn compaction.
+
+    A minimal turn is read by other people and carries no lessons, so it carries no
+    pinned memory either.
+    """
+    from kiro_crew import pinned_memory
+
+    if not session_key:
+        return
+    if minimal_context:
+        pinned_memory.remember_render(session_key, frozenset())
+        return
+    _reminders_block(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=False,
+    )
 
 
 def steering_parts(
