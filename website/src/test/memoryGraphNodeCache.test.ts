@@ -47,13 +47,32 @@ describe('the memory graph node cache across a store change', () => {
     expect(cache.fresh('a')).toBe(true)
     expect(cache.get('n2')?.id).toBe('n2')
     expect(cache.get('n3')?.id).toBe('n3')
-    // Tile b comes back without it too: no tile holds n2, so it is gone.
+    // Tile b comes back without it too: no tile holds n2, so it is gone once the
+    // tiles the view needs are all read again.
     cache.add('b', rows('b', 2))
+    expect(cache.retain(new Set(['a', 'b']))).toBe(true)
     expect(cache.get('n2')).toBeUndefined()
     expect(cache.size).toBe(5)
     // A fresh tile is not replaced by a second read.
     cache.add('a', rows('other', 1))
     expect(cache.get('other0')).toBeUndefined()
+  })
+
+  it('keeps a row that moved to a tile never read yet drawn until that tile is read', () => {
+    const cache = new NodeCache()
+    // Tile b's first read failed: it is not cached, so nothing marks it stale.
+    cache.add('a', rows('n', 2))
+    cache.markStale()
+    // Tile a comes back without n1 (it moved into b): every cached tile is fresh now.
+    cache.add('a', rows('n', 1))
+    expect(cache.get('n1')?.id).toBe('n1')
+    // The view needs b too, which no read has brought: n1 stays.
+    expect(cache.retain(new Set(['a', 'b']))).toBe(false)
+    expect(cache.get('n1')?.id).toBe('n1')
+    const moved = { ...rows('n', 1, 1)[0], x: 99 }
+    cache.add('b', [moved])
+    cache.retain(new Set(['a', 'b']))
+    expect(cache.get('n1')?.x).toBe(99)
   })
 
   it('leaves a tile stale when its read started before the store changed', () => {
