@@ -3588,7 +3588,10 @@ the one-time import first, so the import's lock is the only lock needed.
   puts a "Permissions waiting for approval" mark on the Library tile and the
   sidebar row of an enabled app, read from the `list_apps` rows. The mark
   approves nothing, is not a count and stays out of the tab title; leaving the
-  request unapproved keeps it, as it keeps the banner.
+  request unapproved keeps it, as it keeps the banner. The Apps > Updates tab
+  (`/apps/-/updates`) lists the same apps under "Permissions waiting for
+  approval", below its updates, each row's "Review permissions" opening this
+  page; the list approves nothing either and adds nothing to the tab's count.
   An update that leaves an enabled app with an entry waiting that did not wait
   before it (the update route, a store install over an installed app, and a
   self-managed app's re-registration, each reading what waits before it writes)
