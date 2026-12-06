@@ -52,14 +52,14 @@ class TestContextStages:
         assert _turn(61.0)
         up.rebuilt(KEY)
         assert not _turn(62.0)
-        assert up.summary(KEY)["earlier"] == []
 
     def test_a_rebuild_without_a_reading_ends_the_fill(self):
         lines = [_turn(None) for _ in range(up.FALLBACK_TURNS["warn"])]
         assert lines[-1]
         up.rebuilt(KEY)
-        assert not _turn(None)
-        assert len(up.summary(KEY)["earlier"]) == 1
+        # The turn count starts again, so the warn line comes back after as many turns.
+        again = [_turn(None) for _ in range(up.FALLBACK_TURNS["warn"])]
+        assert not any(again[:-1]) and again[-1]
 
     def test_a_rebuild_tells_the_chat_again(self):
         up.told(KEY)
@@ -71,15 +71,6 @@ class TestContextStages:
         assert _turn(61.0)
         assert not _turn(20.0)
         assert _turn(61.0)
-
-    def test_a_compaction_before_the_warn_point_ends_the_fill(self):
-        assert not _turn(40.0)
-        up.pin_changed(KEY, pinned=True)
-        up.rebuilt(KEY)
-        assert not _turn(12.0)
-        (earlier,) = up.summary(KEY)["earlier"]
-        assert earlier["pinned"] == 1
-        assert up.summary(KEY)["current"]["pinned"] == 0
 
     def test_a_compaction_drops_an_armed_line(self):
         up.observe(KEY, 61.0, 70.0, 10.0)
@@ -107,7 +98,6 @@ class TestSizeStages:
         up.measured(KEY, TOTAL, left_out, TOTAL)
         up.drop(KEY)
         assert not up.take(KEY)
-        assert [r["stage"] for r in up.summary(KEY)["current"]["reminders"]] == [stage]
 
     def test_full_is_given_once_until_the_pins_drop_under_the_share(self):
         full = int(up.FULL_SHARE * TOTAL)
@@ -136,28 +126,10 @@ class TestSizeStages:
         up.measured(KEY, TOTAL + 900, ["fact a", "fact b"], TOTAL)
         assert "fact b" in up.take(KEY)
 
-    def test_a_fill_keeps_its_newest_reminders_and_counts_the_rest(self):
-        full = int(up.FULL_SHARE * TOTAL)
-        extra = 3
-        for _ in range(up._REMINDERS_KEPT + extra):
-            up.measured(KEY, full - 1, [], TOTAL)
-            up.measured(KEY, full, [], TOTAL)
-            assert up.take(KEY)
-        current = up.summary(KEY)["current"]
-        assert len(current["reminders"]) == up._REMINDERS_KEPT
-        assert current["omitted"] == extra
-
-    def test_the_summary_counts_reminders_pins_and_size(self):
-        assert _turn(61.0)
-        up.pin_changed(KEY, pinned=True)
-        up.pin_changed(KEY, pinned=False)
+    def test_the_block_size_is_kept_from_the_last_measure(self):
+        assert up.block_chars(KEY) is None
         up.measured(KEY, 1234, [], TOTAL)
-        up.observe(KEY, 20.0, 70.0, 10.0)
-        got = up.summary(KEY)
-        assert got["chars"] == 1234
-        (earlier,) = got["earlier"]
-        assert [r["stage"] for r in earlier["reminders"]] == ["warn"]
-        assert (earlier["pinned"], earlier["unpinned"]) == (1, 1)
+        assert up.block_chars(KEY) == 1234
 
 
 class TestIntro:
@@ -267,29 +239,13 @@ class TestTurnParts:
 
 
 class TestListAnswer:
-    def test_the_list_answer_carries_the_counts(self):
+    def test_the_list_answer_carries_the_block_size(self):
         from kiro_crew.mcp_tools import learn
 
         out = learn._pin_answer(
-            "list",
-            {
-                "ok": True,
-                "pins": [],
-                "upkeep": {
-                    "chars": 24_000,
-                    "total": TOTAL,
-                    "current": {"reminders": [{"stage": "warn", "context_pct": 61.0}]},
-                    "earlier": [{"reminders": [], "pinned": 2, "unpinned": 1}],
-                },
-            },
+            "list", {"ok": True, "pins": [], "upkeep": {"chars": 24_000, "total": TOTAL}}
         )
-        assert "24,000" in out and "80%" in out and "61%" in out and "pinned 2" in out
-
-    def test_the_list_answer_counts_the_reminders_not_kept(self):
-        from kiro_crew.mcp_tools import learn
-
-        fill = {"reminders": [{"stage": "full", "context_pct": None}], "omitted": 4}
-        assert "reminders full, and 4 earlier;" in learn._upkeep_fill(fill)
+        assert out.endswith("Block: 24,000 of 30,000 characters (80%).")
 
 
 @pytest.mark.parametrize("on", [True, False])

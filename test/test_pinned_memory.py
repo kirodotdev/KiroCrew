@@ -643,7 +643,7 @@ class TestRoute:
         assert learn.pinned_memory("pinned_memory", args).startswith("Nothing pinned")
         assert posts == ["/api/pinned-memory", "/api/lessons"]
 
-    def test_a_pin_and_an_unpin_are_counted_and_list_reports_the_size(self, world, monkeypatch):
+    def test_list_reports_the_size_after_a_pin_and_an_unpin(self, world, monkeypatch):
         from kiro_crew import pinned_memory_upkeep
 
         pinned_memory_upkeep.reset_for_tests()
@@ -657,7 +657,7 @@ class TestRoute:
         ):
             assert _route_call(world, monkeypatch, body)["ok"] is True
         upkeep = _route_call(world, monkeypatch, {"op": "list"})["upkeep"]
-        assert (upkeep["current"]["pinned"], upkeep["current"]["unpinned"]) == (2, 1)
+        assert set(upkeep) == {"chars", "total"}
         assert upkeep["chars"] == len(pm.read_record(store, "fact", "user.a").text)
         assert upkeep["total"] == pm.HARD_CHARS
         pinned_memory_upkeep.reset_for_tests()

@@ -203,12 +203,11 @@ def _same_life(pin: pm.Pin, records: dict[tuple[str, str], pm.Record]) -> pm.Rec
     return record
 
 
-async def _upkeep(session_key: str, after: pm.Pins, vectors: Any, *, pinned: bool) -> None:
-    """Count the change and measure the block it leaves, for the upkeep reminder.
+async def _upkeep(session_key: str, after: pm.Pins, vectors: Any) -> None:
+    """Measure the block the change leaves, for the upkeep reminder.
 
     Never raises: the change is already kept.
     """
-    pinned_memory_upkeep.pin_changed(session_key, pinned=pinned)
     try:
         chars, left_out = await asyncio.to_thread(pm.measure, after, vectors)
     except Exception:
@@ -268,7 +267,7 @@ async def _answer(
         if not await asyncio.to_thread(pm.still_bound, binding):
             return _refusal("restricted_session")
         # Pins of another store are listed by reference only, so they can be unpinned.
-        upkeep = {**pinned_memory_upkeep.summary(session_key), "total": pm.HARD_CHARS}
+        upkeep = {"chars": pinned_memory_upkeep.block_chars(session_key), "total": pm.HARD_CHARS}
         if not stale:
             try:
                 upkeep["chars"] = (await asyncio.to_thread(pm.measure, current, vectors))[0]
@@ -303,7 +302,7 @@ async def _answer(
             else f"{kind} {record_id}"
         )
         await _visible_row(state, slot, binding, "unpinned", shown)
-        await _upkeep(session_key, after, vectors, pinned=False)
+        await _upkeep(session_key, after, vectors)
         return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after)})
     return await _pin(state, slot, binding, vectors, current, records, kind, record_id)
 
@@ -383,7 +382,7 @@ async def _pin(
     if not saved:
         return await _not_saved(binding)
     await _visible_row(state, slot, binding, "pinned", pm.row_text(kind, record_id, record.text))
-    await _upkeep(session_key, after, vectors, pinned=True)
+    await _upkeep(session_key, after, vectors)
     return web.json_response(
         {
             "ok": True,
