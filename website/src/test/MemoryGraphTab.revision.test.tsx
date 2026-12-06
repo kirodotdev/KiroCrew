@@ -895,9 +895,9 @@ describe('a memory the overview names as gone leaves every reader at once, whate
     expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBeGreaterThan(reads)
   })
 
-  it('a kept picture acts on nothing until this mount\'s first overview, and asks with the kept token', async () => {
+  it.each([0, Infinity])('a kept picture acts on nothing until this mount\'s first overview, and asks with the kept token (staleTime %s)', async staleTime => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(at('R1') as never)
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } })
     onTestFinished(() => client.clear())
     const a = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
     await drawn()

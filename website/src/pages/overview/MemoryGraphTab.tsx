@@ -333,6 +333,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // Then every MEMORY_PAGE_POLL_MS while the tab is shown, so a memory forgotten
     // anywhere leaves the picture (`gone`) however the tile reads are going.
     refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : MEMORY_PAGE_POLL_MS),
+    // A return to the tab asks at once, however fresh the cached answer: the kept
+    // picture acts on nothing until an overview of this mount names what left.
+    refetchOnMount: 'always',
   })
   const { data: overview, isError, error, isFetching, refetch } = overviewRead
   const clusters = useMemo(() => overview?.clusters ?? [], [overview])
