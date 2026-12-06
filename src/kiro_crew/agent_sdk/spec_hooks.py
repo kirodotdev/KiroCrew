@@ -1077,23 +1077,23 @@ def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> lis
     """*base_hooks* (the spec's own hooks) plus the user's standalone files, on KAS.
 
     The ONE place every KAS turn -- dashboard, sub-agent and task-runner -- folds
-    :func:`user_hook_files` into the hooks it fires, so a user's
-    ``~/.kiro/hooks/*.json`` hook runs on each of them and the projection's
-    auto-approve withhold (which also lists these files) always has a hook to fire.
-    Returns *base_hooks* unchanged where the harness lacks
-    ``SessionCapabilities.crew_merges_user_hook_files`` (KAS has it): goose and
-    opencode are in ``crew_fires_spec_hooks`` too but do not read a user's
-    standalone files.
+    :func:`user_hook_files` into the hooks it fires, so a user's ``~/.kiro/hooks/*.json`` hook runs
+    on each of them and the projection's auto-approve withhold (which also lists these files)
+    always has a hook to fire. Returns *base_hooks* unchanged where the harness lacks
+    ``SessionCapabilities.crew_merges_user_hook_files`` (KAS has it): goose and opencode are in
+    ``crew_fires_spec_hooks`` too but do not read a user's standalone files.
 
-    A user-file hook whose ``(event, command, matcher)`` already appears in
-    *base_hooks* is dropped -- the spec / Hooks-page hook wins -- so a JSON file
-    whose command is a ``*.sh`` script the autoimport already folded into the spec
-    is not fired twice.
+    A user-file hook whose ``(event, command, matcher)`` already appears in *base_hooks*, in either
+    form the spec writes it (``_spec_hook_script``), is dropped (the spec / Hooks-page hook wins),
+    so an autoimported ``*.sh`` script that a JSON file also names is not fired twice.
     """
     # A capability, false by default, so a harness added later does not inherit
     # the fold by an inequality (harness gate H5).
     if capabilities_of(provider).crew_merges_user_hook_files:
+        from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
+
         seen = {(h.event, h.command, h.matcher) for h in base_hooks}
+        seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
         merged = list(base_hooks)
         for hook in user_hook_files():
             key = (hook.event, hook.command, hook.matcher)
