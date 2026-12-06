@@ -4,6 +4,10 @@ The handler runs no owner check of its own (``routes/system.py`` registers it
 bare), and a teammate passes the owner gate anyway
 (``shared_crew.teammate_access``). So the route's shard reader drops every name in
 ``product_metrics.HELD_FROM_EXPORT``, for the owner as for anyone else.
+
+Nothing is held today: ``kirocrew.feature.used`` is exported, and the route lists
+it to both, as it lists every other counter. The hold is checked with a test-only
+name (``_HELD``).
 """
 
 from __future__ import annotations
@@ -28,13 +32,13 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
 )
 from kiro_crew.feature_days import FEATURE_USED
-from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT
 from kiro_crew.shared_crew import owner, people
 
 pytestmark = pytest.mark.usefixtures("host_isolation")
 
 OWNER = "U0OWNER"
 _SHOWN = "kirocrew.zz.shown_probe"
+_HELD = "kirocrew.zz.held_probe"
 _AT = 1_780_000_000
 _DAY = 86400
 
@@ -69,6 +73,8 @@ def _fresh(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch):
     for mod in (h, usage_mod):
         _floor_monkeypatch.setattr(mod, "time", _FrozenTime())
         _floor_monkeypatch.setattr(mod, "datetime", _FrozenDateTime)
+    # The route reads the set it imported: the real one, plus a test-only name.
+    _floor_monkeypatch.setattr(h, "HELD_FROM_EXPORT", h.HELD_FROM_EXPORT | {_HELD})
     yield
     people.reset_for_tests()
 
@@ -104,11 +110,11 @@ def _request(who: str) -> Any:
 
 @pytest.mark.parametrize("who", ["teammate", "owner"])
 @pytest.mark.asyncio
-async def test_the_startup_route_shows_no_held_name_to_anyone(
+async def test_the_startup_route_lists_the_feature_day_counter_and_no_held_name(
     who: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     metrics_dir = tmp_path / "metrics"
-    _shard(metrics_dir, (_SHOWN, FEATURE_USED))
+    _shard(metrics_dir, (_SHOWN, FEATURE_USED, _HELD))
     state = h._TelemetryState(
         enabled=True,
         directory=metrics_dir,
@@ -133,10 +139,11 @@ async def test_the_startup_route_shows_no_held_name_to_anyone(
     assert isinstance(response.body, bytes)
     names = {row["name"] for row in json.loads(response.body.decode("utf-8"))["other"]}
     assert _SHOWN in names
-    assert FEATURE_USED not in names
+    assert FEATURE_USED in names
+    assert _HELD not in names
 
 
 def test_the_shard_reader_drops_every_held_name(tmp_path: Path) -> None:
-    shard = _shard(tmp_path, (_SHOWN, *sorted(HELD_FROM_EXPORT)))
+    shard = _shard(tmp_path, (_SHOWN, FEATURE_USED, *sorted(h.HELD_FROM_EXPORT)))
     names = {row["name"] for row in h._aggregate([shard])["other"]}
-    assert names == {_SHOWN}
+    assert names == {_SHOWN, FEATURE_USED}

@@ -50,7 +50,7 @@ _DECLARING_MODULES = (
     "kiro_crew.metrics.chat_runtime_share",
     # The Explore panel's counters are declared beside the state they count.
     "kiro_crew.milestones",
-    # So is the feature-day counter, held out of the allowlist (below).
+    # So is the feature-day counter.
     "kiro_crew.feature_days",
 )
 

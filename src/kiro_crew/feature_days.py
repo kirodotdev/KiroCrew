@@ -1,4 +1,4 @@
-"""``kirocrew.feature.used``: one count per feature per local day of use, kept on the machine.
+"""``kirocrew.feature.used``: one count per feature per local day of use.
 
 How often each feature is used, and how soon after a home first started, is
 what no other counter here can say: the feature counters in
@@ -22,11 +22,11 @@ attribute      values
 No time, name, path, id or free text is an attribute. The raw start time stays
 in ``milestones.json``.
 
-**Held from export.** The name is in ``product_metrics.HELD_FROM_EXPORT``, so
-``destination_filter.hold_back`` drops it for every network destination, whatever
-its ``allow`` says, and only the local sink records it. It is in neither
-``PRODUCT_METRICS`` nor ``BEHAVIORAL_METRICS``. The hold is lifted only in a
-reviewed change after a privacy sign-off.
+**Exported.** The name is in ``product_metrics.PRODUCT_METRICS``, so the build's
+Kiro destination sends it, and a destination with its own ``allow`` sends it only
+when that list admits it. It is not in ``BEHAVIORAL_METRICS``: it keeps its own
+attribute names and the ``kiro_crew`` scope. Like every metric, it is recorded
+and sent only while usage data is on.
 
 **State.** Three keys in the owner-only ``milestones.json``, written in the
 milestones transaction (one cross-process lock, one read-modify-write):
@@ -112,9 +112,10 @@ older home: it would tell a collector an install date it does not otherwise see.
 * The local day follows the configured ``timezone`` (``milestones.local_today``).
   A date one day ahead is kept, so a change to the west never counts a date
   twice; a change can still skip a day.
-* With recording on and no product destination (an LTS build, a CI runner), the
-  state is written and nothing is sent, so a later export sees only ``again``
-  for features already counted.
+* With recording on and no product destination (an LTS build, a CI runner), or
+  on a build that held this counter from every destination, the state is
+  written and nothing is sent, so a later export sees only ``again`` for
+  features already counted, and no ``install``.
 * A process with no installed platform context counts nothing (the milestones
   policy gate), which leaves out a CLI process.
 * A fresh home whose every process that read it as new ends before counting
@@ -203,13 +204,6 @@ WINDOW_DAYS = 28
 #: A stored date this many days after today is kept (a time-zone change to the
 #: west steps the local date back one day); a later one is dropped.
 _FUTURE_TOLERANCE_DAYS = 1
-
-_ATTR_LISTS: dict[str, tuple[str, ...]] = {
-    "feature": FEATURE_VALUES,
-    "use": USE_VALUES,
-    "age": AGE_VALUES,
-    "days_28": DAYS28_VALUES,
-}
 
 
 def _now() -> float:
@@ -375,7 +369,10 @@ def _pruned(dates: list[str], today: date) -> list[str]:
 
 
 def _point(feature: str, use: str, age: str, days_28: str) -> tuple[str, dict[str, Any]]:
-    return FEATURE_USED, {"feature": feature, "use": use, "age": age, "days_28": days_28}
+    # Closed here too (``emit_point`` closes again), so the schema scan reads
+    # this event's values as closed rather than open.
+    attrs = {"feature": feature, "use": use, "age": age, "days_28": days_28}
+    return FEATURE_USED, closed_point_attrs(attrs)
 
 
 def _settle_start(st: dict[str, Any], now: float, today: date, events: list) -> None:
@@ -492,16 +489,26 @@ def record_feature(feature: str) -> None:
             _release(feature, claimed)
 
 
-def closed_point_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
-    """*attrs* with exactly the four keys, each value on its closed list, else ``other``.
+def _closed(value: Any, allowed: tuple[str, ...]) -> str:
+    """*value* when it is an exact ``str`` on *allowed*, else ``other``.
 
     Only an exact ``str`` passes: a subclass can answer ``==`` for any value.
     """
-    out: dict[str, str | int | bool | float] = {}
-    for key, allowed in _ATTR_LISTS.items():
-        value = attrs.get(key)
-        out[key] = value if type(value) is str and value in allowed else OTHER
-    return out
+    return value if type(value) is str and value in allowed else OTHER
+
+
+def closed_point_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
+    """*attrs* with exactly the four keys, each value on its closed list, else ``other``.
+
+    A literal dict, so the exported-schema scan (``test/metrics_schema_helpers.py``)
+    reads every key and its closed values from here.
+    """
+    return {
+        "feature": _closed(attrs.get("feature"), FEATURE_VALUES),
+        "use": _closed(attrs.get("use"), USE_VALUES),
+        "age": _closed(attrs.get("age"), AGE_VALUES),
+        "days_28": _closed(attrs.get("days_28"), DAYS28_VALUES),
+    }
 
 
 def emit_point(attrs: dict[str, Any]) -> None:
