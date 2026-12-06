@@ -140,8 +140,11 @@ vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.red
 
 import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
+import { resetApiMocks } from './resetApiMocks'
 
 // The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { resetApiMocks(api) })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
