@@ -21,7 +21,7 @@ import { MemoryRecordDetail } from './MemoryRecordDetail'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClose, onEdited, onForgotten }: {
+export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
@@ -33,6 +33,8 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClos
   onEdited?: () => void
   /** The forget applied: the graph takes the memory off the canvas before any read. */
   onForgotten?: () => void
+  /** Its edit box opened or closed: while open, the graph keeps this detail mounted. */
+  onEditing?: (open: boolean) => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -74,10 +76,14 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClos
       setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh()
     },
   })
-  // Gone from the store (forgotten here or elsewhere): nothing is left to show.
+  const editing = !!edit.dialog
+  useEffect(() => { onEditing?.(editing) }, [editing, onEditing])
+  // Gone from the store (forgotten here or elsewhere): nothing is left to show,
+  // unless its edit box is open with what the person typed: that stays until they
+  // close it, and saving meets the gone memory's own error.
   const gone = !!checked && !row && !read.error
   // The graph drew it from a stored picture: it leaves the canvas too.
-  useEffect(() => { if (gone) { onForgotten?.(); onClose() } }, [gone, onClose, onForgotten])
+  useEffect(() => { if (gone && !editing) { onForgotten?.(); onClose() } }, [gone, editing, onClose, onForgotten])
   const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
   let content
   if (row) {
