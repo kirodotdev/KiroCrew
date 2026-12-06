@@ -522,6 +522,14 @@ and the same configured temp directory to the sandbox's mount-source roots when 
 did not list them.
 When a root is low, it counts the top-level directories there that hold `.cache/kirocrew`,
 which marks a leftover test home. The scan is bounded to 4,096 entries and deletes nothing.
+Every root that is a tmpfs, low or not, also gets an advisory line counting the top-level
+directories that look like a git checkout or worktree (they hold `.git`, a directory or a
+file) or a Python virtual environment (they hold `pyvenv.cfg`). An agent's temp variables
+point at its scratch directory on disk, but a command that names `/tmp` directly still writes
+there, and on a tmpfs that holds RAM until someone removes it. So on most Linux hosts the
+same bounded top-level scan runs on every doctor run. It counts rather than sizes, skips a
+top-level entry that is a link, does not look below the top level, and stays out of the
+doctor's issue list. Nothing stops the write itself.
 
 ### Availability and fallback
 
