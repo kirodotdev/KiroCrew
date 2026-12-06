@@ -18,7 +18,7 @@
  * failing backs off to at most 30s, and once it has kept failing for
  * EMBED_STALL_MS (counted from its first failure) the page on screen is
  * flagged as stale instead of still reading as running. A poll whose reads
- * answered 404 for that long stops instead of backing off.
+ * have answered 404 for that long in a row stops instead of backing off.
  *
  * The poll is BOUNDED (chat-core P5-e): it asks the slot-detail endpoint for
  * the newest `EMBED_PAGE_LIMIT` rows, and the transcript's "load earlier" bar
@@ -452,10 +452,22 @@ export function embedStatusOutageMs(runs: FailureRuns, key: string, state: PollS
   return run ? state.errorUpdatedAt - run.since : embedOutageMs(runs, key, state)
 }
 
-/** The slot's reads have answered 404 for the stall window: the moment the
- *  embed reports it gone. No timed read can bring a removed slot back, so the
- *  poll stops here; any other read that succeeds ends the error state and the
- *  cadence with it. */
+/** How long the reads have answered 404 in a row, in ms: the poll's stop
+ *  clock. The run starts at the first 404, so an earlier outage of another
+ *  kind does not count toward it, ends on any other failure or a success, and
+ *  survives the `pending` of a retry of a key with no data. Exported for tests. */
+export function embedMissingOutageMs(runs: FailureRuns, key: string, state: PollState): number {
+  if (state.status === 'error' && !isMissingSlotError(state.error)) {
+    runs.delete(key)
+    return 0
+  }
+  return embedStatusOutageMs(runs, key, state)
+}
+
+/** The slot's reads have answered 404 for the stall window
+ *  (`embedMissingOutageMs`); with a page held, `gone` is reported by then.
+ *  No timed read can bring a removed slot back, so the poll stops here; any
+ *  other read that succeeds ends the error state and the cadence with it. */
 function embedSlotMissing(state: PollState, outage: number): boolean {
   return state.status === 'error' && outage >= EMBED_STALL_MS && isMissingSlotError(state.error)
 }
@@ -467,14 +479,19 @@ function embedSlotMissing(state: PollState, outage: number): boolean {
  *  EMBED_STALL_MS (so the stall is noticed on time), then waits as long as the
  *  outage has lasted, up to the ceiling, so a dead endpoint is not hit every
  *  second forever. Exported for tests. */
-export function embedPollInterval(state: PollState, outage: number, pushed = false): number | false {
+export function embedPollInterval(
+  state: PollState,
+  outage: number,
+  pushed = false,
+  missingOutage = outage,
+): number | false {
   const running = state.data?.running
   if (pushed && state.status !== 'error') {
     return running ? EMBED_PUSH_BACKSTOP_RUNNING_MS : EMBED_PUSH_BACKSTOP_IDLE_MS
   }
   const base = running ? RUNNING_POLL_MS : 5000
+  if (embedSlotMissing(state, missingOutage)) return false
   if (state.status !== 'error' || outage < EMBED_STALL_MS) return base
-  if (embedSlotMissing(state, outage)) return false
   return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, outage))
 }
 
@@ -552,6 +569,8 @@ function ChatEmbed({
   // One failure-run record per query key, shared by the poll cadence and the
   // stall notice so both measure the same outage.
   const failureRunsRef = useRef<FailureRuns>(new Map())
+  // The stop clock's own runs (embedMissingOutageMs), so it never moves the cadence.
+  const missingRunsRef = useRef<FailureRuns>(new Map())
   // The status's own runs (embedStatusOutageMs), so `onStatus` never moves the poll.
   const statusRunsRef = useRef<FailureRuns>(new Map())
   const queryClient = useQueryClient()
@@ -579,11 +598,15 @@ function ChatEmbed({
     // under the new slot's header while its first read is in flight.
     placeholderData: (prev, prevQuery) =>
       prevQuery && (prevQuery.queryKey as unknown[])[1] === slotKey ? prev : undefined,
-    refetchInterval: (query) => embedPollInterval(
-      query.state,
-      embedOutageMs(failureRunsRef.current, `${String(query.queryKey[1])}:${String(query.queryKey[2])}`, query.state),
-      slotPush?.connected(slotKey) ?? false,
-    ),
+    refetchInterval: (query) => {
+      const key = `${String(query.queryKey[1])}:${String(query.queryKey[2])}`
+      return embedPollInterval(
+        query.state,
+        embedOutageMs(failureRunsRef.current, key, query.state),
+        slotPush?.connected(slotKey) ?? false,
+        embedMissingOutageMs(missingRunsRef.current, key, query.state),
+      )
+    },
   })
 
   // Push-triggered reads. A signal re-reads now; signals that arrive while a
@@ -624,7 +647,7 @@ function ChatEmbed({
     const failing = () => {
       const state = queryState()
       if (state?.status !== 'error') return false
-      const outage = embedOutageMs(failureRunsRef.current, `${slotKey}:${limitRef.current}`, state)
+      const outage = embedMissingOutageMs(missingRunsRef.current, `${slotKey}:${limitRef.current}`, state)
       return !embedSlotMissing(state, outage)
     }
     const run = () => {

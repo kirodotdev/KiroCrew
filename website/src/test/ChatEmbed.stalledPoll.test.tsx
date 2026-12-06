@@ -39,7 +39,7 @@ vi.mock('../app-sdk/ChatMessageList', () => ({
   }),
 }))
 
-import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
+import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedMissingOutageMs, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
 import { ApiError } from '../api/apiError'
 
 /** What the app API client throws for the slot route's 404 and a 500. */
@@ -293,21 +293,39 @@ describe('embedPollInterval', () => {
     expect(embedPollInterval(failing, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
   })
 
-  it('stops for a 404 once the outage reaches the stall, and keeps the cadence before it', () => {
+  it('stops for a 404 when its stop clock reaches the stall, without changing the cadence clock', () => {
     const missing = { ...failing, error: slotNotFound() }
     expect(embedPollInterval(missing, 0)).toBe(1000)
     expect(embedPollInterval(missing, EMBED_STALL_MS - 1)).toBe(1000)
-    expect(embedPollInterval(missing, EMBED_STALL_MS)).toBe(false)
-    expect(embedPollInterval(missing, 600_000, true)).toBe(false)
-    expect(embedPollInterval({ ...missing, data: undefined }, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval(missing, 0, false, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval(missing, 0, true, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval({ ...missing, data: undefined }, 0, false, EMBED_STALL_MS)).toBe(false)
   })
 
   it('backs a 500 off past the stall as before, and a success after a 404 polls again', () => {
     const broken = { ...failing, error: serverError() }
+    expect(embedPollInterval(broken, 0, false, EMBED_STALL_MS)).toBe(1000)
     expect(embedPollInterval(broken, 12_000)).toBe(12_000)
     expect(embedPollInterval(broken, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
     expect(embedPollInterval({ ...ok(true), error: slotNotFound() }, 0)).toBe(1000)
     expect(embedPollInterval({ ...ok(false), error: slotNotFound() }, 0, true)).toBe(15_000)
+  })
+})
+
+describe('embedMissingOutageMs', () => {
+  const at = (status: string, error: unknown, errorUpdatedAt: number) => ({ status, error, dataUpdatedAt: 0, errorUpdatedAt })
+
+  it('counts only a run of 404s, kept through a retry pending and ended by another failure or a success', () => {
+    const runs = new Map()
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 1000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 20_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 25_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('pending', slotNotFound(), 25_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 35_000))).toBe(EMBED_STALL_MS)
+    expect(embedMissingOutageMs(runs, 'k', at('error', serverError(), 40_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', at('error', slotNotFound(), 45_000))).toBe(0)
+    expect(embedMissingOutageMs(runs, 'k', { status: 'success', dataUpdatedAt: 46_000, errorUpdatedAt: 45_000 })).toBe(0)
+    expect(runs.size).toBe(0)
   })
 })
 

@@ -30,7 +30,7 @@ vi.mock('../app-sdk/ChatMessageList', () => ({
   ),
 }))
 
-import ChatEmbed, { EMBED_STALL_MS, embedOutageMs, embedStatusOutageMs } from '../app-sdk/ChatEmbed'
+import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedOutageMs, embedStatusOutageMs } from '../app-sdk/ChatEmbed'
 
 const row = (role: string, mid: string | undefined) => ({ role, content: mid ?? 'x', ts: '2026-12-04T03:00:00+00:00', ...(mid ? { meta: { mid } } : {}) })
 const page = (...messages: unknown[]) => ({ messages, running: false, title: 'T' })
@@ -168,7 +168,7 @@ describe('ChatEmbed onStatus', () => {
     expect(r.seen).toEqual([{ state: 'opening' }, { state: 'gone' }])
   })
 
-  it('says gone, and stays gone through retries, when a wider read keeps answering 404 at request latency', async () => {
+  it('says gone, and stops retrying, when a wider read keeps answering 404 at request latency', async () => {
     mockGet
       .mockImplementationOnce(() => answerLater(res => res({ ...page(row('user', 'm-1')), has_more: true })))
       .mockImplementation(() => answerLater((_, rej) => rej(Object.assign(new Error('not found'), { status: 404 }))))
@@ -177,21 +177,61 @@ describe('ChatEmbed onStatus', () => {
     await step(200)
     expect(r.last()).toEqual({ state: 'shown', mids: ['m-1'] })
     await act(async () => { fireEvent.click(screen.getByTestId('load-earlier-messages')) })
-    await step(EMBED_STALL_MS + 15_000)
-    expect(mockGet.mock.calls.length).toBeGreaterThan(4)
+    await step(EMBED_STALL_MS + 3000)
+    const stopped = mockGet.mock.calls.length
     const first = r.seen.findIndex(s => s.state === 'gone')
     expect(first).toBeGreaterThan(0)
     expect(r.seen.slice(first)).toEqual([{ state: 'gone' }])
+    await step(EMBED_STALL_POLL_MAX_MS * 3)
+    expect(mockGet.mock.calls.length).toBe(stopped)
+  })
+
+  it('keeps polling past one 404 that follows a long 500 outage, then stops after the stall of 404s', async () => {
+    let answer: { status: number } = { status: 500 }
+    mockGet
+      .mockImplementationOnce(() => answerLater(res => res(page(row('user', 'm-1')))))
+      .mockImplementation(() => answerLater((_r, rej) => rej(Object.assign(new Error('refused'), answer))))
+    const r = recorder()
+    mount(<ChatEmbed slotKey="slot-1" onStatus={r.onStatus} />)
+    await step(EMBED_STALL_MS + 2000)
+    expect(r.last()).toEqual({ state: 'shown', mids: ['m-1'] })
+    answer = { status: 404 }
+    // The outage already passed the stall, so the first 404 is gone at once, as before.
+    for (let t = 0; t < EMBED_STALL_POLL_MAX_MS && r.last()?.state !== 'gone'; t += 50) await step(50)
+    expect(r.last()).toEqual({ state: 'gone' })
+    const firstMissing = mockGet.mock.calls.length
+    await step(EMBED_STALL_POLL_MAX_MS + 1000)
+    expect(mockGet.mock.calls.length).toBeGreaterThan(firstMissing)
+    await step(EMBED_STALL_POLL_MAX_MS * 2)
+    const stopped = mockGet.mock.calls.length
+    await step(EMBED_STALL_POLL_MAX_MS * 3)
+    expect(mockGet.mock.calls.length).toBe(stopped)
+    expect(r.last()).toEqual({ state: 'gone' })
+  })
+
+  it('says gone at once, then stops polling a first read that keeps answering 404', async () => {
+    mockGet.mockImplementation(() => answerLater((_r, rej) => rej(Object.assign(new Error('not found'), { status: 404 }))))
+    const r = recorder()
+    mount(<ChatEmbed slotKey="slot-1" onStatus={r.onStatus} />)
+    await step(200)
+    expect(r.seen).toEqual([{ state: 'opening' }, { state: 'gone' }])
+    await step(EMBED_STALL_MS + 5000)
+    const stopped = mockGet.mock.calls.length
+    // One read every 5 s idle, from the first answer until the run reaches the stall.
+    expect(stopped).toBe(EMBED_STALL_MS / 5000 + 1)
+    await step(EMBED_STALL_POLL_MAX_MS * 3)
+    expect(mockGet.mock.calls.length).toBe(stopped)
+    expect(r.seen).toEqual([{ state: 'opening' }, { state: 'gone' }])
   })
 
   it.each([
     ['without', undefined],
     ['with', () => {}],
   ])('keeps the poll cadence %s onStatus while a first read keeps failing at request latency', async (_, onStatus) => {
-    mockGet.mockImplementation(() => answerLater((_r, rej) => rej(Object.assign(new Error('not found'), { status: 404 }))))
+    mockGet.mockImplementation(() => answerLater((_r, rej) => rej(Object.assign(new Error('gateway down'), { status: 500 }))))
     mount(<ChatEmbed slotKey="slot-1" onStatus={onStatus} />)
     await step(40_000)
-    // Every retry of a key with no data starts a new run, so the poll never backs off.
+    // A no-data 500 keeps the base cadence rather than entering the stall back-off.
     expect(mockGet.mock.calls.length).toBeGreaterThanOrEqual(7)
   })
 
