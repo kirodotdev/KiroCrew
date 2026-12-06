@@ -935,8 +935,8 @@ def build_message(
             request_prefix_context=request_prefix_context,
         )
     )
-    # The MCP servers this session cannot use yet, so the model says a server is
-    # still starting (and waits for it) instead of saying it does not exist.
+    # The MCP servers this session cannot use yet, so the model waits for a server
+    # that is still starting instead of saying it does not exist.
     if not minimal_context and (
         _mcp_block := _mcp_servers.turn_block(
             self, session_key, rebuilt=is_new_session or needs_reinjection

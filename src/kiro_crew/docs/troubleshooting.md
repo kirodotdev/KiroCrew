@@ -362,7 +362,7 @@ starting, failed to start, waiting for a sign-in, switched off, or left out by
 your organization's MCP registry. It is told on every message while a server is
 still starting, with each such server by name (up to 256 of them), and once when
 a server settles in one of the other states. When your request needs a server
-that is still starting, the agent says so in a sentence, waits for that server
+that is still starting, the agent waits for that server
 with the `mcp_server_wait` tool (up to 90 seconds in one call), then uses its
 tool and finishes the request in the same reply. If the server is still not
 ready after that, the agent says so and you can ask again a moment later. (On
