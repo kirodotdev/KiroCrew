@@ -16070,14 +16070,18 @@ does not land. A row names the app, the file and the keys a save replaced, never
 **The page** (`website/src/pages/AppDetailOwnerCeilings.tsx`). The app's detail page shows
 one card per declared ceiling for an installed app, with a control per field: radio
 buttons for a `choice` (with "Not set (the app's default)" unless required), checkboxes for `choices`, a text
-box, name and value rows, and rows of those for a `list`; never raw JSON; Save stays in
-view at the bottom of a long form. A state other than `ok` or `absent` shows why and no
+box, name and value entries, and rows of those for a `list`; never raw JSON; Save, with what
+the last save said, stays pinned at the bottom of a long form (the shared card's
+`overflow: hidden` and `relative` children would stop a plain `sticky`, so the card clips
+with `!overflow-clip` and the bar is `!sticky`). A state other than `ok` or `absent` shows why and no
 form: it names the file by its path (and, out of shape, the field by its label) and says
 the file is fixed by hand, since no agent can reach it, with the agent hand-off labelled
-"Ask the agent why", which asks for an explanation, not a fix; a stale save says so and
-reads the file again; name and value rows that cannot become one object as entered (two
-rows with one name, a value with no name) are worked out as the owner types and turn Save off, with a
-hint beside it (not an error: nothing failed), instead of dropping a row; text goes to the gateway as entered, so the gateway is
+"Ask the agent why", which asks for an explanation, not a fix; a stale save says it was
+changed somewhere else (another tab, an app update, a hand edit of the file) and reads the
+file again; name and value entries that cannot become one object as entered (two
+entries with one name, a value with no name) are worked out as the owner types and turn Save off, with a
+hint beside it (not an error: nothing failed), instead of dropping an entry; "row" is kept
+for a whole item of a `list`; text goes to the gateway as entered, so the gateway is
 the one place that trims and a value shown unchanged is saved back byte for byte; a
 draft is rebuilt in the same render that a new declaration arrives, so no control renders
 against a value of another shape; a session the owner gate refuses sees nothing. An

@@ -127,7 +127,7 @@ describe('AppDetailOwnerCeilings', () => {
     await waitFor(() => expect(within(card).queryAllByTestId('owner-ceiling-row')).toHaveLength(0))
   })
 
-  it('turns Save off while two name rows share a name, says why, and sends nothing', async () => {
+  it('turns Save off while two entries share a name, says why, and sends nothing', async () => {
     api.getAppOwnerCeilings.mockResolvedValue({ ceilings: [ceiling({ values: { rules: [{ source: 'pager', labels: { env: 'prod' } }] } })] })
     render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
     const card = await screen.findByTestId('app-owner-ceiling')
@@ -146,6 +146,20 @@ describe('AppDetailOwnerCeilings', () => {
     // A hint about the form, not a failed request: no error notice.
     expect(within(card).queryByRole('alert')).toBeNull()
     expect(api.setAppOwnerCeiling).not.toHaveBeenCalled()
+    // A name and its value is an entry: "row" already names a whole item of a list field
+    // (Add row, Remove row), so the hint must not use it for one entry of that row.
+    expect(i18nT('pages.appDetailPage.owner_ceilings_pair_duplicate', { label: 'L', name: 'n' })).not.toMatch(/\brows?\b/i)
+    expect(i18nT('pages.appDetailPage.owner_ceilings_pair_unnamed', { label: 'L' })).not.toMatch(/\brows?\b/i)
+  })
+
+  it('keeps the Save row pinned over the card styles that would stop it sticking', async () => {
+    // The shared card clips with `overflow: hidden` and sets every child `relative`, both
+    // declared after the utilities, so plain `sticky` would lose and Save would scroll away
+    // under a long list. The important forms are what win that cascade.
+    render(wrap(<AppDetailOwnerCeilings appName="tunes" declared={[{}]} />))
+    const card = await screen.findByTestId('app-owner-ceiling')
+    expect(card.className.split(/\s+/)).toContain('!overflow-clip')
+    expect(within(card).getByTestId('owner-ceiling-save-row').className.split(/\s+/)).toContain('!sticky')
   })
 
   it('renders a field a newer declaration adds, with no draft for it yet', async () => {

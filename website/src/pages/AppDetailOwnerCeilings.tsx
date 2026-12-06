@@ -101,7 +101,9 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
     }
   }
   return (
-    <Card data-testid="app-owner-ceiling">
+    // `!overflow-clip`: the card's own `overflow: hidden` would make it the Save row's
+    // sticky scrollport, so the row would scroll away with the form instead of pinning.
+    <Card data-testid="app-owner-ceiling" className="!overflow-clip">
       <CardTitle>{ceiling.title}</CardTitle>
       {ceiling.description && <div className="mt-1 text-[13px] text-text">{ceiling.description}</div>}
       <div className="mt-1 text-[12px] text-muted">{i18nT('pages.appDetailPage.owner_ceilings_hint')}</div>
@@ -129,17 +131,20 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
               />
             ))}
           </div>
-          {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
-          {error && <ErrorNotice message={error} variant="inline" />}
-          {/* Sticky, so Save stays in view at the bottom of a long form. */}
-          <div className="sticky bottom-0 z-10 mt-3 flex items-center gap-2 bg-card py-2">
-            <Btn primary onClick={() => void save()} disabled={saving || !dirty || Boolean(problem)} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
-            {problem && (
-              <span className="text-[12px] text-warn" data-testid="owner-ceiling-hint">
-                {i18nT('pages.appDetailPage.owner_ceilings_save_failed', { error: problem })}
-              </span>
-            )}
-            {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
+          {/* Sticky, so Save and what it last said stay in view at the bottom of a long form.
+              `!sticky` because the card positions each of its children `relative`. */}
+          <div className="!sticky bottom-0 z-10 mt-3 grid gap-2 border-t border-border bg-card py-2" data-testid="owner-ceiling-save-row">
+            {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
+            {error && <ErrorNotice message={error} variant="inline" />}
+            <div className="flex items-center gap-2">
+              <Btn primary onClick={() => void save()} disabled={saving || !dirty || Boolean(problem)} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
+              {problem && (
+                <span className="text-[12px] text-warn" data-testid="owner-ceiling-hint">
+                  {i18nT('pages.appDetailPage.owner_ceilings_save_failed', { error: problem })}
+                </span>
+              )}
+              {saved && <span className="text-[12px] text-ok-text" role="status">{i18nT('pages.appDetailPage.owner_ceilings_saved')}</span>}
+            </div>
           </div>
         </>
       )}
