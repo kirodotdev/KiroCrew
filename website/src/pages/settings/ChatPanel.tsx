@@ -183,7 +183,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   })
 
   // ── Since you left briefs (server-side; read on each qualifying return) ──
-  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? true
+  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? false
   const warmTaskBriefMut = useMutation({
     mutationFn: (v: boolean) => api.patchConfig('dashboard.warm_task_brief', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),

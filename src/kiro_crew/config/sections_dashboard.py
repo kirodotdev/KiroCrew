@@ -780,7 +780,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "
