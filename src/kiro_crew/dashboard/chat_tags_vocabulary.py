@@ -840,9 +840,12 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                 await _commit_tags_snapshot(state, snapshot, on_committed=_confirm_committed)
         except Exception:
             # One drained unit: a cancel during the grant re-mint must not skip the
-            # pending put-back that follows it, nor release the lock in between.
-            await run_to_completion(_restore_memory_and_grant())
+            # pending put-back that follows it, nor release the lock in between. The
+            # ledger holds that cancel until the rollback is done, then re-raises it.
+            with cancels.capturing_sweep():
+                await run_to_completion(_restore_memory_and_grant())
             logger.warning("tag delete: vocab persist failed for %s", tid)
+            cancels.reraise_in_order()
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500
             )
