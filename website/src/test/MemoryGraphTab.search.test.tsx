@@ -138,9 +138,14 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+import { captureMockDefaults } from './mockDefaults'
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
+beforeEach(() => { restoreApi() })
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
