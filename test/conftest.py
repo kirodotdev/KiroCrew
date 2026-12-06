@@ -579,6 +579,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+    _no_rejected_hooks_dir_already_warned,
     _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers

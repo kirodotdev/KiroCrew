@@ -528,6 +528,14 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
         matched = matched or under(_app_readonly_dir_rows())
         if not matched and (rule_rows := _permission_rule_rows()):
             matched = under(rule_rows)
+        if not matched and (hooks_targets := _configured_kiro_hooks_targets()):
+            # Absolute folders, matched as they are: a home-relative row would be
+            # re-anchored under a relocated data home like the crew-home declarations.
+            matched = any(
+                cand == target or cand.startswith(target.rstrip(os.sep) + os.sep)
+                for cand in (os.path.normpath(c).casefold() for c in candidates)
+                for target in hooks_targets
+            )
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
         # Call-time imports: keep the modules off the MCP servers' import budget.
@@ -770,6 +778,88 @@ def _permission_rule_rows() -> list[str]:
         logger.warning("could not read mcp.protect_kiro_permission_rules; fencing", exc_info=True)
         on = True
     return list(_KIRO_PERMISSION_RULE_LEAVES) if on is True else []
+
+
+def _configured_kiro_hooks_targets() -> list[str]:
+    """The ``agent.kiro_hooks_dir`` folder as absolute targets, so its hooks are fenced too.
+
+    Crew reads the user's hooks from that folder instead of ``~/.kiro/hooks`` (which
+    ``_WRITE_PROTECTED_HOME_PATHS`` fences), so an agent's file tools must not write
+    there either. Read live from ``config.json`` at each check, as the hooks readers
+    read it, and accepted by their rule (``resolve_kiro_hooks_dir``): the folder the
+    setting resolves to, a relative one from this process's directory, must lie under
+    the resolved ``$HOME``, not equal or hold one of ``kiro_state_roots`` (``~/.kiro``,
+    the data home, ``KIRO_HOME``), and not be or sit inside the agent scratch root. Then
+    both the setting as written and that folder are targets, casefolded as every gate
+    target is, as the seal lists both. No targets when the setting is unset, unreadable
+    or rejected: Crew then reads the default folder. The resolution goes through the
+    gate's bounded resolver, so a stall raises :class:`PathResolutionStalled`, which the
+    gate refuses.
+    """
+    try:
+        from kiro_crew.config import config_path
+        from kiro_crew.config.loader_locations import read_merged_config_files
+
+        agent_section = read_merged_config_files(config_path()).get("agent")
+        value = agent_section.get("kiro_hooks_dir") if isinstance(agent_section, dict) else None
+        if not (isinstance(value, str) and value and "\0" not in value):
+            return []
+        if os.pardir in Path(os.path.expanduser(value)).parts:
+            return []  # the readers reject a ``..`` part
+        from kiro_crew.config.paths import peek_data_home
+
+        written = os.path.abspath(os.path.expanduser(value))
+        home = os.path.normpath(os.path.expanduser("~"))
+        # ``kiro_state_roots`` as written, with no filesystem call here: the overrides
+        # are taken as set (an unsafe one only rejects more) and resolved below.
+        crew_override = os.environ.get("KIROCREW_HOME")
+        kiro_override = os.environ.get("KIRO_HOME")
+        data_home = os.path.abspath(os.path.expanduser(crew_override or str(peek_data_home())))
+        roots = [
+            os.path.join(home, ".kiro"),
+            data_home,
+            *([os.path.abspath(os.path.expanduser(kiro_override))] if kiro_override else []),
+        ]
+        # ``agent_scratch.scratch_root``: its pinned override, else the default under the
+        # data home as written above.
+        from kiro_crew.agent_scratch import _SUBDIR as _SCRATCH_SUBDIR
+        from kiro_crew.config.paths import valid_scratch_root_override
+
+        scratch_override = valid_scratch_root_override()
+        scratch = (
+            str(scratch_override)
+            if scratch_override is not None
+            else os.path.join(data_home, _SCRATCH_SUBDIR)
+        )
+    except Exception:  # noqa: BLE001 - an unreadable setting leaves Crew on the default
+        logger.debug("could not read agent.kiro_hooks_dir for the file fence", exc_info=True)
+        return []
+    # Aliased, as in _loggable_stall_prefix: the bare names are facade-mirror exports.
+    from .paths_resolver import StallCause as _StallCause
+    from .paths_resolver import _realpaths_or_none as _resolve_all
+    from .paths_resolver import _run_resolution_bounded as _bounded
+    from .paths_resolver import _stall_prefix as _prefix_of
+
+    anchors = [written, home, scratch, *roots]
+    # In the resolver child within the gate's budget, as the root anchors are: a
+    # folder that does not answer raises PathResolutionStalled, which the gate refuses.
+    answers = _bounded(written, lambda _expanded: _resolve_all(anchors))
+    if answers is None:
+        raise PathResolutionStalled(
+            written, _prefix_of(written), cause=_StallCause.RESOLUTION_FAILED
+        )
+    resolved, real_home, real_scratch, *real_roots = answers
+    if not resolved or not real_home or not _strictly_under(resolved, real_home):
+        return []
+    if any(r and (r == resolved or _strictly_under(r, resolved)) for r in real_roots):
+        return []  # holds Kiro state: the readers reject it too
+    if real_scratch and (real_scratch == resolved or _strictly_under(resolved, real_scratch)):
+        return []  # in the agent scratch folder: the readers reject it too
+    return list(dict.fromkeys(os.path.normpath(t).casefold() for t in (resolved, written)))
+
+
+def _strictly_under(path: str, root: str) -> bool:
+    return os.path.normcase(path).startswith(os.path.normcase(root.rstrip(os.sep)) + os.sep)
 
 
 def crew_home_prefixes() -> tuple[str, ...]:

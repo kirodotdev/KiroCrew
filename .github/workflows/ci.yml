@@ -3512,6 +3512,7 @@ jobs:
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_sandbox_kiro_hook_links_real_sandbox.py \
+            test/test_sandbox_kiro_hooks_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \

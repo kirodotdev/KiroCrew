@@ -330,7 +330,15 @@ creating its absent target the same way when the target's folder exists (no pare
 are made); like the MCP registry's, that step never refuses a spawn. Reads are
 unchanged, and Kiro Crew writes no file there. These targets are not part of the
 agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
-new workspace. The seal covers the folder's names, not what a link there points to, and
+new workspace. When `agent.kiro_hooks_dir` names another folder that Kiro Crew accepts
+(`agent.resolved_kiro_hooks_dir`), the readers read that folder instead, so it gets the
+same treatment: `sandbox_seals._configured_kiro_hooks_dirs` adds the setting as written
+and the folder it resolves to, both launchers seal it with the project MCP files
+(`PlanHost.project_mcp_targets`, after any operator write exception, so it never refuses
+an exception that holds it) and an absent one is created the same way; when the reader's
+sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
+(`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
+read from `config.json` at each check, both as written and as the folder it resolves to. A setting Kiro Crew rejects adds no seal (the file-tool fence still lists one rejected as sensitive, which changes nothing, since the sensitive tier already refuses writes there); besides one outside `$HOME` or sensitive, that is one that equals or holds `~/.kiro`, the data home or `KIRO_HOME` (`config.paths.kiro_state_roots`), since sealing it would take the agent's own state with it, and one that is or sits inside the agent scratch root (`agent_scratch.scratch_root`), since a respawned session's scratch window is remounted writable over a seal at its root. A setting with a `..` part is rejected too: the reader follows the links before a `..`, and the seal and the fence would each have to repeat that walk. An accepted setting that is a link to a default folder is still listed as written, so its link is pinned. The configured folder's hooks' links and hard links are not walked by the seal (a known limit); the rest of this paragraph covers the default folders. The seal covers the folder's names, not what a link there points to, and
 kiro-cli follows a link when it loads a hook, so `sandbox_seals._linked_kiro_hook_files`
 adds the file a `*.json` or `*.sh` link reaches outside the folder, as written and as it
 resolves; the plan seals it with the project MCP files (`PlanHost.project_mcp_targets`),

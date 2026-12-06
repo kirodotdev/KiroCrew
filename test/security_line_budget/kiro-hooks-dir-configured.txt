@@ -1,0 +1,2 @@
++90
+The configured agent.kiro_hooks_dir folder as live absolute targets on the file-tool write tier in paths (_configured_kiro_hooks_targets), read from config.json at each check like the hooks readers read it and matched both as written and as the folder it resolves to, so an agent's file tools cannot edit a hook registration in the folder Crew reads instead of ~/.kiro/hooks; a setting the readers reject for sitting in the agent scratch root adds no target.

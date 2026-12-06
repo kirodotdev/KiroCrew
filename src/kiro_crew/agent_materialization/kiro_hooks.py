@@ -1444,6 +1444,63 @@ def _drop_refused_kiro_hook_events(hooks: dict) -> dict:
     return kept
 
 
+#: The rejected ``agent.kiro_hooks_dir`` settings this process already warned about on
+#: the per-turn path, as (setting, reason): once per gateway start, not once per turn.
+_WARNED_REJECTED_KIRO_HOOKS_DIRS: set[tuple[str, str]] = set()
+
+
+def kiro_hooks_dir_within_path_rules(requested: Path) -> Path | None:
+    """*requested* resolved, when it passes every rule of the setting but the sensitive one.
+
+    The rules :func:`resolve_kiro_hooks_dir` applies that need no sensitive-path check,
+    so the sandbox seal can apply them alone when that check stalls. ``None`` when the
+    path cannot be resolved, is ``$HOME`` or outside it, is or holds a Kiro state folder,
+    is or sits inside the agent scratch folder, or has a ``..`` part (:func:`_kiro_hooks_dir_path_rules` says which).
+    """
+    resolved, failure = _kiro_hooks_dir_path_rules(requested)
+    return None if failure else resolved
+
+
+def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None]:
+    """*requested* resolved, and why it fails the rules that need no sensitive-path check."""
+    from kiro_crew import agent_scratch  # call time: config loads later
+    from kiro_crew.config.paths import kiro_state_roots
+
+    try:
+        resolved = requested.resolve()
+        home = Path.home().resolve()
+        state_roots = [root.resolve() for root in kiro_state_roots()]
+        scratch_root = agent_scratch.scratch_root().resolve()
+    except (OSError, ValueError, RuntimeError):
+        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES. RuntimeError: a symlink
+        # loop on Pythons whose non-strict resolve() raises it.
+        # ValueError: Path() / resolve() reject strings with null bytes
+        # (``"\x00"``) or similar malformed Unicode. An LLM-writable
+        # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
+        # through install_agent() and crash agent bootstrap (denial of service).
+        return None, "it cannot be resolved"
+    # Strict containment: require ``resolved`` to be *under* HOME, not equal to it.
+    # ``~`` alone would otherwise scan the entire home directory, auto-registering
+    # anything a user (or attacker) drops anywhere under ``$HOME``.
+    if resolved == home:
+        return resolved, "it is the home folder itself"
+    if home not in resolved.parents:
+        return resolved, f"it resolves outside {home}"
+    # ``~/.kiro``, the data home or ``KIRO_HOME`` itself, or a folder holding one:
+    # sealing it read-only for the hooks would take the agent's own state with it.
+    if any(root == resolved or resolved in root.parents for root in state_roots):
+        return resolved, "it is or holds a Kiro state folder"
+    # A session's scratch folder is remounted writable over every seal at its root when
+    # the session respawns, so a hooks folder there would lose its seal.
+    if resolved == scratch_root or scratch_root in resolved.parents:
+        return resolved, "it is or sits inside the agent scratch folder"
+    # A ``..`` part is resolved after the links before it, which every other reader of
+    # the setting (the seal, the file-tool fence) would have to repeat exactly.
+    if os.pardir in requested.parts:
+        return resolved, "it has a '..' part"
+    return resolved, None
+
+
 def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     """The ``~/.kiro/hooks`` directory for *agent_cfg*, HOME-contained.
 
@@ -1461,8 +1518,9 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     and audited once, where it happens). The per-turn resolution
     (:func:`kiro_crew.agent.resolved_kiro_hooks_dir`) passes ``False``: it runs on
     every KAS turn, so auditing there would fill the log and the SEL trail with the
-    same rejection on each turn. The fallback itself is unchanged -- only the
-    reporting is suppressed.
+    same rejection on each turn: it writes no SEL event and logs the WARNING once per
+    setting and reason in this process, so a person whose hooks stopped running is
+    told once per gateway start. The fallback itself is unchanged.
     """
     hooks_dir = agent_mod._DEFAULT_KIRO_HOOKS_DIR
     if not isinstance(agent_cfg, dict):
@@ -1477,41 +1535,28 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     # rather than turning the directory off entirely - the safe default is still
     # available.
     requested = Path(os.path.expanduser(custom_dir))
-    try:
-        resolved = requested.resolve()
-        home = Path.home().resolve()
-    except (OSError, ValueError):
-        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES.
-        # ValueError: Path() / resolve() reject strings with null bytes
-        # (``"\x00"``) or similar malformed Unicode. An LLM-writable
-        # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
-        # through install_agent() and crash agent bootstrap (denial of service).
-        resolved = None
-        home = None
-    if (
-        resolved is None
-        or home is None
-        # Strict containment: require ``resolved`` to be *under* HOME, not equal
-        # to it. ``~`` alone would otherwise scan the entire home directory,
-        # auto-registering anything a user (or attacker) drops anywhere under
-        # ``$HOME``. ``Path.parents`` of e.g. ``/srv/op`` is ``(/, /srv)`` and
-        # does NOT include ``/srv/op`` itself, so a bare ``home not in parents``
-        # rejects ``resolved == home``.
-        or home not in resolved.parents
-        or agent_mod.is_sensitive_path(str(resolved))
-    ):
-        if audit:
+    resolved, failure = _kiro_hooks_dir_path_rules(requested)
+    if failure is None and agent_mod.is_sensitive_path(str(resolved)):
+        failure = "it is a sensitive location (or could not be checked in time)"
+    if failure is not None or resolved is None:
+        failure = failure or "it cannot be resolved"
+        # The person's own hooks in that folder stop running, so say so: on every
+        # install, and on the per-turn path once per setting and reason per process.
+        key = (custom_dir, failure)
+        if audit or key not in _WARNED_REJECTED_KIRO_HOOKS_DIRS:
+            _WARNED_REJECTED_KIRO_HOOKS_DIRS.add(key)
             agent_mod.logger.warning(
-                "kiro_hooks_dir %s rejected (must resolve under %s and not be "
-                "sensitive), falling back to %s",
+                "agent.kiro_hooks_dir %s is rejected because %s; Crew reads hooks from "
+                "%s instead, so the hooks in that folder do not run",
                 agent_mod._hook_diagnostic(custom_dir),
-                home,
+                failure,
                 agent_mod._DEFAULT_KIRO_HOOKS_DIR,
             )
+        if audit:
             agent_mod._sel_hook_rejected(
                 "autoimport",
                 "",
-                "kiro_hooks_dir outside HOME or sensitive",
+                f"kiro_hooks_dir rejected: {failure}",
                 field="hooks_dir",
                 value=str(requested),
             )

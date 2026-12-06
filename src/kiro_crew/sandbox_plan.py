@@ -211,8 +211,9 @@ class PlanHost:
     #: registry (``settings/mcp.json``), the user's hooks directory and every installed
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
-    #: The project MCP files of :attr:`SandboxRequest.project_folder`, and the files a
-    #: hook links to outside the hooks folder, sealed read-only. FILES in the person's
+    #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files a
+    #: hook links to outside the hooks folder and the configured
+    #: ``agent.kiro_hooks_dir`` folder, sealed read-only. Names in the person's
     #: own folders, so unlike the other seals they
     #: never refuse a writable exception, window or carve-out that holds the folder:
     #: the seal is applied after those and lands on top of them.
