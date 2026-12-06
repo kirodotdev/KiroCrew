@@ -711,7 +711,7 @@ class KasHarness(MembershipHarness):
         argv = build_kas_bundle_argv(
             str(bundle.node_bin), str(bundle.acp_server), environ=ctx.environ
         )
-        await asyncio.to_thread(ensure_engine_bundle_cache, argv)
+        await asyncio.to_thread(ensure_engine_bundle_cache, argv, node_version=bundle.node_version)
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)

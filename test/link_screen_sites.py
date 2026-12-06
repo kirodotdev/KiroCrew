@@ -30,6 +30,8 @@ DECLARED_SITES = frozenset(
         ("acp/kas_build_default.py", "remember_engine_ran"),
         ("acp/kas_bundle.py", "sweep_stale_staging"),
         ("acp/kas_extract_repair.py", "repair"),
+        ("acp/node_compile_cache.py", "_is_real_dir"),
+        ("acp/node_compile_cache.py", "_listed_cache_tags"),
         ("acp/prompt_blocks.py", "build_prompt_blocks"),
         ("acp/skill_projection_parts/alias_reclaim.py", "_remove_legacy_metadata_dir"),
         ("acp/skill_projection_parts/alias_reclaim.py", "_sweep_orphan_alias_locks"),
