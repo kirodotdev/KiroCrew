@@ -15,6 +15,7 @@ import { Trans } from 'react-i18next'
 import {
   type KasLoginDeviceSession,
   type KasLoginLoopbackSession,
+  type KasLoginRefusal,
   type KasLoginStatus,
 } from '../api/client'
 import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
@@ -933,9 +934,35 @@ function DeviceWaiting({
 // profile" only when the lookup answered with none, never when the lookup
 // itself failed. A poll the gateway never answered gets one too, since the
 // browser's own text for it ("Failed to fetch") names no cause and no remedy.
+/**
+ * The headline for a profile lookup Kiro answered and that could not be used:
+ * its request limit, a refusal (4xx), an error of its own (5xx), or a success
+ * that was not a listing. '' when the failure has no answer to name, which
+ * keeps the plain "Sign-in failed" screen.
+ */
+function lookupProblemTitle(code: string | undefined, refusal: KasLoginRefusal | undefined): string {
+  if (code === 'profile_lookup_throttled') return i18nT('components.kasLogin.profile_lookup_throttled_title')
+  if (code !== 'profile_lookup_failed' || !refusal) return ''
+  const statusClass = Math.floor(refusal.status / 100)
+  if (statusClass === 4) return i18nT('components.kasLogin.profile_lookup_refused_title')
+  if (statusClass === 5) return i18nT('components.kasLogin.profile_lookup_error_title')
+  if (statusClass === 2) return i18nT('components.kasLogin.profile_lookup_unreadable_title')
+  return ''
+}
+
+/**
+ * The status and error type of Kiro's answer, as they came: a line a person can
+ * copy into a report. The same in every language, so it is not a catalog string.
+ */
+function refusalLine(refusal: KasLoginRefusal): string {
+  const status = `HTTP ${refusal.status}`
+  return refusal.type ? `${status} · ${refusal.type}` : status
+}
+
 function SignInProblem({
   expired,
   code,
+  refusal,
   connectionLost,
   report,
   detail,
@@ -946,6 +973,8 @@ function SignInProblem({
 }: {
   expired: boolean
   code?: string
+  /** What Kiro answered to a profile lookup it did not finish, when the poll says. */
+  refusal?: KasLoginRefusal
   /** The poll got no answer from the gateway: it restarted, or the link dropped. */
   connectionLost: boolean
   /** The poll failure's own report, so the hand-off keeps it under a reworded sentence. */
@@ -961,16 +990,44 @@ function SignInProblem({
   const chrome = useChrome()
   // The coded sentence goes through ErrorNotice (alert role, hand-off), under a
   // plain "Sign-in failed" headline; expired and uncoded failures keep the
-  // eyebrow-plus-headline shape.
+  // eyebrow-plus-headline shape. A profile lookup Kiro answered has its own
+  // headline, one sentence shared by every such answer but "too many requests",
+  // and inside the notice a line with the status and error type Kiro sent: the
+  // browser approval worked, so "failed" would not be true.
+  const answered = !expired && !connectionLost
+  const lookupTitle = answered ? lookupProblemTitle(code, refusal) : ''
+  // Kiro answered "too many requests": the account is fine and a later try
+  // works, so the body says that and the button is a plain retry.
+  const throttled = answered && code === 'profile_lookup_throttled'
+  const lookupAnswer = answered && refusal && code?.startsWith('profile_lookup_') ? refusal : undefined
   const coded = expired
     ? ''
     : connectionLost
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : code === 'profile_lookup_failed'
-          ? i18nT('components.kasLogin.profile_lookup_failed_body')
-          : ''
+        : code === 'profile_lookup_throttled'
+          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+          : lookupTitle
+            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+            : code === 'profile_lookup_failed'
+              ? i18nT('components.kasLogin.profile_lookup_failed_body')
+              : ''
+  // The poll answered, so no request failed and the journal holds nothing for
+  // this sentence. The hand-off gets what the screen shows: the poll's code,
+  // the headline, and the status and type Kiro sent.
+  const lookupReport: ErrorReport | undefined = lookupAnswer
+    ? {
+        id: 'kas-login-profile-lookup',
+        at: Date.now(),
+        source: 'system',
+        code,
+        message: coded,
+        detail: [lookupTitle, refusalLine(lookupAnswer)].filter(Boolean).join('\n'),
+        endpoint: '/api/kas-login/poll',
+        route: window.location.pathname,
+      }
+    : undefined
   return (
     <ViewShell
       aside={{
@@ -985,7 +1042,7 @@ function SignInProblem({
       </div>
       {coded ? (
         <h1 className={`${chrome.afterTile} ${chrome.headline}`}>
-          {i18nT('components.kasLogin.sign_in_failed')}
+          {lookupTitle || i18nT('components.kasLogin.sign_in_failed')}
         </h1>
       ) : (
         <>
@@ -1010,7 +1067,14 @@ function SignInProblem({
         className="mt-3 max-w-lg"
         askAgent={chrome.card}
         message={coded || detail || null}
-        report={report}
+        report={report ?? lookupReport}
+        footer={
+          lookupAnswer ? (
+            <span className="font-mono text-[12px]" data-testid="kas-login-problem-refusal">
+              {refusalLine(lookupAnswer)}
+            </span>
+          ) : undefined
+        }
         testId="kas-login-problem-detail"
       />
       <ErrorNotice
@@ -1022,7 +1086,9 @@ function SignInProblem({
       <div className="mt-6">
         <Btn type="button" primary disabled={busy} onClick={onStartOver}>
           <RefreshCw className="lucide-inline" />
-          {i18nT('components.kasLogin.start_over')}
+          {throttled
+            ? i18nT('components.kasLogin.profile_lookup_throttled_retry')
+            : i18nT('components.kasLogin.start_over')}
         </Btn>
       </div>
       <button
@@ -1242,6 +1308,7 @@ function KasLoginFlow({
         <SignInProblem
           expired={effective === 'expired'}
           code={pollQuery.error ? undefined : pollQuery.data?.code}
+          refusal={pollQuery.error ? undefined : pollQuery.data?.refusal}
           // A coded refusal is the gateway's own answer (its 502 when the auth
           // service is unreachable), so it keeps its text.
           connectionLost={isUnansweredRead(pollQuery.error) && !apiErrorCode(pollQuery.error)}

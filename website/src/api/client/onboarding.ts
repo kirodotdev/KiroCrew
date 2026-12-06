@@ -381,6 +381,12 @@ export interface KasLoginProfile {
   region: string
 }
 
+/** The HTTP status and the error type of a profile lookup Kiro did not finish. */
+export interface KasLoginRefusal {
+  status: number
+  type?: string
+}
+
 export interface KasLoginPollResult {
   status: 'pending' | 'authorized' | 'expired' | 'error' | 'choose_profile'
   /**
@@ -391,6 +397,10 @@ export interface KasLoginPollResult {
    */
   code?: string
   error?: string
+  /** On `profile_lookup_failed` and `profile_lookup_throttled`: what Kiro answered
+   *  to the profile lookup. `type` is the error type's bare name, when the answer
+   *  named one. Absent when the lookup got no answer to read them from. */
+  refusal?: KasLoginRefusal
   /** On `authorized` after a begin with `replaces`: every other stored slot the
    *  switch removed so the new account is the one the store resolves to. */
   replaced?: string[]

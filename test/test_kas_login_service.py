@@ -983,6 +983,7 @@ async def test_poll_idc_control_plane_failure_is_error(tmp_path, monkeypatch):
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
     with pytest.raises(UnknownLoginError):
@@ -1007,6 +1008,7 @@ async def test_poll_idc_one_refusal_and_one_empty_list_is_lookup_failed(tmp_path
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
 
@@ -1263,6 +1265,7 @@ async def test_poll_idc_bad_later_page_is_error_and_saves_nothing(
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": second_page.status},
     }
     assert TokenStore(tmp_path).resolve() is None
 
