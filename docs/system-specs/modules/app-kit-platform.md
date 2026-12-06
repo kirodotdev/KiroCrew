@@ -10619,7 +10619,7 @@ neighbours it does not, the two poster commands against the catalog, and `ctx.tu
 `ctx.github_cli` on a context built from the frozen `permissions`.
 
 Issue Radar (`issue-radar`) ships no wheel copy: the wheel pins it at
-`KiroCrewCaptain/kirocrew-app-issue-radar` release 0.1.5 with `minAppSdkLevel` 53, whose
+`KiroCrewCaptain/kirocrew-app-issue-radar` release 0.1.6 with `minAppSdkLevel` 53, whose
 backend reaches the host only through the App Kit context and the backend SDK (§ 40). That
 release declares no `contributes.linkPreviews` (owner ruling D25): the chat hover card's
 `linkPreviewHosts` grant is one the deleted copy never declared, so it returns in a later
