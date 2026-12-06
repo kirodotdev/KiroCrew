@@ -38,11 +38,13 @@ if TYPE_CHECKING:
         _annotate_partial_block,
         _app_job_names_bot,
         _apply_gate_verdict,
+        _apply_stopped_early_verdict,
         _cron_auth_expiry,
         _cron_end_run_session,
         _cron_failure_attribution,
         _cron_note_released_session,
         _cron_reclaimed_first_turn,
+        _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
         _cron_turn_backs_off,
         _cron_turn_closing_defers,
@@ -53,6 +55,7 @@ if TYPE_CHECKING:
         _defer_cron_before_dispatch,
         _GateTally,
         _normalize_slot_key,
+        _record_delivered_success,
         _result_hash,
         _subagent_work_pending,
         acp_error_after_tool_activity,
@@ -227,6 +230,8 @@ async def _cron_run_sequence(
         # Run-scoped for the same reason: a refused person-only directive.
         _seq_directive_refusals: list[str] = []
         _seq_downgraded = False
+        # Why the step that ended the run stopped early, once one did.
+        _seq_stopped = ""
         # Run-scoped: a sequence where one agent got a tool through has
         # done work, even if a later agent was blocked outright.
         _gate = _GateTally()
@@ -596,6 +601,16 @@ async def _cron_run_sequence(
                         )
                     except Exception:
                         logger.debug("usage row (cron seq) persist failed", exc_info=True)
+                    # A step the engine stopped early is a failed step: no later
+                    # step runs, and the run is recorded as stopped early below.
+                    _seq_stopped = _cron_stopped_early(
+                        _seq_stop["reason"],
+                        teardown=(
+                            self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+                        ),
+                    )
+                    if _seq_stopped:
+                        _seq_stopped = f"Sequence step {agent!r}: {_seq_stopped}"
                 except Exception as _seq_exc:
                     if _seq_reload_cause is None and _cron_turn_reloads(
                         _seq_exc, prompt_dispatched=_seq_dispatched
@@ -811,6 +826,8 @@ async def _cron_run_sequence(
                             self.cron_svc.clear_active_session_key(job.id, agent_session_key)
                         raise
             _seq_steps_ran = True
+            if _seq_stopped:
+                break
         _seq_note = "\n".join(
             f"Warning: {agent}: {note}." for agent, note in _seq_step_notes if note
         )
@@ -823,7 +840,8 @@ async def _cron_run_sequence(
                 text = "\n\n".join([*_seq_directive_refusals, text])
             if _seq_downgraded:
                 text = _annotate_model_downgrade(job, text)
-            return _annotate_partial_block(text, _gate)
+            text = _annotate_partial_block(text, _gate)
+            return f"{_seq_stopped}\n\n{text}" if _seq_stopped else text
 
         _seq_reply = result_text
         result_text = _seq_annotated(
@@ -839,12 +857,16 @@ async def _cron_run_sequence(
         # This path owns the same verdict as the single-agent one, so a
         # multi-agent job's failure counter moves in both directions —
         # which is what keeps auto-pause both reachable and clearable.
-        _seq_gate_counted = _apply_gate_verdict(job, _gate)
+        if _seq_stopped:
+            _seq_gate_counted = _apply_stopped_early_verdict(job, _gate, _seq_stopped)
+            await self._alert_cron_failure(job, job.last_error or _seq_stopped)
+        else:
+            _seq_gate_counted = _apply_gate_verdict(job, _gate)
         # The result reaches the job's tab, the bell, Slack and a channel as a
         # single-agent run's does, from the session of the agent that wrote it. No
         # context meter or turn footer goes with it: the tab runs on the job's own
         # key, which is none of the agents' sessions, and the run was several turns.
-        return await self._deliver_cron_agent_result(
+        stored_result = await self._deliver_cron_agent_result(
             job,
             _seq_reply_key,
             _seq_reply_client,
@@ -854,6 +876,8 @@ async def _cron_run_sequence(
             None,
             mcp_report=_seq_reply_mcp,
         )
+        _record_delivered_success(job, _gate, _seq_stopped)
+        return stored_result
     except Exception as exc:
         # The single-agent site's failure path: the same deferral, alert and
         # charge, so a failed multi-agent run reaches its owner and auto-pause.

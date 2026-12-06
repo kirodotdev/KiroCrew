@@ -57,10 +57,10 @@ from kiro_crew.platform.tool_paths import (
     split_document_bodies,
 )
 from kiro_crew.security import (
-    is_denied,
     is_denied_synthesized_target,
     redact_credentials,
     redact_exfiltration_urls,
+    would_deny,
 )
 from kiro_crew.security.mcp_body_fields import (
     body_field_keys,
@@ -707,6 +707,7 @@ async def _resolve_permission(
     """
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
+    from kiro_crew.wrapper_chain import effective_agent
 
     def _log(outcome: str, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
@@ -903,7 +904,7 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if is_denied(probe, denied_regexes=_unpinned) else "policy_deny"
+        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
 
     _hit = await asyncio.to_thread(
         tool_input_screen, event, hooks, normalized, judged_title, _denied_regexes
@@ -1017,6 +1018,8 @@ async def _resolve_permission(
             agent=agent,
             app=app,
             app_run=app_run,
+            # The agent that serves the session, so a bound grant's launch is checked.
+            served_agent=effective_agent(provider),
             **hook_gate_kwargs(event),
             # READ_ONLY asks for the classifier's verdict alone: the gate skips
             # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
@@ -1038,6 +1041,7 @@ async def _resolve_permission(
                 agent=also_agent,
                 app=app,
                 app_run=app_run,
+                served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )

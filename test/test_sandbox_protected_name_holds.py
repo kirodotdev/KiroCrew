@@ -76,6 +76,19 @@ def _plain_gateway_checkout(_floor_monkeypatch):
     _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
 
 
+@pytest.fixture(autouse=True)
+def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
+    """Pin the user's hooks directory to the one spelling a live host gives it.
+
+    Live, Crew's default and kiro-cli's (beside its agents tree) are both
+    ``~/.kiro/hooks``; the suite relocates each to a different isolated folder, so the
+    population would carry two test-only spellings in place of the real one.
+    """
+    _floor_monkeypatch.setattr(
+        sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
+    )
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
@@ -342,6 +355,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "~/.kiro/crew-auth-staging",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
+            # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
+            "~/.kiro/hooks",
             # The gateway checkout's git control files, as ``_plain_gateway_checkout``
             # pins them: they sit in the git directory beside the index, objects and
             # refs that in-sandbox commits write, so no enclosing mask can hold them.

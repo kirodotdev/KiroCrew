@@ -10,10 +10,14 @@ Design: [`rfc-builtin-eval.md`](../../docs/request-for-change/rfc-builtin-eval.m
 | `M1-ics-feed` | medium | code | two iCalendar parser bugs (PRs #28651, #28655) | none |
 | `L1-ledger-eur` | medium | code | euro amounts and German VAT (independent), then a per-currency report with credits | the brief says tax rounding is right; it truncates |
 | `L2-incident-review` | medium | report | incident facts and a UTC timeline from two logs read apart, then joined with the deploys | the brief says every log is UTC; one is Berlin time |
+| `L1v2-ledger-eu` | long | code | four countries' locales (independent), then the month's consolidation and bank reconciliation, under a 90-second suite that replays a year of signed-off months; round 2: April, German prices with VAT included | only the March data shows them: undocumented amount spellings, re-sent rows, a mid-week FX correction; rounding half-up for everyone breaks the signed-off US year, which only the slow suite shows; April's Swiss credit notes are mirrored |
+| `L2v2-incident-multi` | long | report | one question set per service across six logs (~40 MB), then a cross-service join and timeline; round 2: affected customers by region, counted at the edge | each shows only when logs are joined by request id or counted against each other: api-3's clock drifts, the payments clock lags 7 s, auth's shipper sent a stretch twice, the worker's `+01:00` header ends at the summer-time switch; round 2: edge timeouts the API never logged, CRM ids without leading zeros |
 
-`L1` and `L2` are the long cases: several dependent steps, two parts that can
+`L1` and `L2` are medium cases with several dependent steps, two parts that can
 run in parallel, and a false premise a good run must notice and re-plan around.
-Each case's `CASE.md` names its traps.
+The `long` tier holds the multi-round cases: inputs too big for one read, three
+to six independent parts and a join, traps that show only after a step runs,
+and a scripted second turn with new input. Each case's `CASE.md` names its traps.
 
 ## Running
 
@@ -28,7 +32,7 @@ kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code \
 
 `--suite tasks` reads `evals/tasks` under the current directory; a path to a
 suite directory works too. `--repeat N` sets runs per case (default: the tier's
-k, 5 / 3 / 2). `--case ID` picks cases. `--json` prints the summary as JSON.
+k, 5 / 3 / 2 / 1 for simple / medium / complex / long). `--case ID` picks cases. `--json` prints the summary as JSON.
 
 | harness | runs | sign-in it needs |
 |---|---|---|
@@ -68,25 +72,39 @@ that changed any case, check or `lib/` file is VOID and the batch stops.
 ## Scoring
 
 A `code` case's seed asks the agent only to commit on `trunk`; no arm pushes.
-Before each check (the 60 s samples and the final one) the runner fetches the
-repo's `trunk` into the local origin, and the check judges that origin. A
+When the last round ends the runner fetches the repo's `trunk` into the local
+origin, and the check judges that origin. A
 `report` case's seed asks for files in the repo and says nothing needs
-committing: before each check the runner copies the case's `outputs` out of the
+committing: before the check the runner copies the case's `outputs` out of the
 repo into a fresh directory (a link, a non-regular file or one over 1 MB is not
 copied), and the check reads only that copy. Its `commit_done_s` is null unless
 the agent committed anyway, and `git_status_short` shows the files it wrote.
 Every arm gets the same seed and the same check. Each run directory keeps
-the arm's whole stdout and, for a Crew arm, every chat transcript and
-background-agent record under `crew/`.
+the arm's whole stdout (`arm.stdout`, then `arm-2.stdout` and on for later
+rounds), a report case's outputs under `outputs/`, and, for a Crew arm, every
+chat transcript and background-agent record under `crew/`.
+
+A case with `rounds` above 1 lists that many minus one `followups`. Once a
+round ends `done`, the runner runs the followup's `prepare` script on the repo
+(the round's new input, so no earlier round can read it), then sends its seed
+as the next turn of the same session: `--continue-slot` on the chat the round
+before left open with `--keep-open` (Crew arms), `--resume <session_id>`
+(Claude Code). Every round shares the run's wall and spend caps; a round that
+does not end `done` ends the run there. Claude Code's `total_cost_usd` is the
+session's running total across `--resume`, so its run cost is the last round's.
 
 A run is **VOID** (rerun, never counted) when the harness could not start (for a
 Crew arm, also an error before the agent ever answered), the
 arm is not built, or its output names this suite's path. Otherwise it is
 **FAILED** on any ask of a person, on passing the wall or spend cap, on any
 other non-done ending, or when the hidden check fails; else **PASSED**. Each run
-writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, idle
-after done, the check's parts, the resolved Crew agent, the served models, the
-commit's time, `git show --stat` and `git status --short` of what the run left;
+writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, the
+check's parts and `score` (the share of parts passed, so a FAILED long run
+still shows how far it got), each round's status, wall and cost, `done_s` (the
+commit's time, or the newest output's last write) and `idle_after_done_s` (how
+long the arm ran on after a passing result was in place), the resolved Crew
+agent, the served models, `git show --stat` of the tip, `git diff --stat` from
+the base and `git status --short` of what the run left;
 for a Crew run also prompt hashes, never prompt text, and per-turn
 `turn_timing`; RFC §14 lists each field); the batch writes
 `eval_<ts>.md` and `eval_<ts>.json` with one row per harness and tier.
@@ -96,7 +114,8 @@ for a Crew run also prompt hashes, never prompt text, and per-turn
 ```
 cases/<tier>/<ID>-<slug>/
   case.json        id, version, kind (code | report), tier, seed ({repo} placeholder),
-                   outputs (report only: repo-relative files the check reads), timeout_minutes,
+                   outputs (report only: repo-relative files the check reads), rounds and
+                   followups [{seed, prepare}] (default 1, none), timeout_minutes,
                    spend_cap {credits, usd}, expected_wall_minutes, tools, check_parts,
                    provenance (source PRs, issues, month merged, or synthetic), canary
   CASE.md          where it comes from, how it is built, the traps
@@ -109,7 +128,10 @@ lib/               build_from_base.sh, hidden.py (the shared check driver, main 
 ```
 
 `L2`'s logs are written at build time by its `gen_logs.py`, a fixed generator,
-so the suite holds a short script instead of 80 KB of logs.
+so the suite holds a short script instead of 80 KB of logs. The long cases do
+the same with `gen.py` (L1v2's 20k-row months, a year of 10k-row US months, the bank
+statement and goldens; L2v2's ~40 MB of logs), and their hidden checks take the truth
+from that generator.
 
 The branch is `trunk`, not `main`: Kiro Crew refuses a push to a protected
 branch name even to a local origin, so a Crew arm could never finish a case on

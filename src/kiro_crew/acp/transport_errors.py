@@ -241,6 +241,9 @@ class AcpError(Exception):
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.
         self.session_unknown: bool = False
+        # The provider-failure text the harness sent as a reply just before this
+        # error, redacted, which ``acp.failure_text_hold`` moved here; "" when none.
+        self.harness_failure_text: str = ""
         # The AWS exception name of a credential rejection (``ExpiredTokenException``),
         # set by :func:`_raise_acp_error` from the raw frame, so a caller compares a code.
         self.auth_error_code: str = ""

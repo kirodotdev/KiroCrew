@@ -27,6 +27,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.dashboard import chat_persistence as cp
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import state as dashboard_state
@@ -629,7 +630,7 @@ async def test_bulk_model_switch_survives_an_unreadable_pending_window(
     # Make the pending slot the first iteration, so later success proves isolation.
     state._slots = {key: slot, later_key: state._slots[later_key]}
     path = state.conversation_log._path(_history_key_for(key))
-    before = path.read_bytes().splitlines()[1:]
+    before = (await asyncio.to_thread(read_bytes_with_retry, path)).splitlines()[1:]
     read_messages = state.conversation_log.read_messages_chained
 
     def unreadable_window(history_key):
@@ -658,7 +659,7 @@ async def test_bulk_model_switch_survives_an_unreadable_pending_window(
     assert state.sessions.reset.await_count == 2
     push.assert_called_once()
     assert slot.window_pending and slot.loaded_messages() == []
-    assert path.read_bytes().splitlines()[1:] == before
+    assert (await asyncio.to_thread(read_bytes_with_retry, path)).splitlines()[1:] == before
     assert state._slots[later_key].messages[-1]["meta"]["kind"] == SESSION_SWITCH_KIND
     assert "Skipping session-switch notice" in caplog.text
     assert not _loads_on_loop(caplog)

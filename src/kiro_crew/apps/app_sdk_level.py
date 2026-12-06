@@ -308,6 +308,53 @@ count of deliberate model picks on the slot; ``model_pick_by_runtime``, whether 
 newest was the gateway's own write; ``model_withheld``, the backend's verdict on the
 slot's model; and ``retry_queued``, whether a retry of a message sent with consumption
 callbacks waits in the slot's queue.
+
+Level 53 adds ``legacy`` on ``ctx.chat_slots.read_log``: a former built-in whose
+adoption pin row names the core crew log entry types its ledger writer appended
+(``legacyLogEntryTypes``) reads back, from its own slots' units, the entries of those
+types the gateway's own writer signed, beside its ``app:<name>/`` ones, so the record it
+held before the seam is not lost. It reads only, and a pin table or row that cannot be
+read refuses the read and writes a denial row.
+
+Level 54 adds ``ctx.sealed_record``, one JSON record per app in the data home's
+``host-exec-grants/`` folder, which every sandbox seals read-only (the app backend's own
+included) and only the gateway writes: an in-process app reads and writes its own record,
+atomically and no-follow, under a size cap and with a Security Event Log row on every
+write, and a read fails closed on any state it cannot read; and the backend SDK's
+``read_sealed_record`` and ``SealedRecordUnreadable``, the read alone, for a spawned
+backend's own app.
+
+Level 55 adds five backend SDK reads by reference for an app that pulls and rebuilds a
+checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` and
+``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
+``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
+spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
+
+Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
+
+Level 57 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
+
+Level 58 adds ``ctx.slack.link_thread``: an app links a thread it posted to a chat slot it
+owns, so a reply there reaches that slot. The link is checked as a post is, recorded as the
+app's in the sandbox-hidden post store before the binding is written, and invisible to
+both routing directions until that write lands; every turn mirrored into the thread asks
+the app's grant and governance again. It adds no backend SDK name: a refusal is
+``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
+``channel_agent_mismatch`` and ``link_limit``.
+
+Level 59 adds the manifest's ``ownerCeilings``: an app names the data-home file that
+holds a setting only the owner may change, and the fields it holds, and the owner edits
+them on the app's page in core through the owner-only
+``/api/apps/<name>/owner-ceilings`` routes. The app reads its own file and gets no way to
+write it; core serves only a first-party app's file that is already on core's floor over
+the agent, and every save and every refusal leaves a Security Event Log row. It adds no
+backend SDK name and no context seam.
 """
 
-APP_SDK_LEVEL = 52
+APP_SDK_LEVEL = 59

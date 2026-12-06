@@ -1350,6 +1350,9 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         else:
             new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
+            from kiro_crew.taskrunner_parts.run_inputs import start_folder
+
+            origin_project = await start_folder(origin, "")
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1360,12 +1363,12 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 work_dir=str(task_dir),
                 name=state.task_runner._auto_name(original_input),
                 execution_context=execution,
+                origin_project=origin_project,
             )
             state.task_runner._runs[new_id] = run
             try:
+                state.task_runner._register_run_origin(new_id, origin)
                 await state.task_runner._bind_run_execution(run, f"taskrunner:{new_id}:runtime")
-                if origin:
-                    state.task_runner._run_session_keys[new_id] = origin
                 await state.task_runner._workflow_begin(run)
                 run = await state.task_runner.update_plan(new_id, steps)
             except BaseException:

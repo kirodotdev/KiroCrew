@@ -256,7 +256,7 @@ _PR_BATCH_HEADS = 50
 _PR_BATCH_FIELD = (
     "h{i}: pullRequests(headRefName: $h{i}, states: [OPEN, CLOSED, MERGED], first: {n}, "
     "orderBy: {{field: CREATED_AT, direction: DESC}}) "
-    "{{ nodes {{ number state url isDraft title body headRefOid }} }}"
+    "{{ nodes {{ number state url isDraft title body headRefOid baseRefName }} }}"
 )
 
 

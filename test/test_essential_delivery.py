@@ -585,7 +585,7 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:native-start"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     await asyncio.to_thread(
         ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
     )
@@ -624,7 +624,7 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:private"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     log = ConversationLog()
     await asyncio.to_thread(
         log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}

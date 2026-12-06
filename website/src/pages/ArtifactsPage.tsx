@@ -283,6 +283,19 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     },
     onSettled: invalidateFolders,
   })
+  // A mutation like the create and rename above, so a refused delete reaches
+  // the page banner (mutErr).
+  const deleteFolderMut = useMutation({
+    mutationFn: ({ folder, deleteContents }: { folder: ArtifactFolder; deleteContents: boolean }) =>
+      api.deleteArtifactFolder(folder.id, deleteContents),
+    onSettled: (_data, _err, { folder }) => {
+      // If we were inside the deleted subtree, pop back to its parent.
+      if (scopeFolderId && isDescendantFolder(folders, folder.id, scopeFolderId)) {
+        openFolder(folder.parent_id || '')
+      }
+      invalidateFolders()
+    },
+  })
   const [deletingFolder, setDeletingFolder] = useState<ArtifactFolder | null>(null)
   const moveArtifact = useMoveArtifactToFolder()
 
@@ -350,12 +363,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       // has nothing at stake — delete it immediately, no choice dialog.
       const stats = folderSubtreeStats(folders, f.id)
       if (stats.artifactCount === 0 && stats.subfolderCount === 0) {
-        api.deleteArtifactFolder(f.id, false).finally(() => {
-          if (scopeFolderId && isDescendantFolder(folders, f.id, scopeFolderId)) {
-            openFolder(f.parent_id || '')
-          }
-          invalidateFolders()
-        })
+        deleteFolderMut.mutate({ folder: f, deleteContents: false })
         return
       }
       setDeletingFolder(f)
@@ -373,7 +381,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       }
     },
     onRenameCancel: () => setRenamingFolderId(null),
-  }), [openFolder, updateFolderMut, folders, renamingFolderId, scheduleIconRefetch, scopeFolderId, invalidateFolders, setRenamingFolderId])
+  }), [openFolder, updateFolderMut, deleteFolderMut, folders, renamingFolderId, scheduleIconRefetch, setRenamingFolderId])
   // The side list's copy: a rename it opens shows its own editor only, and a
   // rename opened in the main column shows none here.
   const navFolderActions = useMemo<FolderActions>(() => ({
@@ -389,16 +397,13 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   const confirmDeleteFolder = useCallback(async (deleteContents: boolean) => {
     if (!deletingFolder) return
     try {
-      await api.deleteArtifactFolder(deletingFolder.id, deleteContents)
+      await deleteFolderMut.mutateAsync({ folder: deletingFolder, deleteContents })
+    } catch {
+      // The refusal is held in deleteFolderMut.error and shown on the page banner.
     } finally {
       setDeletingFolder(null)
-      // If we were inside the deleted subtree, pop back to its parent.
-      if (scopeFolderId && isDescendantFolder(folders, deletingFolder.id, scopeFolderId)) {
-        openFolder(deletingFolder.parent_id || '')
-      }
-      invalidateFolders()
     }
-  }, [deletingFolder, folders, scopeFolderId, openFolder, invalidateFolders])
+  }, [deletingFolder, deleteFolderMut])
 
   // With no server-side filter the list is the same unfiltered read the tag
   // options below make, so it takes their cache entry: one request per open
@@ -829,9 +834,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const errMessage = error ? (error instanceof Error ? error.message : String(error)) : null
   const asMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  // pinMut, createFolderMut and updateFolderMut report here too: the star and
-  // the folder controls live inside rows the library components own, so the
-  // page banner is the one surface every one of them can reach.
+  // pinMut and the folder mutations report here too: the star and the folder
+  // controls live inside rows the library components own, so the page banner
+  // is the one surface every one of them can reach.
   const mutErr = deleteMut.error
     ? asMessage(deleteMut.error)
     : addArtifactMut.error
@@ -848,10 +853,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               ? asMessage(createFolderMut.error)
               : updateFolderMut.error
                 ? asMessage(updateFolderMut.error)
-                : null
+                : deleteFolderMut.error
+                  ? asMessage(deleteFolderMut.error)
+                  : null
   const resetMutErrors = () => {
     deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); newCanvasMut.reset(); materializeMut.reset()
-    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset()
+    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset(); deleteFolderMut.reset()
     setAddError(null)
   }
   // The inline folder-name inputs (new folder, rename) are the only unsaved

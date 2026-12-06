@@ -575,13 +575,12 @@ export default [
               // residue the general class shape already accepts, caught by the
               // en-XA render gate instead.
               String.raw`^(?!.*(?:^|\s)[a-z]+\s+[a-z]+(?:\s|$))(?=(?:^|.*\s)\[&[^\]\s]*\]:)(?:[\s\-a-z0-9:/().%#\[\]]|\[(?:&|@(?:media|supports)\()[^\]\s]*\])+$`,
-              // Tailwind IMPORTANT-MODIFIER clusters, e.g. the server-detail line
-              // under a failure notice in apps/issue-radar/views/GraphView.tsx:
-              // `block text-left font-mono !text-[10px] leading-snug !text-muted …`.
-              // `!text-…` is how a caller's class wins over a same-property class the
-              // shared component sets on the same element (ErrorNotice's
-              // `messagePlacement="below"` span sets `text-[12px] text-danger-text`
-              // itself; which of two same-property utilities applies is decided by
+              // Tailwind IMPORTANT-MODIFIER clusters, e.g. `QUOTED_BTN_CLS` in
+              // pages/chat/QuotedMark.tsx: `!w-auto !px-1.5`.
+              // `!…` is how a caller's class wins over a same-property class
+              // already on the same element (the message action row pins every
+              // button to a square icon cell; which of two same-property
+              // utilities applies is decided by
               // stylesheet order, not class order). The general class shape forbids
               // `!`, and such constants live at module level under ALL-CAPS names,
               // so `i18n-strict` looks inside them.
@@ -747,6 +746,11 @@ export default [
               // button, when only a restart connects it: the same wire-string
               // class, enumerated for the same reason.
               '^kirocrew restart$',
+              // The startup-approval command AppHost names when the gateway
+              // refuses an app's page for a changed startup approval: the
+              // person types it with the app's name (and `--revoke`), so the
+              // same wire-string class, and enumerated for the same reason.
+              '^kirocrew app startup$',
               // A `mc:`-NAMESPACED BROWSER-STORAGE KEY, e.g.
               // `mc:notif:activeKinds:v2`, `mc:notif:seenChannels`. The dashboard
               // namespaces every localStorage key it owns under `mc:`, and such
@@ -808,23 +812,6 @@ export default [
               // slash-prefixed string (`'/Delete'`) is exempt.
               '^https?://\\S*$',
               '^[.~]?/\\S*$',
-              // URL-GRAMMAR FRAGMENTS of the Issue Radar provider table
-              // (`apps/issue-radar/lib/links.ts`): the repository-path templates, the
-              // two placeholders `String.replace` substitutes into them, and Azure
-              // DevOps' `_`-prefixed route segment. Same category as the path and
-              // query entries above — a forge's route is that forge's contract, and a
-              // translated `_workitems` is a 404, not a localized page.
-              //
-              // The slash-bearing entry above cannot cover these: `{owner}/{repo}`
-              // carries braces, which its `[\w./-]` class excludes, and `_workitems`
-              // has no slash at all — the very requirement that stops that entry from
-              // exempting single prose words. So this is ENUMERATED rather than a
-              // shape: the literals the table actually holds, whole-value anchored,
-              // which no sentence of copy can match. A general "token with braces or a
-              // leading underscore" shape was rejected for the reason stated for `mc:`
-              // above — it would start releasing real copy the moment a label
-              // interpolated a placeholder.
-              String.raw`^(?:\{owner\}(?:/_git)?/\{repo\}|\{owner\}|\{repo\}|_workitems)$`,
               // The autolink href template's substitution placeholder, consumed by
               // `expand()`; a translated token would stop every match expanding.
               String.raw`^\{match\}$`,
@@ -1476,27 +1463,7 @@ export default [
     },
   },
 
-  // PROTOCOL VALUES ONLY: the server's own action names, provider merge-state enums,
-  // and the literals a user must TYPE to arm an irreversible action. Every string in
-  // that module is compared by value against something outside the dashboard, so
-  // translating one breaks the comparison — and for a confirmation token it makes the
-  // action impossible to complete in nine languages.
-  //
-  // Scoped to this one file for exactly the reason `commitProfiler.tsx` and
-  // `styles.ts` are: a shape rule cannot express "machine values, but only in this
-  // module". Admitting them by shape instead (a snake_case / lowercase-prose
-  // exclusion) was measured and rejected — it dropped 35 strings across 5 unrelated
-  // files (`api/client.ts` 33 -> 29, `ChatInput.tsx` 23 -> 20, `TrustDropdown.tsx`
-  // 2 -> 0, ...), the same "hands back unrelated files' debt" failure the
-  // `object-properties: next` exclusion above refuses. See the module's own header.
-  {
-    files: ['src/apps/issue-radar/lib/wireValues.ts'],
-    rules: {
-      'i18next/no-literal-string': 'off',
-    },
-  },
-
-  // DURABLE SERVER-MATCHED VALUE ONLY, same category as `wireValues.ts` above: the
+  // DURABLE SERVER-MATCHED VALUE ONLY, a protocol value in all but form: the
   // one string in this module is a folder NAME the server stores and this code then
   // finds again by that name on a later run. Translating it forks a second folder the
   // moment the reader switches language and strands every session already filed under
@@ -1528,7 +1495,7 @@ export default [
     },
   },
 
-  // PROTOCOL KEY NAMES ONLY, same category as `wireValues.ts` above: this module's
+  // PROTOCOL KEY NAMES ONLY: this module's
   // entire contents are the two spellings of kiro-cli's reserved tool-purpose
   // ARGUMENT NAME (`__tool_use_purpose` and the camelCased echo) plus the regex that
   // recognizes paraphrases of it. Each is compared by value against a key that
@@ -1541,7 +1508,7 @@ export default [
   // not interface copy, and is guarded at RENDER time against the active UI language
   // by `utils/toolLabel.ts` instead.
   //
-  // Scoped to this one file for the reason the three exemptions above are: a shape
+  // Scoped to this one file for the reason the exemptions above are: a shape
   // rule cannot express "reserved argument names, but only in this module". The
   // dunder prefix looks like a self-anchoring shape, but admitting literals by it
   // would also release every `__proto__` / `__dirname` guard string elsewhere in the
@@ -1553,7 +1520,7 @@ export default [
     },
   },
 
-  // PROTOCOL VALUES ONLY, same category as `wireValues.ts` above: the two
+  // PROTOCOL VALUES ONLY, same category as `toolPurpose.ts` above: the two
   // Aperture-registered literals for the session-pulse survey (a radio
   // question's response values, and the question text itself). Both are
   // compared/sent by value against Aperture's registered form template

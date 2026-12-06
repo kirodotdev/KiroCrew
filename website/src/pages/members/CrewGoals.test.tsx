@@ -938,7 +938,7 @@ describe('CrewSpendSections credits used', () => {
 })
 
 describe('CrewSpendSections usage', () => {
-  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: null }
+  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: null, models: [] }
   const answer = (usage: MemberUsage | null, days = 7) => ({ slug: 'scout', member: 'scout', days, usage })
   const usageCard = async () => screen.findByTestId('crew-goals-usage')
   const figure = (card: HTMLElement, key: string) => within(card).getByTestId(`crew-goals-usage-${key}`)
@@ -979,7 +979,7 @@ describe('CrewSpendSections usage', () => {
 
   it('shows a dollar-billed period in dollars, with its credits not reported', async () => {
     memberGoals.get.mockResolvedValue(record())
-    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300, last_used: null }))
+    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300, last_used: null, models: [] }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(figure(card, 'credits')).toHaveTextContent(/Not reported$/)
@@ -1121,5 +1121,90 @@ describe('CrewSpendSections usage', () => {
     expect(within(card).getByRole('radiogroup', { name: 'Usage period' })).toBeInTheDocument()
     expect(within(card).queryByTestId('crew-goals-usage-figures')).toBeNull()
     expect(within(screen.getByTestId('crew-goals-spend')).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
+  })
+
+  const MODELS: MemberUsage = {
+    ...kiroStyle,
+    credits: 5.25,
+    cost: 0.0462,
+    models: [
+      { model: 'model-b', credits: 3, cost: null },
+      { model: 'model-a', credits: 2, cost: null },
+      { model: '', credits: 0.25, cost: 0.0042 },
+      { model: 'model-c', credits: null, cost: 0.042 },
+    ],
+  }
+  const byModel = (card: HTMLElement) => within(card).queryByTestId('crew-goals-usage-by-model')
+  const modelRows = (card: HTMLElement) => within(card).getAllByTestId('crew-goals-usage-model')
+
+  it('lists one row per model with its value, in the order the gateway sent', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(MODELS))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(within(card).getByLabelText('By model')).toBeInTheDocument()
+    expect(modelRows(card).map(r => r.textContent)).toEqual([
+      'model-b3.00 credits', 'model-a2.00 credits', 'Model not reported0.25 credits · $0.0042', 'model-c$0.042',
+    ])
+  })
+
+  it('reads a credits row in credits, with the unit', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: 'model-a', credits: 12.5, cost: null }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^12\.5 credits$/)
+  })
+
+  it('names a blank model Model not reported', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: '', credits: 1, cost: null }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dt')).toHaveTextContent(/^Model not reported$/)
+  })
+
+  it('shows a dollar-billed model in dollars', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: 'model-c', credits: null, cost: 0.42 }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^\$0\.42$/)
+  })
+
+  it('shows both units for a model fed by a credits row and a dollar row', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: '', credits: 12.5, cost: 0.42 }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^12\.5 credits · \$0\.42$/)
+  })
+
+  it('lists no model while the figures read At least', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...MODELS, partial: true }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toHaveTextContent(/At least 5\.25$/)
+    expect(byModel(card)).toBeNull()
+  })
+
+  it('lists no model for a period that counts none, nor while Still counting or failed', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(kiroStyle))
+    let view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(byModel(card)).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockResolvedValue(answer({ status: 'pending' }))
+    view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-model')).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-model')).toBeNull()
   })
 })

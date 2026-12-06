@@ -203,12 +203,13 @@ class TestResetLeavesACoTenantsProcessAlone:
         import kiro_crew.session_lifecycle_parts.teardown as lifecycle_mod
 
         source = Path(lifecycle_mod.__file__).read_text(encoding="utf-8")
-        # Asked only for a session on a SHARED chat runtime, so every other reset
-        # keeps its force-kill and sweep exactly as before.
-        assert (
-            "shared_with_others = is_shared_chat_runtime(session.provider) and _pid_is_still_held("
-            in source
-        )
+        # Leases and tenancies for a SHARED chat runtime; a tenancy alone for any
+        # other (test_reset_honours_runtime_tenancy.py drives both).
+        assert "shared_with_others = _pid_is_still_held(" in source
+        assert re.search(
+            r"if is_shared_chat_runtime\(session\.provider\)\s+else RUNTIME_TENANCY\.claims_on_pid",
+            source,
+        ), "an unshared reset must still honour a tenancy"
         assert re.search(r"if shared_with_others:", source), "the force-kill is not gated"
         assert re.search(
             r"if child_pids and not shared_with_others:", source

@@ -86,6 +86,27 @@ export const isUnansweredRead = (error: unknown): boolean => {
 export const retryThroughRestart = (failureCount: number, error: unknown): boolean =>
   isUnansweredRead(error) ? failureCount < 3 : retryPolicy(failureCount, error)
 
+/** Retries for `readThroughRestart`: 1s, 2s, 4s, 8s, 16s, 30s, about a minute in
+ *  all, which covers a boot whose session restore runs for tens of seconds. */
+const READ_THROUGH_RESTART_RETRIES = 6
+
+/**
+ * Run a plain (non-react-query) read, retrying only while the gateway has not
+ * answered it (`isUnansweredRead`): a restart, a dropped link, or the 503 a
+ * route returns until its part of the gateway has finished booting. Any other
+ * failure, and the last unanswered one, is thrown to the caller unchanged.
+ */
+export async function readThroughRestart<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt >= READ_THROUGH_RESTART_RETRIES || !isUnansweredRead(error)) throw error
+      await new Promise(resolve => setTimeout(resolve, retryDelayPolicy(attempt, error)))
+    }
+  }
+}
+
 /**
  * `refetchInterval` for a read whose failure is a standing notice: re-read
  * every 30s while it is failed, never while it holds an answer. With the

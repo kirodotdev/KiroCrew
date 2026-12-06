@@ -157,6 +157,8 @@ Browsing is not a `kirocrew` subcommand.
 
 ## Cron Jobs
 
+In the agent sandbox the store-writing `cron` commands refuse. Use the cron tools: `cron_add` (with `script` or `command` too), `cron_update`, `cron_remove`, `cron_pause`, `cron_resume`. They have no `project_path` or session-ownership tool; run those yourself in a terminal. The commands below are for a terminal.
+
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
@@ -167,24 +169,24 @@ Browsing is not a `kirocrew` subcommand.
 | `kirocrew cron add NAME MESSAGE --channel C123456` | Post results to Slack channel |
 | `kirocrew cron add NAME MESSAGE --at "tomorrow 9am"` | One-shot job: fires once, then deletes itself (Unix timestamp or time string) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * *" --timezone Europe/Paris` | Evaluate the cron expression in an IANA timezone |
-| `kirocrew cron add NAME "" --every 3600 --script ~/.kiro/crew/crons/f.py:run --no-persistent-session --minimal-context` | Zero-token job: run a Python function (file must already be under `crons/`; registers, does not copy) |
+| `kirocrew cron add NAME "" --every 3600 --script ~/.kiro/crew/crons/f.py:run --no-persistent-session --minimal-context` | Zero-token job: run a Python function (file must already be under `crons/`) |
 | `kirocrew cron add NAME "" --every 600 --command "df -h /" --no-persistent-session --minimal-context` | Zero-token job: run a vetted shell command |
-| `kirocrew cron add ... --timeout 30 --timeout-secs 60` | Subprocess timeout (script/command) and whole-wake budget |
-| `kirocrew cron add ... --[no-]persistent-session --[no-]minimal-context --hide-in-chat --model ID` | Session shape and model; defaults are persistent session on, minimal context off, so pass `--no-persistent-session --minimal-context` for a script/command job |
-| `kirocrew cron add ... --project-path /abs/repo` | Run the agent session in that repo, so its `.kiro/steering/` and `AGENTS.md` load (agent jobs only; `cron update JOB_ID --project-path=` clears it) |
+| `kirocrew cron add ... --timeout 30 --timeout-secs 60` | Subprocess timeout and whole-wake budget |
+| `kirocrew cron add ... --[no-]persistent-session --[no-]minimal-context --hide-in-chat --model ID` | Session shape and model; for a script/command job pass `--no-persistent-session --minimal-context` |
+| `kirocrew cron add ... --project-path /abs/repo` | Run the agent session in that repo so its `.kiro/steering/` and `AGENTS.md` load (agent jobs only) |
 | `kirocrew cron update JOB_ID --message "new msg"` | Update job message |
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
-| `kirocrew cron remove JOB_ID` | Remove a cron job; an agent uses `cron_remove`, as its shell is refused |
+| `kirocrew cron remove JOB_ID` | Remove a cron job |
 | `kirocrew cron pause JOB_ID` | Pause a cron job |
 | `kirocrew cron resume JOB_ID` | Resume a paused job |
-| `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, so that session manages it and receives its results |
-| `kirocrew cron adopt JOB_ID --release` | Clear the owning session, returning the job to CLI/dashboard-only management |
+| `kirocrew cron adopt JOB_ID --session-of SESSION` | Give the job an owning chat session, which manages it and gets its results |
+| `kirocrew cron adopt JOB_ID --release` | Clear the owning session (CLI/dashboard-only management) |
 | `kirocrew cron trigger JOB_ID` | Trigger a job immediately |
-| `kirocrew cron history JOB_ID` | Show a job's past runs, newest first (read-only); `-n N` (default 20), `--status error` keeps every run that did not succeed, `--run RUN_ID` prints one full record with its trace, `--json` |
+| `kirocrew cron history JOB_ID` | Past runs, newest first (read-only): `-n N`, `--status error`, `--run RUN_ID` (full record), `--json` |
 | `kirocrew cron history --all` | Read every job's runs, newest first |
-| `kirocrew cron preview SCRIPT` | Run a script cron locally with real MCP tools; notifications and session and crew-log calls are printed, not made |
+| `kirocrew cron preview SCRIPT` | Run a script cron locally with real MCP tools; notifications are printed, not made |
 | `kirocrew cron preview SCRIPT -m "msg" -e K=V` | Preview with an input message / extra env vars |
 
 ## MCP Resource Subscriptions

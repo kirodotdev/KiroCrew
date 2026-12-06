@@ -367,7 +367,8 @@ def evaluate(
         if not _ensure_commit(row["head"], root):
             continue
         base = (
-            row.get("base") or _run(["git", "merge-base", "origin/main", row["head"]], root).strip()
+            row.get("base")
+            or _run(["git", "merge-base", "refs/remotes/origin/main", row["head"]], root).strip()
         )
         name_status = ctm.git_name_status(base, row["head"], root)
         changes = ctm.parse_name_status(name_status)

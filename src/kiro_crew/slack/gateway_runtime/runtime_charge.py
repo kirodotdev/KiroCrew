@@ -4,7 +4,9 @@ A death on a shared runtime is a process event: the session that saw it did not
 necessarily cause it. The cron gate verdict, the cron failure attribution with
 the substitute streak's hand-over, the charge itself, and the death arms of a
 completion's injection all ask ``runtime_death.caused_by_this_session`` here,
-beside ``note_shared_death``.
+beside ``note_shared_death``. The verdict of a run the engine stopped early sits
+beside the gate verdict it calls, and so does the success a run records after its
+delivery returns.
 
 Orchestrator fields read: ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: none.
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _AUTO_PAUSE_THRESHOLD,
+        _CRON_FAILURE_DETAIL_CAP,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         AcpError,
@@ -46,11 +49,11 @@ if TYPE_CHECKING:
 
 
 def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
-    """Record a finished cron run's success or failure from its gate outcomes.
+    """Record a finished cron run's failure from its gate outcomes, if it failed.
 
     Shared by both cron agent paths so their verdicts cannot drift. Mutating
     ``last_status`` is how the non-raising cron paths signal failure:
-    ``CronScheduler._execute`` keeps an explicit "error" rather than
+    ``CronService._execute`` keeps an explicit "error" rather than
     overwriting it with "ok".
 
     Returns whether this call counted a failure, because a run must increment
@@ -74,7 +77,9 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     refused to run a spec hook, is recorded the same way: that hook never ran,
     so its calls are lost on every run however the model adapts. Only a run
     with at least one approved call, no security block and no such call, or no
-    tool call at all, records a success.
+    tool call at all, is a success. Its shared-death streak ends here, before
+    the delivery; both paths record the success itself with
+    :func:`_record_delivered_success` once the delivery returns.
     """
     if tally.all_blocked:
         # Nothing the model attempted was permitted, so the run accomplished
@@ -104,18 +109,66 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
         job.last_status = "error"
         job.last_error = tally.refusal_summary()
         return False
-    # Clear failure dedup on any success, regardless of whether the success
-    # result itself is a dup. A successful run means the job recovered — next
-    # failure should always alert fresh. record_success() owns the reset now, so
-    # every kind's success path gets it rather than only this one.
-    job.record_success()
-    # Same reason record_success resets consecutive_failures: a run that
-    # worked proves the job can work, so the shared-death streak that
-    # substitutes for that counter is reset with it. Without this the
-    # streak is a LIFETIME total, so after enough deaths the bound is
-    # permanently tripped and the exemption silently stops applying.
+    # Only a clean tally of a run the engine did not stop early reaches this arm:
+    # _apply_stopped_early_verdict calls this function only for a tally that is not
+    # clean. The shared-death streak ends here, before the delivery, whether or not
+    # the delivery then fails: the streak counts deaths of the runtime the job
+    # shares, and the delivery runs no turn on it. Without this the streak is a
+    # lifetime total: after enough deaths the bound stays tripped and the
+    # exemption silently stops applying.
     runtime_death.clear_shared_deaths(f"cron:{job.id}")
     return False
+
+
+def _apply_stopped_early_verdict(job: CronJob, tally: _GateTally, stopped: str) -> bool:
+    """Record a run whose turn the engine stopped early (*stopped*) as a failure.
+
+    A tally that is not clean (``_GateTally.clean``) goes through
+    ``_apply_gate_verdict`` as on any run, so its refusal summary and its
+    count stand, the governance-denial and partial-block exemptions included;
+    the run then reads as stopped early, with the refused calls after the
+    reason. Only a clean tally skips it: its one arm is a success, and the stop
+    is the failure, counted here. Returns whether the run was counted, as
+    ``_apply_gate_verdict`` does.
+    """
+    if not tally.clean:
+        counted = _apply_gate_verdict(job, tally)
+        job.last_error = f"{stopped} Refused calls: {job.last_error}"[:_CRON_FAILURE_DETAIL_CAP]
+    else:
+        job.last_error = stopped[:_CRON_FAILURE_DETAIL_CAP]
+        job.record_failure()
+        counted = True
+        if job.auto_paused:
+            logger.warning(
+                "Cron '%s': auto-paused after %d consecutive failures",
+                job.name,
+                job.consecutive_failures,
+            )
+    job.last_status = "error"
+    return counted
+
+
+def _record_delivered_success(job: CronJob, tally: _GateTally, stopped: str) -> None:
+    """Record a cron agent run's success once its delivery returns.
+
+    Both cron agent paths call this after ``_deliver_cron_agent_result``
+    returns, never before: a delivery error that escapes it reaches the run's
+    failure handler, which charges it by its usual rules, and a success
+    recorded first would reset the streak that charge adds to. A job whose
+    delivery failed that way on every run would then read one failure forever
+    and never reach an auto-pause limit above one. The Slack and channel legs
+    catch their own errors, so a run in which only those legs failed still
+    returns here. A run the engine stopped early (*stopped*), or whose *tally*
+    is not clean, is no success: its verdict was recorded before delivery. The
+    shared-death streak is not the job's own counter: on a success,
+    :func:`_apply_gate_verdict` already ended it, before the delivery.
+    """
+    if stopped or not tally.clean:
+        return
+    # A success clears the failure-alert dedup with the streak, whether or not
+    # its result repeats the last one, so the next failure alert of a job that
+    # recovered is not suppressed as a repeat of the old one.
+    job.record_success()
 
 
 def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:

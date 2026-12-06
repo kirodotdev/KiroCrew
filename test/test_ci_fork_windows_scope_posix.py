@@ -36,7 +36,9 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _repo_with_change(tmp_path: Path, added: str, removed: str = "") -> tuple[Path, str]:
+def _repo_with_change(
+    tmp_path: Path, added: str, removed: str = "", attributes: str = ""
+) -> tuple[Path, str]:
     """A repo whose HEAD adds ``added`` to (and drops ``removed`` from) a .py file."""
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -48,7 +50,10 @@ def _repo_with_change(tmp_path: Path, added: str, removed: str = "") -> tuple[Pa
     _git(repo, "commit", "-q", "-m", "base")
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "mod.py").write_text("x = 1\n" + added + "\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "head")
+    if attributes:
+        (repo / ".gitattributes").write_text(attributes, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "head")
     return repo, base
 
 
@@ -63,10 +68,11 @@ def _run(
     removed: str = "",
     base: str | None = None,
     primitives: str | None = None,
+    attributes: str = "",
 ) -> tuple[dict[str, str], str]:
     bash = shutil.which("bash")
     assert bash is not None, "bash is required to execute the scope step"
-    repo, real_base = _repo_with_change(tmp_path, added, removed)
+    repo, real_base = _repo_with_change(tmp_path, added, removed, attributes)
     out = tmp_path / "gh-output"
     out.touch()
     step = _scope_step()
@@ -188,6 +194,11 @@ class TestTheForkWindowsScope:
         ):
             outputs, _ = _run(tmp_path / str(i), added="y = 2", removed=line)
             assert outputs["windows_tests"] == "true", line
+
+    def test_a_windows_branch_in_a_file_marked_binary_runs_a_fork(self, tmp_path: Path) -> None:
+        for i, attributes in enumerate(("*.py -diff\n", "mod.py binary\n")):
+            outputs, _ = _run(tmp_path / str(i), added="if IS_WINDOWS:", attributes=attributes)
+            assert outputs["windows_tests"] == "true", attributes
 
     def test_a_word_that_only_contains_a_needle_does_not(self, tmp_path: Path) -> None:
         # One needle per side, so dropping either boundary turns this red.

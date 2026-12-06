@@ -10,7 +10,17 @@ read. It reads nothing from GitHub itself.
 the same head (`rerun_green`). A failure of that file under ANOTHER `source`
 within `FLAKE_DAYS` is then labelled `flake`. A rerun under the failure's own
 `source` clears nothing here: a diff that makes a test flaky is that diff's
-doing.
+doing. A Windows failure is a `flake` too when the Windows shard retry passed
+a test of its file on another branch at another head within `FLAKE_DAYS`. Such
+a shard ends green, so its only trace is the retry's record
+(`scripts/ci_shard_retry_ledger.py`), which is kept a week: the night script
+writes each pass the records hold to the notes as a `retried` note, kept as
+long as a span. A branch is compared by its name alone, because the ledger
+names a repository by its id and the record by its name: a branch of the
+failure's name in any repository is its own, which keeps a miss counted rather
+than cleared. Only a record of the repository's own branches counts: a fork's
+workflow writes its own record, and no fork row is evidence. A Linux failure is
+not cleared this way, as no Windows rerun clears one.
 
 `from_main`. The watcher's main-red issue names the test files that are red on
 `main`, from its first red run until it closes. A pass that runs after the
@@ -52,10 +62,12 @@ nothing, and an empty message is no text.
 The notes file is JSONL beside the ledger, one object per line:
 
     {"kind": "main_red", "issue", "first_run", "closed", "files", "date"}
+    {"kind": "retried", "file", "branch", "head", "date"}
     {"kind": "pass", "date", "settled", "ok"}
 
-`date` is when a pass last listed the issue, or ended. The file is data: every
-line is checked, and a file with one line that does not read as a note, or over
+`date` is when a pass last listed the issue, or ended, and of a `retried` note
+when the retry's record was uploaded. The file is data: every line is checked,
+and a file with one line that does not read as a note, or over
 `MAX_NOTES_BYTES`, is read as no notes at all. No note then labels a failure
 and no pass counts as settled.
 
@@ -100,7 +112,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -115,6 +127,10 @@ SPAN_DAYS = 90
 PASS_DAYS = 7
 MAX_NOTES_BYTES = 8 * 1024 * 1024
 MAX_SPAN_FILES = 100
+# The newest `retried` notes kept, about 1 MB at real name lengths: a flood of records
+# stays far under `MAX_NOTES_BYTES`, where the notes would label nothing at all.
+MAX_RETRIED = 5000
+MAX_NAME_CHARS = 255
 # The order a row's reasons are listed in.
 REASONS = ("rerun_green", "poisoned_shard", "flake", "main_red", "from_main", "shared")
 # Read from the data: the largest ordinary failure held 6 files a run, one flooded shard 558.
@@ -175,6 +191,13 @@ def valid_note(row: object) -> bool:
             and isinstance(files, list)
             and len(files) <= MAX_SPAN_FILES
             and all(isinstance(name, str) and _FILE.fullmatch(name) for name in files)
+        )
+    if row.get("kind") == "retried":
+        file, branch, head = row.get("file"), row.get("branch"), row.get("head")
+        return (
+            isinstance(file, str)
+            and bool(_FILE.fullmatch(file))
+            and all(isinstance(v, str) and 0 < len(v) <= MAX_NAME_CHARS for v in (branch, head))
         )
     return False
 
@@ -249,13 +272,18 @@ def merge_notes(old: list[Row], fresh: list[Row], now: datetime) -> list[Row]:
 
     One span an issue: what the newest pass listed says when it started and
     closed, and the files are every file a pass saw it name, since the watcher
-    rewrites the list on each red run of `main`.
+    rewrites the list on each red run of `main`. A `retried` note is kept once,
+    for as long as a span, the newest `MAX_RETRIED` of them.
     """
     spans: dict[int, Row] = {}
+    retried: dict[tuple[str, ...], Row] = {}
     passes: list[Row] = []
     for row in [*old, *fresh]:
         if row["kind"] == "pass":
             passes.append(row)
+            continue
+        if row["kind"] == "retried":
+            retried[(row["date"], row["file"], row["branch"], row["head"])] = row
             continue
         held = spans.get(row["issue"])
         files = sorted({*(held["files"] if held else ()), *row["files"]})[:MAX_SPAN_FILES]
@@ -265,8 +293,13 @@ def merge_notes(old: list[Row], fresh: list[Row], now: datetime) -> list[Row]:
         for _issue, span in sorted(spans.items())
         if now - _when(span["closed"] or span["date"]) <= timedelta(days=SPAN_DAYS)
     ]
+    passed = [
+        retried[key]
+        for key in sorted(retried)
+        if now - _when(retried[key]["date"]) <= timedelta(days=SPAN_DAYS)
+    ][-MAX_RETRIED:]
     recent = [row for row in passes if now - _when(row["date"]) <= timedelta(days=PASS_DAYS)]
-    return kept + sorted(recent, key=lambda row: str(row["date"]))
+    return kept + passed + sorted(recent, key=lambda row: str(row["date"]))
 
 
 def pass_note(now: datetime, settled: bool, ok: bool | None) -> Row:
@@ -284,15 +317,55 @@ def from_main(row: Row, notes: list[Row]) -> bool:
     )
 
 
-def flake(row: Row, same_file: list[Row], days: float = FLAKE_DAYS) -> bool:
-    """Whether another `source` failed the file and passed it on a rerun, within `days`."""
+def flake(
+    row: Row, same_file: list[Row], notes: list[Row] | None = None, days: float = FLAKE_DAYS
+) -> bool:
+    """Whether another `source` failed the file and passed it on a rerun, within `days`;
+    or, of a Windows failure, a `retried` note passed its file on another branch and head."""
     at = _when(str(row["date"]))
+    branch = str(row["source"]).split(":", 1)[-1]
+
+    def near(when: object) -> bool:
+        return abs((_when(str(when)) - at).total_seconds()) <= days * 86400
+
     return any(
-        other["rerun_green"]
-        and other["source"] != row["source"]
-        and abs((_when(str(other["date"])) - at).total_seconds()) <= days * 86400
+        other["rerun_green"] and other["source"] != row["source"] and near(other["date"])
         for other in same_file
+    ) or (
+        row["kind"] == "windows_failure"
+        and any(
+            note["kind"] == "retried"
+            and note["file"] == row["file"]
+            and note["branch"] != branch
+            and note["head"] != row["head"]
+            and near(note["date"])
+            for note in notes or ()
+        )
     )
+
+
+def retried_notes(rows: Iterable[Row], repo: str) -> list[Row]:
+    """A `retried` note for each of `rows`, the `retries.jsonl` rows that passed their retry.
+
+    Only a row of a branch of `repo` gives one, not a fork's, and only when its node id
+    names a test path.
+    """
+    notes = []
+    for one in rows:
+        branch = one.get("branch")
+        owner, _, name = branch.partition(":") if isinstance(branch, str) else ("", "", "")
+        if owner != repo:
+            continue
+        note = {
+            "kind": "retried",
+            "file": str(one["nodeid"]).split("::", 1)[0],
+            "branch": name,
+            "head": one["head_sha"],
+            "date": one["created"],
+        }
+        if valid_note(note):
+            notes.append(note)
+    return notes
 
 
 def one_off(row: Row, same_file: list[Row], days: float = FLAKE_DAYS) -> bool:

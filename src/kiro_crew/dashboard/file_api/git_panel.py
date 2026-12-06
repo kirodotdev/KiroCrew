@@ -384,7 +384,7 @@ async def api_project_git_status(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     allowed = _slot_git_repo_snapshot(state, request.get("app", ""))
@@ -782,7 +782,7 @@ async def api_project_git_log(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
 
@@ -1176,7 +1176,7 @@ async def api_project_git_branch_diff(request: web.Request) -> web.Response:
         return owner_denied
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     allowed = _slot_git_repo_snapshot(state, request.get("app", ""))

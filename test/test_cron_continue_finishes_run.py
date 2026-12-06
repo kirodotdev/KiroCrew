@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.cron import CronRunRecord, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard import chat_runner, cron_run_ending
 from kiro_crew.dashboard.chat_utils_turn_recovery import _MANUAL_CONTINUE_MSG
 from kiro_crew.dashboard.cron_run_ending import RUN_ENDED_WITHOUT_RESULT
@@ -50,7 +51,7 @@ def _failed_job(svc: CronService, **fields: Any) -> str:
 
 
 def _stored(svc: CronService, job_id: str) -> dict[str, Any]:
-    rows = json.loads((svc._dir / "crons.json").read_text(encoding="utf-8"))
+    rows = json.loads((svc._dir / _CRONS_FILE).read_text(encoding="utf-8"))
     rows = rows["jobs"] if isinstance(rows, dict) else rows
     return next(r for r in rows if r["id"] == job_id)
 
@@ -206,6 +207,13 @@ async def _land(
 async def test_a_continue_after_the_ending_records_the_answer(monkeypatch) -> None:
     write = await _land(monkeypatch, _transcript())
     write.assert_awaited_once_with("ab12cd34", ANSWER, ENDED_AT)
+
+
+def test_a_withdrawn_steer_is_no_reply_from_the_person() -> None:
+    rows = _transcript()
+    withdrawn = {"steer": True, "steerState": "retracted", "human": True}
+    rows.insert(-1, {"role": "user", "content": "", "meta": withdrawn})
+    assert cron_run_ending._continued_ending_at(rows) == ENDED_AT
 
 
 @pytest.mark.asyncio

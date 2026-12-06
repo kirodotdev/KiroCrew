@@ -7,9 +7,10 @@ for mutually trusted gateways; ``_thread_follow_admits`` (with
 message; ``_dm_single_session_enabled`` says whether a 1:1 DM runs as one flat session
 and ``_dm_stop_flat_key`` which key a Stop there addresses;
 and ``_handle_message_deleted`` cancels a deleted message's queued or in-flight turn. The
-listener's ``_background_tasks`` set and ``_maybe_prompt_owner`` live here too. The Slack
-SDK's WebSocket logger is quietened where its client class lives,
-:mod:`kiro_crew.slack.socket_mode_proxy`.
+listener's ``_background_tasks`` set, ``_maybe_prompt_owner`` and
+``_wire_slack_code_capability_probe``, which re-reads the install's capabilities on each
+socket connect, live here too. The Slack SDK's WebSocket logger is quietened where its
+client class lives, :mod:`kiro_crew.slack.socket_mode_proxy`.
 
 Split out of ``kiro_crew.slack.events``, which stays the import path and the patch
 target: every name here is reached as ``kiro_crew.slack.events.<name>``, and a patch
@@ -25,7 +26,7 @@ import re
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.config.loader import ACTIVATION_REVIEW
+from kiro_crew.config.loader import ACTIVATION_REVIEW, KiroCrewConfig
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.sel import sel
 from kiro_crew.session import unlink_queued_temp_paths
@@ -36,6 +37,8 @@ from kiro_crew.slack.shared_access import prime_shared_user
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key
 
 if TYPE_CHECKING:
+    from slack_sdk.web.async_client import AsyncWebClient
+
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
 logger = logging.getLogger("kiro_crew.slack.events")
@@ -326,4 +329,63 @@ def _without_leading_mention(text: str, is_mention: bool) -> str:
         end = text.find(">")
         if end != -1:
             return text[end + 1 :].lstrip()
+    return text
+
+
+def _wire_slack_code_capability_probe(
+    orch: GatewayOrchestrator, web_client: AsyncWebClient
+) -> None:
+    """Re-read the install's Slack Code capability on every socket (re)connect.
+
+    Slack sends ``{"type": "hello"}`` each time a Socket Mode connection opens,
+    so a message listener that answers it covers the first connect and every
+    reconnect. The probe runs as its own task: the listener must not hold the
+    socket's receive loop for an HTTP round trip.
+    """
+    from kiro_crew.slack import features, scope_probe
+
+    state = orch.dashboard_state
+    features.set_capability_notifier(
+        scope_probe.capability_notifier(state.notify if state is not None else None)
+    )
+    tasks: set[asyncio.Task[None]] = set()
+
+    async def _on_message(_client: Any, message: dict, _raw: Any = None) -> None:
+        if not isinstance(message, dict) or message.get("type") != "hello":
+            return
+
+        async def _probe() -> None:
+            # Live config, read off the loop: the toggles hot-apply, so the
+            # workspace-feature probe (and any notification it raises) runs only
+            # while Code channels is on.
+            try:
+                cfg = await asyncio.to_thread(KiroCrewConfig.load)
+                wanted = features.code_channels_toggle(cfg)
+            except Exception:
+                wanted = False
+            await scope_probe.refresh_capabilities(web_client, probe_code_channels=wanted)
+
+        task = asyncio.create_task(_probe())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    listeners = getattr(orch._socket_client, "message_listeners", None)
+    if isinstance(listeners, list):
+        listeners.append(_on_message)
+
+
+def _past_own_mention(text: str, is_mention: bool) -> str:
+    """*text* of a plain ``message`` copy past a leading mention of this bot alone.
+
+    Slack delivers a message that mentions the bot twice, as ``app_mention`` and
+    as a plain ``message``, and the route admits whichever copy arrives first. The
+    plain copy still opens with ``<@BOTID>``, so the ``!stop`` intercept reads it
+    through this to see the same command from either copy. An ``app_mention``
+    copy, already past its first mention, is left as it is, and so is a plain copy
+    whose leading mentions name anyone else or whose bot id is unknown.
+    """
+    leading = None if is_mention else _LEADING_MENTIONS_RE.match(text)
+    # An unknown id (``""``) never equals a matched one, so it strips nothing.
+    if leading and _USER_MENTION_RE.findall(leading.group(0)) == [validated_self_user_id()]:
+        return text[leading.end() :]
     return text

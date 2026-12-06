@@ -40,7 +40,7 @@ import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { NO_SLOT_TOKEN_KEY } from '../../../utils/chatFileTokenDrafts'
 import { pasteDraftsSaveFailed, setPasteDraft } from '../../../utils/chatPasteDrafts'
 import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
-import { extractKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
+import { splitKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
 import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
@@ -506,11 +506,12 @@ export function useComposerSend({
     }
 
     // Knowledge fetch: intercept @knowledge prefix, show picker instead of sending
-    const kq = extractKnowledgeQuery(raw)
-    if (kq && !optionText) {
-      knowledgeFetchRef.current.searchKnowledge(kq)
-      setInput('')
-      noteComposerInput(true)
+    const kq = splitKnowledgeQuery(raw)
+    if (kq?.query && !optionText) {
+      knowledgeFetchRef.current.searchKnowledge(kq.query)
+      // The lines after the prefix are the person's draft, so they stay.
+      setInput(kq.rest)
+      noteComposerInput(!kq.rest)
       // Not a send: the staged quote stays staged for the real one.
       restageOrPark()
       return false

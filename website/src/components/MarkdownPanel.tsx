@@ -1467,8 +1467,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           {lastCopy && <MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} />}
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
-              clear of the ticks. */}
-          <div ref={sidePanelScrollRef} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto ${isMarkdown && !editing ? 'pr-6' : ''}`}>
+              clear of the ticks. A Tab stop of its own: a click in the text focuses it, so the scroll keys move it. */}
+          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop is how the scroll keys reach the file under a focusable ancestor. */}
+          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !editing ? 'pr-6' : ''}`}>
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (

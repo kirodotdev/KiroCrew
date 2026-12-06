@@ -276,6 +276,9 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
+      // The row's counts come from the sources list, which does not poll while
+      // no source syncs, e.g. a retried file picked up by the watcher.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
     }
     wasScanning.current = !complete
   }, [data, queryClient])
@@ -284,14 +287,22 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/retry`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   const skipMutation = useMutation({
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/skip`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   if (!data || data.total === 0) return null
@@ -336,6 +347,20 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
           <button onClick={() => skipMutation.mutate(f.file_path)} className="text-[10px] text-muted hover:underline">{i18nT('pages.knowledge.sourcesList.skip')}</button>
         </div>
       ))}
+      {/* No hand-off: the ignore-pattern box just above holds an unsaved
+          pattern draft, which navigating to the chat would discard. */}
+      {retryMutation.isError && (
+        <ErrorNotice
+          message={retryMutation.error?.message}
+          testId="source-file-retry-error"
+        />
+      )}
+      {skipMutation.isError && (
+        <ErrorNotice
+          message={skipMutation.error?.message}
+          testId="source-file-skip-error"
+        />
+      )}
     </div>
   )
 }

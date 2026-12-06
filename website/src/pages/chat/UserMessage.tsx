@@ -31,6 +31,7 @@ import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendC
 import { draftHasCode } from './editDraftParts'
 import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
 import MessageActionMenuItems, { NO_ACTIONS, useMessageActionsFor } from '../../messageActions/MessageActionMenuItems'
@@ -124,6 +125,8 @@ interface UserMessageProps {
   mode?: string
   pinned?: boolean
   onTogglePin?: () => void
+  /** Open the session's Pins tab from the row's pinned mark. Absent: the mark is a plain label. */
+  onShowPins?: () => void
   /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */
   onReplyInThread?: () => void
   /** Whether the slot currently has a running turn. Gates the pending-steer
@@ -202,7 +205,7 @@ interface UserMessageProps {
   editNote?: string
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed, editBlockedReason, editNote }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed, editBlockedReason, editNote }: UserMessageProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
@@ -930,8 +933,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           (<br>). Container pre-wrap is avoided because react-markdown emits
           literal "\n" text nodes between block elements; under pre-wrap those
           render as visible blank lines and inflate the gaps between list
-          items and paragraphs. Assistant markdown keeps standard
-          CommonMark soft-break-collapse. */}
+          items and paragraphs. Agent replies pass `softBreaks` too
+          (AssistantMessage), so both sides keep their lines. */}
       {isSteer ? (
         <>
           {/* Injected into the RUNNING turn — badge + accent bubble + one-shot
@@ -987,7 +990,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} />}
+          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo
@@ -1091,6 +1094,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {bubbleWithMenu(other || held)}
         </>
       )}
+      {/* Directly under the bubble, above the hover-revealed strip, as the
+          reply's mark sits above its footer. */}
+      {pinned && <PinnedMark onShowPins={onShowPins} />}
       {/* Where the pointer cannot hover the footer is always visible and its
           descendant overrides grow every action to a 40px touch target (20px
           icon + 10px padding); hover-capable pointers keep the reveal-on-hover

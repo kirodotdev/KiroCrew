@@ -650,7 +650,7 @@ def test_an_oversized_acceptance_is_refused(monkeypatch):
 def test_a_record_lands_at_the_size_the_ceiling_measured(monkeypatch):
     """The whole-file writer pins ``newline`` so the stored bytes are the measured bytes.
 
-    :func:`_write_item_locked` and :func:`_read_json_record` both reason in the
+    :func:`_write_record` and :func:`_read_json_record` both reason in the
     ``\\n`` form ``_serialize`` produced. With the default newline translation
     Windows writes ``\\r\\n``, one byte per line more, so a record measured just
     under ``MAX_RECORD_BYTES`` would land over it and read back as absent. POSIX

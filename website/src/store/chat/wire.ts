@@ -215,8 +215,11 @@ export async function fetchSlotDetail(key: string, limit?: number) {
   // echoes the slot's cursor (`api.chatSlotDetail`), so a refresh that missed
   // nothing gets a 304 or the one re-sent last row. Omit the arg when
   // unbounded to keep the one-arg shape.
+  // A tool-log entry made after this instant is a call the page may not
+  // describe (see `settleToolLogFromRows`).
+  const readStartedAt = Date.now()
   const d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
-  return normalizeSlotDetail(key, d, limit !== undefined)
+  return { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
 }
 
 /** One slot-detail response in the store's shape. Shared by `fetchSlotDetail`

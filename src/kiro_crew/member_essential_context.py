@@ -1142,6 +1142,7 @@ def documents_for_member(
     context_settings: bool = False,
     trigger_text: str = "",
     inherits_default_resources: bool = True,
+    harness_reads_agents_md: bool = False,
     core_sources_out: set[str] | None = None,
     template_dir: str | None = None,
     drive_uri_resources: bool = True,
@@ -1156,6 +1157,11 @@ def documents_for_member(
     harness hands the member kiro-cli's default resources (global and workspace
     steering, ``AGENTS.md``). It defaults to inheriting because only a session
     kiro-cli serves can opt out, and only that caller knows which harness it has.
+
+    *harness_reads_agents_md* is that caller's verdict that the harness reads
+    ``<project>/AGENTS.md`` itself
+    (:func:`kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`); the
+    file is then left out, as the steering load leaves it out.
 
     *core_sources_out*, when given, receives the source label of every returned
     document that belongs to the member's CORE -- the persona prompt, ``SOUL.md``,
@@ -1399,7 +1405,8 @@ def documents_for_member(
     if project_root is not None and include_project and not native_only:
         # SOUL.md is Crew's own member file, not a kiro-cli default resource, so
         # the opt-out leaves it in place.
-        for name in ("AGENTS.md", "SOUL.md") if inherits else ("SOUL.md",):
+        with_agents_md = inherits and not harness_reads_agents_md
+        for name in ("AGENTS.md", "SOUL.md") if with_agents_md else ("SOUL.md",):
             path = project_root / name
             if path.exists() or path.is_symlink():
                 body = _read_implicit_guide(path, project_root)

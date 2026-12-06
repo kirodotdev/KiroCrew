@@ -149,7 +149,7 @@ def decide(
     top = max(crossed)
     shown = f"{percent:.0f}" if percent >= 10 else f"{percent:.1f}"
     text = (
-        f"You have used {shown}% of your plan credits ({used:g} of {plan:g}), "
+        f"You have used {shown}% of your plan credits ({used:,.10g} of {plan:,.10g}), "
         f"which is past your {top:g}% alert."
     )
     return text, kept

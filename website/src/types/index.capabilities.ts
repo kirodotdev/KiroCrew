@@ -58,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.

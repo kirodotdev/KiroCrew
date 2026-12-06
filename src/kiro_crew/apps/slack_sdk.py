@@ -1,12 +1,13 @@
-"""``ctx.slack``: an app posts and edits its own messages in a configured Slack channel.
+"""``ctx.slack``: an app's own messages in a configured Slack channel, and its thread links.
 
 An app that mirrors its work into the team's Slack (an incident board: one message per
-incident, edited as it changes, detail in its thread) needs the gateway's Slack
-connection. Before this seam such an app read the client off the dashboard state by
-private name, which hands it every channel the bot can reach and every message the bot
-ever posted. The owner's ruling on that reach (D7, option A, "declare, then grant by
-scope") is: post and edit only in a configured channel, and show the capability at
-install. So this seam (App Kit level 50):
+incident, edited as it changes, a reply in its thread reaching the investigation) needs
+the gateway's Slack connection. Before this seam such an app read the client and the
+session linker off the dashboard state by private name, which hands it every channel the
+bot can reach, every message the bot ever posted and every thread on the session map. The
+owner's ruling on that reach (D7, option A, "declare, then grant by scope") is: post and
+edit only in a configured channel, link a thread only to the app's own slot, and show the
+capability at install. So this seam (App Kit level 50, ``link_thread`` level 58):
 
 * is a declared capability: ``permissions.slack`` as the literal ``true``, a staged grant
   family (``apps/slack_grant.py``): shown at the trust prompt and in the CLI's install
@@ -20,30 +21,36 @@ install. So this seam (App Kit level 50):
   config, a channel the owner set up for Kiro Crew in Settings → Messaging Channels →
   Slack. The config is read-only to every sandbox, so neither the app's agent nor its sandboxed code can add
   one. A config that cannot be read configures none.
-* edits and replies under only the app's own messages: the gateway records every message
-  it posted for the app (``apps/app_slack_posts.py``) before ``post`` returns, and a
-  timestamp it did not record is refused, because the one bot posts for every session and
+* edits, replies under and links only the app's own messages: the gateway records every
+  message it posted for the app (``apps/app_slack_posts.py``) before ``post`` returns, and
+  a timestamp it did not record is refused, because the one bot posts for every session and
   Slack lets it edit each of those messages.
+* links a thread only to a live chat slot the app owns (``slot._app`` is the app's name,
+  the ownership rule of the app-owned chat slots), through the dashboard's own
+  ``alink_slack``: one transaction that records the link as the app's in the
+  sandbox-hidden post store, stages the binding where neither the inbound router nor the
+  outbound mirror reads it, writes it, and only then makes it the session's link. It never
+  hands over a thread another conversation holds.
 * posts text and a fixed block subset only (:data:`DISPLAY_TYPES`), which it rebuilds from
   each block's known keys, so nothing an app adds beside them reaches Slack: no button,
   menu, input or id the gateway would route a click by (it dispatches Slack clicks to its
   own handlers by ``action_id``), no image or other remote media, and no mention element.
   The blocks are one JSON tree for the checks, the redaction and the send alike.
   Free-form Block Kit is kirodotdev/KiroCrew#47525.
-* is governed as every other egress leg is: a post and an edit ask the app's own
-  ``capabilities.messaging`` grant and the ``channels`` scope for Slack first, both with
-  the app's identity, so a ceiling or a profile that denies either reaches no channel
-  through this seam.
+* is governed as every other egress leg is: a post, an edit and a thread link ask the
+  app's own ``capabilities.messaging`` grant and the ``channels`` scope for Slack first,
+  both with the app's identity, so a ceiling or a profile that denies either reaches no
+  channel through this seam. A link sends the slot's turns into the thread from then on,
+  so a turn mirrored into a thread an app linked asks the same again
+  (:func:`linked_thread_refusal`), and a revocation after the link holds. Which app linked
+  a thread is read from the hidden store alone (``app_slack_posts.link_owner``), never from
+  the session map, so no field in ``session_map.json`` changes whose rules apply.
 * redacts everything it posts with the gateway's outbound pass (``ctx.scrub.outbound``),
   the text and every string in the blocks, keys included, on top of whatever the app
   did, and defangs every broadcast and mention through the display sink the gateway's
   other Slack legs use; a host whose redaction cannot compose posts nothing.
 
-Linking a thread to a chat slot, the ruling's other half, is not part of this seam
-(kirodotdev/KiroCrew#47506): a link's provenance must live in a sandbox-hidden store, and
-the link must stay invisible to both routing directions until it is persisted.
-
-Every post and edit, allowed or refused, writes one Security Event Log row with the
+Every post, edit and link, allowed or refused, writes one Security Event Log row with the
 app as the caller (``app:<name>``) and source ``app_context``, so a refusal is always a
 denial row. The two read-only predicates, :meth:`AppSlackSDK.available` and
 :meth:`AppSlackSDK.allows_channel`, write none: they only answer. Nothing here names an
@@ -87,6 +94,14 @@ NOT_OWN_MESSAGE = "not_own_message"
 CHANNEL_NOT_PERMITTED = "channel_not_permitted"
 #: Raised as :class:`AppSlackUnavailable`: the gateway has no Slack connection.
 SLACK_UNAVAILABLE = "slack_unavailable"
+#: Refused: no live chat slot this app owns has the key.
+NOT_OWN_SLOT = "not_own_slot"
+#: Refused: another conversation already holds the thread, or the slot another thread.
+THREAD_LINKED = "thread_linked"
+#: Refused: the channel is pinned to an agent the slot does not run.
+CHANNEL_AGENT_MISMATCH = "channel_agent_mismatch"
+#: Refused: the app's links already name ``app_slack_posts.MAX_LINKS`` threads.
+LINK_LIMIT = "link_limit"
 
 #: The longest message text a call takes, Slack's own limit for ``text``.
 MAX_TEXT_CHARS = 40_000
@@ -94,6 +109,8 @@ MAX_TEXT_CHARS = 40_000
 MAX_BLOCKS = 50
 #: The largest serialized ``blocks`` a call takes.
 MAX_BLOCKS_BYTES = 64 * 1024
+#: The longest slot key :meth:`AppSlackSDK.link_thread` takes.
+MAX_SLOT_KEY_CHARS = 256
 
 #: The blocks a message may carry: a fixed subset this seam rebuilds itself (a ``header``
 #: with a ``plain_text`` text, a ``section`` with a text and up to :data:`MAX_FIELDS`
@@ -110,6 +127,9 @@ MAX_ELEMENTS = 10
 
 _OP_POST = "slack_post"
 _OP_UPDATE = "slack_update"
+_OP_LINK = "slack_link_thread"
+#: The operation a turn's mirror into a thread an app linked is vetted and audited as.
+_OP_MIRROR = "slack_mirror"
 
 
 class AppSlackRefused(PermissionError):
@@ -124,8 +144,8 @@ class AppSlackUnrecorded(RuntimeError):
     """A post went out to Slack, but the gateway could not record it as the app's own.
 
     :attr:`ts` is the posted message's timestamp, so the caller sees that the message
-    exists. An edit of it and a reply under it are refused as ``not_own_message``, as for any
-    unrecorded message.
+    exists. An edit of it, a reply under it and a thread link to it are refused as
+    ``not_own_message``, as for any unrecorded message.
     """
 
     code = "post_unrecorded"
@@ -146,11 +166,15 @@ class AppSlackUnavailable(RuntimeError):
 
 def _audit(app_name: str, operation: str, outcome: str, *, resources: str, error: str) -> None:
     """One row for one decision, the app as the caller. Best effort, as admission's is."""
+    _audit_as(f"app:{app_name}", operation, outcome, resources=resources, error=error)
+
+
+def _audit_as(caller: str, operation: str, outcome: str, *, resources: str, error: str) -> None:
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller=f"app:{app_name}",
+            caller=caller,
             operation=operation,
             outcome=outcome,
             source="app_context",
@@ -210,6 +234,50 @@ def _governance_refusal(app_name: str, operation: str) -> str:
     return _vet_app_messaging(app_name, HOST_SESSION_KEY, tool_name=operation) or (
         _vet_slack_channel(app_name)
     )
+
+
+def linked_thread_refusal(channel: str, thread_ts: str) -> str:
+    """Why a turn may not go into Slack thread *thread_ts* of *channel* now; ``""`` if it may.
+
+    For the gateway's own legs that post a turn into a linked thread (the turn's mirror, its
+    approval prompts and its notices). ``""`` for a thread no app linked, which is held to
+    the person's rules as before. A thread an app linked through
+    :meth:`AppSlackSDK.link_thread` (``app_slack_posts.link_owner``, read by the thread alone
+    from the sandbox-hidden store, never from the session map) sends only while a post of
+    that app's there would pass: a link of the app's current install, the grant, a
+    configured *channel* and governance (:func:`_governance_refusal`), asked again for every
+    turn, so a revocation after the link holds. A refusal writes one ``slack_mirror`` denial
+    row, under the app when it is known. Blocking; any error refuses.
+    """
+    resources = (
+        f"channel={channel if _is_channel(channel) else '?'} "
+        f"ts={thread_ts if _is_ts(thread_ts) else '?'}"
+    )
+    from kiro_crew.apps import app_slack_posts
+
+    try:
+        owner = app_slack_posts.link_owner(thread_ts)
+    except Exception as exc:  # noqa: BLE001 - a record that cannot be read proves nothing
+        refusal = f"link record unreadable: {type(exc).__name__}"
+        _audit_as("app_slack", _OP_MIRROR, "denied", resources=resources, error=refusal)
+        return refusal
+    if owner is None:
+        return ""
+    app_name, current = owner
+    try:
+        refusal = "" if current else "a link of an earlier install of the app"
+        if not refusal:
+            refusal = grant_refusal(app_name)
+        if not refusal and channel not in configured_channels():
+            refusal = CHANNEL_NOT_CONFIGURED
+        if not refusal:
+            denied = _governance_refusal(app_name, _OP_MIRROR)
+            refusal = f"{CHANNEL_NOT_PERMITTED}: {denied}" if denied else ""
+    except Exception as exc:  # noqa: BLE001 - a check that errored must refuse
+        refusal = f"check unavailable: {type(exc).__name__}"
+    if refusal:
+        _audit(app_name, _OP_MIRROR, "denied", resources=resources, error=refusal)
+    return refusal
 
 
 def configured_channels() -> frozenset[str]:
@@ -360,7 +428,7 @@ def _scrub(value: Any) -> Any:
 
 
 class AppSlackSDK:
-    """``ctx.slack`` for one app: its own messages in configured channels."""
+    """``ctx.slack`` for one app: its own messages in configured channels, and thread links."""
 
     def __init__(self, app_name: str, http_app: Any = None) -> None:
         self._app_name = app_name
@@ -411,8 +479,9 @@ class AppSlackSDK:
         """Every check a write makes before Slack is touched. Blocking; raises a refusal.
 
         The grant, a configured *channel*, then governance (:func:`_governance_refusal`),
-        for a post, a reply under a thread and an edit alike. Then each of *own_ts* must be
-        one of the app's own messages.
+        for a post, a reply under a thread, an edit and a thread link alike: a link sends
+        the slot's turns into the thread from then on, so it is egress too. Then each of
+        *own_ts* must be one of the app's own messages.
         """
         refusal = grant_refusal(self._app_name)
         if refusal:
@@ -479,7 +548,8 @@ class AppSlackSDK:
         nothing that makes Slack fetch remote media. The text and every string in the
         blocks go through the gateway's outbound redaction and the Slack display sink,
         which defangs a broadcast or a mention, first. The message is recorded as the
-        app's own before the call returns, so :meth:`update` and a reply accept it. Raises :class:`AppSlackRefused` before anything is sent,
+        app's own before the call returns, so :meth:`update`, a reply and :meth:`link_thread`
+        accept it. Raises :class:`AppSlackRefused` before anything is sent,
         :class:`AppSlackUnavailable` with no Slack connection, what the Slack client
         raised when the API call failed, and :class:`AppSlackUnrecorded` (carrying the
         ``ts``) when the message went out but could not be recorded, after a ``failed``
@@ -588,29 +658,104 @@ class AppSlackSDK:
             _audit, self._app_name, _OP_UPDATE, "allowed", resources=resources, error=""
         )
 
+    async def link_thread(self, slot_key: str, channel: str, thread_ts: str) -> None:
+        """Route replies in the app's own thread *thread_ts* to its own chat slot *slot_key*.
+
+        ``DashboardState.alink_slack``, after the grant, a configured *channel*,
+        governance (the link sends the slot's turns into the thread, so it asks what a post
+        asks), a *thread_ts* the gateway posted for this app there, and a live slot under
+        *slot_key* that this app owns (``slot._app``); ``alink_slack`` starts on that same
+        slot with no await between, and checks it is still the slot under *slot_key* before
+        it commits. The link never hands a thread over: a thread another conversation holds
+        or stages, or a slot already linked to another thread, is :data:`THREAD_LINKED`, a
+        channel pinned to an agent the slot does not run is :data:`CHANNEL_AGENT_MISMATCH`,
+        and an app whose links name ``app_slack_posts.MAX_LINKS`` threads is
+        :data:`LINK_LIMIT`. The link is recorded as this app's in the sandbox-hidden store
+        before the binding is written, and the binding is written before anything routes or
+        mirrors by it; a write that fails leaves no binding. Every turn mirrored into the
+        thread asks :func:`linked_thread_refusal` again. An identical link that stands is a
+        no-op. Raises :class:`AppSlackRefused`, :class:`AppSlackUnavailable` with no
+        dashboard state, and what the link raised.
+        """
+        key_ok = isinstance(slot_key, str) and 0 < len(slot_key) <= MAX_SLOT_KEY_CHARS
+        resources = (
+            f"slot={slot_key if key_ok else '?'} "
+            f"channel={channel if _is_channel(channel) else '?'} "
+            f"ts={thread_ts if _is_ts(thread_ts) else '?'}"
+        )
+        if not key_ok or not _is_channel(channel) or not _is_ts(thread_ts):
+            await asyncio.to_thread(self._deny, _OP_LINK, INVALID_ARGUMENT, resources)
+        await asyncio.to_thread(self._gate, _OP_LINK, channel, resources, (thread_ts,))
+        state = self._state()
+        linker = getattr(state, "alink_slack", None)
+        getter = getattr(state, "get_slot", None)
+        if not callable(linker) or not callable(getter):
+            await asyncio.to_thread(
+                _audit,
+                self._app_name,
+                _OP_LINK,
+                "failed",
+                resources=resources,
+                error=SLACK_UNAVAILABLE,
+            )
+            raise AppSlackUnavailable()
+        slot = getter(slot_key)
+        if slot is None or getattr(slot, "_app", "") != self._app_name:
+            await asyncio.to_thread(self._deny, _OP_LINK, NOT_OWN_SLOT, resources)
+        from kiro_crew.apps.app_slack_posts import LinkLimitReached
+        from kiro_crew.dashboard.state import SlackChannelAgentMismatch, SlackThreadTaken
+
+        try:
+            await linker(slot_key, thread_ts, channel, app=self._app_name)
+        except SlackThreadTaken:
+            await asyncio.to_thread(self._deny, _OP_LINK, THREAD_LINKED, resources)
+        except SlackChannelAgentMismatch:
+            await asyncio.to_thread(self._deny, _OP_LINK, CHANNEL_AGENT_MISMATCH, resources)
+        except LinkLimitReached:
+            await asyncio.to_thread(self._deny, _OP_LINK, LINK_LIMIT, resources)
+        except Exception as exc:
+            await asyncio.to_thread(
+                _audit,
+                self._app_name,
+                _OP_LINK,
+                "failed",
+                resources=resources,
+                error=type(exc).__name__,
+            )
+            raise
+        await asyncio.to_thread(
+            _audit, self._app_name, _OP_LINK, "allowed", resources=resources, error=""
+        )
+
 
 __all__ = [
     "AppSlackUnrecorded",
+    "CHANNEL_AGENT_MISMATCH",
     "CHANNEL_NOT_PERMITTED",
     "CHANNEL_NOT_CONFIGURED",
     "CHANNEL_RE",
     "DISPLAY_TYPES",
     "INVALID_ARGUMENT",
+    "LINK_LIMIT",
     "MAX_BLOCKS",
     "MAX_BLOCKS_BYTES",
     "MAX_ELEMENTS",
     "MAX_FIELDS",
+    "MAX_SLOT_KEY_CHARS",
     "MAX_TEXT_CHARS",
     "NOT_APPROVED",
     "NOT_DECLARED",
     "NOT_ENABLED",
     "NOT_OWN_MESSAGE",
+    "NOT_OWN_SLOT",
     "PERMISSION",
     "SLACK_UNAVAILABLE",
+    "THREAD_LINKED",
     "TS_RE",
     "AppSlackRefused",
     "AppSlackSDK",
     "AppSlackUnavailable",
     "configured_channels",
     "grant_refusal",
+    "linked_thread_refusal",
 ]
