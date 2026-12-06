@@ -50,6 +50,8 @@ _REMOVED_TABLE = "CREATE TABLE IF NOT EXISTS removed (seq INTEGER PRIMARY KEY, i
 _SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
 
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
+#: One disc's box in the build's frame: disc id, x0, y0, x1, y1.
+DiscBox = tuple[int, float, float, float, float]
 
 #: Rows placed per write of the catch-up (:meth:`LayoutSidecar.place`, called
 #: from ``memory_graph_service``): one transaction of a few statements each, so
@@ -84,8 +86,22 @@ _TODO_WHERE = "n.id IS NULL OR (l.fp != '' AND l.fp != n.fp)"
 
 
 #: Meta key naming the build (``built_at``) whose dots were last checked for a
-#: wrong place (:meth:`LayoutSidecar.misplaced_plan`).
+#: wrong place by a check that keeps a dot within half a spacing of its slot.
+#: Written beside :data:`SLOTS_ON_SLOT`, so a package that reads only this key
+#: finds the build checked and leaves its dots where they are.
 SLOTS_CHECKED = "slots_checked"
+#: Meta key naming the build whose dots were last checked by
+#: :meth:`LayoutSidecar.misplaced_plan`, which moves every dot off its slot: a
+#: file whose build only :data:`SLOTS_CHECKED` names is checked once more.
+SLOTS_ON_SLOT = "slots_on_slot"
+#: Meta key holding the positions counter as this package's last write left it,
+#: once :data:`SLOTS_ON_SLOT` names the build: a counter that moved without it
+#: means another package placed rows (a rollback), so the check is due again.
+ON_SLOT_AT = "on_slot_at"
+#: How near its slot a dot must sit to count as on it, as a share of half a
+#: slot spacing: well above the rounding of a stored place (``_PLACE_UNIT``)
+#: and of a disc's slots after it grew, well below any place between slots.
+_ON_SLOT = 1e-4
 
 #: The SQLite floor of this module. Everything here runs on SQLite 3.24 (``ON
 #: CONFLICT ... DO UPDATE``, which the file's counters already used) with the JSON
@@ -127,6 +143,10 @@ def _one(db: sqlite3.Connection, sql: str, args: Sequence = ()) -> Any:
 
 class LayoutReplaced(RuntimeError):
     """The layout file is another build than the one a batch was planned against."""
+
+
+class TooManyDiscs(ValueError):
+    """A box select named more discs than the layout file has, or one twice."""
 
 
 def same_build(db: sqlite3.Connection, built_at: object) -> None:
@@ -178,6 +198,18 @@ def _real(column: str) -> str:
 
 def _fixed(value: float, unit: float) -> int:
     return int(round(value * unit))
+
+
+def _follow_positions(db: sqlite3.Connection) -> None:
+    """After this package added one to the positions counter: move the
+    :data:`ON_SLOT_AT` stamp with it, only when it held the value before (so a
+    placement by another package keeps the check due)."""
+    db.execute(
+        "UPDATE meta SET value = (SELECT value FROM meta WHERE key = 'positions') "
+        "WHERE key = ? AND CAST(value AS INTEGER) = "
+        "(SELECT CAST(value AS INTEGER) - 1 FROM meta WHERE key = 'positions')",
+        (ON_SLOT_AT,),
+    )
 
 
 def _bump(db: sqlite3.Connection, key: str) -> None:
@@ -233,8 +265,6 @@ class _Slots:
         #: the places of dots that left before it was read.
         self._grid: dict[tuple[int, int], list[tuple[float, float, int]]] | None = None
         self._left: list[tuple[float, float, int]] = []
-        #: A full topic's points between its slots: ``id -> (points, used)``.
-        self._inner: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     def _disc(self, cid: int) -> tuple[np.ndarray, np.ndarray, float] | None:
         if cid in self._discs:
@@ -307,23 +337,21 @@ class _Slots:
         if disc is None:
             return x, y
         xy, rows, _tol = disc
-        if rows.all():
-            at = self._between(cid, x, y)
-            self._mark(*at, cid)
-            return at
         d = ((xy - (x, y)) ** 2).sum(1)
         d[rows > 0] = np.inf
-        # A slot counted free is tested against the dots really there: a dot
-        # held by the next slot (it only has to be within half a spacing of
-        # it), or one between the slots, can still be within reach of this one.
+        # A slot counted free is tested against the dots of its own disc really
+        # there: a dot held by the next slot (it only has to be within half a
+        # spacing of it), or one off its slots, can still be within reach of
+        # this one. Another disc's dots are not: a grown disc overlaps its
+        # neighbours in the build's frame, and the page draws them apart.
         for j in np.argsort(d, kind="stable"):
             if not np.isfinite(d[j]):
                 break
             rows[j] += 1
-            if not self._dot_near(float(xy[j, 0]), float(xy[j, 1]), _tol):
+            if not self._dot_near(cid, float(xy[j, 0]), float(xy[j, 1]), _tol):
                 self._mark(float(xy[j, 0]), float(xy[j, 1]), cid)
                 return float(xy[j, 0]), float(xy[j, 1])
-        at = self._between(cid, x, y)
+        at = self.grow(cid)
         self._mark(*at, cid)
         return at
 
@@ -352,38 +380,16 @@ class _Slots:
         key = (math.floor(x / _SPACING), math.floor(y / _SPACING))
         self._grid.setdefault(key, []).append((x, y, cid))
 
-    def _dot_near(self, x: float, y: float, tol: float) -> bool:
+    def _dot_near(self, cid: int, x: float, y: float, tol: float) -> bool:
+        """Whether a dot of disc *cid* sits within *tol* of (*x*, *y*)."""
         grid = self._ground()
         gx, gy = math.floor(x / _SPACING), math.floor(y / _SPACING)
         for i in (gx - 1, gx, gx + 1):
             for j in (gy - 1, gy, gy + 1):
-                for px, py, _pc in grid.get((i, j), ()):
-                    if (px - x) ** 2 + (py - y) ** 2 < tol * tol:
+                for px, py, pc in grid.get((i, j), ()):
+                    if pc == cid and (px - x) ** 2 + (py - y) ** 2 < tol * tol:
                         return True
         return False
-
-    def _between(self, cid: int, x: float, y: float) -> tuple[float, float]:
-        """Where a dot of a full topic goes: the point between its slots nearest
-        (*x*, *y*) that is at least half a slot spacing from every dot of the
-        file. The points offered are those of the sunflower of four times the
-        disc's slots, all inside the disc, so the disc does not grow into its
-        neighbours and no dot of another topic is reached. A full sunflower
-        leaves about two such points per slot (the middles of its triangles, at
-        about 0.6 spacing from their corners); only once none is left does the
-        disc grow by one slot (:meth:`grow`)."""
-        xy, _rows, tol = self._discs[cid]  # type: ignore[misc]
-        c = self._by_id[cid]
-        if cid not in self._inner:
-            r = self.grown.get(cid, (0, c.r))[1]
-            pts = gl.sunflower_disc(4 * len(xy), r) + np.array([c.x, c.y])
-            self._inner[cid] = (pts, np.zeros(len(pts), bool))
-        pts, used = self._inner[cid]
-        d = ((pts - (x, y)) ** 2).sum(1)
-        for j in np.argsort(d, kind="stable"):
-            if not used[j] and not self._dot_near(pts[j, 0], pts[j, 1], tol):
-                used[j] = True
-                return float(pts[j, 0]), float(pts[j, 1])
-        return self.grow(cid)
 
     def grow(self, cid: int) -> tuple[float, float]:
         """Take slot *n* of topic *cid*'s sunflower, one past its last, and return
@@ -669,14 +675,64 @@ class LayoutSidecar:
         nxt = f"{gen}:{rows[-1][6]!r}:{rows[-1][0]}" if more and rows else None
         return nodes, nxt
 
+    @staticmethod
+    def _discs_sql(boxes: Sequence[DiscBox], kinds: Iterable[str] | None) -> tuple[str, list]:
+        """The statement that aggregates the ids of every row of each disc inside
+        that disc's box (``(disc, x0, y0, x1, y1)``, in the build's frame), with
+        its arguments: one JSON argument for the boxes, read through
+        ``json_each`` and matched on the index ``(cluster, x)``."""
+        rows = [
+            [int(c), min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+            for c, x0, y0, x1, y1 in boxes
+        ]
+        kinds = list(kinds or [])
+        kind_sql = f" AND n.kind IN ({','.join('?' * len(kinds))})" if kinds else ""
+        # shortcut: SQLite reads a box edge from JSON text, about 1 in 2,000 of
+        # them one unit off in the last place; only a dot exactly on an edge
+        # can tell, and fixed-point units (_PLACE_UNIT) would close it.
+        sql = (
+            "SELECT json_group_array(n.id) FROM json_each(?) AS b JOIN nodes AS n "
+            "ON n.cluster = json_extract(b.value, '$[0]') "
+            "AND n.x BETWEEN json_extract(b.value, '$[1]') AND json_extract(b.value, '$[3]') "
+            f"AND n.y BETWEEN json_extract(b.value, '$[2]') AND json_extract(b.value, '$[4]'){kind_sql}"
+        )
+        return sql, [json.dumps(rows), *kinds]
+
+    @staticmethod
+    def _check_discs(db: sqlite3.Connection, boxes: Sequence[DiscBox]) -> None:
+        """Refuse more boxes than the file has discs, or one disc twice."""
+        if len({int(b[0]) for b in boxes}) != len(boxes):
+            raise TooManyDiscs("each disc has one box")
+        if len(boxes) > int(_one(db, "SELECT COUNT(*) FROM clusters")):
+            raise TooManyDiscs("more boxes than the layout has discs")
+
+    def ids_in_discs(
+        self, boxes: Sequence[DiscBox], kinds: Iterable[str] | None = None
+    ) -> list[str]:
+        """Every id of each disc inside that disc's box, loaded on the client or
+        not (box select). Raises :class:`TooManyDiscs` for more boxes than the
+        file has discs, or two for one disc."""
+        if self.meta() is None:
+            return []
+        sql, args = self._discs_sql(boxes, kinds)
+        with self._lock:
+            db = self._connect()
+            try:
+                db.execute("BEGIN")
+                self._check_discs(db, boxes)
+                return [str(i) for i in json.loads(_one(db, sql, args))]
+            finally:
+                db.close()
+
     def ids_at_revision(
-        self, revision: str, box: Box, kinds: Iterable[str] | None = None
+        self, revision: str, boxes: Sequence[DiscBox], kinds: Iterable[str] | None = None
     ) -> list[str] | None:
-        """Every id inside *box* (as :meth:`ids_in_box`) when the file is still at
-        *revision* (:meth:`revision`), else None: the check and the read in ONE
-        read transaction under this file's lock, which every write takes, so no
-        batch of placements can land between them (the box hand-off)."""
-        where, args = self._box_where(box, kinds)
+        """Every id of each disc inside that disc's box (as :meth:`ids_in_discs`)
+        when the file is still at *revision* (:meth:`revision`), else None: the
+        check and the read in ONE read transaction under this file's lock, which
+        every write takes, so no batch of placements can land between them (the
+        box hand-off)."""
+        sql, args = self._discs_sql(boxes, kinds)
         with self._lock:
             try:
                 db = self._connect()
@@ -694,8 +750,8 @@ class LayoutSidecar:
                     return None
                 if f"{meta['built_at']}.{meta.get('positions', 0)}" != revision:
                     return None
-                found = _one(db, f"SELECT json_group_array(id) FROM nodes WHERE {where}", args)
-                return [str(i) for i in json.loads(found)]
+                self._check_discs(db, boxes)
+                return [str(i) for i in json.loads(_one(db, sql, args))]
             except sqlite3.DatabaseError:
                 return None
             finally:
@@ -871,6 +927,26 @@ class LayoutSidecar:
                 out.append(PlaceItem(rid, kind, bytes.fromhex(blob) if blob else None, tags))
         return out
 
+    def ensure_disc_index(self, built_at: object = None) -> None:
+        """Make the index a box select by disc reads (``gl.DISC_INDEX``) on a
+        file built without it; nothing on a file that has it."""
+        meta = self.meta()
+        if meta is None:
+            return
+        with self._lock:
+            db = self._connect()
+            try:
+                have = db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_nodes_cluster_x'"
+                ).fetchone()
+                if have:
+                    return
+                begin_write(db, meta["built_at"] if built_at is None else built_at)
+                db.execute(gl.DISC_INDEX)
+                db.commit()
+            finally:
+                db.close()
+
     def ensure_slots(self, built_at: object = None) -> bool:
         """Store each disc's slot count in meta ``slots`` when the file has none
         (a file built before the count was kept), worked out once from the file
@@ -899,9 +975,15 @@ class LayoutSidecar:
 
     def correction_due(self) -> bool:
         """Whether the dots of this build were not yet checked for a wrong place
-        (meta ``slots_checked`` names the build it last ran for)."""
+        (meta :data:`SLOTS_ON_SLOT` names the build it last ran for), or rows were
+        placed since by another package (meta :data:`ON_SLOT_AT` is not the
+        positions counter)."""
         meta = self.meta()
-        return meta is not None and meta.get(SLOTS_CHECKED) != meta.get("built_at")
+        if meta is None:
+            return False
+        if meta.get(SLOTS_ON_SLOT) != meta.get("built_at"):
+            return True
+        return meta.get(ON_SLOT_AT) != meta.get("positions", 0)
 
     def misplaced_plan(
         self, built_at: object = None
@@ -909,15 +991,15 @@ class LayoutSidecar:
         """Where each misplaced dot goes: ``([(id, x, y)], grown discs)``.
 
         Per disc of the file (a topic, or the no-topic disc), with its slots
-        ``sunflower_disc(count, r)`` around its centre and half a slot spacing as
-        the reach of a slot (as :class:`_Slots` counts them), a dot of it is
-        misplaced when (a) no slot is within reach, or (b) its nearest slot also
-        holds a dot nearer to it, or one as near with a smaller id: of the dots
-        on one slot the nearest stays, ties to the smallest id, so the choice
-        depends only on dots that stay. Every misplaced dot, in id order, takes
-        the free slot of its own disc nearest where it is, or with none free the
-        next slot of that disc's sunflower (:meth:`_Slots.grow`). Every other dot
-        stays. Read outside the file's lock: only the upkeep pass writes."""
+        ``sunflower_disc(count, r)`` around its centre, a dot of it is misplaced
+        when (a) it is not on a slot (within :data:`_ON_SLOT` of half a slot
+        spacing), or (b) its nearest slot also holds a dot nearer to it, or one
+        as near with a smaller id: of the dots on one slot the nearest stays,
+        ties to the smallest id, so the choice depends only on dots that stay.
+        Every misplaced dot, in id order, takes the free slot of its own disc
+        nearest where it is, or with none free the next slot of that disc's
+        sunflower (:meth:`_Slots.grow`). Every other dot stays. Read outside the
+        file's lock: only the upkeep pass writes."""
         meta = self.meta()
         if meta is None:
             return [], {}
@@ -952,8 +1034,9 @@ class LayoutSidecar:
                     near[at : at + 256] = d.argmin(1)
                     dist[at : at + 256] = d[np.arange(len(d)), near[at : at + 256]]
                 kept: dict[int, int] = {}
+                on = (tol * _ON_SLOT) ** 2
                 for k in range(len(dots)):
-                    if dist[k] > tol * tol:
+                    if dist[k] > on:
                         continue
                     j = int(near[k])
                     # Dots are in id order, so a later one wins a slot only when nearer.
@@ -964,11 +1047,14 @@ class LayoutSidecar:
                 taken[list(kept)] = 1
                 # Rebuild the disc's occupancy from the dots that stay.
                 slots._discs[cid] = (xy, taken, tol)
-                for k, (rid, x, y) in enumerate(dots):
-                    if k not in stays:
-                        slots.unmark(cid, x, y)
-                        nx, ny = slots.take(cid, x, y)
-                        moves.append((rid, nx, ny))
+                # Every misplaced dot leaves its place before any takes a slot: a
+                # later one near a free slot must not keep an earlier one from it.
+                leaving = [(k, rid, x, y) for k, (rid, x, y) in enumerate(dots) if k not in stays]
+                for _k, _rid, x, y in leaving:
+                    slots.unmark(cid, x, y)
+                for _k, rid, x, y in leaving:
+                    nx, ny = slots.take(cid, x, y)
+                    moves.append((rid, nx, ny))
             return moves, slots.grown
         finally:
             db.close()
@@ -1017,12 +1103,20 @@ class LayoutSidecar:
                         "WHERE id IN (SELECT id FROM temp.m)"
                     )
                     _bump(db, "positions")
+                    _follow_positions(db)
                 _write_growth(db, meta.get("slots") or {}, grown)
                 if mark is not None:
-                    db.execute(
+                    db.executemany(
                         "INSERT INTO meta (key, value) VALUES (?, ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (SLOTS_CHECKED, json.dumps(mark)),
+                        [(key, json.dumps(mark)) for key in (SLOTS_CHECKED, SLOTS_ON_SLOT)],
+                    )
+                    # The counter as this check leaves it (see correction_due).
+                    db.execute(
+                        "INSERT INTO meta (key, value) SELECT ?, COALESCE((SELECT value "
+                        "FROM meta WHERE key = 'positions'), '0') WHERE true "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (ON_SLOT_AT,),
                     )
                 db.commit()
             finally:
@@ -1291,13 +1385,17 @@ class LayoutSidecar:
             delta: dict[int, int] = {}
             unname: set[int] = set()
             touched: set[str] = set()
+            # Every row placed again leaves its place before any row takes a slot:
+            # the slot it leaves is free from now on, for it too, and a later row
+            # of the batch does not keep an earlier one from a slot it is leaving.
+            for item in items:
+                was = old.get(item.id)
+                if was is not None:
+                    slots.load(was[0])
+                    slots.release(*was)
             for item in items:
                 toks = toks_of[item.id]
                 was = old.get(item.id)
-                if was is not None:
-                    # The slot it leaves is free from now on, for it too.
-                    slots.load(was[0])
-                    slots.release(*was)
                 x, y, cid, how = self._choose_place(
                     item, toks, was, by_vector.get(item.id), model, token_rows, n_rows
                 )
@@ -1386,6 +1484,7 @@ class LayoutSidecar:
                     "INSERT INTO meta (key, value) VALUES ('positions', '1') "
                     "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
                 )
+                _follow_positions(db)
                 _write_growth(db, counts, slots.grown)
                 db.commit()
             finally:

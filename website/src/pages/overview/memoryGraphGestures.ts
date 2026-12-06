@@ -41,6 +41,8 @@ export type GestureHandlers = {
   /** Whether a node is under the pointer (a press there is a node click, not a box). */
   overNode: () => boolean
   onBox: (box: Box | null) => void
+  /** A box drag begins: the picture it is drawn on is the one its box means. */
+  onBoxStart?: () => void
   onSelect: (box: Box) => void
   onClear: () => void
 }
@@ -70,7 +72,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     drag = { mode: pan ? 'pan' : 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
     container.setPointerCapture?.(event.pointerId)
     if (pan) target.hold?.(true)
-    else handlers.onBox(rectOf(at, at))
+    else { handlers.onBox(rectOf(at, at)); handlers.onBoxStart?.() }
     cursor()
   }
   const touchMove = (event: PointerEvent) => {

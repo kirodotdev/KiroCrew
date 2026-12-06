@@ -67,6 +67,16 @@ async def _ready(env):
     raise AssertionError("the layout never became ready")
 
 
+async def _select_all(env):
+    """``POST /api/memory/graph/select`` over the whole store, one box per disc."""
+    graph = memory_graph_service.graph_for(Path(_tier(env)._db_path))
+    boxes = [[c["id"], -1e9, -1e9, 1e9, 1e9] for c in graph.sidecar.clusters()]
+    req = request(env, query={"store": "member-alice"}, body={"boxes": boxes}, owner=True)
+    response = await api.api_memory_graph_select(req)
+    assert response.status == 200, response.text
+    return json.loads(response.text)
+
+
 async def _page_ids(env):
     """Each memory's key -> the id the nodes route gives the page for it."""
     page = await _get(env, api.api_memory_graph_nodes, bbox=EVERYWHERE)
@@ -125,7 +135,7 @@ async def test_a_search_leaves_out_a_hit_forgotten_after_the_store_was_scored(en
 async def test_a_box_count_leaves_out_a_memory_forgotten_after_the_box_was_read(env, monkeypatch):
     await _ready(env)
     _forget_after(monkeypatch, memory_edit, "_with_box", env)
-    body = await _get(env, api.api_memory_graph_select, bbox=EVERYWHERE)
+    body = await _select_all(env)
     assert body["count"] == N - 1
 
 
@@ -241,7 +251,7 @@ async def test_every_route_that_answers_with_memories_passes_the_exit(env, monke
     dots = await _get(env, api.api_memory_graph_nodes, bbox=EVERYWHERE, fields="dots")
     full = await _get(env, api.api_memory_graph_nodes, bbox=EVERYWHERE)
     hits = await _get(env, api.api_memory_graph_search, q="zebra")
-    box = await _get(env, api.api_memory_graph_select, bbox=EVERYWHERE)
+    box = await _select_all(env)
     returned = (dots["nodes"], full["nodes"], hits["matches"], hits["total"], box["count"])
     assert returned == ([], [], [], 0, 0)
     # The one exception, the overview: its topic names hold no memory ids to filter,

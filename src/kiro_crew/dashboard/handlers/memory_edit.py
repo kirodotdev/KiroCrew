@@ -6,6 +6,7 @@ import asyncio
 import secrets
 
 from aiohttp import web
+from multidict import MultiDict
 
 from kiro_crew import memory_edit, memory_record_facets
 from kiro_crew._sqlite_compat import sqlite3
@@ -63,55 +64,87 @@ def _error(exc: memory_edit.MemoryEditError) -> web.Response:
     return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
 
 
+#: Largest body ``POST /api/memory/records`` reads: a box per disc of the
+#: largest store the graph draws (``memory_record_facets.MAX_DISC_BOXES``).
+_RECORDS_BODY_BYTES = 256 * 1024
+
+
+def _body_params(body: dict) -> MultiDict:
+    """The record list's parameters from a JSON body, as its query string holds
+    them: each a string or a list of strings (a repeated parameter), the box
+    (``box``) a list of disc boxes, checked where the filters are."""
+    params: MultiDict = MultiDict()
+    for key, value in body.items():
+        if key == "box":
+            params.add(key, value)
+        elif isinstance(value, str):
+            params.add(key, value)
+        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+            for v in value:
+                params.add(key, v)
+        else:
+            raise memory_edit.MemoryEditError("Invalid memory filter.")
+    return params
+
+
 async def api_memory_records(request: web.Request) -> web.Response:
     refusal = await require_owner_dashboard_request(request, "memory.records")
     if refusal is not None:
         return refusal
-    name, refusal = await _admin_store(request, "memory.records")
+    # A graph box select names a box per disc it covers, more than a URL holds:
+    # the same parameters then come as a JSON body (POST), the box as its list.
+    body = None
+    if request.method == "POST":
+        body, refusal = await read_bounded_json(request, max_bytes=_RECORDS_BODY_BYTES)
+        if refusal is not None:
+            return refusal
+    name, refusal = await _admin_store(request, "memory.records", body)
     if refusal is not None:
         return refusal
     try:
-        # Authentication retains its token in the query; it is not a record filter.
-        if set(request.query) - _RECORD_PARAMS:
+        # The body form is for a box select only; any other list goes by GET.
+        if body is not None and "box" not in body:
             raise memory_edit.MemoryEditError("Invalid memory filter.")
-        sort = request.query.get("sort") or None
-        direction = request.query.get("order", "desc")
+        params = request.query if body is None else _body_params(body)
+        # Authentication retains its token in the query; it is not a record filter.
+        if set(params) - _RECORD_PARAMS:
+            raise memory_edit.MemoryEditError("Invalid memory filter.")
+        sort = params.get("sort") or None
+        direction = params.get("order", "desc")
         if direction not in ("asc", "desc"):
             raise memory_edit.MemoryEditError("Order must be asc or desc.")
-        want_facets = request.query.get("facets", "0")
+        want_facets = params.get("facets", "0")
         if want_facets not in ("0", "1"):
             raise memory_edit.MemoryEditError("Facets must be 0 or 1.")
-        mode = request.query.get("mode", "words")
+        mode = params.get("mode", "words")
         if mode not in ("words", "meaning"):
             raise memory_edit.MemoryEditError("Mode must be words or meaning.")
-        want_weak = request.query.get("weak", "0")
+        want_weak = params.get("weak", "0")
         if want_weak not in ("0", "1"):
             raise memory_edit.MemoryEditError("Weak must be 0 or 1.")
         filters: dict = {
-            group: request.query.getall(group)
+            group: params.getall(group)
             for group in memory_record_facets.FACET_GROUPS
-            if group in request.query
+            if group in params
         }
-        if "ref" in request.query:
-            filters["ref"] = request.query.getall("ref")
+        if "ref" in params:
+            filters["ref"] = params.getall("ref")
         # A memory graph box selection: every record the graph places inside it.
-        if "box" in request.query:
-            filters["box"] = request.query["box"]
-        if "box_kinds" in request.query:
-            filters["box_kinds"] = request.query.getall("box_kinds")
+        if "box" in params:
+            filters["box"] = params["box"]
+        if "box_kinds" in params:
+            filters["box_kinds"] = params.getall("box_kinds")
         for bound in ("conf_min", "conf_max", "since", "until", "date_field", "box_layout"):
-            if bound in request.query:
-                filters[bound] = request.query[bound]
-        query: dict = {key: request.query[key] for key in ("q", "kind") if key in request.query}
+            if bound in params:
+                filters[bound] = params[bound]
+        query: dict = {key: params[key] for key in ("q", "kind") if key in params}
         if filters:
             query["filters"] = filters
         tier = await vector_memory_for_store(request.app["state"], name)
         if tier is None:
             return _store_unavailable(name)
         try:
-            limit, offset = int(request.query.get("limit", "50")), int(
-                request.query.get("offset", "0")
-            )
+            limit, offset = int(params.get("limit", "50")), int(params.get("offset", "0"))
         except ValueError:
             raise memory_edit.MemoryEditError("Page size and offset must be integers.") from None
         result = await asyncio.to_thread(

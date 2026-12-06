@@ -50,7 +50,7 @@ const picture = (store: string, over: Partial<Picture> = {}): Picture => ({
   v: PICTURE_VERSION, store, savedAt: 1000, layout: 'B1.0', revision: 'R1', goneAt: '', bounds: [-1, -1, 1, 1],
   totals: { fact: 2 }, topics: [{ id: 0, x: 0, y: 0, r: 1, count: 2 }], ids: [A, B],
   kinds: Uint8Array.from([1, 1]), xs: Float64Array.from([0, 0.5]), ys: Float64Array.from([0, 0.5]),
-  clusters: Int32Array.from([0, 0]), weights: Float64Array.from([1, 1]), ...over,
+  clusters: Int32Array.from([0, 0]), weights: Float64Array.from([1, 1]), shifts: Float64Array.from([0, 0]), ...over,
 })
 
 describe('what is read back from the browser is checked', () => {
@@ -70,12 +70,19 @@ describe('what is read back from the browser is checked', () => {
     ['bounds out of order', (p: Picture) => ({ ...p, bounds: [1, -1, -1, 1] }), 's'],
     ['a place that is not a number', (p: Picture) => ({ ...p, xs: Float64Array.from([0, NaN]) }), 's'],
     ['a weight that is not finite', (p: Picture) => ({ ...p, weights: Float64Array.from([1, Infinity]) }), 's'],
+    ['no shift for its one topic', (p: Picture) => ({ ...p, shifts: new Float64Array(0) }), 's'],
+    ['a shift that is not finite', (p: Picture) => ({ ...p, shifts: Float64Array.from([0, NaN]) }), 's'],
+    ['shifts as a plain list', (p: Picture) => ({ ...p, shifts: [0, 0] }), 's'],
+    ['two discs drawn on each other', (p: Picture) => ({ ...p, topics: [...p.topics, { id: 1, x: 0.5, y: 0, r: 1, count: 0 }], shifts: Float64Array.from([0, 0, 0, 0]) }), 's'],
+    ['two discs whose rims meet', (p: Picture) => ({ ...p, topics: [...p.topics, { id: 1, x: 2, y: 0, r: 1, count: 0 }], shifts: Float64Array.from([0, 0, 0, 0]) }), 's'],
+    ['a radius below zero', (p: Picture) => ({ ...p, topics: [{ ...p.topics[0], r: -1 }] }), 's'],
+    ['a topic place that is not a number', (p: Picture) => ({ ...p, topics: [{ ...p.topics[0], x: NaN }] }), 's'],
   ])('drops %s', (_what, mangle, store) => {
     expect(checkPicture(mangle(picture('s')) as never, store)).toBeNull()
   })
   it('stores no memory text and no topic name', () => {
     const fields = Object.keys(picture('s')).sort()
-    expect(fields).toEqual(['bounds', 'clusters', 'goneAt', 'ids', 'kinds', 'layout', 'revision', 'savedAt', 'store', 'topics', 'totals', 'v', 'weights', 'xs', 'ys'])
+    expect(fields).toEqual(['bounds', 'clusters', 'goneAt', 'ids', 'kinds', 'layout', 'revision', 'savedAt', 'shifts', 'store', 'topics', 'totals', 'v', 'weights', 'xs', 'ys'])
     expect(Object.keys(picture('s').topics[0]).sort()).toEqual(['count', 'id', 'r', 'x', 'y'])
   })
 })
@@ -89,6 +96,14 @@ describe('the browser store', () => {
     idb.data.set(pictureKey('s'), { ...picture('s'), v: 0 })
     expect(await loadPicture('s')).toBeNull()
     expect(idb.data.has(pictureKey('s'))).toBe(false)
+  })
+  it('drops a version-4 record, which keeps no shifts, on the first read', async () => {
+    const key = pictureKey('s')
+    const { shifts: _none, ...old } = picture('s')
+    idb.data.set('__index__', { v: 4, entries: [{ key, savedAt: 1, bytes: 1 }] })
+    idb.data.set(key, { ...old, v: 4 })
+    expect(await loadPicture('s')).toBeNull()
+    expect(idb.data.has(key)).toBe(false)
   })
   it('drops every version-1 record (readable fact keys) on the first read', async () => {
     const key = pictureKey('s')
@@ -120,7 +135,7 @@ describe('the browser store', () => {
     const ids = Array.from({ length: Math.floor(MAX_BYTES / 110) }, (_, i) => gid(i))
     const big = (store: string, savedAt: number) => picture(store, {
       savedAt, ids, kinds: new Uint8Array(ids.length), xs: new Float64Array(ids.length), ys: new Float64Array(ids.length),
-      clusters: new Int32Array(ids.length), weights: new Float64Array(ids.length),
+      clusters: new Int32Array(ids.length), weights: new Float64Array(ids.length), shifts: new Float64Array(2),
     })
     await savePicture(big('a', 1)); await savePicture(big('b', 2)); await savePicture(big('c', 3))
     expect(await loadPicture('a')).toBeNull()
@@ -353,6 +368,33 @@ describe('the picture hook', () => {
     clock = 600_001
     await act(async () => { await vi.advanceTimersByTimeAsync(1_001) })
     expect(vi.mocked(api.memoryGraphNodes).mock.calls.length).toBe(reads + 1)
+  })
+
+  it('keeps Refresh due for the store through a forget and a remount, until a read lands', async () => {
+    const first = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(first.result.current.picture?.ids).toEqual([A, B]))
+    expect(first.result.current.due).toBe(false)
+    act(() => { first.result.current.noteLayout('B9.0') })
+    expect(first.result.current.due).toBe(true)
+    act(() => { first.result.current.forget(A) })
+    expect(first.result.current.due).toBe(true)
+    first.unmount()
+    const again = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    expect(again.result.current.due).toBe(true)
+    // Another store's Refresh is not due.
+    const other = renderHook(() => useGraphPicture('t'), { wrapper: wrapper() })
+    expect(other.result.current.due).toBe(false)
+    act(() => { again.result.current.refresh({ reconcile: true }) })
+    await waitFor(() => expect(again.result.current.refreshing).toBe(false))
+    expect(again.result.current.due).toBe(false)
+  })
+
+  it('marks Refresh due when the names overview of a kept picture names another build', async () => {
+    await savePicture(picture('s', { savedAt: 5000 }))
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, layout: 'B2.0' } as never)
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.due).toBe(true))
   })
 
   /** The hook over a stored picture read at 0, on an injected clock: its timed read comes due at `every`. */

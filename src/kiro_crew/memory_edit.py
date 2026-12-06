@@ -156,6 +156,7 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
         return filters
     from kiro_crew import memory_graph_forgotten, memory_graph_selection
     from kiro_crew.memory_graph_service import graph_for
+    from kiro_crew.memory_graph_sidecar import TooManyDiscs
 
     graph = graph_for(Path(store._db_path))
     kinds = filters.get("box_kinds") or None
@@ -168,7 +169,7 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
     )
     shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
 
-    def ids(box: Any, box_kinds: Any) -> list[str]:
+    def ids(boxes: Any, kinds: Any) -> list[str]:
         # A row the store forgot that the catch-up has not removed yet is not in
         # the box: no count, list or copy takes it. Read before the box, so a pass
         # that removes it in between has removed it from the box too.
@@ -176,9 +177,12 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
         # The revision check and the id read are one read under the layout
         # file's lock, which an adoption and every batch of placements take: no
         # other layout can be read than the one the box was drawn on.
-        found = graph.sidecar.ids_at_revision(
-            str(filters.get("box_layout")), (box[0], box[1], box[2], box[3]), box_kinds or None
-        )
+        try:
+            found = graph.sidecar.ids_at_revision(
+                str(filters.get("box_layout")), [tuple(b) for b in boxes], kinds or None
+            )
+        except TooManyDiscs:
+            raise MemoryEditError("Invalid memory filter.") from None
         if found is None:
             raise MemoryEditError(
                 "The graph changed since this box was drawn. Draw it again.",

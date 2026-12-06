@@ -338,15 +338,15 @@ describe('a search lit on the memory graph', () => {
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     // The box's own chip, not the search's "found" chip.
     const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
-    const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
+    const [, boxes] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
     // The count is of what the canvas lights: the same words in the same mode.
-    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra', mode)
+    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', boxes, undefined, 'zebra', mode)
     fireEvent.click(within(status).getByRole('button', { name: 'Show in Memories' }))
-    expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
+    expect(jump).toHaveBeenCalledWith([], undefined, { boxes, layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
     expect(screen.queryByText(/selected/)).toBeNull()
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
@@ -363,8 +363,8 @@ describe('a search lit on the memory graph', () => {
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     // The words count is still out when the mode changes: neither it nor the box survives.
     fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
@@ -427,8 +427,8 @@ describe('a search lit on the memory graph', () => {
     await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()

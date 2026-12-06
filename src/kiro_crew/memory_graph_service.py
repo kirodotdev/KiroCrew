@@ -916,6 +916,8 @@ class StoreGraph:
         # A file built before slot counts were kept gets them once, so the
         # placements below take free slots on it too.
         layout.ensure_slots(built_at=planned)
+        # A file built without the index a box select by disc reads gets it once.
+        layout.ensure_disc_index(built_at=planned)
         for at in range(0, total, PLACE_BATCH):
             self._check_stop()
             layout.place(
@@ -925,8 +927,8 @@ class StoreGraph:
         self._last_changed = len(gone) + total
         self._correct_misplaced(planned, layout)
         # shortcut: a write that bypasses this build's memory writers (no revision
-        # row) is not seen here; the tab reads its memories again at least every
-        # 10 minutes (MemoryGraphTab's REREAD_AFTER_MS), or at once on Refresh.
+        # row) is not seen here; the tab shows it at the next Refresh, which
+        # forces a reconcile.
         # "No re-read while nothing a person can see changed" holds for a store
         # whose revision counter can be read. A store without one (its
         # memory_revisions table could not be made) has every reconcile counted

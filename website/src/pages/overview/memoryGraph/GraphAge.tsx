@@ -23,7 +23,7 @@ const TICK_MS = 30_000
  * unseen and Refresh is off, with no bar here (the read's step shows in the
  * cleared canvas).
  */
-export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = false }: {
+export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefresh, held = false }: {
   savedAt: number | undefined
   refreshing: boolean
   /** The read's share done, 0 to 1 (null: no number yet). */
@@ -31,6 +31,9 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = fa
   /** The stage under the bar (useGraphPicture's `steps`); given with no read,
    *  the bar shows for the server's catch-up alone. */
   steps?: GraphLoadSteps | null
+  /** A reply named a newer build than the drawn one: Refresh shows as the
+   *  primary action, since only it brings the new picture. */
+  due?: boolean
   onRefresh: () => void
   held?: boolean
 }) {
@@ -58,7 +61,7 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = fa
         </span>
         : <span id={id} className={held ? 'text-muted invisible' : 'text-muted'}>{age}</span>}
       {/* A press during a read starts no second one. At the row's end, so the text before it never moves it. */}
-      <Btn data-testid="memory-graph-refresh" disabled={held} aria-disabled={refreshing || undefined} className="ml-auto aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
+      <Btn data-testid="memory-graph-refresh" disabled={held} primary={due && !refreshing && !held} data-due={(due && !held) || undefined} aria-disabled={refreshing || undefined} className="ml-auto aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
         <RefreshCw className="lucide-inline" aria-hidden="true" /> {i18nT('pages.overview.memoryGraphTab.refresh')}
       </Btn>
     </span>
