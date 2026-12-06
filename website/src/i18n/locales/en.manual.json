@@ -3500,9 +3500,9 @@
       "carried_grant_confirm": "Allow on this computer",
       "carried_grant_title": "Use the restored agent permission?",
       "review_carried_grant": "Review restored permission",
-      "carried_grant_pending_add_only": "Restored from backup: agents could add this tag. Not active on this computer yet.",
-      "carried_grant_pending_add_remove": "Restored from backup: agents could add or remove this tag. Not active on this computer yet.",
-      "carried_grant_decline": "Decline restored permission"
+      "carried_grant_pending": "Restored from backup: “{{policy}}”. Not active on this computer yet.",
+      "carried_grant_keep_human_only": "Keep human only",
+      "carried_grant_declining": "Keeping human only…"
     },
     "terminalCompletion": {
       "use_this_folder": "use this folder",

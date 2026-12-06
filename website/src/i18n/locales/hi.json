@@ -7610,9 +7610,9 @@
       "carried_grant_confirm": "इस कंप्यूटर पर अनुमति दो",
       "carried_grant_title": "रीस्टोर की गई एजेंट अनुमति इस्तेमाल करनी है?",
       "review_carried_grant": "रीस्टोर की गई अनुमति देखो",
-      "carried_grant_pending_add_only": "बैकअप से रीस्टोर किया गया: एजेंट इस टैग को जोड़ सकते थे। यह अनुमति इस कंप्यूटर पर अभी चालू नहीं है।",
-      "carried_grant_pending_add_remove": "बैकअप से रीस्टोर किया गया: एजेंट इस टैग को जोड़ या हटा सकते थे। यह अनुमति इस कंप्यूटर पर अभी चालू नहीं है।",
-      "carried_grant_decline": "रीस्टोर की गई अनुमति अस्वीकार करो"
+      "carried_grant_pending": "बैकअप से रीस्टोर किया गया: “{{policy}}”। यह अनुमति इस कंप्यूटर पर अभी चालू नहीं है।",
+      "carried_grant_keep_human_only": "सिर्फ़ लोगों तक रखो",
+      "carried_grant_declining": "सिर्फ़ लोगों पर सेट हो रहा है…"
     },
     "terminalCompletion": {
       "command_completions": "कमांड सुझाव",

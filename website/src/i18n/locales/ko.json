@@ -7443,9 +7443,9 @@
       "carried_grant_confirm": "이 컴퓨터에서 허용",
       "carried_grant_title": "복원된 에이전트 권한을 사용하시겠습니까?",
       "review_carried_grant": "복원된 권한 검토",
-      "carried_grant_pending_add_only": "백업에서 복원됨: 에이전트가 이 태그를 추가할 수 있었습니다. 이 컴퓨터에서는 아직 활성화되지 않았습니다.",
-      "carried_grant_pending_add_remove": "백업에서 복원됨: 에이전트가 이 태그를 추가하거나 제거할 수 있었습니다. 이 컴퓨터에서는 아직 활성화되지 않았습니다.",
-      "carried_grant_decline": "복원된 권한 거부"
+      "carried_grant_pending": "백업에서 복원됨: ‘{{policy}}’. 이 컴퓨터에서는 아직 활성화되지 않았습니다.",
+      "carried_grant_keep_human_only": "사람만 유지",
+      "carried_grant_declining": "사람만으로 설정 중…"
     },
     "terminalCompletion": {
       "command_completions": "명령 자동 완성",

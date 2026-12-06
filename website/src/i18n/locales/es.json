@@ -7777,9 +7777,9 @@
       "carried_grant_confirm": "Permitir en este equipo",
       "carried_grant_title": "¿Usar el permiso de agente restaurado?",
       "review_carried_grant": "Revisar el permiso restaurado",
-      "carried_grant_pending_add_only": "Restaurado de la copia de seguridad: los agentes podían añadir esta etiqueta. Aún no está activo en este equipo.",
-      "carried_grant_pending_add_remove": "Restaurado de la copia de seguridad: los agentes podían añadir o quitar esta etiqueta. Aún no está activo en este equipo.",
-      "carried_grant_decline": "Rechazar el permiso restaurado"
+      "carried_grant_pending": "Restaurado de la copia de seguridad: «{{policy}}». Aún no está activo en este equipo.",
+      "carried_grant_keep_human_only": "Mantener solo personas",
+      "carried_grant_declining": "Manteniendo solo personas…"
     },
     "terminalCompletion": {
       "command_completions": "Autocompletado de comandos",

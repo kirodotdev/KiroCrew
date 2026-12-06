@@ -563,7 +563,10 @@ describe('TagManagerList — agent policy A1', () => {
     vi.mocked(api.chatTags).mockResolvedValue(carried)
     try {
     renderList({ mode: 'manage' })
-    expect(await screen.findByText('Restored from backup: agents could add this tag. Not active on this computer yet.')).toBeInTheDocument()
+    expect(await screen.findByText('Restored from backup: “Agent: add only”. Not active on this computer yet.')).toBeInTheDocument()
+    // Allowing is the primary action; keeping the tag human-only is the quieter one.
+    expect(screen.getByRole('button', { name: 'Review restored permission' })).toHaveClass('bg-accent')
+    expect(screen.getByRole('button', { name: 'Keep human only' })).not.toHaveClass('bg-accent')
 
     fireEvent.click(screen.getByRole('button', { name: 'Review restored permission' }))
     const dialog = await screen.findByRole('dialog')
@@ -573,8 +576,14 @@ describe('TagManagerList — agent policy A1', () => {
     await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false, 'add-only'))
 
     vi.mocked(api.adoptChatTag).mockClear()
-    fireEvent.click(screen.getByRole('button', { name: 'Decline restored permission' }))
+    const decline = deferred<{ ok: boolean }>()
+    vi.mocked(api.adoptChatTag).mockReturnValueOnce(decline.promise)
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep human only' }))
     await waitFor(() => expect(api.adoptChatTag).toHaveBeenCalledWith('t3', false))
+    // While the decline saves, the button names its outcome, not the adopt wording.
+    expect(await screen.findByRole('button', { name: 'Keeping human only…' })).toBeInTheDocument()
+    expect(screen.queryByText('Setting up…')).toBeNull()
+    await act(async () => { decline.resolve({ ok: true }) })
     } finally {
       if (listed) vi.mocked(api.chatTags).mockImplementation(listed)
     }

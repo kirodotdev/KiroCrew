@@ -7777,9 +7777,9 @@
       "carried_grant_confirm": "Autorise sur cet ordinateur",
       "carried_grant_title": "Utiliser l’autorisation d’agent restaurée ?",
       "review_carried_grant": "Vérifie l’autorisation restaurée",
-      "carried_grant_pending_add_only": "D’après la sauvegarde restaurée, les agents pouvaient ajouter ce tag. Cette autorisation n’est pas encore active sur cet ordinateur.",
-      "carried_grant_pending_add_remove": "D’après la sauvegarde restaurée, les agents pouvaient ajouter ou retirer ce tag. Cette autorisation n’est pas encore active sur cet ordinateur.",
-      "carried_grant_decline": "Refuser l’autorisation restaurée"
+      "carried_grant_pending": "D’après la sauvegarde restaurée: «{{policy}}». Cette autorisation n’est pas encore active sur cet ordinateur.",
+      "carried_grant_keep_human_only": "Réserver aux humains",
+      "carried_grant_declining": "Réservation aux humains…"
     },
     "terminalCompletion": {
       "command_completions": "Complétions de commande",

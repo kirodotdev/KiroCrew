@@ -7777,9 +7777,9 @@
       "carried_grant_confirm": "Permitir neste computador",
       "carried_grant_title": "Usar a permissão de agente restaurada?",
       "review_carried_grant": "Revisar a permissão restaurada",
-      "carried_grant_pending_add_only": "Restaurada do backup: os agentes podiam adicionar esta tag. Ainda não está ativa neste computador.",
-      "carried_grant_pending_add_remove": "Restaurada do backup: os agentes podiam adicionar ou remover esta tag. Ainda não está ativa neste computador.",
-      "carried_grant_decline": "Recusar a permissão restaurada"
+      "carried_grant_pending": "Restaurada do backup: “{{policy}}”. Ainda não está ativa neste computador.",
+      "carried_grant_keep_human_only": "Manter apenas pessoas",
+      "carried_grant_declining": "Mantendo apenas pessoas…"
     },
     "terminalCompletion": {
       "command_completions": "Sugestões de comando",

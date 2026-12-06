@@ -7610,9 +7610,9 @@
       "carried_grant_confirm": "Auf diesem Computer erlauben",
       "carried_grant_title": "Wiederhergestellte Agentenberechtigung verwenden?",
       "review_carried_grant": "Wiederhergestellte Berechtigung prüfen",
-      "carried_grant_pending_add_only": "Aus der Sicherung wiederhergestellt: Agenten konnten diesen Tag hinzufügen. Auf diesem Computer noch nicht aktiv.",
-      "carried_grant_pending_add_remove": "Aus der Sicherung wiederhergestellt: Agenten konnten diesen Tag hinzufügen oder entfernen. Auf diesem Computer noch nicht aktiv.",
-      "carried_grant_decline": "Wiederhergestellte Berechtigung ablehnen"
+      "carried_grant_pending": "Aus der Sicherung wiederhergestellt: „{{policy}}“. Auf diesem Computer noch nicht aktiv.",
+      "carried_grant_keep_human_only": "Nur Menschen beibehalten",
+      "carried_grant_declining": "Wird auf nur Menschen gesetzt…"
     },
     "terminalCompletion": {
       "command_completions": "Befehlsvervollständigungen",

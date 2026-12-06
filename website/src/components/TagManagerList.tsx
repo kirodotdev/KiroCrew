@@ -521,15 +521,18 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                     className="flex flex-wrap items-center gap-1.5 pl-7 pr-1.5 pb-1"
                   >
                     <span id={legacyReasonId} className="text-[12px] text-muted">
-                      {carried === 'add-only'
-                        ? i18nT('components.tagManagerList.carried_grant_pending_add_only')
-                        : carried === 'add-remove'
-                          ? i18nT('components.tagManagerList.carried_grant_pending_add_remove')
-                          : i18nT('components.tagManagerList.legacy_unverified')}
+                      {/* Names the restored permission with the policy control's own
+                        *  segment label, the words the owner sees after allowing it. */}
+                      {carried
+                        ? i18nT('components.tagManagerList.carried_grant_pending', {
+                          policy: policySegments.find(segment => segment.key === carried)?.label ?? carried,
+                        })
+                        : i18nT('components.tagManagerList.legacy_unverified')}
                     </span>
                     {carried && (
                       <Btn
                         type="button"
+                        primary
                         aria-disabled={adoptDisabled}
                         aria-describedby={t.agent_store_degraded ? policyUnavailableId : undefined}
                         disabled={adoptDisabled}
@@ -563,12 +566,15 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
                       disabled={adoptDisabled}
                       onClick={() => adoptTagMutation.mutate({ id: t.id, status: !!t.status })}
                     >
-                      {/* Declining a restored permission adds nothing, so it carries no adopt icon. */}
+                      {/* Declining a restored permission adds nothing, so it carries no
+                        *  adopt icon; its label names the result, human-only. */}
                       {!carried && <Plus size={11} aria-hidden />}
-                      {adoptPending
-                        ? i18nT('components.tagManagerList.adopting_tag')
-                        : carried
-                          ? i18nT('components.tagManagerList.carried_grant_decline')
+                      {carried
+                        ? adoptPending && !adoptTagMutation.variables?.confirmCarried
+                          ? i18nT('components.tagManagerList.carried_grant_declining')
+                          : i18nT('components.tagManagerList.carried_grant_keep_human_only')
+                        : adoptPending
+                          ? i18nT('components.tagManagerList.adopting_tag')
                           : i18nT('components.tagManagerList.adopt_tag')}
                     </Btn>
                   </motion.div>

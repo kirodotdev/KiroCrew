@@ -7443,9 +7443,9 @@
       "carried_grant_confirm": "在此计算机上允许",
       "carried_grant_title": "使用恢复的智能体权限？",
       "review_carried_grant": "查看恢复的权限",
-      "carried_grant_pending_add_only": "在恢复的备份中，智能体可以添加此标签。此权限在此计算机上尚未生效。",
-      "carried_grant_pending_add_remove": "在恢复的备份中，智能体可以添加或移除此标签。此权限在此计算机上尚未生效。",
-      "carried_grant_decline": "拒绝恢复的权限"
+      "carried_grant_pending": "从备份恢复：“{{policy}}”。此权限在此计算机上尚未生效。",
+      "carried_grant_keep_human_only": "保持仅限人工",
+      "carried_grant_declining": "正在设为仅限人工…"
     },
     "terminalCompletion": {
       "command_completions": "命令补全",

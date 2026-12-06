@@ -7777,9 +7777,9 @@
       "carried_grant_confirm": "Consenti su questo computer",
       "carried_grant_title": "Usare il permesso per gli agenti ripristinato?",
       "review_carried_grant": "Rivedi il permesso ripristinato",
-      "carried_grant_pending_add_only": "Dal backup ripristinato: gli agenti potevano aggiungere questo tag. Non ancora attivo su questo computer.",
-      "carried_grant_pending_add_remove": "Dal backup ripristinato: gli agenti potevano aggiungere o rimuovere questo tag. Non ancora attivo su questo computer.",
-      "carried_grant_decline": "Rifiuta il permesso ripristinato"
+      "carried_grant_pending": "Dal backup ripristinato: «{{policy}}». Non ancora attivo su questo computer.",
+      "carried_grant_keep_human_only": "Mantieni solo persone",
+      "carried_grant_declining": "Impostazione su solo persone…"
     },
     "terminalCompletion": {
       "command_completions": "Completamenti dei comandi",

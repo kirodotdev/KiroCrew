@@ -7443,9 +7443,9 @@
       "carried_grant_confirm": "このコンピューターで許可",
       "carried_grant_title": "復元したエージェント権限を使いますか？",
       "review_carried_grant": "復元した権限を確認",
-      "carried_grant_pending_add_only": "復元したバックアップでは、エージェントがこのタグを追加できました。このコンピューターではまだ有効ではありません。",
-      "carried_grant_pending_add_remove": "復元したバックアップでは、エージェントがこのタグを追加・削除できました。このコンピューターではまだ有効ではありません。",
-      "carried_grant_decline": "復元した権限を拒否"
+      "carried_grant_pending": "復元したバックアップの権限：「{{policy}}」。このコンピューターではまだ有効ではありません。",
+      "carried_grant_keep_human_only": "人のみのままにする",
+      "carried_grant_declining": "人のみに設定中…"
     },
     "terminalCompletion": {
       "command_completions": "コマンド補完",

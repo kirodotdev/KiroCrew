@@ -7610,9 +7610,9 @@
       "carried_grant_confirm": "এই কম্পিউটারে অনুমতি দাও",
       "carried_grant_title": "রিস্টোর করা এজেন্ট অনুমতি ব্যবহার করবে?",
       "review_carried_grant": "রিস্টোর করা অনুমতি দেখো",
-      "carried_grant_pending_add_only": "ব্যাকআপ থেকে রিস্টোর করা: এজেন্টরা এই ট্যাগ যোগ করতে পারত। এই কম্পিউটারে এটি এখনো চালু নয়।",
-      "carried_grant_pending_add_remove": "ব্যাকআপ থেকে রিস্টোর করা: এজেন্টরা এই ট্যাগ যোগ বা সরাতে পারত। এই কম্পিউটারে এটি এখনো চালু নয়।",
-      "carried_grant_decline": "রিস্টোর করা অনুমতি প্রত্যাখ্যান করো"
+      "carried_grant_pending": "ব্যাকআপ থেকে রিস্টোর করা: “{{policy}}”। এই কম্পিউটারে এটি এখনো চালু নয়।",
+      "carried_grant_keep_human_only": "শুধু মানুষ রাখো",
+      "carried_grant_declining": "শুধু মানুষে সেট করা হচ্ছে…"
     },
     "terminalCompletion": {
       "command_completions": "কমান্ড কমপ্লিশন",
