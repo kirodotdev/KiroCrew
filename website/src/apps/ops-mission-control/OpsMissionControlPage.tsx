@@ -695,6 +695,25 @@ export default function OpsMissionControlPage() {
                   }))}
           </p>
         ) : null}
+        {/* A source that did not answer this cycle is listed in `errors`, which `changed`
+            ignores on purpose so the dispatch cron stays quiet. Without this notice the
+            line above, "Polled 0 firing signals", would be the whole answer. Same wording
+            as the Signals tab's banner. */}
+        {(() => {
+          const failedIds = Object.keys(dispatchMutation.data?.errors ?? {})
+          if (failedIds.length === 0) return null
+          return (
+            <ErrorNotice
+              className="mb-4"
+              message={i18nT('apps.opsMissionControl.signalsPanel.sources_did_not_answer_this_poll', {
+                sources: failedIds
+                  .map((id) => providers.find((p) => p.id === id)?.display_name ?? id)
+                  .join(', '),
+              })}
+              askAgent
+            />
+          )
+        })()}
         {/* A cycle that DISCOVERED an action did not land, surfaced on the surface the
             operator lands on by default.
 
