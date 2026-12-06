@@ -707,7 +707,7 @@ rewind guard that disables an edit past a live run before the gateway's 409
 which are lookup keys and never translated (`wireNames.ts`). The launch helper
 starts the run in the chat it is given and creates nothing; given no chat, which
 is the two Overview launch forms' case, it files a new chat under the Workflows
-folder, sets its project and starts the run in it, and the form then opens that
+folder, sets its project and starts the run in it, and the form then offers Open
 chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
