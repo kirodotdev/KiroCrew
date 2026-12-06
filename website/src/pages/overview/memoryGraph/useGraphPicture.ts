@@ -92,6 +92,10 @@ export function __resetGraphPicturesForTests(): void {
  *  later session the server lets in reads it anew. */
 const refused = (error: unknown) => error instanceof ApiError && error.status === 403 && !error.authRequired && !error.edgeChallenge
 function dropRefused(store: string, error: unknown): void {
+  // A read of this store still in flight was answered before the refusal: it ends
+  // here, so its late answer cannot draw or store the picture again.
+  jobs.get(store)?.stop.abort()
+  jobs.delete(store)
   pictures.delete(store)
   void dropPicture(store)
   failures.set(store, error)

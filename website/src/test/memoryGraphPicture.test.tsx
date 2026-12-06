@@ -312,6 +312,28 @@ describe('the picture hook', () => {
     await waitFor(async () => expect(await loadPicture('s')).toBeNull())
   })
 
+  it('a refusal ends a read still in flight: its late answer draws and keeps nothing', async () => {
+    await savePicture(picture('s', { savedAt: 5000 }))
+    // The names' overview is refused; a Refresh read already started is answered late.
+    let answer: (v: unknown) => void = () => {}
+    let refuse: (e: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphOverview).mockReturnValueOnce(new Promise((_, r) => { refuse = r }) as never)
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture).not.toBeNull())
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled())
+    const refusal = new ApiError(403, 'owner authorization required', '{"code":"owner_only"}')
+    await act(async () => { refuse(refusal) })
+    await waitFor(() => expect(result.current.error).toBe(refusal))
+    await act(async () => { answer({ status: 'ready', layout: 'B1.0', nodes: [NODE(A, 0), NODE(B, 0.5)], cursor: null }) })
+    await act(async () => { await loadPicture('s') })
+    expect(result.current.picture).toBeNull()
+    expect(result.current.error).toBe(refusal)
+    expect(await loadPicture('s')).toBeNull()
+  })
+
   it('a lapsed sign-in (403 asking for auth) keeps the picture: a refresh recovers it', async () => {
     const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.picture).not.toBeNull())
