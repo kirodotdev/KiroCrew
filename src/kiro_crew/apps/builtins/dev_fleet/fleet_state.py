@@ -1318,13 +1318,12 @@ async def _build_fleet() -> dict:
         # "shipped" drives the UI's "safe to remove" affordance — require a
         # POSITIVELY clean worktree (dirty is False, not merely unknown), so
         # the confirm dialog never promises a removal the backend will refuse.
-        # `git cherry` is the costly read, so it runs last and only when the
-        # other three already hold.
+        # No `git cherry` count: a squash merge leaves every branch commit
+        # unmatched, so it read a merged PR as unmerged work. `_pr_status_cached`
+        # already drops a MERGED verdict this HEAD is not contained in, which is
+        # the prune verdict's rule too; it can only check a HEAD it could read.
         shipped = (
-            _is_pr_merged(pr)
-            and g["dirty"] is False
-            and not is_main
-            and await git_facts._git_ahead_cached(path) == 0
+            _is_pr_merged(pr) and g["dirty"] is False and not is_main and bool(g.get("head_oid"))
         )
 
         # Per-worktree context (issue/ticket links + purpose one-liner). Skipped
