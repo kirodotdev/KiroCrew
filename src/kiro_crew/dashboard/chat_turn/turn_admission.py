@@ -35,6 +35,7 @@ from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
 from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
 from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
 from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_workflow_from_turn
+from kiro_crew.kas_workflows.router import session_binding as kas_session_binding
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
@@ -149,6 +150,12 @@ _WORKTREE_NOT_READY_TEXT = (
     "This code channel's worktree is not ready, so the message was not run. "
     "Send it again in a moment."
 )
+
+
+def _drives_a_run_under(client: Any) -> bool:
+    """Whether *client*'s Kiro Agent process drives a run under *client*'s own session."""
+    binding = kas_session_binding(client)
+    return binding is not None and get_kas_workflow_router().drives_a_run_under(*binding)
 
 
 def _current_binding(turn) -> tuple:
@@ -1387,10 +1394,19 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # An observe turn (the same module) dispatches no prompt either, but it
     # streams: it reads the turn KAS started on this session by itself. On a
     # session this claim just created there is no such turn to read, and the
-    # turn is answered without a stream like a reconnect.
+    # turn is answered without a stream like a reconnect. A first claim of a
+    # session whose process drives a run under it is not that: the launch route
+    # starts a run without a claim, so the observe turn reads it, and leaves the
+    # session-start context to the next turn as the dispatchless turns do.
     turn._kas_observe = not is_slash and is_kas_observe_turn(message)
-    _dispatchless = _refused_native_todos or _kas_reconnect or (turn._kas_observe and is_new)
-    if _dispatchless and is_new and not resumed:
+    _observes_run_parent = turn._kas_observe and is_new and _drives_a_run_under(client)
+    _dispatchless = (
+        _refused_native_todos
+        or _kas_reconnect
+        or (turn._kas_observe and is_new and not _observes_run_parent)
+    )
+    _sends_no_prompt = _dispatchless or _observes_run_parent
+    if _sends_no_prompt and is_new and not resumed:
         # ``get_or_create`` has consumed the session's one-shot FRESH
         # observation, but this refusal dispatches no prompt. The native
         # session holds no history, so re-use the replay lease: the next
@@ -1398,7 +1414,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # plus member rules). A warm refusal has no observation to restore
         # and must not manufacture a duplicate.
         state.sessions.mark_provider_switch_replay(session_key)
-    elif _dispatchless and is_new and resumed:
+    elif _sends_no_prompt and is_new and resumed:
         # A speculative resume also arms is_new. Its native transcript
         # survives (``resumed`` must stay True so the next turn does not
         # replay history the session already holds -- the invariant that a
@@ -1574,7 +1590,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         state.push_slots_update()
         return _Flow.END
     if turn._kas_observe:
-        _observe_refusal = observe_kas_workflow_from_turn(slot.key, message, client, is_new=is_new)
+        _observe_refusal = observe_kas_workflow_from_turn(
+            slot.key, message, client, is_new=is_new and not _observes_run_parent
+        )
         if _observe_refusal is not None:
             slot.append("assistant", _observe_refusal, "msg msg-a")
             state.push_slots_update()

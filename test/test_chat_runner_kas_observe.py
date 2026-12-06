@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _runner_state, _slot
+from kas_workflow_helpers import driven
 
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
@@ -80,6 +81,61 @@ async def test_an_observe_turn_streams_the_engines_turn_and_sends_no_prompt(tmp_
     # Not a prompt the person submitted: no UserPromptSubmit hook ran for it.
     fired = [c.args[0] for c in state._hook_store.fire.await_args_list if c.args]
     assert HOOK_EVENT_USER_PROMPT_SUBMIT not in fired
+
+
+_ENDED = {"status": "completed", "workflowName": "investigate", "parentSessionId": "acp-parent"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("resumed", "owed"),
+    [(False, "mark_provider_switch_replay"), (True, "mark_needs_reinjection")],
+    ids=["fresh", "resumed"],
+)
+async def test_an_observe_turn_reads_a_runs_parent_session_no_turn_claimed_before(
+    tmp_path, router, resumed, owed
+):
+    # Given: a chat session no turn has claimed yet, whose process drives a run
+    # under it (the launch route starts a run so), and that run's end observe turn
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, True, resumed)
+    _kas_client(client)
+    client.client.runtime = driven(router, dict(_ENDED))
+    calls = _scripted(
+        client,
+        [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run found three issues."), _complete()],
+    )
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the observe turn runs as the session's first claim
+    await _drive(state, slot, message)
+
+    # Then: it reads Kiro Agent's turn, and leaves the session-start context to the
+    # chat's next turn, as a first claim that sends no prompt does
+    assert calls == {"observe": 1, "stream": 0}
+    assert any("three issues" in t for t in _texts(slot, "assistant"))
+    getattr(state.sessions, owed).assert_called()
+
+
+@pytest.mark.asyncio
+async def test_an_observe_turn_on_a_session_started_for_it_reads_nothing(tmp_path, router):
+    # Given: the run's parent session id, but a first claim on a process that does
+    # not drive the run (a session started afresh for this turn)
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, True, True)
+    _kas_client(client)
+    driven(router, dict(_ENDED))
+    calls = _scripted(client, [_complete()])
+    slot = _slot()
+    message = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+
+    # When: the observe turn runs
+    await _drive(state, slot, message)
+
+    # Then: nothing is read, and the chat says why
+    assert calls == {"observe": 0, "stream": 0}
+    assert any("no longer connected" in t for t in _texts(slot, "assistant"))
 
 
 @pytest.mark.asyncio
