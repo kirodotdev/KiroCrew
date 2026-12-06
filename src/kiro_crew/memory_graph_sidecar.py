@@ -149,6 +149,11 @@ class TooManyDiscs(ValueError):
     """A box select named more discs than the layout file has, or one twice."""
 
 
+class MoreBoxesThanDiscs(TooManyDiscs):
+    """More boxes than the layout file has discs: on the current revision this
+    is a box drawn on another build (one with more discs)."""
+
+
 def same_build(db: sqlite3.Connection, built_at: object) -> None:
     """The check every write of the upkeep pass makes (:func:`begin_write`):
     the file is still the build (``built_at``) the batch was planned against. An
@@ -704,7 +709,7 @@ class LayoutSidecar:
         if len({int(b[0]) for b in boxes}) != len(boxes):
             raise TooManyDiscs("each disc has one box")
         if len(boxes) > int(_one(db, "SELECT COUNT(*) FROM clusters")):
-            raise TooManyDiscs("more boxes than the layout has discs")
+            raise MoreBoxesThanDiscs("more boxes than the layout has discs")
 
     def ids_in_discs(
         self, boxes: Sequence[DiscBox], kinds: Iterable[str] | None = None
