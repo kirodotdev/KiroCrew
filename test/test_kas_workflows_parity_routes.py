@@ -398,6 +398,30 @@ async def test_slot_reconnect_route_sends_an_open_chat_its_reconnect_turn(kas, t
     assert kas.audits.count(("workflow.kas.reconnect", "allowed")) == 1
 
 
+async def test_slot_reconnect_route_refuses_a_chat_pause_all_holds(kas, tmp_path, monkeypatch):
+    from kiro_crew import crew_pause
+
+    # Given: an open chat that Pause all holds, whose automatic reconnects ran out
+    slot = SimpleNamespace(key="chat-1", project=str(tmp_path))
+    slot.enqueue_or_run_prompt = lambda *_a, **_k: pytest.fail("a paused chat gets no turn")
+    kas.router._reconnect_tries["chat-1"] = (3, 0.0)
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda held: held is slot)
+
+    # When: the person presses Reconnect on it
+    async with TestClient(TestServer(_app_with({"chat-1": slot}))) as client:
+        resp = await client.post("/api/workflows/kas/slots/chat-1/reconnect")
+        body = await resp.json()
+
+    # Then: main's paused-crew refusal, no turn queued, and the try count untouched
+    assert resp.status == 409
+    assert body == {
+        "error": "This crew is paused. Resume it from the Board.",
+        "code": "crew_paused",
+    }
+    assert kas.router._reconnect_tries["chat-1"] == (3, 0.0)
+    assert ("workflow.kas.reconnect", "allowed") not in kas.audits
+
+
 def test_launch_options_are_shape_checked():
     assert kas_handlers._launch_options({"model": "claude-opus-4", "effort": "high"}) == {
         "model": "claude-opus-4",

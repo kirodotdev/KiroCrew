@@ -172,6 +172,18 @@ async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
     return True
 
 
+def _busy_or_paused(slot: Any) -> bool:
+    """Whether a marker turn sent to *slot* now would wait: its turn runs, or Pause all holds it.
+
+    The senders skip such a chat instead of queuing behind it. Its runs
+    reattach on its next ordinary turn (``schedule_reattach``), which for a held
+    chat comes after Resume all.
+    """
+    from kiro_crew import crew_pause
+
+    return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
+
+
 def boot_recovery_enabled(config: Any) -> bool:
     """Boot recovery runs only on KAS, and only with the KAS workflows switch on.
 
@@ -196,8 +208,9 @@ async def recover_runs_on_boot(
     runs read stale to KAS. Then re-reads the gate (the operator may have
     changed it meanwhile) and hands the router the open chats' project folders
     to list first, and this gateway's chats: one reconnect turn per chat,
-    awaited, so the router's concurrency bound holds. Never calls ``resumeAll``
-    (see :meth:`KasWorkflowRouter.recover_on_boot`).
+    awaited, so the router's concurrency bound holds. A chat whose turn runs or
+    that Pause all holds gets none (:func:`_busy_or_paused`). Never calls
+    ``resumeAll`` (see :meth:`KasWorkflowRouter.recover_on_boot`).
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.kas_workflows import router as router_mod
@@ -223,8 +236,8 @@ async def recover_runs_on_boot(
         slot = state.get_slot(slot_key)
         if slot is None:
             return False
-        if getattr(slot, "running", False):
-            # Its own turn reattaches it (KasWorkflowRouter.schedule_reattach).
+        if _busy_or_paused(slot):
+            # Its own next turn reattaches it (KasWorkflowRouter.schedule_reattach).
             return False
         if not await _send_reconnect(state, router, slot_key):
             return False
@@ -303,11 +316,6 @@ def observe_turn_starter(state: Any) -> Any:
     (``take_observe``), as the router drops it for a start refused at once.
     """
 
-    def cannot_run_now(slot: Any) -> bool:
-        from kiro_crew import crew_pause
-
-        return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
-
     def enqueue(slot: Any, message: str) -> bool:
         from kiro_crew.dashboard.chat import _run_chat
 
@@ -327,7 +335,7 @@ def observe_turn_starter(state: Any) -> Any:
             if slot is not None:
                 await load_window_off_loop(slot)
                 slot = state.get_slot(slot_key)
-            if slot is not None and not cannot_run_now(slot):
+            if slot is not None and not _busy_or_paused(slot):
                 started = enqueue(slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
@@ -338,7 +346,7 @@ def observe_turn_starter(state: Any) -> Any:
 
     def start(slot_key: str, message: str) -> bool:
         slot = state.get_slot(slot_key)
-        if slot is None or cannot_run_now(slot):
+        if slot is None or _busy_or_paused(slot):
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)
@@ -959,17 +967,26 @@ async def api_kas_slot_reconnect(request: web.Request) -> web.Response:
 
     Sends the chat a reconnect turn, which loads its unfinished runs on the
     chat's live Kiro Agent process and resumes any a restart interrupted.
-    Resets the automatic-reconnect try count for that chat.
+    Resets the automatic-reconnect try count for that chat. A chat Pause all
+    holds is refused with the send's paused-crew answer, so no turn waits
+    behind the pause and the try count stays as it was.
     """
     refusal = await _refusal(request, "workflow.kas.reconnect")
     if refusal is not None:
         return refusal
+    from kiro_crew import crew_pause
     from kiro_crew.kas_workflows.router import get_router
 
-    router = get_router()
+    state = request.app.get("state")
     slot_key = request.match_info["slot"]
+    slot = state.get_slot(slot_key) if state is not None else None
+    if slot is not None and crew_pause.holds_slot(slot):
+        from kiro_crew.bot_pause import paused_text
+
+        return _error(paused_text(slot, "send"), "crew_paused", 409)
+    router = get_router()
     router.reset_reconnect_tries(slot_key)
-    if not await _send_reconnect(request.app.get("state"), router, slot_key):
+    if not await _send_reconnect(state, router, slot_key):
         return _error("slot must name an open chat", "invalid_slot", 400)
     _audit_authorization(request, "workflow.kas.reconnect", "allowed")
     return web.json_response({"slot": slot_key}, status=202)

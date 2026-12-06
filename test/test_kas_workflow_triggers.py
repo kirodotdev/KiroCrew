@@ -435,6 +435,25 @@ async def test_a_busy_chat_is_reconnected_once_its_turn_settles(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_chat_pause_all_holds_gets_no_reconnect_turn_and_keeps_its_run(monkeypatch):
+    from kiro_crew import crew_pause
+
+    # Given: an idle chat that Pause all holds, whose run's process crashed
+    router = _undriven_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _Chat()
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot is chat)
+
+    # When: the crash pass reaches the chat
+    sent = await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1)
+
+    # Then: no reconnect turn is queued, and the run waits for the chat's next turn
+    assert sent == [] and chat.sent == []
+    assert router._undriven_live("chat-1") == ["w1"]
+
+
+@pytest.mark.asyncio
 async def test_a_chat_still_busy_after_its_turn_is_left_to_its_next_turn(monkeypatch):
     router = _undriven_router()
     monkeypatch.setattr(router_mod, "_ROUTER", router)

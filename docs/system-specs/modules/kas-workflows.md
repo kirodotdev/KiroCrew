@@ -452,7 +452,9 @@ any other reason, a finished one and one with no live process hold nothing.
   sent nothing. `schedule_reattach` runs it in the background on an ordinary chat
   turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
   chat every 120 s and three tries per loss; with `only` it names, and marks tried,
-  only the chats given.
+  only the chats given. The automatic reconnects (the crash pass, boot recovery)
+  skip a chat whose turn runs or that Pause all holds, and its next ordinary turn
+  reattaches its runs; for a held chat that turn comes after Resume all.
 - `slots_driven_by(runtime)` names the chats of the unfinished runs routed to a
   process, alive or not, so it still answers when read at that process's death.
   With `due_reconnects(only=...)` it serves the dashboard's crash pass: after a Kiro
@@ -546,21 +548,25 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
   No read sends a turn or decides a held approval. `POST .../slots/{slot}/reconnect`
-  sends a chat its reconnect turn at once and resets its automatic tries. Every
+  sends a chat its reconnect turn at once and resets its automatic tries. For a
+  chat Pause all holds it answers 409 `crew_paused` with the send's text,
+  `bot_pause.paused_text(slot, "send")` ("This crew is paused. Resume it from the
+  Board."), queues nothing and leaves the tries as they were. Every
   reconnect turn (this route, the crash pass, boot recovery) goes through
   `_send_reconnect`, which loads a chat's transcript window off the loop first
   (`load_window_off_loop`), since a chat restored at gateway start has not read it.
   The crash pass and boot recovery load it before they check whether the chat is
-  busy or the gateway is stopping, so a turn the person starts during the read is
-  seen and gets no reconnect turn queued behind it.
+  busy, held by Pause all (`_busy_or_paused`) or the gateway is stopping, so a turn
+  the person starts during the read is seen and gets no reconnect turn queued
+  behind it.
 - When a Kiro Agent process crashes (`runtime_death.subscribe`, a death whose
   `expected` is False), the dashboard waits `EXIT_RECONNECT_WAIT_SECS` (45 s: KAS's
   30 s claim on the dead process's runs plus 15 s) and sends a reconnect turn to
   each chat whose runs that process drove (`slots_driven_by`) and that
   `due_reconnects(only=...)` names (`kas_workflow_triggers.reconnect_after_process_exit`),
   after waiting up to `BOOT_RECOVERY_TURN_SECS` for a chat's running turn; a chat
-  still busy is left to its next ordinary turn. A crash inside the wait moves the one
-  pass to the same delay after it. A teardown the gateway chose, an idle expiry
+  still busy, or one Pause all holds, is left to its next ordinary turn. A crash
+  inside the wait moves the one pass to the same delay after it. A teardown the gateway chose, an idle expiry
   included, sends nothing, nor does anything while the gateway stops or with the
   switch off.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
@@ -571,7 +577,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
   `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
-  chat busy with a turn gets no extra one: that turn reattaches its runs.
+  chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
+  chat Pause all holds: its runs wait for its first turn after Resume all.
 - The rewind, edit-resend and regenerate routes refuse with the rewind guard's 409
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
