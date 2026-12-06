@@ -293,6 +293,11 @@ Resources:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
           Description: Allow all outbound
+        # A dual-stack subnet gives the instance an IPv6 address, and a
+        # bootstrap download that resolves to IPv6 first hangs without this.
+        - IpProtocol: "-1"
+          CidrIpv6: ::/0
+          Description: Allow all outbound
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:instance", Value: !Ref StackTag }

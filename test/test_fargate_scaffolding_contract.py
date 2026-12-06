@@ -486,9 +486,25 @@ def test_the_shared_security_group_has_no_ingress() -> None:
     owner and one reachable by the internet, and it would not fail any functional
     check.
     """
-    properties = _load(BASE)["Resources"]["TaskSecurityGroup"]["Properties"]
+    resources = _load(BASE)["Resources"]
+    properties = resources["TaskSecurityGroup"]["Properties"]
     assert "SecurityGroupIngress" not in properties
+    assert not [r for r in resources.values() if r["Type"] == "AWS::EC2::SecurityGroupIngress"]
     assert properties["SecurityGroupEgress"], "the task must still be able to pull its image"
+
+
+def test_the_shared_security_group_lets_ipv6_out_as_it_lets_ipv4_out() -> None:
+    """A task with an IPv6 address must not hang on a connection that goes IPv6 first."""
+    egress = _load(BASE)["Resources"]["TaskSecurityGroup"]["Properties"]["SecurityGroupEgress"]
+
+    def rest(rule: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in rule.items() if k not in ("CidrIp", "CidrIpv6")}
+
+    v4 = [rest(r) for r in egress if r.get("CidrIp") == "0.0.0.0/0"]
+    v6 = [rest(r) for r in egress if r.get("CidrIpv6") == "::/0"]
+    assert v4, "the task must still reach the internet over IPv4"
+    assert v6 == v4
+    assert len(egress) == len(v4) + len(v6)
 
 
 # The outputs are the launch spec's configuration home, so their KEYS are the

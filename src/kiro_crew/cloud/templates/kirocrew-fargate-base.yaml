@@ -82,6 +82,11 @@ Resources:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
           Description: Allow all outbound
+        # A task in a dual-stack subnet can get an IPv6 address, and a
+        # connection that resolves to IPv6 first hangs without this.
+        - IpProtocol: "-1"
+          CidrIpv6: ::/0
+          Description: Allow all outbound
       Tags:
         - { Key: "kirocrew:managed", Value: "true" }
         - { Key: "kirocrew:fargate", Value: !Ref StackTag }
