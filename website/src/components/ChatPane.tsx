@@ -74,8 +74,9 @@ import { selectionCapabilitiesFailed } from '../lib/effort'
 import { isUnpinnedModel } from '../lib/jevRoute'
 import { useQueuedMessageActions } from '../hooks/useQueuedMessageActions'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
-import { useAppSelector, useAppDispatch, store } from '../store'
+import { useAppSelector, useAppDispatch, useAppStore, store } from '../store'
 import { PANE_HYDRATE_LIMIT, selectPageLoaded, selectSlotMessages, selectSlotStreamState, selectSlotToolLog, selectComposerBusy, hydrateSlotMessages, clearSlotHydrated, holdHydratedSlotPane, appendSlotMessage, loadOlderMessages, loadOlderSlotMessages, stageToMainComposer, pendingQuestionFor } from '../store/chatSlice'
+import { takeHeldText, useHeldText } from '../utils/composerRestore'
 import { useHeldWindowWarm } from './chat/useHeldWindowWarm'
 import { deriveFollowUpOptions } from '../app-sdk/protocol'
 import { useShownFollowUps } from '../app-sdk/chatPanelHideContext'
@@ -243,6 +244,16 @@ export default function ChatPane({
     const carried = carryIntoComposer(text, [])
     setInput((cur) => mergeCarriedDraft(cur, carried))
   }, [mainComposerAppend, slotKey, dispatch, carryIntoComposer, setInput])
+  // Text `keepInComposer` held for this slot (the browser would not store it) enters through that hand-off.
+  // Read the live store, not this render's value: another host may have staged
+  // its own held text earlier in this same commit.
+  const reduxStore = useAppStore()
+  const heldText = useHeldText(slotKey)
+  useEffect(() => {
+    if (heldText === undefined || reduxStore.getState().chat.mainComposerAppend) return
+    const text = takeHeldText(slotKey)
+    if (text !== undefined) dispatch(stageToMainComposer({ slot: slotKey, text }))
+  }, [heldText, mainComposerAppend, slotKey, dispatch, reduxStore])
   const streamState = useAppSelector((s) => selectSlotStreamState(s, slotKey))
   const toolsReturned = useAppSelector((s) => allToolCallsReturned(selectSlotToolLog(s, slotKey)))
   const running = streamState !== 'idle'
