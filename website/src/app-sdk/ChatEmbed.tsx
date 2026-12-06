@@ -18,7 +18,8 @@
  * failing backs off to at most 30s, and once it has kept failing for
  * EMBED_STALL_MS (counted from its first failure) the page on screen is
  * flagged as stale instead of still reading as running. A poll whose reads
- * have answered 404 for that long in a row stops instead of backing off.
+ * have answered 404 for that long in a row backs off on that 404 run, and
+ * stops once it reaches EMBED_MISSING_RECHECK_MS.
  *
  * The poll is BOUNDED (chat-core P5-e): it asks the slot-detail endpoint for
  * the newest `EMBED_PAGE_LIMIT` rows, and the transcript's "load earlier" bar
@@ -404,6 +405,14 @@ export const EMBED_STREAM_IDLE_MS = RUNNING_POLL_MS * 2 + 500
 export const EMBED_STALL_MS = 10_000
 /** Ceiling of the failing poll's back-off. Exported for tests. */
 export const EMBED_STALL_POLL_MAX_MS = 30_000
+/** How long reads may answer 404 in a row before the poll stops for good. A
+ *  restarted gateway answers 404 for an open tab until it restores it, one tab
+ *  at a time (about 10 s for 130 tabs, plus a pause of up to 10 s after a
+ *  crash), so the poll re-checks on its back-off through this window: about
+ *  five reads past the stall. shortcut: a restore slower than this still stops
+ *  the poll until a push read, Reconnect or a send; a loading answer from the
+ *  slot read would remove the window. Exported for tests. */
+export const EMBED_MISSING_RECHECK_MS = 120_000
 /** Backstop poll while the host's push channel is up and reads succeed: a
  *  change the channel failed to signal still shows within this long. Exported
  *  for tests. */
@@ -466,13 +475,15 @@ export function embedMissingOutageMs(runs: FailureRuns, key: string, state: Poll
 
 /** The slot's reads have answered 404 for the stall window
  *  (`embedMissingOutageMs`); with a page held, `gone` is reported by then.
- *  No timed read can bring a removed slot back, so the poll stops here; any
+ *  From here the poll only re-checks it slowly (`embedPollInterval`); any
  *  other read that succeeds ends the error state and the cadence with it. */
 function embedSlotMissing(state: PollState, outage: number): boolean {
   return state.status === 'error' && outage >= EMBED_STALL_MS && isMissingSlotError(state.error)
 }
 
-/** Next poll delay, or `false` once the slot is missing (`embedSlotMissing`).
+/** Next poll delay, or `false` once the slot has stayed missing
+ *  (`embedSlotMissing`) for EMBED_MISSING_RECHECK_MS; until then a missing
+ *  slot backs off on its 404 run.
  *  A healthy poll runs at the running/idle cadence, or at the backstop cadence
  *  while `pushed` (the host's push channel is up). A failing one ignores
  *  `pushed`: it keeps the running/idle cadence until the outage reaches
@@ -490,7 +501,10 @@ export function embedPollInterval(
     return running ? EMBED_PUSH_BACKSTOP_RUNNING_MS : EMBED_PUSH_BACKSTOP_IDLE_MS
   }
   const base = running ? RUNNING_POLL_MS : 5000
-  if (embedSlotMissing(state, missingOutage)) return false
+  if (embedSlotMissing(state, missingOutage)) {
+    if (missingOutage >= EMBED_MISSING_RECHECK_MS) return false
+    return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, missingOutage))
+  }
   if (state.status !== 'error' || outage < EMBED_STALL_MS) return base
   return Math.min(EMBED_STALL_POLL_MAX_MS, Math.max(base, outage))
 }
@@ -641,9 +655,9 @@ function ChatEmbed({
     // A failing read is the poll's to retry, on its backing-off cadence: a
     // push read would hit the failing endpoint every gap while frames keep
     // coming. The signal is dropped, not held: the poll's next good read
-    // already carries the change. A missing slot has no poll left to retry
-    // it, so its signals and reconnects still read: that is how a slot that
-    // answers again comes back.
+    // already carries the change. A missing slot's poll only re-checks it
+    // slowly, then stops, so its signals and reconnects still read: that is
+    // how a slot that answers again comes back at once.
     const failing = () => {
       const state = queryState()
       if (state?.status !== 'error') return false
