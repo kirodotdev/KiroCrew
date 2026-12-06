@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
-from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy, cron_store_lock
 
 logger = logging.getLogger("kiro_crew.cron")
 
@@ -44,45 +44,53 @@ def migrate_legacy_store(store_dir: Path) -> None:
     A build from before this move reads only the old location and finds no jobs.
     To go back, copy ``cron-store/crons.json`` to ``crons.json``.
     """
-    legacy = store_dir / LEGACY_CRONS_FILE
-    target = store_dir / _CRONS_FILE
-    marker = target.parent / MARKER
     try:
-        has_legacy = os.path.lexists(legacy)
-        if not has_legacy:
-            if marker.exists():
-                return
-            # Nothing to move: record the layout without the store lock, so a first write
-            # on a fresh home is not held up by a lock another process holds.
-            target.parent.mkdir(mode=0o700, exist_ok=True)
-            atomic_write(marker, "1\n")
-            return
-        with cron_store_lock(store_dir):
-            target.parent.mkdir(mode=0o700, exist_ok=True)
-            has_legacy = os.path.lexists(legacy)
-            marked = marker.exists()
-            if (
-                has_legacy
-                and not marked
-                and not os.path.lexists(target)
-                and _adopt_legacy(legacy, target, store_dir, marker)
-            ):
-                logger.info("Moved the cron store to %s", target)
-                return
-            elif has_legacy:
-                kept = _retired_name(store_dir)
-                replace_with_retry(legacy, kept)
-                logger.warning(
-                    "Ignored a cron store at the old location beside %s; kept it as %s",
-                    target,
-                    kept,
-                )
-            if not marked:
-                atomic_write(marker, "1\n")
+        _move_legacy_store(store_dir)
     except Exception:  # noqa: BLE001 -- a failed move leaves both files where they were
         # Writers find out through ``writable_store_path``, which refuses while the old
         # store is unmoved or the layout is not recorded.
         logger.warning("Could not move the cron store to its new location", exc_info=True)
+
+
+def _move_legacy_store(store_dir: Path) -> None:
+    """The move :func:`migrate_legacy_store` describes. Raises what stopped it.
+
+    :class:`CronStoreBusy` means only the store lock was held, and nothing moved.
+    """
+    legacy = store_dir / LEGACY_CRONS_FILE
+    target = store_dir / _CRONS_FILE
+    marker = target.parent / MARKER
+    has_legacy = os.path.lexists(legacy)
+    if not has_legacy:
+        if marker.exists():
+            return
+        # Nothing to move: record the layout without the store lock, so a first write
+        # on a fresh home is not held up by a lock another process holds.
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        atomic_write(marker, "1\n")
+        return
+    with cron_store_lock(store_dir):
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        has_legacy = os.path.lexists(legacy)
+        marked = marker.exists()
+        if (
+            has_legacy
+            and not marked
+            and not os.path.lexists(target)
+            and _adopt_legacy(legacy, target, store_dir, marker)
+        ):
+            logger.info("Moved the cron store to %s", target)
+            return
+        elif has_legacy:
+            kept = _retired_name(store_dir)
+            replace_with_retry(legacy, kept)
+            logger.warning(
+                "Ignored a cron store at the old location beside %s; kept it as %s",
+                target,
+                kept,
+            )
+        if not marked:
+            atomic_write(marker, "1\n")
 
 
 def _retired_name(store_dir: Path) -> Path:
@@ -236,8 +244,16 @@ def writable_store_path(store_dir: Path) -> Path:
     to be moved. A writer handed the new path then would save an empty store beside the
     real jobs, and the next move would keep that one and set the real jobs aside.
     Readers use :func:`store_path`, which still finds the jobs in that state.
+
+    Raises :class:`CronStoreBusy` instead when the move waited on a held store lock and
+    nothing else stopped it, so a caller treats it like any other busy store and retries.
     """
-    migrate_legacy_store(store_dir)
+    try:
+        _move_legacy_store(store_dir)
+    except CronStoreBusy:
+        raise
+    except Exception:  # noqa: BLE001 -- refused below, after the state is re-read
+        logger.warning("Could not move the cron store to its new location", exc_info=True)
     legacy = store_dir / LEGACY_CRONS_FILE
     if store_unmoved(store_dir):
         raise CronStoreMigrationError(

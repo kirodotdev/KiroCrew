@@ -193,6 +193,7 @@ def test_the_commands_skill_points_a_sandboxed_agent_at_the_cron_tools() -> None
 def test_a_writer_is_refused_while_the_old_location_store_could_not_be_moved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A failure other than a busy lock (``test_cron_store_unmoved_busy``) refuses writers."""
     from contextlib import contextmanager
 
     from kiro_crew.cron_service import store_location
@@ -203,7 +204,7 @@ def test_a_writer_is_refused_while_the_old_location_store_could_not_be_moved(
 
     @contextmanager
     def _held(*_args: object, **_kwargs: object):
-        raise TimeoutError("the store lock is held")
+        raise PermissionError(13, "Permission denied", str(tmp_path / ".crons.lock"))
         yield
 
     monkeypatch.setattr(store_location, "cron_store_lock", _held)

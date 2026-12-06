@@ -187,8 +187,9 @@ def _prepare_writable_path(self: CronService) -> None:
     Construction reads through ``store_path`` and writes nothing, so a read-only caller
     (``cron list``, a sandboxed reader) never needs the move and the async factory never
     waits on its lock. A writer reaches this before it takes the store lock, because the
-    move takes that lock itself. Raises :class:`CronStoreMigrationError` when the move
-    could not run, so nothing is saved beside the old-location jobs.
+    move takes that lock itself. Raises :class:`CronStoreBusy` when the move only waited
+    on a held store lock, and :class:`CronStoreMigrationError` when anything else stopped
+    it, so nothing is saved beside the old-location jobs.
     """
     if self._path_writable:
         return
