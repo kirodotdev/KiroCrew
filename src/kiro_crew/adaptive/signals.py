@@ -35,7 +35,8 @@ Three things the classifier deliberately keeps apart:
 
 Errors that are not congestion -- permission denied, invalid params, context
 length, deny-rule refusals -- are the caller's job to exclude before they
-reach ``attributable_timeout_rate``; this module only reads the rate.
+reach ``attributable_timeout_rate`` and ``attributable_timeouts``; this module
+only reads them.
 """
 
 from __future__ import annotations
@@ -114,6 +115,8 @@ class Thresholds:
     proc_ratio: float = 0.9
     #: Attributable start-timeout / stall rate over the window (0..1).
     timeout_rate: float = 0.2
+    #: Attributable timeouts the window needs: one is a slow server or start, not the host.
+    timeout_min_events: int = 2
     #: p95 session-start latency that counts as a slow start.
     start_p95_ms: float = 30_000.0
     #: Completion rate (done / admitted over the window) below which the host
@@ -217,6 +220,9 @@ class Sample:
     start_latency_p95_ms: float = 0.0
     #: Attributable start timeouts / stalls over the window, as a rate 0..1.
     attributable_timeout_rate: float = 0.0
+    #: Distinct attributable timeouts / stalls in the window, as a count: a run that
+    #: failed at its own timed-out start counts once, with that start.
+    attributable_timeouts: int = 0
     #: done / admitted over the window (1.0 when nothing was admitted).
     completion_rate: float = 1.0
     admitted_in_window: int = 0
@@ -375,7 +381,10 @@ def classify(sample: Sample, th: Thresholds) -> PressureReport:
 
     if sample.start_latency_p95_ms >= th.start_p95_ms > 0:
         signals.add(SIGNAL_START_LATENCY)
-    if sample.attributable_timeout_rate >= th.timeout_rate > 0:
+    if (
+        sample.attributable_timeouts >= th.timeout_min_events
+        and sample.attributable_timeout_rate >= th.timeout_rate > 0
+    ):
         signals.add(SIGNAL_TIMEOUTS)
     if (
         sample.admitted_in_window >= th.completion_min_admitted

@@ -295,7 +295,58 @@ async def acquire_session(
 
     Returns ``(client, is_new, resumed, is_cc, use_session_sharing)``; the last is False
     when the shared runtime was unavailable and the run fell back to a dedicated process.
+
+    Every start path of a run passes here: the shared runtime, its replacement session,
+    the fallback to a dedicated process and a dedicated process. A start that fails
+    leaves the run the adaptive controller's id for the timed-out ``session/new`` it
+    failed with (``_timed_out_start_sample``), or 0, so the controller counts that start
+    and the run's failure as one timeout.
     """
+    try:
+        return await _start_session(
+            self,
+            info,
+            session_key,
+            agent,
+            parent_policy=parent_policy,
+            extra_kwargs=extra_kwargs,
+            use_session_sharing=use_session_sharing,
+        )
+    except BaseException as exc:
+        # BaseException: a run its deadline or a reap cancels while it waits for its
+        # timed-out start's late answer failed with that start too.
+        info._timed_out_start_sample = _timed_out_start_sample(exc)
+        raise
+
+
+def _timed_out_start_sample(exc: BaseException) -> int:
+    """The ``start_sample`` of the ``AcpSessionStartTimeout`` on *exc*'s chain, or 0.
+
+    The provider raises its own error from the timeout and the late-start wait raises
+    while it handles one, so the timeout is often a cause of *exc*, not *exc* itself.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        sample = getattr(link, "start_sample", 0)
+        if isinstance(sample, int) and sample > 0:
+            return sample
+        link = link.__cause__ or link.__context__
+    return 0
+
+
+async def _start_session(
+    self: RunEventCoordinator,
+    info: SubagentInfo,
+    session_key: str,
+    agent: str,
+    *,
+    parent_policy: str,
+    extra_kwargs: dict[str, Any],
+    use_session_sharing: bool,
+) -> tuple[Any, bool, bool, bool, bool]:
+    """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout

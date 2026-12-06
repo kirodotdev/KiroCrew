@@ -68,7 +68,7 @@ has a "not measured" value and an unmeasured field never fires.
 | `fds` | `/proc/self/fd` or `/dev/fd` count vs `RLIMIT_NOFILE` soft | both tracks | `>= 80 %` of the limit |
 | `procs` | daemon `stats.admission.host_budget` (`procs` / `max_procs`) | both tracks | `>= 90 %` of the budget |
 | `start_latency` | `record_start(duration_ms, ...)` hook (session/new, backend initialize) | both tracks | p95 over the window `>= 30 s` |
-| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) |
+| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) from at least `timeout_min_events` (2) distinct attributable timeouts in the window, so one timed-out start is a single signal; a subagent run whose session start (shared, replacement shared, fallback or dedicated) failed with its own timed-out `session/new` keeps that start's sample id (`AcpSessionStartTimeout.start_sample`, read off the error's chain in `acquire_session`) and counts once with it while the start is in the window |
 | `completion_rate` | successful runs / successful plus attributable runs finished in window (needs >= 5; `non_congestion` runs are left out) | both tracks | `< 0.5` |
 | `slow_keys` | distinct PoolKeys with a slow or failing start in the window | both tracks | `>= 2` |
 | `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate); a backend that answered `initialize` with an error settles `refused`, which is not one | both tracks; **sufficient alone for the gate** | `>= 2` in window, from `>= slow_keys` (2) servers (below) |

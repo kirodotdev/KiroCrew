@@ -117,12 +117,17 @@ class AcpSessionStartTimeout(AcpRequestTimeout):
     collector tear it down. Re-queuing the task, or starting a dedicated
     process in its place, would leave that session running unowned.
     ``collector`` is None when the request never reached the wire (nothing to
-    own).
+    own). ``start_sample`` is the adaptive controller's id for this start's
+    timed-out sample (0 when none was recorded): the run that owned the start
+    keeps it, so its failure while starting counts once with the start.
     """
 
-    def __init__(self, message: str, *, collector: "StartCollector | None") -> None:
+    def __init__(
+        self, message: str, *, collector: "StartCollector | None", start_sample: int = 0
+    ) -> None:
         super().__init__(message)
         self.collector = collector
+        self.start_sample = start_sample
         # Every instance of this type is by definition a session start that did
         # not answer in time; see AcpRequestTimeout.session_start_failed.
         self.session_start_failed = True
@@ -818,7 +823,7 @@ async def create_session(
     except AcpRequestTimeout as exc:
         # A start that outlived its budget is the congestion signal the
         # controller keys its decrease on (attributable timeout).
-        runtime_start._record_session_start(start_t0, ok=False, attributable_timeout=True)
+        sample = runtime_start._record_session_start(start_t0, ok=False, attributable_timeout=True)
         # Read the staged MCP reports before the finally below clears them.
         stalled = self._session_start_stalled(exc, METHOD_SESSION_NEW, wire_servers)
         collector = self._collect_late_start(
@@ -860,7 +865,9 @@ async def create_session(
         )
         if collector is None:
             permit.release()
-        raise AcpSessionStartTimeout(str(stalled), collector=collector) from exc
+        raise AcpSessionStartTimeout(
+            str(stalled), collector=collector, start_sample=sample
+        ) from exc
     except BaseException:
         permit.release()
         runtime_start._record_session_start(start_t0, ok=False)
