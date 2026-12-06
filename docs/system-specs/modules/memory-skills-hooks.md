@@ -2405,8 +2405,7 @@ child ran; a reconcile that fails there leaves the build for the next read or me
 finish, not to a new build. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
-the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` (on Windows
-`.graph_layout.sqlite.<pid>.building`) until it is adopted; starting a build first tries to remove every such file left beside
+the layout instead of one per fifth of the store. A build writes `.graph_layout.sqlite.<pid>.<random>.building` until it is adopted; starting a build first tries to remove every such file left beside
 the store, so a build that a gateway restart cut short leaves nothing behind
 (`memory_graph_service._drop_unadopted_builds`). A memory write never touches the layout, so a graph
 failure cannot fail a write. Until the first build finishes every route answers
@@ -2455,8 +2454,8 @@ the rest, in one step at its end), and a phase with no count stays at its span's
 begins, so the number only grows within one build. It is cut down to 4 places and reaches
 `TOP` (0.97) only with the titles' end call, once they are committed: the rest is the
 adoption and the poll that answers `ready`, so a `building` answer never reads as done.
-The child times the build from before the chain's load, and files that time. With no usable file (before the child's first write, on
-Windows, a cut-off or foreign file) the answer has no `progress`.
+The child times the build from before the chain's load, and files that time. With no usable file (before the child's first write, a
+cut-off or foreign file) the answer has no `progress`.
 The tab says it is loading while the answer is `building` and while its first overview
 read is still in flight. Under the line it shows the shared `Progress` bar
 (`memoryGraph/GraphLoading.tsx`): filled to `progress` when the answer carries it,
@@ -2464,7 +2463,7 @@ indeterminate when it does not: an empty track (no value, the indicator not draw
 the first 3 s (`SWEEP_AFTER_MS`), and only then the sweep, so an ordinary open (the first
 read in flight, then a number within a second or two) goes from the empty track straight
 to the fill and nothing ever stands right of where the bar is next; the sweep is left for a
-wait that has had no number for 3 s (Windows, an older gateway, a child that never
+wait that has had no number for 3 s (an older gateway, a child that never
 reports, or a retried read that takes that long). The bar shows the largest share it was given since it
 mounted, so it never goes back (a build that fails and starts again holds the bar until
 the new one passes it) and a poll with no share keeps the fill. The fill glides to each
@@ -2717,8 +2716,8 @@ in the sidecar's meta); a cursor from older weights, after a decay-rate change o
 the daily refresh, reads the box again from its first page instead of skipping rows.
 A graph request never waits on a layout build: the build runs in its own child,
 one per store, and a request during it answers `building` at once. The gateway's
-paced memory loop also builds layouts before the tab is opened, except on Windows
-(below; `memory_graph_service.start_due_build`, from `_repair_member_memory` once the boot's
+paced memory loop also builds layouts before the tab is opened
+(`memory_graph_service.start_due_build`, from `_repair_member_memory` once the boot's
 migration and re-embedding are over). Each pass takes the open stores (Global, and a
 bot store once something has opened it since boot) and every other store
 `active_store_names` lists, by its database path: the loop never opens a store
@@ -2825,21 +2824,15 @@ written at the default `agent.log_level` too (`log_gate.info_past_default_gate`)
 one WARNING when the child fails, both naming the
 store, never its path.
 
-On Windows the gateway keeps the plain build child and builds no layout before its
-first open (#46207); `memory_graph_files.child_tied_to_gateway` is the one place
-that decides, and the spawn, the memory loop and the stop ask it. The child there
-is the plain one, `python -m kiro_crew.memory_graph_layout build <db> <out>` with
-stdin, stdout and stderr `DEVNULL`, with no tie to the gateway. The memory loop
-starts no build, so a store's layout is built at its first graph open. If the
-gateway stops or dies during a build, the child finishes that one build and exits,
-nobody adopts its output, and the next build's start removes its work file. Its
-work file is named by the gateway's pid alone, a first graph open spawns it whatever
-the stop signal says, `_stop_memory_startup` leaves it running, and the plain child
-files no `build_seconds`, so the gateway reads no build time from its file and logs
-no INFO line. A failed build and
-`StoreGraph.stop` remove only the work file: its `-journal` is left
-for the next build's start, and a stop whose wait times out raises before the
-removal. The failure warning names the store, never its path, on every platform.
+On Windows no thread in the build child reads its stdin pipe (#46207): a read left
+waiting on a pipe handle there holds up other calls on the same handle, and the
+build stalled behind it. The parent watcher alone ties the child there, at its next
+poll, an in-place restart included: there it starts a new gateway process and ends
+the old one. The worst case above happens there while the watcher cannot prove the
+gateway's pid gone, as when another process takes that pid within one poll of its
+end. Everything else above holds on Windows too, the build before the first open included;
+`memory_graph_files.child_tied_to_gateway` is the one place that decides, and it
+holds on every platform.
 
 The node
 route redacts each id and label on its own, a page at a time
