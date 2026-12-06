@@ -3169,6 +3169,7 @@
         "launch_name": "প্রদর্শিত নাম",
         "launch_options": "চালু করার বিকল্প",
         "launch_step_default": "ধাপের ডিফল্ট",
+        "launched": "একটি নতুন চ্যাটে শুরু হয়েছে।",
         "loading_recipes": "ওয়ার্কফ্লো লোড হচ্ছে…",
         "loading_step": "ধাপ লোড হচ্ছে…",
         "loop_exhausted_group": "{{loop}}: পুনরাবৃত্তি শেষ",

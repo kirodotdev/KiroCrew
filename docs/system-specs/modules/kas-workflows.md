@@ -817,13 +817,7 @@ Stop only.
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
   Runner list a project's recipes with a launch form (`KasLaunchForm.tsx`) and
   the project's runs: its whole run history from Kiro Agent, each row replaced
-  by its live copy (`useProjectRunRows`). A launch from either form creates a
-  chat in the Workflows folder, starts the run in it and opens that chat
-  (`useOpenChat`) only while the person is still where they launched: a person
-  who opened another chat meanwhile (`forkMayOpen`, the rule a create or a fork
-  follows) or left the form's page stays there, and the chat is listed in its
-  folder; a refused launch keeps the form, its inputs and the reason
-  under "Couldn't start the run". Customize draws them as cards
+  by its live copy (`useProjectRunRows`). Customize draws them as cards
   (`KasRunView.tsx`). In the Task Runner they are the fourth tab, Workflows,
   after Compose, From Spec and From YAML (`KasTaskRunnerSection.tsx`), with no
   Agent and Workspace row, since a workflow takes its folder from the Project

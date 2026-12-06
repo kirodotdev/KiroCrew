@@ -972,6 +972,7 @@
         "launch_name": "Display name",
         "launch_options": "Launch options",
         "launch_step_default": "Step default",
+        "launched": "Started in a new chat.",
         "loading_recipes": "Loading workflows…",
         "loading_step": "Loading step…",
         "loop_exhausted_group": "{{loop}}: out of passes",
