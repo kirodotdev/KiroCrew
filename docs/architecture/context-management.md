@@ -818,7 +818,8 @@ process liveness rather than on file age — a directory is removed only once ev
 process group recorded in its `.owner` marker is dead **and** the whole tree has
 been idle past a grace window, and an ownerless directory is never deleted in place: after a
 week with no write in the default root, one with an allocator's name is moved into the sweep's
-quarantine. On macOS the Seatbelt
+quarantine. Any other ownerless one stays where it is, and `kirocrew doctor` counts them, with
+their size and oldest last write (`doctor_checks/scratch.py`). On macOS the Seatbelt
 deny over the masked root re-opens `file-read-metadata` on the literal
 directories above each window (`sandbox_plan.window_ancestors`) and nothing else:
 `realpath` of a window `lstat`s every component, so without it a harness that
