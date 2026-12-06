@@ -7686,8 +7686,6 @@
       "memory_received_from_other": "{{formatted}} Erinnerungen kamen von {{name}} hierher.",
       "memory_received_global_one": "{{formatted}} Erinnerung kam aus dem globalen Speicher hierher.",
       "memory_received_global_other": "{{formatted}} Erinnerungen kamen aus dem globalen Speicher hierher.",
-      "memory_received_existing_one": "{{formatted}} war schon da.",
-      "memory_received_existing_other": "{{formatted}} waren schon da.",
       "kind_crewmate_check_ins": "Check-ins",
       "kind_crewmate_dashboard_page": "Dashboard-Seite",
       "primary_crewmate_dashboard_page": "Ja, baue meine Seite",

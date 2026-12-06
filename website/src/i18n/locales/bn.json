@@ -7686,8 +7686,6 @@
       "memory_received_from_other": "{{name}} থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
       "memory_received_global_one": "গ্লোবাল মেমোরি থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
       "memory_received_global_other": "গ্লোবাল মেমোরি থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
-      "memory_received_existing_one": "{{formatted}}টি আগে থেকেই এখানে ছিল।",
-      "memory_received_existing_other": "{{formatted}}টি আগে থেকেই এখানে ছিল।",
       "kind_crewmate_check_ins": "নিয়মিত চেক",
       "kind_crewmate_dashboard_page": "ড্যাশবোর্ড পেজ",
       "primary_crewmate_dashboard_page": "হ্যাঁ, আমার পেজ বানাও",

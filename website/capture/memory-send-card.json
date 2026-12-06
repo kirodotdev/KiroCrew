@@ -275,32 +275,27 @@
     "undo_unavailable_reason": null
   },
   "notice": {
-    "role": "assistant",
-    "content": "5 memories arrived here from bob. 1 was already here.",
+    "role": "card",
+    "content": "5 memories arrived here from bob.",
     "meta": {
-      "kind": "memory_received",
-      "memory_received": {
+      "card": {
+        "surface": "received",
+        "id": "fbaacdc261a74c58",
+        "slot": "member-alice-thread",
         "sender": "bob",
-        "copied": 4,
-        "existing": 1,
-        "kept_own": 0,
-        "deleted": 0,
-        "failed": 0
+        "count": 5
       }
     }
   },
   "notice_global": {
-    "role": "assistant",
+    "role": "card",
     "content": "4 memories arrived here from Global memory.",
     "meta": {
-      "kind": "memory_received",
-      "memory_received": {
-        "sender": "",
-        "copied": 4,
-        "existing": 0,
-        "kept_own": 0,
-        "deleted": 0,
-        "failed": 0
+      "card": {
+        "surface": "received",
+        "id": "5952d6db07274434",
+        "slot": "member-alice-thread",
+        "count": 4
       }
     }
   },

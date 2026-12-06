@@ -3788,8 +3788,13 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   counts as failed (`source_changed`), so the receiver gets only what the person
   reviewed. When
   the job ends (`done` or `ended`), the scheduler takes that note once and
-  `dashboard/memory_send_notice.py` appends one `memory_received` notice row to the
-  receiving bot's own chat, loading that chat from its transcript first when no slot
+  `dashboard/memory_send_notice.py` appends one `card` row (surface `received`,
+  `chat_cards.memory_received_row`: the sender's shown name and how many arrived) to the
+  receiving bot's own chat, drawn there as one quiet centred line
+  (`website/src/cards/MemoryReceivedRow.tsx`), the same `QuietLine` the pinned-memory
+  row draws, with nothing to
+  press or close; each finished copy writes its own row, and the row stays in the
+  transcript, so a reload draws it again in place, loading that chat from its transcript first when no slot
   holds it (after a restart, an idle sweep or a ✕), as a goal check-in does
   (`goal_reminder._load_thread`), and the scheduler writes what happened to the
   card's `result.receiver_notice` (data only, read by `get_change_status`): the

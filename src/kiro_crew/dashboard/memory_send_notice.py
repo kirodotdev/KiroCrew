@@ -1,8 +1,8 @@
 """Telling a bot that a ``memory.send`` card put memories in its memory.
 
 When the copy job a card's Send started ends (:mod:`kiro_crew.dashboard.memory_copy_scheduler`),
-the receiving bot's own chat gets one notice row, and its next turn gets one block of
-reference data. Both are built from the job's counts and two names only: who sent
+the receiving bot's own chat gets one ``card`` row (``chat_cards.memory_received_row``,
+drawn as one quiet line), and its next turn gets one block of reference data. Both are built from the job's counts and two names only: who sent
 the set (a bot's display name, or nothing for an ordinary chat on Global memory) and
 the receiving bot. No memory text is in either, so nothing the sender wrote can reach
 the receiver as an instruction; the copies themselves are recalled the way every
@@ -24,9 +24,6 @@ from collections import OrderedDict
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-#: ``kind`` / ``meta`` key of the notice row (``website/src/lib/systemNotice.ts``).
-NOTICE_KIND = "memory_received"
 
 #: Chats holding unread sets per gateway, and unread sets kept per chat. Past either
 #: bound the oldest sets are dropped unread (their rows in the chat stay) and counted,
@@ -54,21 +51,9 @@ def _counts(job: dict) -> dict[str, int]:
     }
 
 
-def notice_text(sender: str, counts: dict[str, int]) -> str:
-    """The row's text as stored in the transcript (the dashboard words it again).
-
-    Counts what arrived: the new copies plus the rows the bot already had.
-    """
-    there = counts["existing"] + counts["kept_own"]
-    sent = counts["copied"] + there
-    noun = "memory" if sent == 1 else "memories"
-    if sender:
-        line = f"{sent} {noun} arrived here from {sender}."
-    else:
-        line = f"{sent} {noun} arrived here from Global memory."
-    if there:
-        line += f" {there} {'was' if there == 1 else 'were'} already here."
-    return line
+def _arrived(counts: dict[str, int]) -> int:
+    """What arrived: the new copies plus the rows the bot already had."""
+    return counts["copied"] + counts["existing"] + counts["kept_own"]
 
 
 def _thread_slot_key(member: str) -> str:
@@ -94,11 +79,12 @@ def _sender_label(member: str) -> str:
 
 
 async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
-    """Tell ``note["to"]`` once: a row in its chat and a block for its next turn.
+    """Tell ``note["to"]`` once: a line in its chat and a block for its next turn.
 
     Returns what happened as data, ``{"outcome": "posted", "chat": <key>}`` or the
     reason no row was written, for the card's result (``get_change_status``).
     """
+    from kiro_crew.dashboard import chat_cards
     from kiro_crew.shared_crew.memory_changes import slot_for_session
 
     slot_key = await asyncio.to_thread(_thread_slot_key, str(note.get("to") or ""))
@@ -146,12 +132,8 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
             await load_window_off_loop(slot)
             if slot_for_session(state, slot_key) is not slot:
                 return {"outcome": "chat_replaced", "chat": slot_key}
-        slot.append(
-            "assistant",
-            notice_text(sender, counts),
-            "msg msg-a",
-            meta={"kind": NOTICE_KIND, NOTICE_KIND: payload},
-        )
+        content, meta = chat_cards.memory_received_row(slot_key, sender, _arrived(counts))
+        slot.append(chat_cards.ROLE_CARD, content, "msg msg-card", meta=meta)
     except Exception as exc:  # noqa: BLE001 -- the copy is committed; only the row is lost
         logger.debug("memory received notice append failed", exc_info=True)
         return {"outcome": "append_failed", "chat": slot_key, "detail": type(exc).__name__}

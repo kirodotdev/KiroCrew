@@ -1,10 +1,10 @@
 /**
- * Isolated capture entry for the `memory.send` change card and the notice the
- * receiving bot gets.
+ * Isolated capture entry for the `memory.send` change card and the line the
+ * receiving bot's chat gets.
  *
  * WHY ISOLATED: a pending card exists only while an agent's turn has just
  * proposed it, which needs a model sign-in no capture run has. This mounts the
- * REAL ChangeCard and the real notice row with the real stylesheet, theme tokens
+ * REAL ChangeCard and the real conversation row with the real stylesheet, theme tokens
  * and i18n catalog. The card records in `memory-send-card.json` were built by the
  * gateway's own catalog and card store from a synthetic bot's memory.
  *
@@ -20,7 +20,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import ChangeCard from '../src/cards/ChangeCard'
 import type { Card } from '../src/api/cards'
-import { SystemNoticeRow } from '../src/pages/chat/CompactionCard'
+import ConversationCard from '../src/cards/ConversationCard'
 import type { ChatMessage } from '../src/types'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
@@ -97,7 +97,7 @@ createRoot(document.getElementById('root')!).render(
           style={{ width, margin: inChat ? '0 auto' : '16px auto', background: 'var(--bg)', padding: 16, ...(inChat ? { height: '100vh', boxSizing: 'border-box' } : {}) }}>
           {inChat && <p className="m-0 mb-3 text-[13px] text-muted">{all.title}</p>}
           {scene === 'notice'
-            ? <div className="space-y-3">{notices.map((m, i) => <SystemNoticeRow key={i} message={m} />)}</div>
+            ? <div className="space-y-3">{notices.map((m, i) => <ConversationCard key={i} message={m} slot="member-alice-thread" />)}</div>
             : <ChangeCard card={card} store={() => {}} refresh={() => {}} remove={() => {}} />}
           {inChat && <div style={{ height: '60vh' }} aria-hidden="true" />}
         </div>

@@ -61,8 +61,8 @@ async def test_the_notice_lands_in_the_receivers_own_chat(tmp_path, monkeypatch)
     told = await memory_send_notice.post(state, {"to": RECEIVER, "sender": SENDER}, job)
     assert told["outcome"] == "posted" and told["chat"] == thread_key, told
     slot = state.get_slot(thread_key)
-    kinds = [(m.get("meta") or {}).get("kind") for m in slot.messages]
-    assert memory_send_notice.NOTICE_KIND in kinds, kinds
+    surfaces = [((m.get("meta") or {}).get("card") or {}).get("surface") for m in slot.messages]
+    assert surfaces.count("received") == 1, surfaces
     memory_send_notice.reset()
 
 

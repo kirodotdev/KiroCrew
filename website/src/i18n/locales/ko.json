@@ -7547,7 +7547,6 @@
       "memory_send_lesson": "학습 내용 · {{name}}이(가) 따릅니다",
       "memory_received_from_other": "{{name}}에게서 기억 {{formatted}}개가 왔어요.",
       "memory_received_global_other": "전역 메모리에서 기억 {{formatted}}개가 왔어요.",
-      "memory_received_existing_other": "그중 {{formatted}}개는 이미 있었어요.",
       "kind_crewmate_check_ins": "정기 점검",
       "kind_crewmate_dashboard_page": "대시보드 페이지",
       "primary_crewmate_dashboard_page": "네, 제 페이지를 만들어 주세요",

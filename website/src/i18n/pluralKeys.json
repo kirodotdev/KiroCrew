@@ -506,6 +506,5 @@
   "memoryPage.copy_unchecked_rows",
   "components.changeCards.title_memory_send",
   "components.changeCards.memory_received_from",
-  "components.changeCards.memory_received_global",
-  "components.changeCards.memory_received_existing"
+  "components.changeCards.memory_received_global"
 ]

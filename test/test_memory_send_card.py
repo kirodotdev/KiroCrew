@@ -24,6 +24,7 @@ from kiro_crew import change_card_memory_send as send_kind
 from kiro_crew import memory_copy_job as jobs
 from kiro_crew.context_blocks import render_memory_received
 from kiro_crew.dashboard import change_cards as cards
+from kiro_crew.dashboard import chat_cards
 from kiro_crew.dashboard import memory_copy_scheduler as scheduler
 from kiro_crew.dashboard import memory_send_caller, memory_send_notice
 from kiro_crew.dashboard.change_cards import CardError, CardStore
@@ -368,8 +369,9 @@ async def test_nothing_is_copied_before_send_and_alice_is_told_once(env, card_st
     assert (await asyncio.to_thread(_alice_keys, env)) == {ids["db"]}
     assert env.tiers[""].get_semantic(ids["db"]) is None
     ((role, text, meta),) = alice_chat.rows
-    assert role == "assistant" and meta["kind"] == memory_send_notice.NOTICE_KIND
-    assert meta[memory_send_notice.NOTICE_KIND]["copied"] == 2
+    # One card row, drawn as a line in the bot's chat; no hidden notice row.
+    assert role == chat_cards.ROLE_CARD and meta["card"]["surface"] == chat_cards.SURFACE_RECEIVED
+    assert (meta["card"]["count"], meta["card"]["sender"]) == (2, "bob")
     # The card keeps where the notice went, for get_change_status.
     told = card_store.get(rec["id"])["result"]["receiver_notice"]
     assert (told["outcome"], told["chat"], told["job_phase"], told["copied"]) == (
@@ -426,9 +428,9 @@ async def test_a_row_changed_after_send_before_its_copy_is_not_copied(env, card_
     # Only the record still as the person reviewed it reaches alice.
     assert (await asyncio.to_thread(_alice_keys, env)) == {ids["ci"]}
     assert env.tiers["member-alice"].get_semantic("project.db") is None
-    ((_role, _text, meta),) = alice_chat.rows
-    counts = meta[memory_send_notice.NOTICE_KIND]
-    assert (counts["copied"], counts["failed"]) == (1, 1)
+    ((_role, text, meta),) = alice_chat.rows
+    # The line counts what arrived; the failed row is on the card's Details.
+    assert meta["card"]["count"] == 1 and text.startswith("1 memory arrived")
 
 
 @pytest.mark.asyncio
