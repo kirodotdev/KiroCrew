@@ -1073,6 +1073,10 @@
             "ops_mission_control_api@f9ca1fe71886"
           ]
         },
+        "agentNames": [
+          "ops-mission-control-heartbeat",
+          "ops-mission-control-dispatch"
+        ],
         "agentTools": {
           "route": "agent-tools",
           "tools": [

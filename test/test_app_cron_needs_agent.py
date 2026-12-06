@@ -723,17 +723,50 @@ def _ops_jobs(tmp_path, monkeypatch, seed) -> dict:
 
 
 def _ops_own_tools(tmp_path, monkeypatch):
-    """The planted manifest, with its agents, its declared tool and its enabled state
-    installed where the gate's ``app-own-tools`` row reads them."""
+    """The planted manifest, with its declared tool and its enabled state installed
+    where the gate's ``app-own-tools`` row reads them, and its record adopted from the
+    app's pin. The gate's own refresh then maps the app's agents: with no wheel copy,
+    from the names the pin row froze from the deleted one."""
+    import os
+    from pathlib import Path
+
+    from builtin_adoption_helpers import seed_agent
+
     from kiro_crew import hooks
-    from kiro_crew.apps import app_agent_tools
+    from kiro_crew.apps import app_agent_tools, builtin_adoption_gate
+    from kiro_crew.apps import builtin_adoption_pins as pins_mod
+    from kiro_crew.apps import manager
     from kiro_crew.mcp_tools.catalog import app_tools
 
     manifest = planted.manifest(tmp_path / "planted-ops")
-    agents = {spec["name"] for spec in planted.AGENTS.values()}
     tools = [SimpleNamespace(app=OPS, name=planted.TOOL)]
-    monkeypatch.setattr(hooks, "_BUILTIN_APP_AGENTS", hooks._BUILTIN_APP_AGENTS)
-    hooks.set_builtin_app_agents({name: OPS for name in agents})
+    # The shipped pin table, not one an earlier test left in these per-process reads.
+    pins_mod.load_adoption_pins.cache_clear()
+    app_agent_tools.shipped_tools.cache_clear()
+    pin = pins_mod.adoption_pin(OPS)
+    assert pin is not None
+    planted.plant(manager.app_dir(OPS))
+    manager._write_installed(
+        OPS,
+        manager.InstalledApp(
+            name=OPS,
+            version=pin.version,
+            displayName="Planted Ops",
+            source=f"registry:{OPS}",
+            origin="registry",
+            lifecycle="gateway",
+            sourceUrl=pin.repository,
+            sourceCommit=pin.commit,
+        ),
+    )
+    seed_agent(
+        Path(os.environ["KIROCREW_HOME"]),
+        {"apps_trusted": [OPS], "apps_trusted_repositories": {OPS: pin.repository}},
+    )
+    for name in ("_BUILTIN_APP_NAMES", "_BUILTIN_APP_MCP_SERVERS", "_BUILTIN_APP_AGENTS"):
+        monkeypatch.setattr(hooks, name, getattr(hooks, name))
+    monkeypatch.setattr(builtin_adoption_gate, "_warmed", builtin_adoption_gate._warmed)
+    builtin_adoption_gate.publish_gate_app_trust()
     monkeypatch.setattr(app_agent_tools, "declared_tools", lambda: tuple(tools))
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda app: app == OPS)
     return manifest

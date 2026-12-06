@@ -8387,7 +8387,8 @@ arguments and enums, plus `maxLength` 512 for `query` and 32,768 for `body_json`
 bounds the core schema held) and `maxResultChars` 60,000 (the core tool's cap). The app
 ships no wheel copy: its pin row froze the block from the copy the release deleted
 (`deletedCopy.agentTools`, § 33), which is the listing's ceiling and stays in the deny
-universe. Its `backend.hooks.routes` registers `POST /agent-tools` with its other routes,
+universe, and the copy's two agent names (`deletedCopy.agentNames`), which keep an
+adopted record's own crons on the gate's `app-own-tools` row (§ 33, row 4). Its `backend.hooks.routes` registers `POST /agent-tools` with its other routes,
 which a disable takes down. That route, in the app's repository, holds what the
 declaration's schema subset cannot say: the exact (method, path) allowlist of the SOP routes, a query only on GET and only of value-position characters,
 a body only on POST and only a JSON object, the decoded body sanitized and then
