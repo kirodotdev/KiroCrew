@@ -29,6 +29,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
 from kiro_crew.cron_service.auto_vouch import (
+    baseline_missing,
     ensure_baseline,
     publish_store,
     strip_unvouched_jobs,
@@ -299,6 +300,9 @@ def _sync(self: CronService) -> None:
 
     self._refresh_read_path()
     if not self._path.exists():
+        if baseline_missing(self._path.parent):
+            # The start-up baseline was skipped (its lock was busy): retry it.
+            ensure_baseline(self._path.parent)
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
         # Not a call to _load(): it empties _jobs, losing a reaper update made

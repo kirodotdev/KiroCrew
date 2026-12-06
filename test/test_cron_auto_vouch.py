@@ -438,19 +438,53 @@ def test_a_lock_the_host_cannot_open_still_keeps_owner_auto(tmp_path):
         lock.chmod(0o600)
 
 
-def test_an_unreadable_record_shows_a_note_that_clears_when_fixed(tmp_path):
+def test_an_unreadable_record_shows_a_note_that_is_never_saved(tmp_path):
     _needs_chmod()
     job_id = _owner_auto_job(tmp_path)
     vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
     vouch.chmod(0)
     try:
-        job = _job(CronService(base_dir=tmp_path), job_id)
-        assert job.last_error == auto_vouch.WITHHELD_NOTE
+        svc = CronService(base_dir=tmp_path)
+        job = _job(svc, job_id)
+        assert auto_vouch.withheld_note(job) == auto_vouch.WITHHELD_NOTE
         assert "cron-vouch/auto.json" in auto_vouch.WITHHELD_NOTE
+        assert job.last_error is None
+        svc.add_job(name="other", message="hi", every_secs=3600)  # a save meanwhile
+        record = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
+        assert auto_vouch.WITHHELD_NOTE not in str(record.get("last_error"))
     finally:
         vouch.chmod(0o600)
     job = _job(CronService(base_dir=tmp_path), job_id)
-    assert (job.approval_mode, job.last_error) == ("auto", None)
+    assert job.approval_mode == "auto"
+    assert auto_vouch.withheld_note(job) is None
+
+
+def test_editing_only_last_error_of_an_auto_job_drops_its_auto(tmp_path):
+    """``last_error`` is signed: the loop-stall pause reads it."""
+    job_id = _owner_auto_job(tmp_path)
+    data = _store(tmp_path)
+    data["jobs"][0]["last_error"] = "anything"
+    _write_store(tmp_path, data)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def test_a_skipped_start_up_baseline_is_retried_by_the_next_sync(tmp_path):
+    from kiro_crew import platform_compat
+    from kiro_crew.owner_only_files import mkdirs_owner_only
+
+    leaf = tmp_path / auto_vouch.VOUCH_LEAF
+    mkdirs_owner_only(leaf)
+    with platform_compat.open_lock_file(leaf / ".lock") as fd:
+        assert platform_compat.try_acquire_lock(fd, exclusive=True)
+        try:
+            svc = CronService(base_dir=tmp_path)  # no store; the baseline is skipped
+        finally:
+            platform_compat.release_lock(fd)
+    assert auto_vouch.baseline_missing(tmp_path)
+    svc._sync()  # the gateway's next tick, still with no store
+    assert not auto_vouch.baseline_missing(tmp_path)
+    _write_store(tmp_path, {"version": 3, "jobs": [_planted()]})
+    assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
 
 
 def test_the_stripped_note_names_the_one_step_re_enable():

@@ -90,9 +90,25 @@ STRIPPED_NOTE = (
 WITHHELD_NOTE = (
     "Auto approval is paused: Kiro Crew cannot read its approval record "
     "(cron-vouch/auto.json in the data home). Make that file readable by the user "
-    "Kiro Crew runs as, then restart. Changes to auto jobs made while it is paused "
-    "need auto approval turned on again afterwards."
+    "Kiro Crew runs as, then restart. A job that runs or is changed while it is "
+    "paused needs auto approval turned on again afterwards."
 )
+
+
+def withheld_note(job: Any) -> str | None:
+    """:data:`WITHHELD_NOTE` when *job* has a grant this host cannot check now.
+
+    Added where jobs are shown, never saved: the record stays as it was.
+    """
+    if not _auto_withheld:
+        return None
+    return WITHHELD_NOTE if job.approval_mode == "auto" or job.owner_member_id else None
+
+
+def baseline_missing(store_dir: Path) -> bool:
+    """Whether no empty baseline was recorded yet (cheap: two stats)."""
+    leaf = store_dir / VOUCH_LEAF
+    return not (leaf / _BASELINE_FILE).exists() and not (leaf / _VOUCH_FILE).exists()
 
 
 class _CannotJudge(Exception):
@@ -127,14 +143,8 @@ def _granted(record: Any) -> bool:
     )
 
 
-#: Display-only fields left out of a record's MAC, so a note shown while the record
-#: is unreadable (:data:`WITHHELD_NOTE`) does not cost the job its grant.
-_UNSIGNED_FIELDS = frozenset({"last_error"})
-
-
 def _mac(key: bytes | None, record: dict[str, Any]) -> str:
-    signed = {k: v for k, v in record.items() if k not in _UNSIGNED_FIELDS}
-    text = json.dumps(signed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # shortcut: with no persisted signing key the digest is unkeyed. The file is
     # still masked from every sandbox; only a file planted before the mask existed
     # could then vouch. Upgrade if hosts without a persisted key become common.
@@ -325,13 +335,7 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     ids = unvouched_ids(store_dir, _records_of(raw))
     stripped = []
-    withheld = auto_withheld()
     for job in jobs:
-        granted = bool(job.approval_mode == "auto" or job.owner_member_id)
-        if withheld and granted and job.id not in ids:
-            job.last_error = WITHHELD_NOTE
-        elif not withheld and job.last_error == WITHHELD_NOTE:
-            job.last_error = None
         if job.id in ids:
             job.approval_mode = ""
             job.owner_member_id = ""

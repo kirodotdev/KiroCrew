@@ -199,6 +199,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     jobs = [_job_snapshot(j) for j in jobs]
 
     def _build() -> str:
+        from kiro_crew.cron_service.auto_vouch import withheld_note
         data = [
             {
                 "id": j.id,
@@ -335,7 +336,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # When `last_result` was produced (epoch), so a notification can
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
-                "last_error": _result_text(j.last_error or "") or None,
+                "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out

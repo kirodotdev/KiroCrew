@@ -352,6 +352,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     This rendering MUST stay byte-for-byte stable so that ``verbose=true``
     keeps working for existing callers that parse this format.
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     header = f"{len(jobs)} cron job(s): {active} active, {paused} paused\n"
@@ -367,6 +369,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
         san_sched = _sanitize(sched)
         kind = _job_kind(j)
         entry = f"• {san_name} ({status}) [{kind}]\n  ID: {j.id} | {san_sched}{next_line}\n  → {san_msg}"
+        if withheld_note(j):
+            entry += f"\n  Warning: {withheld_note(j)}"
         if j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
@@ -400,6 +404,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
     Callers that need full bodies pass ``verbose=true`` (legacy shape)
     or ``ids=["<job_id>", ...]`` (drill-in for specific jobs).
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     # Header intentionally bare — programmatic parsers lock on the regex
@@ -463,6 +469,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
             extras.append(f"last={_sanitize(last_status)}")
         # Show last_error preview when in error; otherwise last_result for
         # script/command jobs whose result isn't the trivial "ok".
+        if withheld_note(j):
+            extras.append("auto=paused (approval record unreadable)")
         if last_status == "error" and isinstance(j.last_error, str) and j.last_error:
             # Start and end both kept: a refusal names its rule at the end.
             extras.append(f"err={keep_ends(_sanitize(j.last_error), _ERR_PREVIEW_LEN)}")
