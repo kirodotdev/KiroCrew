@@ -107,6 +107,25 @@ def _write() -> None:
     FIXTURE.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
 
 
+def test_a_widened_disc_box_never_takes_a_dot_of_another_disc() -> None:
+    """The cut of each disc's box is widened by PLACE_ROUNDING, but every row is
+    matched on its own disc id: a dot of the neighbouring disc that lies inside
+    the widened square is not taken."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE nodes (id TEXT, kind TEXT, x REAL, y REAL, cluster INTEGER)")
+    # Disc 0 reaches 10 from (0, 0); disc 1's dot sits 0.004 past disc 0's rim.
+    db.executemany(
+        "INSERT INTO nodes VALUES (?, 'fact', ?, ?, ?)",
+        [("a", 9.99, 0.0, 0), ("b", 10.004, 0.0, 1)],
+    )
+    box = [
+        [0, -10 - PLACE_ROUNDING, -10 - PLACE_ROUNDING, 10 + PLACE_ROUNDING, 10 + PLACE_ROUNDING]
+    ]
+    sql, args = LayoutSidecar._discs_sql(box, None)
+    (found,) = db.execute(sql, args).fetchone()
+    assert json.loads(found) == ["a"]
+
+
 if __name__ == "__main__":
     _write()
     sys.exit(0)

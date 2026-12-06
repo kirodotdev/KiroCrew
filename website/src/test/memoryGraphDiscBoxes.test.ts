@@ -172,6 +172,16 @@ describe('a picture of discs that grew', () => {
     }
   })
 
+  it('never takes a dot of the neighbouring disc that lies inside a widened cut', () => {
+    // Disc 0 reaches 10 from (0, 0); disc 1's dot sits 0.004 past disc 0's rim, inside the widened cut.
+    const two: Picture = { ...p, topics: [{ id: 0, x: 0, y: 0, r: 10, count: 1 }, { id: 1, x: 20.004, y: 0, r: 10, count: 1 }], ids: [gid(1), gid(2)],
+      kinds: Uint8Array.from([1, 1]), xs: Float64Array.from([10, 10.004]), ys: Float64Array.from([0, 0]), clusters: Int32Array.from([0, 1]),
+      weights: Float64Array.from([1, 1]), shifts: new Float64Array(4) }
+    const boxes = discBoxes(two, [-11, -11, 10.006, 11]).filter(b => b[0] === 0)
+    expect(boxes[0][3]).toBeGreaterThan(10.004)
+    expect(dotsInDiscBoxes(two, boxes)).toEqual([gid(1)])
+  })
+
   it('keeps inside the box a rim dot whose drawn place the dots route rounded inward', () => {
     // The server holds the rim dot at y = -118.413867; the page drew it at -118.41,
     // so the disc's reach is 118.41 and an unwidened cut ends at -118.41.
