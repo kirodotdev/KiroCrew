@@ -372,7 +372,10 @@ class TestFormatAnchor:
         out = _format_anchor({"quote": "hi", "prefix": prefix, "suffix": suffix})
         shown_before = prefix[-mcp_core._ANCHOR_CONTEXT_SHOWN :]
         shown_after = suffix[: mcp_core._ANCHOR_CONTEXT_SHOWN]
-        assert out == f' [on: "hi", before {json.dumps(shown_before)}, after {json.dumps(shown_after)}]'
+        expected = (
+            f' [on: "hi", before {json.dumps(shown_before)}, after {json.dumps(shown_after)}]'
+        )
+        assert out == expected
         assert "\\n" in out  # a newline in the context stays on one output line
 
     def test_repeated_quote_comments_read_differently(self):
