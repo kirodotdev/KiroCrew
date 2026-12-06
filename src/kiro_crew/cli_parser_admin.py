@@ -198,6 +198,14 @@ def register_security_parser(sub: _Commands) -> None:
         default="",
         help="Write a jsonl or csv export to this new file, with FILE.manifest.json beside it",
     )
+    sel_parser.add_argument(
+        "--by-type",
+        action="store_true",
+        help=(
+            "Print the count and stored bytes of each event type in the window "
+            "instead of the events"
+        ),
+    )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
 
 
