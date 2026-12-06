@@ -16,7 +16,8 @@
  * just made adds a pinned row, and a changed row count reads the list again.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { refreshDashboardReads } from '../../api/dashboardRefresh'
 import { api } from '../../api/client'
 import type { ChatPinnedMemoryEntry } from '../../api/client/chat'
 import { useAppSelector, type AppDispatch } from '../../store'
@@ -86,10 +87,28 @@ function subscribeDismiss(listener: () => void): () => void {
   return () => { dismissListeners.delete(listener) }
 }
 
+// A refresh asked of a chat's pin read while its first read is still out
+// (a new pin row, the Settings switch, a memory edit) joins that read, which
+// answers from before the change and clears the request. So every such refresh,
+// whoever asks it, owes one read after the one that is out. One watch per client.
+const watchedClients = new WeakSet<QueryClient>()
+function watchPinRefreshes(queryClient: QueryClient): void {
+  if (watchedClients.has(queryClient)) return
+  watchedClients.add(queryClient)
+  queryClient.getQueryCache().subscribe(event => {
+    if (event.type !== 'updated' || event.action.type !== 'invalidate') return
+    const { query } = event
+    if (query.queryKey[0] !== 'chat-pinned-memory') return
+    if (query.state.fetchStatus !== 'fetching' || query.state.data !== undefined) return
+    refreshDashboardReads(queryClient, query.queryKey)
+  })
+}
+
 export function useChatPinnedMemoryState(slot: string | null | undefined): ChatPinnedMemoryState {
   const key = slot ?? null
   const rows = useAppSelector(pinnedRowCount(key))
   const queryClient = useQueryClient()
+  watchPinRefreshes(queryClient)
   const { data, error, errorUpdatedAt, dataUpdatedAt, isFetching, refetch } = useQuery({
     queryKey: ['chat-pinned-memory', key],
     queryFn: () => api.chatPinnedMemory(key as string),

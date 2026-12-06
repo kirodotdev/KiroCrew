@@ -43,6 +43,23 @@ describe('the Pinned memory item', () => {
     expect(entries[1]).not.toHaveClass('truncate')
   })
 
+  it('reads again after the first read when a refresh lands while it is out', async () => {
+    let answerFirst: (v: { enabled: true; pins: { kind: 'fact'; id: string; pinned_at: number; text: string }[] }) => void = () => {}
+    const old = { kind: 'fact' as const, id: 'pref.lang', pinned_at: 20, text: 'reply in Chinese' }
+    const added = { kind: 'fact' as const, id: 'pref.tone', pinned_at: 30, text: 'keep it short' }
+    const read = vi.spyOn(api, 'chatPinnedMemory')
+      .mockReturnValueOnce(new Promise(done => { answerFirst = done }))
+      .mockResolvedValueOnce({ enabled: true, pins: [added, old] })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderTab(qc)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    // A pin lands while the first read is still out; that read answers from before it.
+    await act(async () => { void qc.invalidateQueries({ queryKey: ['chat-pinned-memory', SLOT] }) })
+    await act(async () => { answerFirst({ enabled: true, pins: [old] }) })
+    await waitFor(() => expect(screen.getAllByTestId('pinned-memory-entry')).toHaveLength(2))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the list on screen while it reads it again', async () => {
     const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValueOnce({ enabled: true, pins: [
       { kind: 'fact', id: 'pref.lang', pinned_at: 20, text: 'reply in Chinese' },

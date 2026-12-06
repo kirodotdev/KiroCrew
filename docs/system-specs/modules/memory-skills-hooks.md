@@ -6503,7 +6503,9 @@ where it is off is not told to pin anything.
   While the read fails, a pinned row is still a button, by its own ref: pressing it
   opens the item, opens a closed notice again and reads again, and the notice stays
   until that read answers. A press that a settled read cannot serve (it failed, or the pin is
-  gone) is dropped, so a later good read moves no focus. A bot's own chat draws a pin
+  gone) is dropped, so a later good read moves no focus. A refresh asked while a chat's first pin read is still
+  out (a new pin row, the Settings switch, a memory edit) owes one read after it
+  (`refreshDashboardReads`), so the item never ends on the older answer. A bot's own chat draws a pin
   and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
   as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
   of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save
