@@ -227,7 +227,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/workflows/kas/slots/{slot}/runs"): RouteAccess(
         "workflows.kas.chat_runs.list", UNSTABLE
     ),
-    # Queues the launch message as the parent chat's next turn; that turn starts the run.
+    # Starts the run at once on the parent chat's live Kiro Agent session.
     ("POST", "/api/workflows/kas/runs"): RouteAccess("workflows.kas.runs.start", UNSTABLE),
     # ``.resolve``: a step this gateway has not seen is inspected and its history
     # replayed once with ``session/load``, which brings back the step's open permission
