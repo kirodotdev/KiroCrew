@@ -7074,7 +7074,7 @@
       "chatInput": {
         "kas_cmd_no_slot": "Open a chat first to control a workflow.",
         "kas_cmd_no_run": "No workflow is running in this chat.",
-        "kas_cmd_ambiguous": "Several workflows are running — add the run id, e.g. /workflow-resume wf_1234.",
+        "kas_cmd_ambiguous": "Several workflows are running. Add the run id after the command.",
         "kas_cmd_no_recipe": "No workflow named {{name}} in this chat's project.",
         "kas_cmd_several_recipes": "Several workflows are named {{name}}. Type its full path instead."
       },

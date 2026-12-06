@@ -175,4 +175,17 @@ describe('a /workflow-resume or /workflow-cancel that cannot control a run', () 
     expect(i18nT(REFUSED_PRESS_TITLE_KEYS[notice.action])).toBe('Workflow request failed')
     expect(notice.message).toBe(reason)
   })
+
+  it.each(['/workflow-cancel', '/workflow-resume'])('%s with several live runs and no id asks for the run id and names no command', async text => {
+    // Given: Kiro Workflows on, and a chat with two live runs
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [live('wf_1'), live('wf_2')], approvals: [], revision: 0 } as never)
+    const store = createTestStore()
+    // When: the person sends the command with no run id
+    const result = await interceptSlashCommand(text, 'chat-1', store.dispatch)
+    // Then: the reason asks for the run id after the command, without naming one
+    const { error } = result as { error?: string }
+    expect(error).toBe('Several workflows are running. Add the run id after the command.')
+    expect(error).not.toContain('/workflow-')
+  })
 })
