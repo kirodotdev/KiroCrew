@@ -150,6 +150,19 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
+  it.each([
+    ['auto_approve_kept_until_stop', {}],
+    ['auto_approve_kept_timed', { minutes: 42 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{minutes}}', '42').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy.auto_approve_kept_title)).toBeInTheDocument()
+    expect(screen.getByText(body)).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

@@ -5174,7 +5174,10 @@
         "reads_kept_after_restart_title": "다시 시작한 후에도 ‘읽기’ 모드가 유지되었습니다",
         "reads_kept_after_restart_body": "{{productName}}이(가) 중지되지 않고 다시 시작되어 ‘{{chat}}’은(는) 여전히 ‘읽기’ 모드입니다. 다른 모드를 고르거나 {{productName}}을(를) 중지할 때까지 켜져 있습니다.",
         "reads_turned_off_by_restart_title": "다시 시작되어 ‘읽기’ 모드가 꺼졌습니다",
-        "reads_turned_off_by_restart_body": "{{productName}}이(가) 다시 시작되면서 ‘{{chat}}’의 ‘읽기’ 모드가 꺼져 도구가 다시 승인을 요청합니다. 이 채팅에서 실행 중이던 루프나 작업은 그 승인을 기다립니다. 계속 사용하려면 채팅에서 ‘읽기’ 모드를 다시 켜세요."
+        "reads_turned_off_by_restart_body": "{{productName}}이(가) 다시 시작되면서 ‘{{chat}}’의 ‘읽기’ 모드가 꺼져 도구가 다시 승인을 요청합니다. 이 채팅에서 실행 중이던 루프나 작업은 그 승인을 기다립니다. 계속 사용하려면 채팅에서 ‘읽기’ 모드를 다시 켜세요.",
+        "auto_approve_kept_title": "다시 시작한 후에도 자동 승인이 유지되었습니다",
+        "auto_approve_kept_until_stop_body": "{{productName}}이(가) 중지되지 않고 다시 시작되어 자동 승인이 여전히 켜져 있습니다. {{productName}}을(를) 중지하거나 다른 승인 모드를 고를 때까지 켜져 있습니다.",
+        "auto_approve_kept_timed_body": "{{productName}}이(가) 중지되지 않고 다시 시작되어 자동 승인이 남은 시간({{minutes}}분) 그대로 여전히 켜져 있습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",

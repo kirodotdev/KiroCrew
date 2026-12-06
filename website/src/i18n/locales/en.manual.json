@@ -2584,7 +2584,10 @@
         "reads_kept_after_restart_title": "Read mode was kept after a restart",
         "reads_kept_after_restart_body": "{{productName}} restarted without being stopped, so \"{{chat}}\" is still in Read mode. It stays on until you pick another mode or stop {{productName}}.",
         "reads_turned_off_by_restart_title": "Read mode was turned off by a restart",
-        "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it."
+        "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it.",
+        "auto_approve_kept_title": "Auto-approve was kept after a restart",
+        "auto_approve_kept_until_stop_body": "{{productName}} restarted without being stopped, so auto-approve is still on. It stays on until you stop {{productName}} or pick another approval mode.",
+        "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min)."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

@@ -5276,7 +5276,10 @@
         "reads_kept_after_restart_title": "Modus „Lesen“ nach einem Neustart beibehalten",
         "reads_kept_after_restart_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist „{{chat}}“ weiterhin im Modus „Lesen“. Er bleibt an, bis du einen anderen Modus wählst oder {{productName}} stoppst.",
         "reads_turned_off_by_restart_title": "Modus „Lesen“ durch einen Neustart ausgeschaltet",
-        "reads_turned_off_by_restart_body": "{{productName}} wurde neu gestartet und „{{chat}}“ ist nicht mehr im Modus „Lesen“, daher fragen seine Tools wieder nach Freigabe. Eine Schleife oder Aufgabe, die darin noch läuft, wartet auf diese Freigabe. Schalte den Modus „Lesen“ im Chat wieder ein, wenn du ihn weiterhin willst."
+        "reads_turned_off_by_restart_body": "{{productName}} wurde neu gestartet und „{{chat}}“ ist nicht mehr im Modus „Lesen“, daher fragen seine Tools wieder nach Freigabe. Eine Schleife oder Aufgabe, die darin noch läuft, wartet auf diese Freigabe. Schalte den Modus „Lesen“ im Chat wieder ein, wenn du ihn weiterhin willst.",
+        "auto_approve_kept_title": "Automatische Genehmigung nach einem Neustart beibehalten",
+        "auto_approve_kept_until_stop_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an. Sie bleibt an, bis du {{productName}} stoppst oder einen anderen Freigabemodus wählst.",
+        "auto_approve_kept_timed_body": "{{productName}} wurde neu gestartet, ohne gestoppt zu werden, daher ist die automatische Genehmigung weiterhin an, mit der Zeit, die ihr noch blieb ({{minutes}} Min.)."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

@@ -5174,7 +5174,10 @@
         "reads_kept_after_restart_title": "“读取”模式在重启后保持开启",
         "reads_kept_after_restart_body": "{{productName}} 重启时没有被停止，所以聊天“{{chat}}”仍处于“读取”模式。在你选择其他模式或停止 {{productName}} 之前，它会一直开启。",
         "reads_turned_off_by_restart_title": "“读取”模式因重启而关闭",
-        "reads_turned_off_by_restart_body": "{{productName}} 已重启，聊天“{{chat}}”已退出“读取”模式，所以其中的工具会再次请求批准。其中仍在运行的循环或任务会等待这个批准。如果仍需要，在聊天中重新开启“读取”模式。"
+        "reads_turned_off_by_restart_body": "{{productName}} 已重启，聊天“{{chat}}”已退出“读取”模式，所以其中的工具会再次请求批准。其中仍在运行的循环或任务会等待这个批准。如果仍需要，在聊天中重新开启“读取”模式。",
+        "auto_approve_kept_title": "自动批准在重启后保持开启",
+        "auto_approve_kept_until_stop_body": "{{productName}} 重启时没有被停止，所以自动批准仍处于开启状态。在你停止 {{productName}} 或选择其他审批模式之前，它会一直开启。",
+        "auto_approve_kept_timed_body": "{{productName}} 重启时没有被停止，所以自动批准仍处于开启状态，并保留重启前剩余的时间（{{minutes}} 分钟）。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

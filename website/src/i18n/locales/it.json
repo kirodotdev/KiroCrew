@@ -5378,7 +5378,10 @@
         "reads_kept_after_restart_title": "Modalità «Letture» mantenuta dopo un riavvio",
         "reads_kept_after_restart_body": "{{productName}} si è riavviato senza essere fermato, quindi «{{chat}}» è ancora in modalità «Letture». Resta attiva finché non scegli un’altra modalità o fermi {{productName}}.",
         "reads_turned_off_by_restart_title": "Modalità «Letture» disattivata da un riavvio",
-        "reads_turned_off_by_restart_body": "{{productName}} si è riavviato e «{{chat}}» non è più in modalità «Letture», quindi i suoi strumenti chiedono di nuovo l’approvazione. Un ciclo o un’attività ancora in esecuzione lì attende quell’approvazione. Riattiva la modalità «Letture» nella chat se la vuoi ancora."
+        "reads_turned_off_by_restart_body": "{{productName}} si è riavviato e «{{chat}}» non è più in modalità «Letture», quindi i suoi strumenti chiedono di nuovo l’approvazione. Un ciclo o un’attività ancora in esecuzione lì attende quell’approvazione. Riattiva la modalità «Letture» nella chat se la vuoi ancora.",
+        "auto_approve_kept_title": "Approvazione automatica mantenuta dopo un riavvio",
+        "auto_approve_kept_until_stop_body": "{{productName}} si è riavviato senza essere fermato, quindi l’approvazione automatica è ancora attiva. Resta attiva finché non fermi {{productName}} o scegli un’altra modalità di approvazione.",
+        "auto_approve_kept_timed_body": "{{productName}} si è riavviato senza essere fermato, quindi l’approvazione automatica è ancora attiva, con il tempo che le restava ({{minutes}} min)."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
