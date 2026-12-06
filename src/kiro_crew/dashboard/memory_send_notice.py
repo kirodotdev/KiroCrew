@@ -170,6 +170,9 @@ async def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]
 
     try:
         store = card_store_for(state)
+        # After a restart the copy can end before anything loaded the store: load
+        # it off the event loop first, so the write below never reads disk on it.
+        await store.warm()
         store.add_result_data(
             str(note.get("card_id") or ""),
             "receiver_notice",

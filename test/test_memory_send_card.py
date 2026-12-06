@@ -737,3 +737,28 @@ async def test_a_notice_outcome_that_lands_before_the_card_settles_is_kept(env, 
     card_store.mark_needs_review(card_store.get(rec["id"]), "unrecorded", "check it")
     result = card_store.get(rec["id"])["result"]
     assert result["receiver_notice"] == {"outcome": "posted"} and result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_a_cold_store_is_loaded_off_the_loop_before_the_outcome_is_written(
+    env, card_store, monkeypatch
+):
+    # After a restart a resumed copy can end before any request warmed the
+    # card store: the outcome write warms it first, never loading on the loop.
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids))
+    await card_store.flush()
+    cold = CardStore(card_store._path, clock=Clock())
+    env.state._change_card_store = cold
+
+    def loaded_on_the_loop():
+        raise AssertionError("the card store was read on the event loop")
+
+    monkeypatch.setattr(cold, "_ensure_loaded", lambda: cold._loaded or loaded_on_the_loop())
+    job = {"phase": "done", "copied": 3, "existing": 0, "kept_own": 0, "deleted": 0, "failed": 0}
+    await memory_send_notice.record_on_card(
+        env.state, {"card_id": rec["id"]}, job, {"outcome": "posted", "chat": "alice-thread"}
+    )
+    reread = CardStore(card_store._path, clock=Clock())
+    await reread.warm()
+    assert reread.get(rec["id"])["result"]["receiver_notice"]["outcome"] == "posted"
