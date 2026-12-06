@@ -9,13 +9,15 @@ tag stays human-only until the dashboard owner confirms it in the tag manager.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_state, _make_tags_app
 from pinned_staging_helpers import _symlink_or_skip
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
@@ -589,6 +591,125 @@ async def test_a_delete_whose_pending_drop_fails_changes_nothing(tmp_path, monke
         deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
     assert deleted.status == 500
     assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_whose_tag_list_write_fails_keeps_the_pending_grant(tmp_path, monkeypatch):
+    """The tag stays after a failed delete, and so does the permission it was offering."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    def _disk_full(_snapshot):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+        await deleted.read()
+    assert deleted.status == 500
+    assert any(t["id"] == ADD_REMOVE for t in state._tags)
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_puts_back_what_the_drop_removed(tmp_path, monkeypatch):
+    """The rollback uses the drop's own read, not a separate one that can miss."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    def _disk_full(_snapshot):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
+    # A separate soft read that failed for a moment would report nothing pending.
+    monkeypatch.setattr(chat_tags, "read_pending_grants", lambda: {})
+    async with TestClient(TestServer(app)) as client:
+        deleted = await client.delete(f"/api/chat/tags/{ADD_REMOVE}")
+        await deleted.read()
+    assert deleted.status == 500
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_delete_finishes_putting_the_pending_grant_back(tmp_path, monkeypatch):
+    """A cancel during the rollback waits for the restore before the handler lets go."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+
+    def _disk_full(_snapshot):
+        raise OSError("disk full")
+
+    entered, release = threading.Event(), threading.Event()
+    real_add = chat_tag_grants.add_pending_grants
+
+    def _slow_add(entries, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return real_add(entries, **kwargs)
+
+    monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
+    monkeypatch.setattr(chat_tags, "add_pending_grants", _slow_add)
+    request = make_mocked_request(
+        "DELETE", f"/api/chat/tags/{ADD_REMOVE}", match_info={"id": ADD_REMOVE}, app=app
+    )
+    task = asyncio.ensure_future(chat_tags.api_chat_tag_delete(request))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0.2)
+        assert not task.done(), "the handler let go while its pending restore was still running"
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_delete_finishes_re_minting_the_grant(tmp_path, monkeypatch):
+    """A cancel during the grant re-mint waits for it, so no later DELETE can race it."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    state = _booted_state(dst)
+    app = _make_tags_app(state)
+    chat_tag_grants.mint_grant(ADD_REMOVE, policy="add-remove", status=False)
+
+    def _disk_full(_snapshot):
+        raise OSError("disk full")
+
+    entered, release = threading.Event(), threading.Event()
+    real_mint = chat_tag_grants.mint_grant
+
+    def _slow_mint(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return real_mint(*args, **kwargs)
+
+    monkeypatch.setattr(state, "save_tags_snapshot", _disk_full)
+    monkeypatch.setattr(chat_tags, "mint_grant", _slow_mint)
+    request = make_mocked_request(
+        "DELETE", f"/api/chat/tags/{ADD_REMOVE}", match_info={"id": ADD_REMOVE}, app=app
+    )
+    task = asyncio.ensure_future(chat_tags.api_chat_tag_delete(request))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0.2)
+        assert not task.done(), "the handler let go while its grant re-mint was still running"
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_REMOVE) == ("add-remove", False)
+    # The cancel landed during the re-mint; the pending put-back after it still ran.
     assert chat_tag_grants.read_pending_grants()[ADD_REMOVE] == ("add-remove", False)
 
 

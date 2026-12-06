@@ -20,6 +20,7 @@ from aiohttp import web
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_tag_grants import (
+    add_pending_grants,
     drop_pending_grant,
     has_grant_row,
     is_grantable_tag_id,
@@ -730,8 +731,10 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     restored grant still pending for the id is dropped the same way (a failed
     drop re-mints the grant and aborts), then the vocabulary (``tags.json``)
     is persisted as the single durable commit. A vocabulary-persist failure
-    re-mints the captured grant (best-effort) and rolls memory back; the
-    pending entry stays dropped (fail-closed). A crash between revoke and
+    re-mints the captured grant (best-effort), puts back the pending entry the
+    drop removed (best-effort; it grants nothing until the owner confirms it)
+    and rolls memory back. A cancelled write whose outcome is unproven leaves
+    both the grant revoked and the entry dropped. A crash between revoke and
     persist leaves the tag present but closed — fail-closed, never
     stale-open. A crash after the vocabulary commit leaves only dangling
     tag ids on slots/boards, which are harmless and hidden on the next load
@@ -771,16 +774,23 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
             # Existence-keyed: a ("none", False) row is protected state too.
             if prev_row_exists:
                 try:
-                    await asyncio.to_thread(
-                        mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
+                    # Drained like the pending restore: a cancelled handler must not
+                    # release the lock while this mint can still land after a later
+                    # DELETE revoked the grant, which would outlive the tag.
+                    await run_to_completion(
+                        asyncio.to_thread(
+                            mint_grant, tid, policy=prev_grant[0], status=prev_grant[1]
+                        )
                     )
                 except Exception:
                     logger.warning("tag delete: grant restore failed for %s", tid, exc_info=True)
 
         # A restored grant still pending for this id grants nothing, but left in
         # place, an id an agent re-creates would offer the owner a one-click mint.
+        # What the drop removed is what a failed commit puts back: one read, so a
+        # transient failure cannot leave an entry dropped but not captured.
         try:
-            await asyncio.to_thread(drop_pending_grant, tid)
+            prev_pending = await asyncio.to_thread(drop_pending_grant, tid)
         except Exception:
             logger.warning("tag delete: pending grant drop failed for %s", tid, exc_info=True)
             await _restore_grant()
@@ -810,15 +820,28 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
 
         async def _restore_memory_and_grant() -> None:
             state._tags.append(removed_tag)
-            # The dropped pending entry stays dropped: the tag comes back human-only,
-            # and the owner who chose to delete it can adopt it again.
             await _restore_grant()
+            # The vocabulary write failed, so the tag stays: put back the restored
+            # permission it was offering, which only the owner's confirm can mint.
+            if prev_pending is not None and not committed:
+                try:
+                    # Drained before the lock is released: a cancelled handler must not
+                    # leave this write running while the next DELETE drops the tag.
+                    await run_to_completion(
+                        asyncio.to_thread(add_pending_grants, {tid: prev_pending})
+                    )
+                except Exception:
+                    logger.warning(
+                        "tag delete: pending grant restore failed for %s", tid, exc_info=True
+                    )
 
         try:
             with cancels.capturing_commit():
                 await _commit_tags_snapshot(state, snapshot, on_committed=_confirm_committed)
         except Exception:
-            await _restore_memory_and_grant()
+            # One drained unit: a cancel during the grant re-mint must not skip the
+            # pending put-back that follows it, nor release the lock in between.
+            await run_to_completion(_restore_memory_and_grant())
             logger.warning("tag delete: vocab persist failed for %s", tid)
             return web.json_response(
                 {"error": "persist failed", "code": "persist_failed"}, status=500

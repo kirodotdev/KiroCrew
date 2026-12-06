@@ -1008,8 +1008,9 @@ def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
     :class:`GrantStoreUnreadable` when the store is there but does not verify:
     either way the snapshot records an omission, not an empty set of grants.
     """
-    # No link screen: whatever the names reach, the rows must verify under a key
-    # this host's own secret certifies, which a planted file cannot carry.
+    # The folder is screened for links below; a linked store FILE is followed, and
+    # whatever it reaches must verify under a key this host's own secret certifies,
+    # which a planted file cannot carry.
     store_dir = home / _STORE_SUBDIR
     path = store_dir / _STORE_FILENAME
     # Only a missing folder, or a missing store in a real folder, is "no store".
@@ -1163,12 +1164,16 @@ def add_pending_grants(
     return len(entries)
 
 
-def drop_pending_grant(tag_id: str) -> None:
+def drop_pending_grant(tag_id: str) -> tuple[str, bool] | None:
     """Remove *tag_id* from the pending list (the owner confirmed, declined or deleted it).
 
-    Raises when the list could not be read or rewritten, so a caller never
-    reports the entry gone while it is still there.
+    Returns the entry it removed, or ``None`` when there was none, from the same
+    read the removal used, so a caller that may need to put it back holds exactly
+    what left the list. Raises when the list could not be read or rewritten, so a
+    caller never reports the entry gone while it is still there.
     """
     entries = _read_pending_or_raise()
-    if entries.pop(tag_id, None) is not None:
+    dropped = entries.pop(tag_id, None)
+    if dropped is not None:
         _write_pending(entries)
+    return dropped
