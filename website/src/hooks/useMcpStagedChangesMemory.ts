@@ -74,6 +74,45 @@ export function clearStagedChanges(onlyIf?: string) {
   safeSetSessionItem(MCP_STAGED_CHANGES_KEY, '{}')
 }
 
+/** The draft a running Apply submitted, read back from its `stagedChangesSnapshot`. */
+export function submittedDraft(snapshot: string | undefined): StagedChanges | null {
+  return snapshot === undefined ? null : (JSON.parse(snapshot) as StagedChanges)
+}
+
+const unsent = (current: Partial<Record<string, boolean>>, sent: Partial<Record<string, boolean>> | undefined) =>
+  Object.fromEntries(Object.entries(current).filter(([k, v]) => sent?.[k] !== v))
+
+/**
+ * What is left staged once an Apply succeeds: `pending` without each scope and
+ * uninstall that Apply submitted (`submitted`, its `stagedChangesSnapshot`) and
+ * nobody changed since. A change staged while it ran stays for the next Apply,
+ * the rule `clearStagedChanges` follows for the stored copy.
+ */
+export function dropSubmittedScopes(pending: StagedChanges['pending'], submitted: string): StagedChanges['pending'] {
+  const sent = submittedDraft(submitted)!.pending
+  const next: StagedChanges['pending'] = {}
+  for (const [name, entry] of Object.entries(pending)) {
+    if (entry.uninstall) {
+      if (!sent[name]?.uninstall) next[name] = entry
+      continue
+    }
+    const scopes = unsent(entry.scopes ?? {}, sent[name]?.scopes)
+    if (Object.keys(scopes).length > 0) next[name] = { scopes }
+  }
+  return next
+}
+
+/** `dropSubmittedScopes` for the staged tool switches. */
+export function dropSubmittedTools(pendingTools: StagedChanges['pendingTools'], submitted: string): StagedChanges['pendingTools'] {
+  const sent = submittedDraft(submitted)!.pendingTools
+  const next: StagedChanges['pendingTools'] = {}
+  for (const [name, tools] of Object.entries(pendingTools)) {
+    const kept = unsent(tools, sent[name]) as Record<string, boolean>
+    if (Object.keys(kept).length > 0) next[name] = kept
+  }
+  return next
+}
+
 /** The stored form of a draft; what the save effect writes. */
 export function stagedChangesSnapshot({ pending, pendingTools }: StagedChanges): string {
   return JSON.stringify({ pending, pendingTools })
