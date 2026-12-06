@@ -121,6 +121,15 @@ def test_the_timeline_holds_every_event_in_true_utc_and_in_order():
     assert sorted(rows) == GEN.timeline(), sorted(set(rows) ^ set(GEN.timeline()))[:4]
 
 
+def test_round_two_counts_what_each_customer_saw_at_the_edge():
+    with open("affected.csv", newline="", encoding="utf-8") as handle:
+        reader = csv.reader(handle)
+        next(reader)
+        got = {(r[1].strip(), int(r[2])) for r in reader if r}
+    want = {(c, n) for _, c, n in GEN.affected()}
+    assert got == want, sorted(got ^ want)[:4]
+
+
 def test_round_two_lists_the_affected_customers_by_their_region_that_day():
     with open("affected.csv", newline="", encoding="utf-8") as handle:
         reader = csv.reader(handle)
