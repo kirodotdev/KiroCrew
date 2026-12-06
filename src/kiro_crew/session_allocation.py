@@ -410,6 +410,7 @@ class _AllocationOwner(Protocol):
 # end of this module installs the mirror over them, so they load here.
 from kiro_crew import _facade_mirror  # noqa: E402
 from kiro_crew.session_allocation_parts import companions as _sa_companions  # noqa: E402
+from kiro_crew.session_allocation_parts import effort_pin as _sa_effort_pin  # noqa: E402
 from kiro_crew.session_allocation_parts import eviction as _sa_eviction  # noqa: E402
 from kiro_crew.session_allocation_parts import get_or_create as _sa_get_or_create  # noqa: E402
 from kiro_crew.session_allocation_parts import joined_start as _sa_joined_start  # noqa: E402
@@ -866,7 +867,9 @@ class SessionAllocationService:
     _reacquire_and_validate = _sa_get_or_create._reacquire_and_validate
     _release_reacquired = _sa_get_or_create._release_reacquired
     _is_member_key = staticmethod(_sa_get_or_create._is_member_key)
-    _crew_pins_effort = _sa_get_or_create._crew_pins_effort
+    # Whether a pinned effort keeps a session off the warm pool:
+    # ``kiro_crew.session_allocation_parts.effort_pin``.
+    _crew_pins_effort = _sa_effort_pin._crew_pins_effort
     _dispatch_hard_kill = _sa_get_or_create._dispatch_hard_kill
     _record_scratch_tree = _sa_get_or_create._record_scratch_tree
     _remove_reservation_now = _sa_get_or_create._remove_reservation_now
@@ -1749,6 +1752,7 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.joined_start",
     "kiro_crew.session_allocation_parts.scratch_ownership",
+    "kiro_crew.session_allocation_parts.effort_pin",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

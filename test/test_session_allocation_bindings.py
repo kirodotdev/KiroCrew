@@ -47,6 +47,7 @@ SHARED_BINDINGS_CHECKS = (
 _HOMES: dict[str, str] = {
     "facade": "kiro_crew.session_allocation",
     "companions": "kiro_crew.session_allocation_parts.companions",
+    "effort_pin": "kiro_crew.session_allocation_parts.effort_pin",
     "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
     "joined_start": "kiro_crew.session_allocation_parts.joined_start",
@@ -62,7 +63,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_closing": ("property", False, "a6632a57e602", "facade"),
     "_continuable_fallback": ("property", False, "bc1a086eaf85", "facade"),
     "_continuable_keys": ("property", False, "67a56d539800", "facade"),
-    "_crew_pins_effort": ("function", True, "24de81494340", "get_or_create"),
+    "_crew_pins_effort": ("function", True, "d6db9d7216df", "effort_pin"),
     "_dispatch_hard_kill": ("function", False, "06546ba55a30", "get_or_create"),
     "_draining_subagent_runtimes": ("property", False, "0624c13b3dee", "facade"),
     "_evict_stale_session": ("function", True, "264b2325abb3", "eviction"),

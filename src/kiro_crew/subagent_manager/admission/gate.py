@@ -783,17 +783,13 @@ class _GateMixin(ManagerComponent):
         # The asking unit, turn and attempt, read once on the first pass and carried
         # on the row below, so a durable replay after a restart pins the unit that
         # asked rather than the parent's post-restart one.
-        if _crew_log_asked is None and not _from_queue:
-            # Imported here: this body runs on the facade's globals.
-            from kiro_crew.subagent_manager.admission.gate_reporting import crew_log_asking_origin
+        # The trace origin is pinned on the same first pass. Imported here: this body
+        # runs on the facade's globals.
+        from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
-            _crew_log_asked = crew_log_asking_origin(self._manager._sessions, parent_session_key)
-        if not _from_queue:
-            # Where this child's turns go in the parent's trace, read while the
-            # spawn tool call is still open (tracing/subagents.py).
-            from kiro_crew.tracing import subagents as trace_subagents
-
-            trace_subagents.pin_origin(agent_id, self._manager._sessions, parent_session_key)
+        _crew_log_asked = pin_spawn_origins(
+            self._manager._sessions, agent_id, parent_session_key, _crew_log_asked, _from_queue
+        )
         queue_params: dict = {
             "task": task,
             "parent_session_key": parent_session_key,

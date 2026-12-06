@@ -360,7 +360,9 @@ state are composed behind that facade:
   resume/mount ownership reads), `eviction.py` (ending a registered session a
   claim cannot hand out,
   `_evict_stale_session`) and `companions.py` (companion and run runtimes, the
-  parent-sharing decision and the runtimes' process rows); `errors.py` holds
+  parent-sharing decision and the runtimes' process rows); `effort_pin.py`
+  holds `_crew_pins_effort`, whether a crew's or a task kind's pinned effort
+  keeps a session off the warm pool; `errors.py` holds
   the refusals the class and `get_or_create.py` raise. New claim or cold-start
   behaviour goes in `get_or_create.py`, new scratch-binding or ownership
   behaviour in `scratch_ownership.py`, new companion-runtime behaviour in
