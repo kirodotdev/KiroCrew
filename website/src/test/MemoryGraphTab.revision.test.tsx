@@ -781,6 +781,26 @@ describe('a forget drops every graph answer started before it and asks again (on
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['Escape', 'a change of kind'])('derived 1b, a kept box: after %s, its late recount does not bring the selection back', async clear => {
+    titled()
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 3 } as never)
+    renderTab()
+    const g = await drawn()
+    dragBox()
+    expect(await screen.findByText(selected(3), {}, LAZY_INIT)).toBeTruthy()
+    const forgetCc = await openCc(g)
+    let late: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { late = r }) as never)
+    await forgetCc()
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    act(() => {
+      if (clear === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' })
+      else fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
+    })
+    await act(async () => { late({ status: 'ready', layout: 'L1', count: 2 }) })
+    expect(screen.queryByText(selected(2))).toBeNull()
+  })
+
   it("derived 2, a lit search's set and count: a forget asks the search again", async () => {
     titled()
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', x: 0, y: 40, cluster: 0, score: 1 }, { id: 'aa', x: -50, y: 0, cluster: 0, score: 0.5 }], total: 2 } as never)

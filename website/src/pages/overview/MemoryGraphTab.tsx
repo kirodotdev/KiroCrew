@@ -167,6 +167,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
+  /** The one writer of a count's answer: taken only when nothing cleared or
+   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
+  const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
+    if (gen !== selectGen.current) return false
+    setPicked(pick)
+    return true
+  }, [])
+  /** The one way to clear the selection: every gesture that clears or replaces it
+   *  comes here, so a count asked before is dropped (`takeSelection`). */
   const clearSelection = useCallback(() => {
     cancelGesture.current?.()
     selectGen.current++
@@ -184,11 +193,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
         // The same rule as a fresh box: any placement of this build is the same box.
         if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
-        setPicked(r.count ? { ...kept, layout: r.layout, count: r.count } : null)
+        takeSelection(gen, r.count ? { ...kept, layout: r.layout, count: r.count } : null)
       }, error => { if (gen === selectGen.current) setLiveError({ error, retry: () => recountRef.current(kept) }) })
     }
     recount()
-  }, [clearSelection, store])
+  }, [clearSelection, store, takeSelection])
   const recountRef = useRef(recountBox)
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
@@ -1198,7 +1207,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
             // Under one build every other memory kept its place, so a count from a newer
             // placement (a memory written elsewhere since) is the same box: it is taken at
             // the layout the server counted under, which the hand-off names (`memory_edit` checks it).
-            setPicked(r.count && r.layout ? { bbox, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
+            takeSelection(gen, r.count && r.layout ? { bbox, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
           })
             .catch(error => {
               if (gen !== selectGen.current) return
@@ -1495,7 +1504,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }
   const failed = !overview && !!pic.error
   const controls = (counts: Record<string, number>, o: { hidden?: boolean; off?: boolean }) => <GraphControls phone={phone} {...o}
-    mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); setPicked(null) }} />
+    mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
     title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
