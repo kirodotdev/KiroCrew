@@ -115,7 +115,7 @@ async def _pr_query_one(owner_repo: str, branch: str) -> dict | None:
             "--head",
             branch,
             "--json",
-            "number,state,url,isDraft,title,body,headRefOid",
+            "number,state,url,isDraft,title,body,headRefOid,baseRefName",
             "--state",
             "all",
             "--limit",
@@ -139,6 +139,7 @@ def _pr_payload(owner_repo: str, pr: dict) -> dict:
     pr = dict(pr)
     pr["_repo"] = owner_repo
     pr["_head_oid"] = pr.pop("headRefOid", None)
+    pr["_base"] = pr.pop("baseRefName", None)
     if "body" in pr:
         pr["_body"] = pr.pop("body") or ""
     return pr
@@ -1322,8 +1323,14 @@ async def _build_fleet() -> dict:
         # unmatched, so it read a merged PR as unmerged work. `_pr_status_cached`
         # already drops a MERGED verdict this HEAD is not contained in, which is
         # the prune verdict's rule too; it can only check a HEAD it could read.
+        # A PR merged into another branch is not shipped: its work is not on the
+        # default branch.
         shipped = (
-            _is_pr_merged(pr) and g["dirty"] is False and not is_main and bool(g.get("head_oid"))
+            _is_pr_merged(pr)
+            and (pr or {}).get("_base") == repository.BASE_BRANCH
+            and g["dirty"] is False
+            and not is_main
+            and bool(g.get("head_oid"))
         )
 
         # Per-worktree context (issue/ticket links + purpose one-liner). Skipped
