@@ -268,9 +268,10 @@ describe('Tailwind arbitrary-variant clusters are exempt', () => {
 
 describe('Tailwind important-modifier clusters are exempt', () => {
   it('stays quiet on the server-detail class list', async () => {
-    // Real site: DETAIL_CLASS in apps/issue-radar/views/GraphView.tsx, an
-    // ALL-CAPS module constant whose `!text-…` tokens win over the classes
-    // ErrorNotice sets on the same span. The general class shape forbids `!`.
+    // The shape of an ALL-CAPS module constant whose `!text-…` tokens win over
+    // the classes ErrorNotice sets on the same span (a live one is
+    // QUOTED_BTN_CLS in pages/chat/QuotedMark.tsx). The general class shape
+    // forbids `!`.
     expect(await lint(
       "export const PROBE = ['block text-left font-mono !text-[10px] leading-snug !text-muted whitespace-pre-wrap break-normal overflow-x-auto']",
     )).toEqual([])

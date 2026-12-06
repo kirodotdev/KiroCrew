@@ -798,18 +798,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/profiles/github_repo/profile.py",
         "apps/builtins/auto_improvement/spine/driver_publish.py",
         "apps/builtins/auto_improvement/spine/gate.py",
-        # Inbound: the crew worker's slot title is derived from an issue title,
-        # which is untrusted text anyone who can open an issue wrote. It is
-        # scrubbed before it becomes a slot title (and fails CLOSED to the slot
-        # key if the redactors are unavailable), so this is inbound sanitisation
-        # rather than an egress boundary — the slot title's user-visible surface
-        # is already covered by the registered dashboard sinks.
-        "apps/builtins/issue_radar/backend/crew_runtime_session.py",
-        # Inbound: the app's agent tools scrub the LLM prose a call carries (findings,
-        # crew notes, the public progress line) before the store persists it; their
-        # answer reaches the agent through ``mcp_tools/app_tools.py``, which redacts
-        # it again, so this is inbound sanitisation rather than an egress boundary.
-        "apps/builtins/issue_radar/backend/agent_tools.py",
         # Log/audit hygiene, not an egress boundary: strips ``user:password@`` from
         # an external registry's clone URL before it reaches the SEL credential-grant
         # record and the warning logs. The URL is index-supplied, so it can carry a
@@ -1432,12 +1420,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # electron-builder's stderr (a registry URL can carry a token) before
         # the bounded tail is printed. Same classification as the cli_commands_* rows above.
         "cli_setup.py",
-        # Issue Radar's route layer: its AI routes redact the model's own output
-        # (summaries, label reasons, recommendation text) before caching or
-        # returning it. These three modules hold those calls.
-        "apps/builtins/issue_radar/backend/http_routes/ai.py",
-        "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
-        "apps/builtins/issue_radar/backend/http_routes/tagging.py",
         "apps/builtins/workflows/server.py",
         # Bundled dev-skill scripts: print CI/review findings to a developer
         # terminal (pr_status.py also to the PR Readiness job log), not an

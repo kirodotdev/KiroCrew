@@ -43,9 +43,8 @@ from kiro_crew.crew_log.store import crew_log_dir
 SLOT = "chat-onewalk"
 FIRST = "acp-ow-first"
 SECOND = "acp-ow-second"
-CREW = "crew-ow"
 #: Folds this test drives; the ones reading the same units as the ledger are the group.
-CANDIDATES = ("ledger", "radar", "mistakes", "goal", "waiting", "status", "timeline", "tools")
+CANDIDATES = ("ledger", "goal", "mistakes", "waiting", "status", "timeline", "tools")
 
 
 @pytest.fixture(autouse=True)
@@ -92,16 +91,8 @@ def _entries(unit_id: str, first: int, last: int) -> None:
             unit_id,
             {"slot": SLOT, "next": f"step {step}", "event": f"e{step}", "event_kind": "progress"},
         )
-        crew_log_emit.on_radar_recorded(
-            unit_id,
-            {
-                "crew_id": CREW,
-                "owner": "kirodotdev",
-                "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-                "number": 100 + step % 3,
-                "event": f"r{step}",
-                "event_kind": "investigate",
-            },
+        crew_log_emit.on_goal_recorded(
+            unit_id, {"goals": [{"text": f"goal {step % 3}"}], "milestones": []}
         )
         assert_drained()
 

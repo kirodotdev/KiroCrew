@@ -17,6 +17,7 @@ from kiro_crew.crew_log.entry_types import (
     GOAL_FOLD_NAME,
     MISTAKES_FOLD_NAME,
     OBJECTS_FOLD_NAME,
+    RETIRED_SESSION_ENTRY_TYPES,
     SESSION_ENTRY_TYPES,
     SLOT_CARRY_ENTRY_TYPE,
     WAITING_FOLD_NAME,
@@ -106,7 +107,6 @@ WORKER_FOLD_NAME: Final[str] = "worker"
 #: forget the lesson precisely when a fresh context most needs both.
 SLOT_PROJECTION_NAMES: Final[tuple[str, ...]] = (
     "ledger",
-    "radar",
     "work",
     "panel",
     DASHBOARD_FOLD_NAME,
@@ -124,13 +124,6 @@ SLOT_PROJECTION_NAMES: Final[tuple[str, ...]] = (
 #: kept in a cell of its own so one worker's growth continues that cell instead of
 #: refolding every worker's log (``workers`` with two or more workers did).
 INTERNAL_SLOT_PROJECTION_NAMES: Final[tuple[str, ...]] = (WORKER_FOLD_NAME,)
-
-#: The slot-keyed fold served by its OWNER and by no generic route. This fold's owner
-#: (the Issue Radar crew store) orders a crew's units by the order the crew recorded
-#: into them and pins the live unit last; a generic read has neither fact, and a
-#: per-unit read would serve a part of the record as the whole. The dashboard's
-#: projection routes refuse this name the way they refuse an unregistered one.
-OWNER_SERVED_SLOT_PROJECTION: Final[str] = "radar"
 
 #: The fold's registry name, spelled HERE for :data:`TREE_PROJECTION_NAMES`' sake, the
 #: way :data:`WORKSTREAMS_FOLD_NAME` is spelled above its own table.
@@ -187,10 +180,9 @@ TREE_PROJECTION_NAMES: Final[tuple[str, ...]] = (WORKTREE_FOLD_NAME,)
 CARRIED_SESSION_FOLD_NAMES: Final[tuple[str, ...]] = ("status",)
 
 #: The folds a slot's newest unit CARRIES: every slot-keyed fold, advertised or part of
-#: one, but the owner-served one, every tree fold, and the session folds above. The
-#: owner-served fold's owner reads its units in an order it keeps itself, which core
-#: cannot read, so it is never carried, and an older unit holding an entry it reads is
-#: never closed ``superseded`` (``emit_session._fold_carry``). A ``session/carried`` entry holds
+#: one, every tree fold, and the session folds above. No fold carries a retired type's
+#: entry or an app's own guest entry, so an older unit holding one is never closed
+#: ``superseded`` (``emit_session._fold_carry``). A ``session/carried`` entry holds
 #: one of them's state over every unit the slot ran under before it, and the drivers that
 #: fold a slot's units replace the state with it
 #: (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`), so a unit the slot
@@ -205,7 +197,7 @@ CARRIED_FOLD_NAMES: Final[frozenset[str]] = frozenset(
     + INTERNAL_SLOT_PROJECTION_NAMES
     + TREE_PROJECTION_NAMES
     + CARRIED_SESSION_FOLD_NAMES
-) - {OWNER_SERVED_SLOT_PROJECTION}
+)
 
 #: Every fold the registry (``_FOLDS``) holds, in registry order.
 FOLD_NAMES: Final[tuple[str, ...]] = (
@@ -259,8 +251,12 @@ _FOLD_STATE_VERSION_BASE: Final[int] = 4
 #: depends on, so it is passed by as known rather than skipped as unknown, which would
 #: leave the seq gap the ``class`` fold reads as damage. Hand this object on as it is:
 #: a set rebuilt from it (``frozenset(KNOWN_TYPES)``, a union) holds the declared types
-#: alone, and a reader given that one skips the guest entries again.
-KNOWN_TYPES: Final[frozenset[str]] = GuestAwareTypes(SESSION_ENTRY_TYPES)
+#: alone, and a reader given that one skips the guest entries again. It holds the
+#: retired types too (``RETIRED_SESSION_ENTRY_TYPES``): no writer appends one now, but a
+#: log an earlier build wrote holds them, and an unknown one would stop the fold there.
+KNOWN_TYPES: Final[frozenset[str]] = GuestAwareTypes(
+    (*SESSION_ENTRY_TYPES, *RETIRED_SESSION_ENTRY_TYPES)
+)
 
 
 # --------------------------------------------------------------------------- #

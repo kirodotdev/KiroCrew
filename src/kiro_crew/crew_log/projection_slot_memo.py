@@ -703,8 +703,9 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     stating as one. The count ceiling's case was that each cell is a bounded record, so
     the thing needing a limit is how many are retained -- and that holds exactly as long
     as the cells are comparable. They are not. A ``panel`` cell is a few hundred KiB and a
-    ``radar`` cell at its declared caps is 2.4 GiB, so one ceiling of 64 cells priced a
-    resident total across four orders of magnitude with no number in the code moving.
+    ``work`` board holding its full parked set is about 1 GiB, so one ceiling of 64 cells
+    priced a resident total across four orders of magnitude with no number in the code
+    moving.
     Eager folding is what makes the high end reachable rather than theoretical: the worker
     stores a cell for every board this process WRITES, so which 64 cells are held stopped
     being a function of what a reader asked for.
@@ -718,13 +719,14 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     POINT -- one 2 GiB cell should lose to four hundred small ones -- rather than a side
     effect, because what is being bounded is resident bytes and not cell count.
 
-    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. ``radar`` at its caps is
-    charged more than any sane ceiling, and the two alternatives are both worse: parking
-    it would hold 2.4 GiB resident until the next store, and evicting everything else
-    first would empty the table to make room for one cell that still does not fit. So it
-    is refused, the read still answers correctly, and that slot folds cold next time --
-    which costs time and never an answer. The first refusal of a cell is logged at
-    WARNING and later ones at DEBUG; the operator's answer is a higher ceiling.
+    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. A ``work`` board holding its
+    full parked set is charged more than the default ceiling, and the two alternatives are
+    both worse: parking it would hold about 1 GiB resident until the next store, and
+    evicting everything else first would empty the table to make room for one cell that
+    still does not fit. So it is refused, the read still answers correctly, and that slot
+    folds cold next time -- which costs time and never an answer. The first refusal of a
+    cell is logged at WARNING and later ones at DEBUG; the operator's answer is a higher
+    ceiling.
 
     Eviction order is least recently stored or advanced, which is not the same as least
     recently read: a read that finds the cell already at the file's position returns it
@@ -1781,11 +1783,11 @@ def _persist_slot_fold(
         # its cap is :data:`~kiro_crew.crew_log.checkpoint.MAX_CHECKPOINT_BYTES`, two
         # orders of magnitude under this ceiling. The refusal is not the reason to skip --
         # the store swallows it and the read is unaffected -- the MEMORY is: the store
-        # decides by serializing first, so attempting a ``radar`` cell at its declared
-        # caps would build a 2.4 GiB string to measure it and throw it away. And such a
-        # cell is not kept warm (:func:`_remember_slot_fold`), so every read of it would
-        # arrive here again. The charge is an upper bound that overestimates by a small
-        # factor, so this cannot skip a cell whose payload would really have fit.
+        # decides by serializing first, so attempting a ``work`` board holding its full
+        # parked set would build a string of about 1 GiB to measure it and throw it away.
+        # And such a cell is not kept warm (:func:`_remember_slot_fold`), so every read of
+        # it would arrive here again. The charge is an upper bound that overestimates by a
+        # small factor, so this cannot skip a cell whose payload would really have fit.
         return memo
     cell = _slot_cell(name, memo)
     if cell is None:

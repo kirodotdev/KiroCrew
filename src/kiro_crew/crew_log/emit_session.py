@@ -1080,7 +1080,7 @@ def _fold_carry(session_id: str, slot: str, refold: int = 0) -> None:
     A slot whose older units hold a session-tree or creation record stands the carry
     down (:func:`_holds_tree_record`): the session tree and the ownership checks read
     those units, so none of them is closed. An older unit holding an entry no carry
-    holds, one the owner-served fold reads or an app's own guest entry, is kept open too
+    holds, a retired type's or an app's own guest entry, is kept open too
     (:func:`_uncarried_holders`); the slot's other older units close as for any slot.
 
     A slot that already moved past *session_id* carries nothing from here
@@ -1283,10 +1283,11 @@ def _holds_tree_record(session_id: str, slot: str, older: "tuple[str, ...]") -> 
 def _uncarried_holders(older: "tuple[str, ...]") -> "frozenset[str]":
     """The units of *older* that hold an entry no carry holds, kept open.
 
-    The owner-served fold is never carried (``projection_catalogue.CARRIED_FOLD_NAMES``):
-    its owner reads its units in an order of its own. Nor is an app's own guest entry,
-    which no fold interprets and the app reads back over every unit of its slot
-    (``apps/chat_slot_crew_log.py``). So such an entry has no other record and its unit
+    No fold carries a retired type's entry (``entry_types.RETIRED_SESSION_ENTRY_TYPES``),
+    which a log an earlier build wrote still holds and the legacy read hands back to the
+    app that owned it, nor an app's own guest entry, which no fold interprets and the app
+    reads back over every unit of its slot (``apps/chat_slot_crew_log.py``). So such an
+    entry has no other record and its unit
     is not closed ``superseded`` (``store.holds_uncarried_entry``, which answers True for
     a unit it cannot read). A unit with no directory holds nothing to keep.
     """

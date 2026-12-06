@@ -105,7 +105,6 @@ DECLARED_SITES = frozenset(
         ),
         ("apps/builtins/dev_fleet/fleet_state.py", "_dir_size_bytes"),
         ("apps/builtins/dev_fleet/sync_runner.py", "gone"),
-        ("apps/builtins/issue_radar/backend/crew_store_unit_order.py", "_write_unit_order"),
         ("apps/host_export_conversations.py", "store_location"),
         ("apps/host_exports_sdk.py", "_add_tree"),
         ("apps/manager_adopt.py", "_sweep_dead_leftovers"),

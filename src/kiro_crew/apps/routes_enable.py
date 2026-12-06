@@ -666,7 +666,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         _unregister_notification_channels(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `issue-radar`) while `BUILTIN_NAMES` and the
+        # (hyphenated, e.g. `ops-mission-control`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
         # multi-word builtin, which is all of them but `mochi`.

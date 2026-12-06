@@ -27,9 +27,10 @@ import time
 
 import pytest
 from crew_log_drain import assert_drained, settle
+from crew_log_retired_entries import RADAR_RECORDED, earlier_build_owning_retired_types
 
 from kiro_crew import crew_log as lg
-from kiro_crew.crew_log import CrewLog, eager, emit, projection
+from kiro_crew.crew_log import CrewLog, eager, emit, emit_runtime, projection
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log import store
 from kiro_crew.session_ledger import _store_name
@@ -276,22 +277,17 @@ def test_no_slot_means_no_carry_applies():
 
 
 def test_only_a_carried_fold_is_woken_by_a_carry():
-    """Every slot fold but the owner-served one and every tree fold is carried, and of the
-    session folds only ``status``.
+    """Every slot fold and every tree fold is carried, and of the session folds only
+    ``status``.
 
     ``usage`` and ``tools`` are read over a slot too, and lose the turns of collected
-    units by decision (crew-log-core.md, "A slot's units are carried"). The owner-served
-    fold's owner reads its units in an order core cannot read, so it is never carried.
+    units by decision (crew-log-core.md, "A slot's units are carried").
     """
     assert projection.CARRIED_FOLD_NAMES == frozenset(
         projection.SLOT_PROJECTION_NAMES
         + projection.INTERNAL_SLOT_PROJECTION_NAMES
         + projection.TREE_PROJECTION_NAMES
         + projection.CARRIED_SESSION_FOLD_NAMES
-    ) - {projection.OWNER_SERVED_SLOT_PROJECTION}
-    assert projection.OWNER_SERVED_SLOT_PROJECTION in projection.SLOT_PROJECTION_NAMES
-    assert not projection._FOLDS[projection.OWNER_SERVED_SLOT_PROJECTION].touched_by_type(
-        "session/carried"
     )
     assert projection.CARRIED_SESSION_FOLD_NAMES == ("status",)
     assert projection.WORKTREE_FOLD_NAME in projection.CARRIED_FOLD_NAMES
@@ -1456,7 +1452,7 @@ def test_the_apps_unit_order_call_keeps_its_rule_while_the_core_reads_place_by_s
 ):
     """``_causal_units(slot, units, recorded)`` is called by name by an installed app.
 
-    The pinned Issue Radar app orders its crew's units through it, so it keeps its rule:
+    An adopted Issue Radar 0.1.2 orders its crew's units through it, so it keeps its rule:
     a unit the recorded order does not name folds first, except the slot's newest unit
     by succession, which folds last. The core ledger, work and panel reads place such a
     unit by succession instead (``_succession_placed_units``), the order a carry is
@@ -1481,38 +1477,29 @@ def test_the_apps_unit_order_call_keeps_its_rule_while_the_core_reads_place_by_s
     assert session_ledger.crew_log_units(SLOT) == ("A", "B", "C")
 
 
-#: One ``radar/recorded`` payload, the shape the Issue Radar crew store writes. It names
-#: no slot: the app's write names only the crew's session.
-_RADAR = {
-    "crew_id": "c_0a1b2c3d",
-    "owner": "kirodotdev",
-    "repo": "KiroCrew",  # brand-ok: the repo half of the slug, an identifier
-    "event_kind": "investigate",
-}
-
-
-def _radar_view(units: "tuple[str, ...]") -> dict:
-    return projection.projection_of(
-        projection.fold_slot_checkpoint("radar", units, slot=SLOT)
-    ).value
+def _radar_entries(unit_id: str) -> list[dict]:
+    return [e["data"] for e in _entries(unit_id) if e["type"] == "radar/recorded"]
 
 
 @pytest.mark.usefixtures("carrying")
 def test_a_slot_holding_radar_entries_carries_its_ledger_and_keeps_the_radar_unit():
-    """The owner-served fold is not carried, and a unit holding its entries stays open.
+    """No fold carries a retired entry, so a unit holding one stays open and is kept.
 
-    ``u1`` holds radar entries, written as the app writes them (no slot), and a ledger
-    record. ``u2`` carries the ledger and no radar state, and ``u1`` is not closed
-    ``superseded``; ``u3`` then closes ``u2``, which holds none, as for any slot. The
-    sweep past retention keeps ``u1``, and the radar fold reads as before the reset.
+    ``u1`` holds ``radar/recorded`` entries, written as the built-in's crew ledger wrote
+    them (no slot) by an earlier build that owned the domain, and a ledger record. ``u2``
+    carries the ledger and nothing of them, and ``u1`` is not closed ``superseded``;
+    ``u3`` then closes ``u2``, which holds none, as for any slot. The sweep past retention
+    keeps ``u1``, so the legacy read still finds every entry.
     """
     emit.on_session_opened("u1", agent="kirocrew", slot=SLOT, session_key=SLOT_SESSION_KEY)
     emit.on_ledger_recorded("u1", _ledger("ship it", "design", "planned"))
-    emit.on_radar_recorded("u1", {**_RADAR, "number": 7, "event": "took #7"})
-    emit.on_radar_recorded("u1", {**_RADAR, "number": 8, "event": "took #8"})
-    assert_drained()
-    radar_before = _radar_view(("u1",))
-    assert radar_before, "the control: the radar fold reads u1"
+    with earlier_build_owning_retired_types():
+        for number in (7, 8):
+            data = {**RADAR_RECORDED, "number": number, "event": f"took #{number}"}
+            emit_runtime._write("u1", "radar/recorded", data, src="gateway")
+        assert_drained()
+    radar_before = _radar_entries("u1")
+    assert [d["number"] for d in radar_before] == [7, 8], "the control: u1 holds both"
     ledger_before = projection.read_slot_projection(SLOT, "ledger").value
 
     emit.on_session_opened(
@@ -1521,7 +1508,6 @@ def test_a_slot_holding_radar_entries_carries_its_ledger_and_keeps_the_radar_uni
     assert_drained()
     carried = {e["data"]["fold"] for e in _entries("u2") if e["type"] == "session/carried"}
     assert "ledger" in carried
-    assert projection.OWNER_SERVED_SLOT_PROJECTION not in carried
     assert _newest_lifecycle("u1")["type"] == "session/opened"
 
     emit.on_session_opened(
@@ -1534,7 +1520,7 @@ def test_a_slot_holding_radar_entries_carries_its_ledger_and_keeps_the_radar_uni
     _sweep(time.time() + 60)
     assert CrewLog.exists(lg.KIND_SESSION, "u1")
     assert not CrewLog.exists(lg.KIND_SESSION, "u2")
-    assert _radar_view(projection.units_in_succession(SLOT)) == radar_before
+    assert _radar_entries("u1") == radar_before
     assert projection.read_slot_projection(SLOT, "ledger").value["goal"] == ledger_before["goal"]
 
 
