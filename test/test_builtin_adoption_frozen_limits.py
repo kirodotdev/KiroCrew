@@ -663,7 +663,7 @@ async def test_an_adopted_app_whose_copy_declared_no_tool_maps_no_agent(
 @pytest.mark.asyncio
 async def test_a_record_not_adopted_under_pin_trust_maps_no_agent(tmp_path, monkeypatch, gate_sets):
     wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
-    _adopted(servers={})
+    _adopted(servers={}, block=TOOLS_BLOCK)
     _delete(wheel)
     seed_agent(
         Path(os.environ["KIROCREW_HOME"]),
@@ -687,7 +687,7 @@ async def test_governance_still_refuses_an_adopted_apps_own_tool(
     from kiro_crew.platform.governance import parse_policy
 
     wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
-    _adopted(servers={})
+    _adopted(servers={}, block=TOOLS_BLOCK)
     _delete(wheel)
     await _warm()
     assert _cron_granted()
@@ -724,7 +724,7 @@ async def test_an_unattended_grant_writes_its_audit_row(tmp_path, monkeypatch, g
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
 
     wheel = _ship(tmp_path, monkeypatch, TOOLS_ONLY)
-    _adopted(servers={})
+    _adopted(servers={}, block=TOOLS_BLOCK)
     _delete(wheel)
     await _warm()
     event = LLMEvent(
