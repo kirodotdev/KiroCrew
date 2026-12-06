@@ -1797,7 +1797,7 @@ disabled).
 |---------|---------|
 | `!dashboard [duration]` | Get a presigned dashboard link (DM'd to you) — **deprecated, use `/kirocrew dashboard`** |
 | `!title` | Set or generate the Slack thread title |
-| `!stop` | Force-halt the active agent execution in the current thread. Sends cooperative `session/cancel`; falls back to hard kill if not acked within `agent.soft_stop_budget_secs`. Posts ephemeral Block Kit stopping message with Kill Now button. If no execution is running, replies "Nothing running." |
+| `!stop` | Force-halt the active agent execution in the current thread. Sends cooperative `session/cancel`; falls back to hard kill if not acked within `agent.soft_stop_budget_secs`. Posts ephemeral Block Kit stopping message with Kill Now button. If no execution is running, replies "Nothing running." Typed after the bot's own mention (`@Bot !stop`) it stops the same way whichever copy of the mention Slack delivers first: the plain `message` copy keeps the leading `<@BOTID>`, and `_past_own_mention` reads past it when the bot alone is mentioned there. |
 
 #### Keyword Commands (`handler_runtime/dispatch.py`)
 
