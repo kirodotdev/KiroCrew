@@ -289,6 +289,29 @@ describe('one outward activation, flashed then faded together', () => {
       expect((runner as unknown as { queue: { size: number } }).queue.size).toBe(0)
     } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
   })
+  it('drops a pushed id that is not in the drawn picture, such as a forgotten memory', () => {
+    const now = 0
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length })
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const runner = new ActivityRunner({
+      graph: () => ({ setPointActivity: () => true, requestRender: vi.fn() }),
+      shown: () => ({ items }),
+      dark: () => false, movedAt: () => -1000, now: () => now,
+    } as unknown as RunnerDeps)
+    const runFrames = () => { const due = frames.splice(0); for (const cb of due) cb(now) }
+    try {
+      runner.setRunning(true)
+      runner.push({ store: '', kind: 'recall', ids: ['gone'], ts: 0 })
+      const lights = () => (runner as unknown as { lights: Map<number, unknown> }).lights
+      runFrames()
+      expect(lights().size).toBe(0)
+      // A drawn id in the same kind of event still lights.
+      runner.push({ store: '', kind: 'recall', ids: ['a'], ts: 1 })
+      runFrames()
+      expect(lights().size).toBeGreaterThan(0)
+    } finally { runner.dispose(); raf.mockRestore(); cancel.mockRestore() }
+  })
   it('retains hue, overshoot and exponential decay without overlay geometry', () => {
     expect(ACTIVITY_GLSL).toContain('age - riseMs - hold')
     expect(ACTIVITY_GLSL).toContain('imageSize < 0.0 ? step(0.0, age)')

@@ -1,0 +1,35 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useReducedMotion } from '../../../hooks/useReducedMotion'
+import { easeOut } from './graphLight'
+import { LABEL_PX, MOTION_MS, TOPIC_LINE_HEIGHT, type PlacedLabel } from './graphView'
+
+/** The names drawn over the canvas, re-rendered on their own when they move. */
+export function GraphLabels({ sink, initial, track }: { sink: React.MutableRefObject<(labels: PlacedLabel[]) => void>; initial: React.MutableRefObject<PlacedLabel[]>; track: (l: PlacedLabel, el: HTMLElement | null) => void }) {
+  const [labels, setLabels] = useState(initial.current)
+  const reduced = useReducedMotion()
+  useLayoutEffect(() => { sink.current = setLabels; return () => { sink.current = () => {} } }, [sink])
+  return <div data-testid="memory-graph-labels"><AnimatePresence initial={false}>
+    {labels.map(l => <GraphLabel key={`${l.id}:${l.anchor ?? ''}:${l.text}`} label={l} reduced={reduced} track={track} />)}
+  </AnimatePresence></div>
+}
+
+/** Placement and rendering use the same padded box, including hover names. */
+export function GraphLabel({ label: l, reduced, testId, track }: { label: PlacedLabel; reduced: boolean; testId?: string; track?: (l: PlacedLabel, el: HTMLElement | null) => void }) {
+  // The element follows the label it shows now, bound after each render. Through a
+  // ref callback on the motion element, a name kept across placements went on riding
+  // its first placement's box and camera in Chromium, beside its disc.
+  const ref = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!track || !el) return
+    track(l, el)
+    return () => track(l, null)
+  }, [l, track])
+  return <motion.span ref={ref} data-testid={testId} initial={{ opacity: reduced ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+    transition={{ duration: reduced ? 0 : MOTION_MS / 1000, ease: easeOut }}
+    className={`absolute box-border px-1.5 text-text transition-[filter] duration-150 motion-reduce:transition-none [text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}`}
+    style={{ left: l.box.x, top: l.box.y, width: l.box.width, height: l.box.height, fontSize: l.px ?? LABEL_PX, lineHeight: TOPIC_LINE_HEIGHT, color: l.color }}>
+    {(l.lines ?? [l.text]).map((line, i) => <span key={i}>{line}</span>)}
+  </motion.span>
+}

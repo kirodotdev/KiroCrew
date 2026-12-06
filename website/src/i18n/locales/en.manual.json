@@ -8466,6 +8466,7 @@
         "temp_refusal_check_failed": "Declared {{key}}={{path}} was ignored because the location check failed. The probe used the managed temp folder instead."
       },
       "memoryGraphTab": {
+        "updated_ago": "Updated {{ago}}",
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
         "fit_view": "Fit to view",
         "keyboard_hint": "Arrow keys move between memories. Enter opens one.",

@@ -1,0 +1,48 @@
+/** The Graph tab's tuning: sizes, timings and budgets (MemoryGraphTab). */
+import { PAGE_ROWS } from './nodeCache'
+import type { Size } from './graphView'
+
+/** Smallest canvas height; otherwise it fills the window below its toolbar. */
+export const MIN_CANVAS = 420
+export const SEARCH_DEBOUNCE_MS = 300
+/** Past this many nodes on screen, labels name topics rather than memories. */
+export const DENSE_LABELS = 300
+/** A topic name stays through a settle while its topic is at least this wide on screen (CSS px). */
+export const KEEP_TOPIC_PX = 24
+/** Rank added to a name already shown, so a settle keeps it before it adds others. */
+export const KEEP_RANK = 1e6
+/** A faded experience never drops below this opacity, so it stays findable. */
+export const MIN_ALPHA = 0.45
+/** Place replacement labels this long after the view stops moving. */
+export const SETTLE_MS = 120
+/** Tiles that arrive within this long of each other join the drawing together. */
+export const SWAP_MS = 250
+/** A re-read store moves its marks to their new places over this long. */
+export const MORPH_MS = 900
+/** A motion whose end cosmos.gl has not reported this long after its own length is ended by the tab. */
+export const MOTION_GRACE_MS = 250
+/** Which change of the shown set wins while one waits for a motion. */
+export const REFRESH_RANK = { camera: 0, tiles: 1, reset: 2 } as const
+/** Longest the last picture is kept while a re-read's tiles come in. */
+export const HOLD_MAX_MS = 15_000
+/** Tile reads from the picture in flight at once. */
+export const FETCH_LANES = 4
+/** A view of at most this many memories reads their titles, links and records:
+ *  one full page, and about where single memories get names (DENSE_LABELS). */
+export const DETAIL_ROWS = PAGE_ROWS
+/** The share of the view's size around it whose titles are read with it. */
+export const DETAIL_MARGIN = 0.5
+/** The zoom controls' corner (bottom-3 right-3, Fit above a vertical +/− group),
+ *  kept clear of labels so none is drawn under a button. */
+export const CONTROLS_BOX = (size: Size) => ({ x: size.width - 60, y: size.height - 160, width: 60, height: 160 })
+/** The "Hold Space to pan" line's corner (bottom-3 left-3), kept clear of labels too. */
+export const PAN_HINT_BOX = (size: Size) => ({ x: 0, y: size.height - 44, width: 200, height: 44 })
+/** Zoom step of the + and − buttons and keys. */
+export const ZOOM_STEP = 1.6
+/** On-screen link length (CSS px) where a link starts to fade, and where it is a trace. */
+export const LINK_NEAR_PX = 60
+export const LINK_FAR_PX = 220
+/** What cosmos.gl keeps of a link longer on screen than LINK_FAR_PX. */
+export const LINK_TRACE = 0.6
+/** cosmos.gl's default `spaceSize`; its transform is centred on half of it. */
+export const COSMOS_SPACE = 4096
