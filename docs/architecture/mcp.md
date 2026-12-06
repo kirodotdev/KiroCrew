@@ -6694,6 +6694,11 @@ publisher (`messaging/identity.py`, the same boundary that rewrites
 `session_pid_<pid>.txt`) covers each surface that drives a user turn, and
 `AcpSessionProvider.stream` covers the sessions no surface publishes for — which
 is where a subagent's turns live, the session type the token exists to protect.
+A KAS process spawned for a tool-less agent (`kirocrew-lite`) is the exception:
+it switched MCP off (`AcpRuntime._mcp_switched_off`), so no stub of any session on
+it ever registers, and `AcpSessionProvider.reclaim` and `rekey` send it no claim
+(`acp/session_provider_claim._starts_no_mcp_server`). `rekey` still moves the
+token's signed mapping, which is read with no daemon.
 
 **And replayed when the gateway spawns a daemon.** A turn can run for a long time,
 and a daemon restarted in the middle of it would leave every identity-bound tool

@@ -2926,7 +2926,9 @@ each spawn, and it reads the spec itself only when the handshake read none), so 
 server of any
 session on it can report: `_wait_managed_mcp` passes it a zero ceiling as well,
 and a tool-less agent such as `kirocrew-lite` no longer waits out the 6 s
-ceiling on every cold start. A host that names no MCP-init frame is the third
+ceiling on every cold start. Its providers push no gatewayd claim either, at a
+turn or a rekey (`session_provider_claim._starts_no_mcp_server`), since no stub
+of it registers. A host that names no MCP-init frame is the third
 zero-ceiling case: only the kiro family (kiro-cli and KAS) declares
 `notification_aliases.mcp_init`, so on codex-acp, claude-agent-acp and goose no
 report can ever end the wait early. `AcpRuntime._host_sends_mcp_init` is False
