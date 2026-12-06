@@ -126,6 +126,14 @@ def _read_store(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _proposal(kind: str, params: dict[str, Any]) -> dict[str, Any]:
+    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce``
+    is minted afresh for every proposal, so it never tells two of them apart."""
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {k: v for k, v in params.items() if k != "nonce"}
+    return params
+
+
 class CardStore:
     """Every change card this gateway holds, bounded and persisted."""
 
@@ -722,7 +730,7 @@ class CardStore:
                 and rec["kind"] == kind
                 and rec["status"] in (STATUS_PENDING, STATUS_APPLYING)
                 and rec["expires_at"] > self._clock()
-                and rec["params"] == params
+                and _proposal(kind, rec["params"]) == _proposal(kind, params)
             ):
                 return rec
         return None

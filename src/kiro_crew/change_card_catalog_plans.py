@@ -24,6 +24,7 @@ import urllib.parse
 from typing import Any
 
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -931,6 +932,8 @@ def build_preview(
         _project_mcp_preview(p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
+    elif kind == _memory_send_kind.KIND_MEMORY_SEND:
+        _memory_send_kind.build_preview(p, snapshot, out, context)
     elif kind == KIND_MCP_TOGGLE:
         if not snapshot.get("exists"):
             raise _fail("not_found", "that MCP server is not configured")

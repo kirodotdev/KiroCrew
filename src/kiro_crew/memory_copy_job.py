@@ -140,6 +140,11 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS memory_copy_job_actions ("
     "action_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, job_id TEXT NOT NULL, "
     "created_at TEXT NOT NULL)",
+    # Who sent a job a ``memory.send`` card started: written with the job, read
+    # once when it ends to tell the receiving bot (``told`` set in that read).
+    "CREATE TABLE IF NOT EXISTS memory_copy_job_notes ("
+    "job_id TEXT PRIMARY KEY, card_id TEXT NOT NULL, to_member TEXT NOT NULL, "
+    "sender TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS memory_copy_job_pairs ("
     "source_store TEXT NOT NULL, target_store TEXT NOT NULL, last_seq INTEGER NOT NULL, "
     "PRIMARY KEY (source_store, target_store))",
@@ -782,8 +787,12 @@ def start(
     entries: list | None = None,
     epoch: str,
     check: Check | None = None,
+    note: dict | None = None,
 ) -> dict:
     """Admit one press: the job and its press in ONE transaction, reading no source row.
+
+    *note* (``card_id``, ``to``, ``sender``) is written with the job when a
+    ``memory.send`` card's Send started it (:func:`take_note`).
 
     *plan* is :func:`rows_plan` or :func:`named_plan`'s answer; *entries* is a
     named plan's list (``[kind | None, id]``). A source with nothing in range
@@ -857,8 +866,30 @@ def start(
             "VALUES (?, ?, ?, ?)",
             (action_id, request_digest, job_id, stamp),
         )
+        if note is not None:
+            db.execute(
+                "INSERT INTO memory_copy_job_notes (job_id, card_id, to_member, sender) "
+                "VALUES (?, ?, ?, ?)",
+                (job_id, str(note["card_id"]), str(note["to"]), str(note["sender"])),
+            )
         row = db.execute("SELECT * FROM memory_copy_jobs WHERE job_id = ?", (job_id,)).fetchone()
         return _views(db, [row], check)[0]
+
+
+def take_note(store: Any, job_id: str) -> dict | None:
+    """The sender note of *job_id* not yet told, marked told in the same write; else ``None``."""
+    with _writing(store) as db:
+        if not _has_table(db, "memory_copy_job_notes"):
+            return None
+        row = db.execute(
+            "SELECT card_id, to_member, sender FROM memory_copy_job_notes "
+            "WHERE job_id = ? AND told = 0",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        db.execute("UPDATE memory_copy_job_notes SET told = 1 WHERE job_id = ?", (job_id,))
+        return {"card_id": row[0], "to": row[1], "sender": row[2]}
 
 
 # ── Undo ──────────────────────────────────────────────────────────────────────

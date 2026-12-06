@@ -9,10 +9,11 @@ import { AlarmClock, Brain,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
 import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ImportFilesBody } from './ImportFilesBody'
-import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts } from './MemoryChangesBody'
+import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
 
 export interface CardKindSpec {
@@ -117,6 +118,12 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
     primary: () => i18nT('components.changeCards.primary_crewmate_memory'),
     pressNote: card => memoryPressNote(card),
+    Body: MemoryChangesBody,
+  },
+  'memory.send': {
+    icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
+    primary: () => i18nT('components.changeCards.primary_memory_send'),
+    pressNote: () => i18nT('components.changeCards.note_memory_send'),
     Body: MemoryChangesBody,
   },
   'template.update': {
@@ -282,6 +289,11 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
     if (deleted) return i18nT('components.changeCards.title_crewmate_memory_delete', { name: who, n: deleted })
     return i18nT('components.changeCards.title_crewmate_memory_edit', { name: who, n: edited })
   }
+  if (card.kind === 'memory.send') {
+    const name = card.scope?.members?.[0] || String(card.params.to ?? '')
+    const count = memorySendCount(card)
+    return i18nT('components.changeCards.title_memory_send', { name, count, formatted: fmtNumber(count) })
+  }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
   const list = listOp(card)
@@ -335,7 +347,7 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   // An MCP server card's sharing offer is drawn as its option (McpServerOptions).
   if (card.kind === 'mcp.server') return card.changes.filter(c => c.field !== MCP_SHARE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
-  if (card.kind === 'crewmate.memory') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

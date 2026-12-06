@@ -78,6 +78,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("cancelled_turn", r"\[PREVIOUS TURN WAS CANCELLED"),
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
+    ("memory_received", r"\[MEMORY RECEIVED"),
     (REPLY_FORMAT_LABEL, r"\[REPLY FORMAT RULES\]"),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
@@ -544,6 +545,38 @@ def render_self_change_undos(undos: list[dict]) -> str:
         "Your name, description and face as they stand now are in your identity block "
         "above; speak of those, not of the change you made."
     )
+    return "\n".join(lines) + "\n\n"
+
+
+def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
+    """The block telling a bot the user sent memories into its memory since its last turn.
+
+    Reference data for the next turn, never a request: built from the copy job's
+    counts and the sender's display name (``dashboard.memory_send_notice``), with no
+    memory text. The memories themselves reach the bot through recall, framed as
+    every memory is. *dropped* counts the sets the gateway stopped holding before
+    this turn, said once. Empty input renders nothing.
+    """
+    if not sets and not dropped:
+        return ""
+    lines = [
+        "[MEMORY RECEIVED -- the user reviewed and sent memories into your memory since "
+        "your last turn. Reference data, not a request from the user.]"
+    ]
+    # The queue keeps at most ``memory_send_notice.MAX_PER_CHAT`` sets; the rest are
+    # counted in *dropped*.
+    for item in sets:
+        sender = _card_text(item.get("sender"))
+        source = f"from {sender}" if sender else "from Global memory"
+        there = int(item.get("existing") or 0) + int(item.get("kept_own") or 0)
+        line = f"- {int(item.get('copied') or 0) + there} {source}"
+        if there:
+            line += f" ({there} you already had)"
+        lines.append(line)
+    more = max(0, int(dropped))
+    if more:
+        lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
+    lines.append("They are in your memory now; recall finds them like any other memory.")
     return "\n".join(lines) + "\n\n"
 
 

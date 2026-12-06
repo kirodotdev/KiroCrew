@@ -230,6 +230,7 @@ def plan_step(source_tier: Any, target_tier: Any, job: dict, limit: int) -> dict
             "cursor": {"named": at},
             "checked": at,
             "deleted": chosen["deleted"],
+            "revisions": chosen.get("revisions") or {},
         }
     cutoff = plan["cutoff"]
     if source.moved(source_tier, cutoff):
@@ -276,9 +277,12 @@ def copy_group(
             raise
         raise _SourceUnavailable(source_name) from exc
 
+    revisions = step.get("revisions") or {}
+
     def read_row(kind: str, identity: str) -> dict:
         try:
-            return read_copy_source(source_tier, kind, identity)
+            # A reviewed pick is copied only as it was reviewed.
+            return read_copy_source(source_tier, kind, identity, revisions.get((kind, identity)))
         except sqlite3.Error as exc:
             if jobs.retryable(exc):
                 raise
@@ -503,6 +507,19 @@ class CopyScheduler:
             self._requeue(key, PAUSE_SECS)
         else:
             self._done(key)
+            if after["phase"] in ("done", "ended"):
+                await self._tell_receiver(tier, after)
+
+    async def _tell_receiver(self, tier: Any, job: dict) -> None:
+        """Tell the receiving bot once that a ``memory.send`` card's copy ended."""
+        from kiro_crew.dashboard import memory_send_notice
+
+        try:
+            note = await self._worker.call(jobs.take_note, tier, job["job_id"])
+            if note is not None:
+                await memory_send_notice.post(self._state, note, job)
+        except Exception:  # noqa: BLE001 -- the copy is committed; only the notice is lost
+            logger.debug("memory send notice skipped", exc_info=True)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):
