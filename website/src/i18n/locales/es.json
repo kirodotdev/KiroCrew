@@ -2425,6 +2425,8 @@
     "statusSeen": "Visto",
     "statusUnavailable": "No disponible",
     "stopBtn": "Detener ejecución",
+    "stoppingBtn": "Deteniendo…",
+    "stoppingStatus": "Deteniendo — se termina el cambio actual y luego la ejecución finaliza.",
     "title": "Automejora",
     "toggleDetail": "Mostrar detalles del hallazgo",
     "truncated": "truncado",

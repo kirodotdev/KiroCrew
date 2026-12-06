@@ -2365,6 +2365,8 @@
     "statusSeen": "देखा गया",
     "statusUnavailable": "अनुपलब्ध",
     "stopBtn": "रन रोकें",
+    "stoppingBtn": "रोका जा रहा है…",
+    "stoppingStatus": "रोका जा रहा है — मौजूदा बदलाव पूरा किया जा रहा है, फिर रन खत्म होगा।",
     "title": "स्वतः सुधार",
     "toggleDetail": "निष्कर्ष विवरण दिखाएँ",
     "truncated": "संक्षिप्त",

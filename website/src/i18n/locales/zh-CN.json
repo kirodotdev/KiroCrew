@@ -2305,6 +2305,8 @@
     "statusSeen": "已发现",
     "statusUnavailable": "不可用",
     "stopBtn": "停止运行",
+    "stoppingBtn": "正在停止…",
+    "stoppingStatus": "正在停止 — 先完成当前更改，然后结束运行。",
     "title": "自动改进",
     "toggleDetail": "显示发现项详情",
     "truncated": "已截断",

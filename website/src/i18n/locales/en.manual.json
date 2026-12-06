@@ -11719,6 +11719,8 @@
     "statusSeen": "Seen",
     "statusUnavailable": "Unavailable",
     "stopBtn": "Stop run",
+    "stoppingBtn": "Stopping…",
+    "stoppingStatus": "Stopping — finishing the current change, then the run ends.",
     "title": "Auto-Improvement",
     "toggleDetail": "Show finding details",
     "truncated": "truncated",

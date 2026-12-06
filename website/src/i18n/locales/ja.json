@@ -2305,6 +2305,8 @@
     "statusSeen": "確認済み",
     "statusUnavailable": "利用不可",
     "stopBtn": "実行を停止",
+    "stoppingBtn": "停止中…",
+    "stoppingStatus": "停止中 — 現在の変更を完了してから実行を終了します。",
     "title": "Auto-Improvement",
     "toggleDetail": "検出結果の詳細を表示",
     "truncated": "省略",
