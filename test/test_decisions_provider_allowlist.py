@@ -176,9 +176,7 @@ def oracle(monkeypatch):
     return fake
 
 
-# ---------------------------------------------------------------------------
 # The data: one catalog row, one id per decision model
-# ---------------------------------------------------------------------------
 
 
 class TestTheListIsCatalogData:
@@ -238,9 +236,7 @@ class TestProviderId:
             assert capability.provider_id(endpoint, m.model) == m.id
 
 
-# ---------------------------------------------------------------------------
 # Use time: the gate sends nothing to a refused model
-# ---------------------------------------------------------------------------
 
 
 def _decide(config) -> object:
@@ -333,9 +329,7 @@ class TestTheGateHonoursTheList:
         return [c.kwargs for c in sel_mod.sel().log_governance_decision.call_args_list]
 
 
-# ---------------------------------------------------------------------------
 # Selection: the provider route and the consent route
-# ---------------------------------------------------------------------------
 
 
 def _request(*, body=None):

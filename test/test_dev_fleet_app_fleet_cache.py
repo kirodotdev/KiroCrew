@@ -35,9 +35,7 @@ from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 
-# =============================================================================
 # Task: restart identity handshake + sync step labels
-# =============================================================================
 
 
 def test_parse_step_marker_index_and_label():
@@ -208,9 +206,7 @@ def test_health_registered_on_proxied_api_path():
     assert "/api/health" in paths  # proxied path the dashboard actually polls
 
 
-# =============================================================================
 # fleet cache: eviction on removal + single-flight rebuilds
-# =============================================================================
 
 
 @pytest.fixture

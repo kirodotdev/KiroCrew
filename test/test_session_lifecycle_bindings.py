@@ -485,9 +485,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, "Instance fields read") == read
 
 
-# --------------------------------------------------------------------------- #
 # Loggers, moved classes, the facade's namespace
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", session_lifecycle._OWNERS)
@@ -574,9 +572,7 @@ def test_a_read_through_the_facade_sees_the_counter_its_owner_rebinds(
     assert too_long not in session_lifecycle._parked_queue
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

@@ -256,9 +256,7 @@ def test_an_answer_that_is_not_a_commit_and_a_tree_is_an_error(
         gate._worktree_state()
 
 
-# --------------------------------------------------------------------------
 # local_review.py: a review's base-side files come from one git process
-# --------------------------------------------------------------------------
 BLOBS: dict[str, bytes] = {
     "plain.md": b"one\ntwo\n",
     "empty.md": b"",
