@@ -144,15 +144,53 @@ def test_a_restore_without_a_persisted_secret_records_no_pending_grants(
     assert "agent permission(s) carried as pending" not in output
 
 
-def test_a_forged_source_store_carries_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damage", ["forged_row", "missing_key", "uncertified_key"])
+def test_a_forged_source_store_carries_nothing(tmp_path, monkeypatch, damage):
     src = _host(tmp_path, monkeypatch, "source")
     assert chat_tag_grants.seed_default_grants([])
     store = chat_tag_grants._store_path()
+    key_file = chat_tag_grants._store_key_path()
+    if damage == "forged_row":
+        forged = json.loads(store.read_text())
+        forged["grants"][ADD_REMOVE] = {"policy": "add-remove", "status": False}
+        store.write_text(json.dumps(forged))
+    elif damage == "missing_key":
+        key_file.unlink()
+    else:
+        key_doc = json.loads(key_file.read_text())
+        key_doc["cert"] = "0" * len(str(key_doc["cert"]))
+        key_file.write_text(json.dumps(key_doc))
+
+    with pytest.raises(chat_tag_grants.GrantStoreUnreadable):
+        chat_tag_grants.carried_grants_from_store(src)
+
+
+def test_a_store_that_does_not_verify_is_an_omission_keep_does_not_prune(tmp_path, monkeypatch):
+    """A snapshot that cannot verify the store records a skip, so --keep keeps the last grants."""
+    first = _source_bundle(tmp_path, monkeypatch)
+    out = first.parent
+    # An older name, so the next run in the same second cannot replace it.
+    bundle = first.rename(out / "kirocrew-snapshot-20200101T000000Z.tar.gz")
+    store = chat_tag_grants._store_path()
     forged = json.loads(store.read_text())
-    forged["grants"][ADD_REMOVE] = {"policy": "add-remove", "status": False}
+    forged["grants"][ADD_REMOVE] = {"policy": "add-only", "status": False}
     store.write_text(json.dumps(forged))
 
-    assert chat_tag_grants.carried_grants_from_store(src) == {}
+    assert snap.snapshot_main([str(out), "--keep", "1", *unpinnable_argv()]) == 0
+
+    bundles = sorted(out.glob("kirocrew-snapshot-*.tar.gz"))
+    assert bundle in bundles and len(bundles) == 2
+    newest = next(b for b in bundles if b != bundle)
+    with tarfile.open(newest) as tf:
+        names = [m.name for m in tf]
+        manifest = json.loads(
+            tf.extractfile(next(n for n in names if n.endswith("/MANIFEST.json"))).read()
+        )
+    assert not any(n.endswith("/tag-grants-carried.json") for n in names)
+    assert any(
+        s.get("reason") == "unreadable_entry" and str(s.get("path", "")).endswith("tag-grants")
+        for s in manifest["skipped"]
+    ), manifest["skipped"]
 
 
 @pytest.mark.asyncio

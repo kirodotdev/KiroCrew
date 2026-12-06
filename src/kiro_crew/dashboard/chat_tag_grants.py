@@ -283,9 +283,10 @@ class GrantStoreTransientReadError(OSError):
 class GrantStoreUnreadable(RuntimeError):
     """The store exists but cannot be trusted to round-trip.
 
-    Raised only to the WRITE paths, so a mint or revoke refuses instead of
-    replacing rows it could not read. Never raised to the resolver, which
-    fails closed by granting nothing.
+    Raised to the WRITE paths, so a mint or revoke refuses instead of
+    replacing rows it could not read, and to the snapshot reader
+    (:func:`carried_grants_from_store`), so a snapshot records an omission.
+    Never raised to the resolver, which fails closed by granting nothing.
     """
 
 
@@ -1003,28 +1004,34 @@ def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
     rows verify under its certified key is carried: a store the source itself
     would quarantine at boot is not this install's grants. Default workflow
     states are left out (every host seeds them) and so are ``none`` rows.
-    Raises ``OSError`` when a file is there but cannot be read.
+    Raises ``OSError`` when a file is there but cannot be read, and
+    :class:`GrantStoreUnreadable` when the store is there but does not verify:
+    either way the snapshot records an omission, not an empty set of grants.
     """
     # No link screen: whatever the names reach, the rows must verify under a key
     # this host's own secret certifies, which a planted file cannot carry.
     store_dir = home / _STORE_SUBDIR
     path = store_dir / _STORE_FILENAME
-    if not path.is_file() or not (store_dir / _STORE_KEY_FILENAME).is_file():
+    if not path.is_file():
         return {}
     try:
+        if not (store_dir / _STORE_KEY_FILENAME).is_file():
+            raise GrantStoreUnreadable("the store has no key file")
         key_doc = _read_bounded_json(store_dir / _STORE_KEY_FILENAME, _MAX_STORE_KEY_BYTES)
         key = bytes.fromhex(key_doc["key"])
         if len(key) < 32 or not hmac.compare_digest(str(key_doc["cert"]), _key_cert(key)):
-            return {}
+            raise GrantStoreUnreadable("the store key is not certified")
         raw = _read_bounded_json(path, _MAX_STORE_BYTES)
         if not isinstance(raw, dict) or not _rows_verify(key, raw):
-            return {}
+            raise GrantStoreUnreadable("the store rows do not verify")
         rows = _parse_rows(raw)
     except OSError:
         raise  # could not be read this instant: the snapshot records an omission
-    except Exception:
+    except Exception as exc:
         logger.warning("agent-tag-policy store not carried: it does not verify")
-        return {}
+        if isinstance(exc, GrantStoreUnreadable):
+            raise
+        raise GrantStoreUnreadable("the store does not verify") from exc
     carried = {
         tag_id: {"policy": policy, "status": status}
         for tag_id, (policy, status) in rows.items()

@@ -39,7 +39,9 @@ def stage_carried_grants(mc: Path, stage: Path, record_skip: Callable[[str, str]
         return
     try:
         carried = chat_tag_grants.carried_grants_from_store(mc)
-    except OSError:
+    except (OSError, chat_tag_grants.GrantStoreUnreadable):
+        # An omission, not an empty set: `--keep` then keeps an older bundle that
+        # still carries this host's grants instead of pruning it.
         record_skip(pinned_fs.SKIP_UNREADABLE_ENTRY, str(mc / "tag-grants"))
         return
     # Written even when empty, so the bundle carries the component it declares.
