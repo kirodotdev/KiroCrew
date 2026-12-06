@@ -402,10 +402,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
     self._cron_reconciled = False
     self._cron_armed = False
-    # A store at the pre-directory location moves before anything reads it.
-    from kiro_crew.cron_service.store_location import migrate_legacy_store
-
-    await asyncio.to_thread(migrate_legacy_store, data_home())
+    # A store at the pre-directory location stays put here: readers resolve it
+    # through store_path, and the first writer moves it under the store lock.
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
