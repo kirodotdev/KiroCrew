@@ -18,6 +18,7 @@ vi.mock('../api/client', async importOriginal => {
 
 import CardResultLine from './CardResultLine'
 import { MemoryChangesBody } from './MemoryChangesBody'
+import { CardAuthorContext } from './cardAuthor'
 import { CARD_REGISTRY } from './cardRegistry'
 
 const row = (index: number, over: Partial<CardChange> = {}): CardChange => ({
@@ -98,6 +99,49 @@ describe('an applied card’s Details', () => {
     fireEvent.click(screen.getByTestId('change-card-details'))
     const notice = await screen.findByTestId('change-card-send-read-error')
     expect(notice.textContent).toContain('Try again')
+  })
+
+  it('a refresh that fails over cached counts still says so', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    client.setQueryData(['memory-copy-jobs', 'member-hc'], { jobs: [job({ copied: 2 })], epoch: 'e1' })
+    const { api } = await import('../api/client')
+    vi.mocked(api.memoryCopyJobs).mockRejectedValueOnce(new Error('store_unavailable'))
+    render(
+      <QueryClientProvider client={client}><MemoryRouter>
+        <CardResultLine card={sendCard()} spec={CARD_REGISTRY['memory.send'] ?? null} headingId="h" undoing={false} statusText=""
+          problem={null} onUndo={() => {}} onRecover={() => {}} onClearError={() => {}} />
+      </MemoryRouter></QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-read-error')).textContent).toContain('Try again')
+    expect(screen.getByTestId('change-card-send-outcome').textContent).toContain('Copied 2')
+  })
+
+  it('a copy stopped by the sender’s memory names the sender, not the receiver', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'source_restored', copied: 3 })]
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}><MemoryRouter><CardAuthorContext.Provider value="Slack Issues">
+        <CardResultLine card={sendCard({ params: { to: 'headless-crew', items: [], sender: 'slack' } })} spec={CARD_REGISTRY['memory.send'] ?? null}
+          headingId="h" undoing={false} statusText="" problem={null} onUndo={() => {}} onRecover={() => {}} onClearError={() => {}} />
+      </CardAuthorContext.Provider></MemoryRouter></QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    const stopped = await screen.findByTestId('change-card-send-stopped')
+    expect(stopped.textContent).toContain('Slack Issues')
+    expect(stopped.textContent).not.toContain('Headless Crew')
+  })
+
+  it('an undone send shows its rows but no copy counts', async () => {
+    jobs.list = [job()]
+    const { api } = await import('../api/client')
+    vi.mocked(api.memoryCopyJobs).mockClear()
+    show(sendCard({ status: 'undone' }))
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect(screen.getAllByTestId('change-card-memory-row')).toHaveLength(3)
+    // The outcome is never mounted, so its job is never read.
+    expect(vi.mocked(api.memoryCopyJobs)).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('change-card-send-outcome')).toBeNull()
   })
 
   it('a memory cleanup card shows its rows too', () => {

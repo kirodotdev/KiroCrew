@@ -3758,8 +3758,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Once applied, the card's Details shows the rows (ticked ones sent, unticked ones
   not, read-only) and the copy job's counts and stop reason, read live from the job
   its undo step names, afresh each time Details opens and again every 2 s while it
-  copies (`cards/MemorySendOutcome.tsx`); a failed read, failed rows and a stop
-  reason show through `ErrorNotice`, with no hand-off beside the chat's draft; the job keeps counts, not each row's outcome, so
+  copies (`cards/MemorySendOutcome.tsx`); a failed read (also over counts a cache
+  still holds), failed rows and a stop reason show through `ErrorNotice`, with no
+  hand-off beside the chat's draft, and a `source_` reason names the sender's memory
+  (the card's bot, or Global memory) as the Memory page's copy row does. An undone
+  card's Details shows its rows only: the job's counts then describe the Undo; the job keeps counts, not each row's outcome, so
   Details says how many failed, not which. A finished card whose Details would be
   empty (no change rows, no memory rows, no result details) has no Details control. The snapshot (`memory_send_records.memory_send_state`) holds each row's
   revision and the target's copy epoch, so a row edited or a store restored since the
