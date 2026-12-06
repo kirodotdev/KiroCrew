@@ -2851,9 +2851,16 @@ answers with memories passes its rows through one exit last,
 The dots page and the full page (its rows and every link), the search hits and
 the box count use it, so a memory forgotten while the route read the layout
 file, even one a catch-up placed in between, is not returned. The overview's
-topic names take the forgotten rows read before and again after the names, so
-such a memory's topic goes unnamed (`test_memory_graph_live_exit.py`, with one
-test that fails when a route skips the exit). Each
+topic names are the one exception, since a name holds no ids to filter: they
+take the forgotten rows read before and again after the names, so such a
+memory's topic goes unnamed, and the layout file's removals counter brackets the
+three reads: when a removal landed among them the names are read again, at most
+`NAMES_TRIES` (3) times, and then the reply names no topic (the page then shows
+a topic's count alone). `test_memory_graph_live_exit.py` has one test that fails
+when a route skips the exit and names the overview as the exception. Every
+selection on the page has one clear and one writer (`clearSelection`,
+`takeSelection`), and Show in Memories and Copy to are off while a box is
+counted again. Each
 leaves through the same path as a forget on the page (`useGraphPicture`'s
 `checkGone`), so the forget count moves everything above, and an opened detail
 of it closes. A failed request (network, timeout, any reply that is not a
