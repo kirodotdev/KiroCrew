@@ -31,3 +31,25 @@ def _forget_discord_intent_answers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_discord_option_selects():
+    """Start and end each test with no live Discord [OPTIONS:] select.
+
+    ``renderer_components._OPTION_SELECTS`` keeps each posted select by nonce until
+    its session's next turn, so a select one test posted could answer another
+    test's component click.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.discord.renderer_components")
+        if module is not None:
+            with module._OPTION_SELECTS_LOCK:
+                module._OPTION_SELECTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
