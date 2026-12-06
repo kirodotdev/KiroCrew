@@ -467,6 +467,7 @@ class BrowserLiveStore {
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
     }
     s.turns.set(next.turnId, next)
+    this.endHandBackSpell(ev.session_key, s.current, next)
     s.current = next
     // A takeover this tab did not start (a reload restored it) still needs the
     // heartbeat, or the gateway reads the person as gone and hands control back.
@@ -765,11 +766,21 @@ class BrowserLiveStore {
     this.failControl(sessionKey, new Error(reason ? `${message} ${reason}` : message))
   }
 
-  /** What the person said in a hand-back that failed to send, for the bar to restore. */
+  /** What the bar holds right now (the note as typed, untrimmed), kept here so
+   *  Expand (card to stage) and Bring back (stage to card), which each mount a
+   *  fresh bar, do not lose it. Leaving control by any route clears it
+   *  (`endHandBackSpell`), so a later ask in the same turn starts with an empty bar. */
+  rememberHandBack(sessionKey: string, turnId: string, said: BrowserHandbackSaid | undefined): void {
+    if (said?.choice || said?.note) this.handBackDrafts.set(sessionKey, { turnId, said })
+    else if (this.handBackDrafts.get(sessionKey)?.turnId === turnId) this.handBackDrafts.delete(sessionKey)
+  }
+
+  /** What the bar held when it last unmounted or failed to send, for the next
+   *  bar of the same turn to show again rather than lose. */
   handBackDraft(sessionKey: string, turnId: string): BrowserHandbackSaid | undefined {
     const draft = this.handBackDrafts.get(sessionKey)
     // A later turn's bar starts empty: the draft answered that turn's takeover.
-    return draft?.turnId === turnId ? draft.said : undefined
+    return draft && draft.turnId === turnId ? draft.said : undefined
   }
 
   /**
@@ -884,8 +895,18 @@ class BrowserLiveStore {
     const next = { ...s.current, state, controlError: controlError ?? s.current.controlError }
     if (next.state === s.current.state && next.controlError === s.current.controlError) return
     s.turns.set(next.turnId, next)
+    this.endHandBackSpell(sessionKey, s.current, next)
     s.current = next
     this.notify()
+  }
+
+  /** The hand-back bar's kept edits live for one spell in control: leaving
+   *  `in_control` by any route (this tab's hand-back, one from another device,
+   *  the gateway reading the person as gone, the turn ending) drops them, so a
+   *  later takeover starts with an empty bar. A hand-back that failed to send
+   *  sets them again before it restores `in_control` (`release`). */
+  private endHandBackSpell(sessionKey: string, prev: BrowserLiveTurn | null, next: BrowserLiveTurn): void {
+    if (prev?.state === 'in_control' && next.state !== 'in_control') this.handBackDrafts.delete(sessionKey)
   }
 
   // ---- tests --------------------------------------------------------------
