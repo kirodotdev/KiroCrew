@@ -4798,6 +4798,10 @@ verbatim: folding them in would let a dashboard round-trip persist an edition
 default into the operator's `config.json`, where a later edition change could no
 longer move it. `PUT` stores `trust` only as `index` and refuses `owner`, so a round-trip has no
 operator tier to downgrade: an operator's `owner` lives in `registry_trust.json`.
+Because the `PUT` replaces the list, the Registries card (`RegistryManager.tsx`)
+builds it only from a list it has read: while the read is in flight or has failed,
+Add is disabled and sends nothing, and a failed read shows its error with a Retry,
+not "No external registries".
 
 Writers: `apps/registry_pipeline/sources.py` (`_effective_registries`,
 `_pinned_registries`, `_registry_trust_tier`, `_is_owner_designated_repo`,

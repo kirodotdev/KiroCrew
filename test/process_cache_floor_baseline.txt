@@ -473,8 +473,6 @@ deny_guidance.py::_rule_note_state
 deploy/pricing.py::_CACHE
 diag/recorder.py::_recorder
 diagnose_probes.py::_executor
-discord/renderer_components.py::_FULL_CHOICES
-discord/renderer_components.py::_STOP_TURNS
 embeddings_download.py::_download_manager
 embeddings_download.py::_download_task
 embeddings_model.py::_model_verification_thread

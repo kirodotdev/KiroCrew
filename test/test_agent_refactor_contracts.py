@@ -507,12 +507,12 @@ _RUNTIME_STATE = frozenset(
 )
 
 #: Values compiled per platform at import, pinned for each platform they are built on:
-#: the hook path allowlist admits ``\``, ``:`` and Unicode letters and digits on
-#: Windows only.
+#: the hook path allowlist admits ``\``, ``:``, the space and Unicode letters and digits
+#: on Windows only.
 _PER_PLATFORM: dict[str, dict[str, str]] = {
     "_SAFE_PATH_RE": {
         "posix": "value Pattern 0ca88108157c29be",
-        "windows": "value Pattern fccaccc9fefdabc4",
+        "windows": "value Pattern 785c3c8579477707",
     },
 }
 

@@ -2122,8 +2122,9 @@ rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title
 node label is bounded by whichever cut the RUN will apply to it. A literal `label=` is
 the runner's own label, which it never cuts, so `MAX_LABEL_CHARS` bounds it. A label
 that falls back to the prompt is cut by the runner at `RUNNER_PROMPT_LABEL_CHARS`,
-because the runner emits `label or prompt[:40]` -- and each word of that expression is
-mirrored: a falsy `label=""` loses to the prompt exactly as a missing one does, and
+because the runner emits `label or _fallback_label(str(prompt))`, which cuts the redacted
+prompt at forty characters -- and its `or` and its `prompt` are mirrored: a falsy
+`label=""` loses to the prompt exactly as a missing one does, and
 `prompt` is read under both its positional and keyword spellings. Drawing a label the
 run will not emit makes a planned box rename itself the moment it lights up. Both cuts go through `_bounded`, which
 **redacts first and cuts second**. The order is load-bearing: the response-level

@@ -99,9 +99,9 @@ export function activityLine(a: ActivityItem): string {
   return time ? `${time}  ${body}` : body
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+async function postJson<T>(path: string, body: unknown, method = 'POST'): Promise<T> {
   const res = await fetch(`${API}${path}`, {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body ?? {}),
   })
@@ -161,17 +161,27 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
     clone.mutate(u)
   }
 
+  const storedBranch = () =>
+    String(qc.getQueryData<Record<string, unknown>>(['auto-improvement-config'])?.branch || '')
+
   // One mutation for any allowlisted config key. The backend rejects anything
   // not on its allowlist (clone/target_url can only move through setup-clone), so
   // this cannot be used to retarget the repository.
   const saveConfig = useMutation({
     mutationFn: (patch: Record<string, unknown>) =>
-      fetch(`${API}/config`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      }).then((r) => r.json()),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['auto-improvement-config'] }),
+      postJson<{ error?: string }>('/config', patch, 'PUT'),
+    // A refused write (the run-in-progress 409) leaves the stored config as it was, so the
+    // picker goes back to it; `configBranch` did not change, so the effect above will not.
+    // The branch is read from the cache, not this render's `configBranch`: an older write
+    // that fails after a newer one was saved must not restore the branch from before both.
+    onSuccess: (r) => {
+      if (r?.error) setBranch(storedBranch())
+    },
+    onError: () => {
+      setBranch(storedBranch())
+    },
+    // A failed request may still have been applied, so every outcome rereads the config.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['auto-improvement-config'] }),
   })
 
   const directCommit = Boolean(config?.directCommit)
@@ -291,6 +301,13 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
             </span>
           </label>
         </div>
+      ) : null}
+
+      {/* No hand-off: the repository URL typed above is unsaved, and "Ask the
+          agent" unmounts this panel and discards it. A refused config write
+          keeps the stored branch, so the reason is the only sign of it. */}
+      {configured ? (
+        <ErrorNotice message={saveConfig.data?.error || saveConfig.error?.message} />
       ) : null}
 
       {/* Step 3 — run control */}

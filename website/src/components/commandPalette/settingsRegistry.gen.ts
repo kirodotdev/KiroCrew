@@ -2773,6 +2773,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.session_control"
   },
   {
+    "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+    "label": "Let Dev Fleet test machines use this computer's sign-in",
+    "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
+    "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+    "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",

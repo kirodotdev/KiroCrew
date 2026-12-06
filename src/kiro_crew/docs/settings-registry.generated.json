@@ -1854,6 +1854,15 @@
       "guidable": true
     },
     {
+      "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+      "label": "Let Dev Fleet test machines use this computer's sign-in",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+      "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+      "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+      "guidable": true
+    },
+    {
       "id": "developer.mark-out-of-date-dashboard-fields",
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",
@@ -2014,7 +2023,8 @@
       "label": "Contrast",
       "tab": "display",
       "route": "/settings/display/view?highlight=display.contrast",
-      "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off."
+      "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
+      "guidable": true
     },
     {
       "id": "display.copy-on-select",

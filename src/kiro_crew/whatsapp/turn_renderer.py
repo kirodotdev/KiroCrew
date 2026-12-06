@@ -585,6 +585,24 @@ class WhatsAppRenderer(Renderer):
         # Set BEFORE the final render so a flush that is still parked on its
         # throttle returns without touching a bubble this method is finishing.
         self._finalized = True
+        # ``close`` skips a finalized turn, so a cancel landing mid-send (the
+        # client disconnecting) waits for the send instead of dropping the rest of
+        # the reply. ``WhatsAppClient.disconnect`` waits at most
+        # ``_DISCONNECT_DRAIN_GRACE_S`` for it; past that the SDK client stops and
+        # any unsent part fails.
+        delivery = asyncio.ensure_future(self._finish(stop_reason))
+        try:
+            await asyncio.shield(delivery)
+        except asyncio.CancelledError:
+            try:
+                await delivery
+            except Exception:
+                logger.warning(
+                    "whatsapp: the reply failed while its turn was cancelled", exc_info=True
+                )
+            raise
+
+    async def _finish(self, stop_reason: str) -> None:
         await self._cancel_flush()
         await self._stop_typing()
         ok = stop_reason != "error"

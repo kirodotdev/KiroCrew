@@ -2411,7 +2411,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent CWD Allowed Roots",
-      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides.",
+      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned without a cwd still continues in its own run directory.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [
@@ -4329,6 +4329,7 @@
         "sweep_chunk_budget": 500,
         "import_chunk_budget": 0,
         "embed_rate_limit": 120,
+        "extraction_backend": "",
         "extraction_model": "",
         "extraction_pool_size": 3,
         "extraction_effort": ""
@@ -4550,6 +4551,20 @@
       "defaultValue": 120
     },
     {
+      "path": "knowledge.extraction_backend",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Extraction Harness",
+      "help": "Agent harness the document-extraction LLM pool runs on, in agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is Default: the pool reads agent.acp_backend, except that a stored 'kiro' runs Kiro CLI here even where chats run it on KAS. A pick moves only this pool, never chats, background turns or Research Lab, and one that cannot run a tool-less worker falls back as agent.acp_backend does. With a pick, an empty extraction_model runs that harness's own default model. A change applies at the next idle boundary.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
       "path": "knowledge.extraction_model",
       "kind": "core",
       "type": "string",
@@ -4558,7 +4573,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Extraction Model",
-      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
+      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model; with extraction_backend set, that harness's own default). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -12039,6 +12054,20 @@
       "tags": [],
       "label": "Feature preview: kas_subagents",
       "help": "Turn on the 'kas_subagents' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.pod_host_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: pod_host_sign_in",
+      "help": "Turn on the 'pod_host_sign_in' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
