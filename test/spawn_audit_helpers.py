@@ -27,8 +27,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
-        # carrying nothing (its end-of-file ends the child); stdout and stderr are
-        # DEVNULL. On Windows: the fixed module
+        # carrying nothing (off Windows its end-of-file ends the child); stdout and
+        # stderr are DEVNULL. Untied (a test's choice): the fixed module
         # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
         # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
         # reaches argv, env or cwd.

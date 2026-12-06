@@ -2,8 +2,7 @@
 
 The status file is written only by the build child tied to the gateway
 (:func:`kiro_crew.memory_graph_files.child_tied_to_gateway`): each test here
-says which mode it runs, so it reads the same on Windows, whose plain child
-writes none.
+says which mode it runs, since the plain child writes none.
 """
 
 from __future__ import annotations
@@ -83,7 +82,7 @@ async def test_the_building_overview_carries_what_the_build_status_says(env, mon
 
 @pytest.mark.asyncio
 async def test_the_plain_child_s_build_answers_with_no_progress(env, monkeypatch):
-    # Windows: the plain child writes no status file, so the bar sweeps.
+    # Untied: the plain child writes no status file, so the bar sweeps.
     _tied(monkeypatch, False)
     name = "member-alice"
     _seed(_tier(env, name), 30)

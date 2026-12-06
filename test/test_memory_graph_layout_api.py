@@ -1414,7 +1414,7 @@ async def test_start_up_skips_a_store_whose_upkeep_is_off(env, monkeypatch):
 
 
 def _tied(monkeypatch, tied: bool) -> None:
-    """Make this platform tie the build child to the gateway, or not (Windows)."""
+    """Tie the build child to the gateway, or not (the plain child)."""
     monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
 
 
@@ -1494,8 +1494,8 @@ def _half_written(out: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypatch, tied):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1512,15 +1512,13 @@ async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypa
         assert body["status"] == memory_graph_service.STATUS_BUILDING
 
     assert not outs[0].exists()
-    # On Windows the journal waits for the next build's start, as on main.
+    # Untied, the journal waits for the next build's start.
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
-    env, monkeypatch, tied
-):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1543,7 +1541,7 @@ async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
         graph.stop()
 
     assert proc.killed
-    # On Windows the wait raises before the file is removed, as on main.
+    # Untied, the wait raises before the file is removed.
     assert outs[0].exists() is not tied
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
@@ -1680,7 +1678,7 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
+async def test_untied_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
     env, monkeypatch, caplog
 ):
     _tied(monkeypatch, False)
@@ -1886,9 +1884,7 @@ async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_read_builds_as_on_main_whatever_the_stop_signal(
-    env, monkeypatch, caplog
-):
+async def test_untied_a_read_builds_whatever_the_stop_signal(env, monkeypatch, caplog):
     from kiro_crew import shutdown_event
 
     _tied(monkeypatch, False)

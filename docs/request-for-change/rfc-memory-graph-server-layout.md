@@ -313,12 +313,13 @@ so a half-written file is never served. No new child is admitted after the gatew
 Each adopted build logs
 its store, rows, seconds and bytes, at the default log level too.
 
-On Windows none of the above runs (#46207). The build child is the plain one,
-with no tie to the gateway, and there is no build before the first open: the
-first open of a store with no layout file starts a build, as before. If the
-gateway stops or dies during a build, the child finishes that one build and
-exits, nobody adopts its output, and the next build's start removes its work
-file.
+On Windows all of the above runs too, with one difference (#46207): no thread in
+the build child reads its stdin pipe, because a read left waiting on a pipe
+handle there holds up other calls on the same handle, and the build stalled
+behind it. The gateway pid alone ties the child there: it exits at its next poll
+once that pid is gone, which an in-place restart there also causes, since it
+starts a new gateway process. The worst case above happens there while the child
+cannot prove that pid gone, as when another process takes it within one poll.
 
 ## 7. Backward compatibility
 
