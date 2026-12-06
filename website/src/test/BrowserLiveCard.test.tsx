@@ -97,7 +97,7 @@ describe('BrowserLiveCard faces', () => {
     expect(writes.open).not.toHaveBeenCalled()
   })
 
-  it('live: address, browser chip, step strip, current action, Take over', () => {
+  it('live: address, browser chip, current action, Take over, no step list', () => {
     act(() => browserLiveStore.applyEvent(ev()))
     render(card())
     // The header row holds Take over and one overflow menu trigger: two controls.
@@ -108,9 +108,10 @@ describe('BrowserLiveCard faces', () => {
     expect(screen.getByText('· untitled - Paint')).toBeInTheDocument()
     expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.browser_user_chrome'))).toBeInTheDocument()
     expect(screen.getByText('click · polygon tool')).toBeInTheDocument()
-    const steps = screen.getByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })
-    expect(steps.querySelectorAll('li')).toHaveLength(3)
-    expect(steps.querySelector('[aria-current="step"]')).toHaveTextContent('draw roof')
+    // The card shows only the current action; the side panel lists the steps.
+    expect(screen.queryByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })).toBeNull()
+    expect(screen.queryByText('open jspaint')).toBeNull()
+    expect(screen.queryByText('draw roof')).toBeNull()
     // No frame yet: the placeholder, not a canvas.
     expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.waiting_for_first_frame'))).toBeInTheDocument()
     expect(screen.queryByTestId('browser-live-canvas')).toBeNull()
@@ -140,7 +141,7 @@ describe('BrowserLiveCard faces', () => {
     // Narrow-first: the takeover header wraps, and below `sm` only its icons show.
     expect(label.parentElement).toHaveClass('flex-wrap')
     expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.kiro_paused'))).toHaveClass('hidden', 'sm:inline')
-    // The step strip and the action bubble leave while the person drives.
+    // The action bubble leaves while the person drives, and no list shows.
     expect(screen.queryByRole('list')).toBeNull()
     const canvas = screen.getByTestId('browser-live-canvas')
     expect(canvas).toHaveAttribute('data-interactive', 'true')

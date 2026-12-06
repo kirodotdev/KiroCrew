@@ -134,17 +134,11 @@ describe('a run of loop steps folds to its newest few', () => {
     ...Array.from({ length: 8 }, (_, i) => ({ label: `Reflex ${i + 1}: Press ArrowLeft`, status: i === 7 ? 'active' : 'done', loop: true })),
   ]
 
-  it('the card strip shows the last three and folds the rest behind one control', () => {
+  it('the chat card lists no steps, so a long loop adds no rows to the chat', () => {
     live({ steps, loop: LOOP })
     render(card())
-    const strip = screen.getByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })
-    expect(within(strip).getByText('Open play2048.co')).toBeInTheDocument()
-    expect(within(strip).queryByText('Reflex 5: Press ArrowLeft')).toBeNull()
-    expect(within(strip).getByText('Reflex 6: Press ArrowLeft')).toBeInTheDocument()
-    const folded = screen.getByTestId('browser-live-folded')
-    expect(folded).toHaveTextContent('5 earlier steps folded')
-    fireEvent.click(folded)
-    expect(within(strip).getByText('Reflex 1: Press ArrowLeft')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })).toBeNull()
+    expect(screen.queryByText('Open play2048.co')).toBeNull()
     expect(screen.queryByTestId('browser-live-folded')).toBeNull()
   })
 
