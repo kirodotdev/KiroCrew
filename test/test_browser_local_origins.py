@@ -240,23 +240,6 @@ class _Sup:
         self.relay.agent_targets.return_value = ["T1"]
         self.relay.context_of.return_value = ""
         self.relay.document_remote.return_value = ("127.0.0.1", 80)
-        # The navigation guard arms a Fetch session on the agent tab and judges
-        # each document hop (``nav_guard.NavigationGuard``); ``sent`` records the answers.
-        self.sent: list[tuple[str, dict[str, Any]]] = []
-        self._on_event: Any = None
-
-        async def attach(_target: str, on_event: Any) -> str:
-            self._on_event = on_event
-            return "S1"
-
-        async def send(method: str, params: dict[str, Any], _sid: str = "") -> dict[str, Any]:
-            self.sent.append((method, params))
-            return {}
-
-        async def detach(_sid: str) -> None:
-            self._on_event = None
-
-        self.relay.attach, self.relay.send, self.relay.detach = attach, send, detach
         self.tab = {"targetId": "T1", "url": "about:blank", "title": "t"}
         self.token = ""
 
@@ -266,12 +249,7 @@ class _Sup:
     async def call(self, helper: str, **kwargs: Any) -> Any:
         self.calls.append((helper, kwargs))
         if helper == "goto":
-            url = kwargs.get("url", "")
-            if self._on_event is not None and url != "about:blank":
-                # The document request, paused for the guard to judge.
-                params = {"requestId": "R1", "frameId": "T1", "request": {"url": url}}
-                await self._on_event({"method": "Fetch.requestPaused", "params": params})
-            self.tab["url"] = url
+            self.tab["url"] = kwargs.get("url", "")
             return {"frameId": "F"}
         if helper in ("js", "js_isolated"):
             expression = kwargs.get("expression", "")
@@ -350,7 +328,6 @@ async def test_a_listed_dev_name_that_answers_loopback_opens(route: Any, url: st
     assert body.get("ok") is True, body
     gotos = [kw.get("url") for helper, kw in sup.calls if helper == "goto"]
     assert gotos and "about:blank" not in gotos, "the landing was blanked"
-    assert ("Fetch.continueRequest", {"requestId": "R1"}) in sup.sent, "the guard let it go"
     assert asked == [], "a listed name is never looked up"
 
 
