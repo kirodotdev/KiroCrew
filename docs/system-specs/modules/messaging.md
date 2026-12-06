@@ -2643,7 +2643,12 @@ corresponding path, overriding `queue_mode` for that message only.
 message into its own slash-command UI; the `/` forms are also accepted as message
 text for muscle-memory parity with Telegram, which uses `/` only. Since the
 registered application commands landed (below) a `/` form may arrive by EITHER
-route, so both resolve through the same `parse_command`.
+route, so both resolve through the same `parse_command`. A command typed after
+the Bot's own mention (`<@id> !stop`, `<@!id> /new`) runs as that command:
+`after_bot_mention` drops the Bot's own mention only when it is the first token
+and a `!` or `/` token follows, so the rest reaches every check a bare command
+does. A mention before prose, a mention later in the text, and another user's
+mention reach the model unchanged.
 
 The prefix is recognized only when the original text is not itself a command,
 and the payload after it is **turn content, never a command**: `/queue /new`
