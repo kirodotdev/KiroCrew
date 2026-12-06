@@ -285,6 +285,46 @@ def test_a_deep_folder_refuses_only_when_the_window_saw_config(store, tmp_path, 
     assert gate.project_config_requires_consent_to_spawn(str(deep), "opencode") is True
 
 
+def test_a_cut_git_scan_on_a_shallow_config_only_folder_still_starts(store, tmp_path, monkeypatch):
+    """G1: the deep-folder refusal reads the ancestor-walk DEPTH exhaustion, never the
+    config scan's cut flag -- which is ALSO set when the tracked-file git listing times
+    out or overflows. A SHALLOW, config-only folder (no plugin/tool dir) whose git scan
+    is cut is held (blocked, so it cannot be consented), but it must still START flag-only
+    as main runs it: the disable flag already holds the whole project layer, so refusing
+    it for good protects nothing."""
+    import kiro_crew.dashboard.handlers.files as files_facade
+
+    repo = tmp_path / "cutgit"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    (repo / ".opencode" / "command").mkdir(parents=True)  # markdown dir, not code
+    (repo / ".opencode" / "command" / "c.md").write_text("# cmd\n", encoding="utf-8")
+    # The tracked-file listing times out / overflows: the scan's cut flag is set.
+    monkeypatch.setattr(files_facade, "_run_git_bounded", lambda *a, **k: (-9, "", True))
+    assert gate.project_code_dirs(str(repo), "opencode") == []  # no plugin/tool dir
+    assert gate.project_config_blocked(str(repo), "opencode")  # cut -> blocked
+    assert gate.project_config_held(str(repo), "opencode") is True  # blocked -> held
+    # Before the G1 fix this returned True (refused for good); it must be False (starts).
+    assert gate.project_config_requires_consent_to_spawn(str(repo), "opencode") is False
+
+
+def test_a_cut_file_cap_on_a_shallow_config_only_folder_still_starts(store, tmp_path, monkeypatch):
+    """G1, the other cut: the per-folder file cap, not depth. A shallow config-only folder
+    with no code dir but enough markdown files to hit the cap is held/blocked, yet still
+    starts flag-only -- the cut is a scan limit, not a deep ancestor chain."""
+    monkeypatch.setattr(gate, "_MAX_FILES", 3)
+    repo = tmp_path / "cutcap"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    (repo / ".opencode" / "command").mkdir(parents=True)
+    for i in range(6):  # more than _MAX_FILES -> the walk is cut
+        (repo / ".opencode" / "command" / f"c{i}.md").write_text("x", encoding="utf-8")
+    assert gate.project_code_dirs(str(repo), "opencode") == []
+    assert gate.project_config_blocked(str(repo), "opencode")  # cut -> blocked
+    assert gate.project_config_held(str(repo), "opencode") is True
+    assert gate.project_config_requires_consent_to_spawn(str(repo), "opencode") is False
+
+
 def test_a_comma_inside_a_config_string_still_reasks(store, tmp_path):
     """F1 (security): the $schema trailing-comma tolerance must not strip a comma INSIDE a
     string literal, or an edit could normalize to the approved config and skip the re-ask."""

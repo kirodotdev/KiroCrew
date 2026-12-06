@@ -755,12 +755,20 @@ def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> boo
             return True
         # R4/F3: a work dir more than _MAX_WALK_DEPTH below the repo root exhausts the
         # ancestor walk before the root, so a code dir ABOVE the window is unseen and
-        # could run under the flag. Refuse such a deep folder ONLY when the window
-        # actually saw config (named config file or committed submodule): a deep folder
-        # with nothing visible keeps the flag-only hold and starts, as main runs it --
-        # the residual is a root plugin above the 64-dir window still runs under the flag.
-        paths, gitlinks, exhausted = _config_paths(work_dir, backend)
-        return bool(exhausted and (paths or gitlinks))
+        # could run under the flag. Refuse such a deep folder ONLY when the ancestor walk
+        # really hit its DEPTH bound -- read that from the walk itself, never from the
+        # config scan's cut flag, which is ALSO set when a git listing times out or the
+        # file cap is hit (G1): a shallow config-only folder whose scan was merely cut
+        # must keep the flag-only hold and start, exactly as main runs it, not be refused
+        # for good. Then refuse only when the window actually saw config (named config
+        # file or committed submodule): a deep folder with nothing visible keeps the
+        # flag-only hold and starts -- the residual is a root plugin above the 64-dir
+        # window still runs under the flag.
+        _dirs, deep = _project_dirs(work_dir)
+        if not deep:
+            return False
+        paths, gitlinks, _cut = _config_paths(work_dir, backend)
+        return bool(paths or gitlinks)
     except Exception:  # noqa: BLE001 - fail closed: refuse rather than start unheld
         return True
 

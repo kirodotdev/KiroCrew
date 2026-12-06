@@ -27,6 +27,7 @@ from acp_client_more_coverage_helpers import (  # noqa: F401 -- the autouse fixt
 from redaction_structured_cases import aws_secret
 
 import kiro_crew.acp.client as acp_client
+import kiro_crew.acp.client_start as acp_client_start
 import kiro_crew.acp.runtime_process_tree as runtime_process_tree
 from kiro_crew.acp.client import (
     AcpAuthRequired,
@@ -728,6 +729,48 @@ class TestEnsureReady:
 
         assert spawns["n"] == 1, "the refusal was retried with a fresh process"
         assert client._kill_process.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_held_project_config_refusal_does_not_retry_the_spawn(
+        self, tmp_path, monkeypatch
+    ):
+        """A held opencode/MiMo folder whose project config would run code refuses ONCE.
+
+        ``_spawn`` wraps the gate's ``ProjectConfigConsentRequired`` as the non-retryable
+        ``AcpHeldProjectConfig``; ``ensure_ready`` must fail fast on it, not pay a second
+        ``resolve_spawn`` (sandbox preflight, version probe, config digest, git scan) that
+        reaches the same deterministic refusal. Pins the dedicated arm (G2): deleting it,
+        or moving it below the generic ``AcpError`` handler, would retry the refusal and
+        turn this red. Also pins the wrap -- the raised type is ``AcpHeldProjectConfig``
+        and its cause is the gate's ``ProjectConfigConsentRequired``.
+        """
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+        from kiro_crew.agent_sdk.project_config_gate import ProjectConfigConsentRequired
+
+        client = _client(tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+        calls = {"resolve_spawn": 0}
+
+        class _RefusingAdapter:
+            async def resolve_spawn(self, _ctx):
+                calls["resolve_spawn"] += 1
+                raise ProjectConfigConsentRequired(
+                    str(tmp_path), ACP_BACKEND_OPENCODE, work_dir=str(tmp_path)
+                )
+
+        monkeypatch.setattr(acp_client_start, "process_adapter_for", lambda _b: _RefusingAdapter())
+        monkeypatch.setattr(acp_client_start, "refuse_contested_agent_spec", lambda _a: None)
+        monkeypatch.setattr(client, "_prepare_spawn_workspace", lambda: None)
+        client._cleanup_failed_live_spawn = AsyncMock()
+        client._reset_state = MagicMock()
+
+        with pytest.raises(acp_client_start.AcpHeldProjectConfig) as excinfo:
+            await client.ensure_ready()
+
+        assert calls["resolve_spawn"] == 1, "the held-config refusal was retried"
+        assert isinstance(excinfo.value.__cause__, ProjectConfigConsentRequired)
+        assert excinfo.value.transient is False
+        assert client._cleanup_failed_live_spawn.await_count == 1
+        assert client._reset_state.call_count == 1
 
     def test_sandbox_preflight_translates_the_gate_refusal(self, monkeypatch):
         """The RAW gate exception must not escape the preflight.
