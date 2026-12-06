@@ -40,6 +40,12 @@ export function ComposerMoreMenuShell({ layer, children }: { layer: MenuLayer; c
           <button
             type="button"
             data-testid="composer-more-trigger"
+            /* The opener a dialog a row opens hands focus back to
+               (`useMenuOpensDialog`): the menu's own restore is skipped
+               for such a row. */
+            onPointerDown={layer.rememberOpener}
+            onKeyDown={layer.rememberOpener}
+            onClick={layer.rememberOpener}
             className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover data-[state=open]:text-text data-[state=open]:bg-bg-hover"
             aria-label={i18nT('components.chatInput.more_actions')}
             title={i18nT('components.chatInput.more_actions')}

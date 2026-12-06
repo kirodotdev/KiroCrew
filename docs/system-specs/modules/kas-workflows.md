@@ -982,7 +982,9 @@ Stop only.
   with no reply sent, a run whose only step it is completes (or fails) at once,
   and a run the person paused stays paused. Its buttons are Cancel and the
   mark's own name; the request is sent only on the second, and an open confirm
-  is withdrawn once the step can no longer be marked. Nothing
+  is withdrawn once the step can no longer be marked. When the confirm closes,
+  focus goes back to the ⋯ trigger the menu opened from (the menu's
+  `openerRef`, passed as the confirm's `returnFocusTo`). Nothing
   else sits under the composer. Once the step's
   turn is over (it finished, or it is parked for a reply), the chat's own meta line
   (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's

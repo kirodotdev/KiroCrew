@@ -174,6 +174,24 @@ describe("the ⋯ menu's Mark failed asks for a confirm first", () => {
   })
 })
 
+describe('after a mark confirm closes', () => {
+  it.each([
+    ['Mark done', 0],
+    ['Mark failed', 1],
+  ] as const)("Cancel on %s's confirm puts keyboard focus back on the ⋯ trigger that opened the menu", async (_name, index) => {
+    // Given: the run view of a step waiting for a reply, its ⋯ menu opened from the keyboard
+    await renderRunView()
+    const trigger = within(screen.getByTestId('kas-step-reply')).getByTestId('composer-more-trigger')
+    trigger.focus()
+    // When: the person picks the mark, then cancels its confirm
+    fireEvent.click(markRows()[index])
+    await cancelConfirm()
+    // Then: focus is on the ⋯ trigger, not on the page body
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+    expect(stepAction).not.toHaveBeenCalled()
+  })
+})
+
 describe('a confirm for a step that can no longer be marked', () => {
   it('is withdrawn, and does not come back when the step can be marked again', async () => {
     // Given: the Mark done confirm is open on a step that can be marked

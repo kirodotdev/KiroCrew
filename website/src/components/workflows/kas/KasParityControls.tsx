@@ -16,7 +16,7 @@
  * Every button is drawn only when the backend lists it in `run.actions` or
  * `node.actions` (see `kasModel.ts`); nothing here guesses from a status.
  */
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode, type RefObject } from 'react'
 import { AlertTriangle, Check, CirclePlay, RotateCcw, X } from 'lucide-react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
@@ -178,15 +178,16 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
 }
 
 /** One mark as a row of the step composer's ⋯ menu. The menu closes on the
- *  pick, so the confirm opens through the menu's focus helper. The row sits
- *  inside the composer's form, so it is `type="button"`: a submit would also
- *  send the reply draft. */
-function KasStepMarkRow({ mark, onMark, busy, hint }: { mark: KasStepMark; onMark: () => void; busy: boolean; hint?: string }) {
+ *  pick, so the confirm opens through the menu's focus helper and hands focus
+ *  back to the menu's ⋯ trigger when it closes. The row sits inside the
+ *  composer's form, so it is `type="button"`: a submit would also send the
+ *  reply draft. */
+function KasStepMarkRow({ mark, onMark, busy, hint }: { mark: KasStepMark; onMark: (returnFocusTo: RefObject<HTMLElement | null>) => void; busy: boolean; hint?: string }) {
   const layer = useComposerMoreMenuLayer()
   const done = mark === 'completed'
   const Icon = done ? Check : X
   return (
-    <DropdownMenuItem asChild disabled={busy} onSelect={() => layer.openLayer(onMark)}>
+    <DropdownMenuItem asChild disabled={busy} onSelect={() => layer.openLayer(() => onMark(layer.openerRef))}>
       <button type="button" className={DROPDOWN_ROW} title={hint} data-testid={done ? 'kas-mark-done' : 'kas-mark-failed'}>
         <Icon size={14} className="w-4 shrink-0 text-muted lucide-inline group-data-[disabled]:opacity-40" aria-hidden="true" />
         <span className="min-w-0 text-[12px] font-medium text-text group-data-[disabled]:opacity-40">
@@ -220,16 +221,16 @@ export function useKasStepDecision(row: KasRunRow, node: KasRunNode | null): { m
   const canFail = !!node && nodeCan(node, 'fail')
   if (!node || (!canDone && !canFail)) return { menuRows: null, failure }
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
-  const mark = async (status: KasStepMark) => {
-    if (await confirmMark(status)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  const mark = async (status: KasStepMark, returnFocusTo: RefObject<HTMLElement | null>) => {
+    if (await confirmMark(status, returnFocusTo)) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
   }
   // A step waiting for a reply: the tooltip says that marking it sends none,
   // so neither row reads as answering or as picking an option.
   const hint = stepAwaitsReply(row, node) ? i18nT('apps.workflows.kas.end_step_no_reply') : undefined
   const menuRows = (
     <>
-      {canDone ? <KasStepMarkRow mark="completed" onMark={() => void mark('completed')} busy={busy} hint={hint} /> : null}
-      {canFail ? <KasStepMarkRow mark="failed" onMark={() => void mark('failed')} busy={busy} hint={hint} /> : null}
+      {canDone ? <KasStepMarkRow mark="completed" onMark={opener => void mark('completed', opener)} busy={busy} hint={hint} /> : null}
+      {canFail ? <KasStepMarkRow mark="failed" onMark={opener => void mark('failed', opener)} busy={busy} hint={hint} /> : null}
     </>
   )
   return { menuRows, failure }
