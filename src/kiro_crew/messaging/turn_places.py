@@ -6,8 +6,8 @@ the running turn can be another person's: a message from a different place must 
 queue path and run as its sender's own turn. A channel dispatcher records the place and
 provider here once a turn holds the session, removes the record when that turn ends, and
 asks :meth:`TurnPlaces.steers` before it steers. The same rule as Discord's
-``_turn_channels`` and Telegram's ``_turn_chats``; Teams keys it by conversation id and
-Webex by room id.
+``_turn_channels`` and Telegram's ``_turn_chats``; Teams keys it by conversation id,
+Webex by room id and Feishu by the DM's open_id or the group's chat_id.
 
 Record it once the turn HOLDS the session (a ``bind_provider`` hook), not from the
 renderer: that is built before the acquire, so a turn still waiting for the key has one too.
