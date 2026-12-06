@@ -1058,9 +1058,10 @@ class TestModelTheBackendOffers:
         fetch = MagicMock(return_value=(_OFFERED, ""))
         monkeypatch.setattr(cli_models, "_fetch", fetch)
         script = _write_script()
-        _stored_after_add(
+        job = _stored_after_add(
             _ns(message="", every=3600, script=f"{script}:run", model="no-such-model")
         )
+        assert job.model == "no-such-model"
         fetch.assert_not_called()
 
     def test_with_no_readable_list_the_job_is_stored_as_before(self, home):
