@@ -3045,7 +3045,11 @@ archived instead of being permanently deleted:
   `foreign-dedup`, and rewrite drops are content the product DISCARDED and never
   resurface. The no-limit slot-detail branch advertises an archived head via
   `has_more=true` / `next_before=<collapsed rotated-row count>` instead of
-  retiring the affordance. Plain `read_messages_chained` keeps its
+  retiring the affordance. The resume route's first page, and its answer for an
+  already-open chat, carry the same cursor: `next_before` and `total` count the
+  rotated rows ahead of the live window (`archived_prefix.count`, or the
+  no-limit branch's collapsed rotated-row count when the record does not vouch
+  for it), so the next older page is the one slot detail serves. Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'

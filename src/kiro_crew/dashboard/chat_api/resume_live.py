@@ -117,6 +117,11 @@ async def _live_slot_resume_payload(state, existing) -> dict:
     recent, next_before, floor_reached = await clip_page_off_loop(
         state.conversation_log, slot_history_key(existing), recent, next_before
     )
+    # The client sends this cursor back to slot detail, which pages the corpus.
+    from kiro_crew.dashboard.archived_prefix import live_offset
+
+    archived = await live_offset(state.conversation_log, slot_history_key(existing))
+    next_before, total = next_before + archived, total + archived
     prepared = _prepare_messages(
         recent,
         existing.running,

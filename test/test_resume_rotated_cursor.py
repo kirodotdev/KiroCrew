@@ -1,0 +1,175 @@
+"""A resumed chat whose oldest rows were rotated to archive/ pages back to them.
+
+A size rotation moves a transcript's oldest rows into ``sessions/archive/``. Slot
+detail pages a corpus that starts with those rows, so the ``next_before`` cursor a
+client sends back counts them. The resume route's first page must carry the same
+cursor, or "load older" after a revive lands on the wrong rows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
+
+import kiro_crew.history as history_module
+from kiro_crew import history_archive_text
+from kiro_crew.dashboard import archived_prefix
+
+_ROWS = 1200
+#: Rows the resume route's first page carries (``recent = slot.messages[-200:]``).
+_RESUME_PAGE = 200
+_KEY = "dashboard:rot1"
+
+
+def _row_no(message: dict) -> int:
+    return int(message["content"].split()[0].removeprefix("row-"))
+
+
+async def _chat(
+    tmp_path,
+    monkeypatch,
+    rows: int = _ROWS,
+    max_bytes: int = 60_000,
+    stop_at_rotation: bool = False,
+    drop_record: bool = False,
+):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr(history_module, "_SESSION_MAX_BYTES", max_bytes)
+    monkeypatch.setattr(history_module, "_SESSION_KEEP_LINES", 200)
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    for i in range(rows):
+        log.append(_KEY, "user" if i % 2 == 0 else "assistant", f"row-{i:04d} " + "x" * 150)
+        if stop_at_rotation and log.read_rotated_messages_chained(_KEY):
+            break
+    await asyncio.to_thread(
+        log.update_metadata, _KEY, {"closed": True, "closed_at": 1.0, "title": "Rotated"}
+    )
+    if drop_record:
+        # A chat rotated before the archive kept its row-count record.
+        history_archive_text._record_file(log._dir, _KEY).unlink()
+        assert archived_prefix.count(log, _KEY) is None, "fixture: the count must be unknown"
+    return state
+
+
+async def _walk_back(client: TestClient, first: dict) -> list[int]:
+    """Row numbers from the oldest reachable row to the newest, paging back from *first*."""
+    rows = [_row_no(m) for m in first["messages"]]
+    cursor, more = first["next_before"], first["has_more"]
+    for _ in range(100):
+        if not more:
+            break
+        resp = await client.get(f"/api/chat/slots/rot1?before={cursor}&limit=50")
+        assert resp.status == 200
+        page = await resp.json()
+        rows = [_row_no(m) for m in page["messages"]] + rows
+        cursor, more = page["next_before"], page["has_more"]
+    return rows
+
+
+_RECORD = pytest.mark.parametrize("drop_record", [False, True], ids=["recorded", "unrecorded"])
+
+
+@pytest.mark.asyncio
+@_RECORD
+async def test_revived_rotated_chat_pages_back_through_every_older_row(
+    tmp_path, monkeypatch, drop_record
+):
+    state = await _chat(tmp_path, monkeypatch, drop_record=drop_record)
+    assert state.conversation_log.read_rotated_messages_chained(_KEY), "fixture must rotate"
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        assert resp.status == 200
+        first = await resp.json()
+        detail = await (await client.get("/api/chat/slots/rot1?limit=200")).json()
+        walked = await _walk_back(client, first)
+
+    assert (first["next_before"], first["has_more"], first["total"]) == (
+        detail["next_before"],
+        detail["has_more"],
+        detail["total"],
+    ), "the resume page's cursor differs from the one slot detail serves for the same rows"
+    assert walked == list(range(_ROWS)), (
+        "paging back from the resume page skipped or reordered rows: "
+        f"{walked[:3]}..{walked[-3:]} ({len(walked)} rows)"
+    )
+
+
+@pytest.mark.asyncio
+@_RECORD
+async def test_resume_of_an_open_rotated_chat_carries_the_same_cursor(
+    tmp_path, monkeypatch, drop_record
+):
+    state = await _chat(tmp_path, monkeypatch, drop_record=drop_record)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        assert (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).status == 200
+        again = await (
+            await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        ).json()
+        detail = await (await client.get("/api/chat/slots/rot1?limit=200")).json()
+        walked = await _walk_back(client, again)
+
+    assert (again["next_before"], again["has_more"]) == (detail["next_before"], detail["has_more"])
+    assert walked == list(range(_ROWS))
+
+
+@pytest.mark.asyncio
+async def test_rotated_chat_whose_live_file_fits_one_page_still_offers_the_archive(
+    tmp_path, monkeypatch
+):
+    state = await _chat(tmp_path, monkeypatch, stop_at_rotation=True)
+    log = state.conversation_log
+    live = await asyncio.to_thread(log.read_messages_chained, _KEY)
+    total = len(live) + len(log.read_rotated_messages_chained(_KEY))
+    assert 0 < len(live) <= _RESUME_PAGE, "fixture: the live file must fit one resume page"
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        first = await resp.json()
+        walked = await _walk_back(client, first)
+
+    assert first["has_more"] is True, "the archived rows were not offered"
+    assert walked == list(range(total))
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_never_rotated_keeps_its_cursor(tmp_path, monkeypatch):
+    rows = _RESUME_PAGE + 100
+    state = await _chat(tmp_path, monkeypatch, rows=rows, max_bytes=10 * 1024 * 1024)
+    assert not state.conversation_log.read_rotated_messages_chained(_KEY)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        first = await resp.json()
+        walked = await _walk_back(client, first)
+
+    assert (first["next_before"], first["total"], first["has_more"]) == (
+        rows - _RESUME_PAGE,
+        rows,
+        True,
+    )
+    assert walked == list(range(rows))
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_archive_answers_the_live_window_cursor(tmp_path, monkeypatch):
+    state = await _chat(tmp_path, monkeypatch)
+    live = len(await asyncio.to_thread(state.conversation_log.read_messages_chained, _KEY))
+
+    def unlistable(conv_log, key):
+        raise OSError("archive unlistable")
+
+    monkeypatch.setattr(archived_prefix, "count", unlistable)
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/rot1/resume", json={"key": _KEY, "title": "rot1"})
+        assert resp.status == 200
+        first = await resp.json()
+
+    assert (first["next_before"], first["total"], first["has_more"]) == (
+        live - _RESUME_PAGE,
+        live,
+        True,
+    ), "a failed archive count must leave the live-window cursor as it was"

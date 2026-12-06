@@ -12,12 +12,14 @@ grows with the archive.
 bounded readers then compose the page in live-chain positions and :func:`settle`
 moves it up by the count. Each function answers "the full reader" (``None``, or
 true from :func:`reaches`) whenever the page needs archived rows themselves or
-the count is not known to be right.
+the count is not known to be right. :func:`live_offset` hands the same count to
+the resume route, whose first page is counted in live rows.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +29,8 @@ from kiro_crew.history_archive_text import rotated_row_count
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+
+logger = logging.getLogger(__name__)
 
 #: ``_bounded_slot_page``'s result: rows, total, has_more, first row's position, prompt scan plan.
 Page = tuple[list[dict], int, bool, int, Any]
@@ -47,6 +51,41 @@ def count(conv_log: ConversationLog | None, key: str) -> int | None:
     counts = (rotated_row_count(conv_log._dir, k, conv_log._path(k)) for k in keys)
     first = next(counts)
     return None if any(later != 0 for later in counts) else first
+
+
+async def live_offset(conv_log: ConversationLog | None, key: str) -> int:
+    """How far a cursor counted in *key*'s live rows sits short of the paging corpus.
+
+    The resume route builds its first page from the live window, while the
+    client sends its cursor back to slot detail, which pages the corpus. Adding
+    this to that page's ``next_before`` and ``total`` makes them the corpus
+    positions slot detail serves. 0 when the archive cannot be read: a resume
+    does not fail for a derived count.
+    """
+    try:
+        archived = await asyncio.to_thread(count, conv_log, key)
+        if archived is None:
+            archived = await asyncio.to_thread(_read_prefix, conv_log, key)
+    except Exception:
+        logger.warning("rotated-archive count failed for %s", key, exc_info=True)
+        return 0
+    return archived
+
+
+def _read_prefix(conv_log: ConversationLog | None, key: str) -> int:
+    """The archived head slot detail's full reader puts before the live rows. BLOCKING.
+
+    The count the no-limit slot-detail branch advertises, for a chat whose
+    record does not vouch for :func:`count`.
+    shortcut: a chain member after the first that rotated sandwiches its archive
+    between live rows, so no prefix count exists and the cursor stays in live
+    rows; upgrade when the resume page is read from the corpus.
+    """
+    if conv_log is None or conv_log.chain_mid_rotation(key):
+        return 0
+    from kiro_crew.dashboard.chat_utils_display import _collapse_wire_rows
+
+    return len(_collapse_wire_rows(conv_log.read_rotated_messages_chained(key)))
 
 
 def reaches(archived: int | None, before: int | None, limit: int) -> bool:
