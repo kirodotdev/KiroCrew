@@ -845,6 +845,18 @@ sticky header and its More menu (`ArtifactDetailPageHeader.tsx`); and everything
 below the header (`ArtifactDetailPageBody.tsx`). Every other module imports the
 page, never an owner.
 
+The page offers Edit only on a current document of an editable kind whose read
+masked nothing. When the read set `content_redacted`, a Save would write the whole
+text with the placeholders over the text they hide, so the document stays
+read-only on the page, as a masked canvas does. Every other write that sends back
+what the read showed follows the same rule, on the generic header and on the canvas
+page alike: a past version whose read set `content_redacted` offers no Revert, a
+read that set `name_redacted` offers no rename, and one that set `tags_redacted`
+shows its tag chips with no add or remove, since a tag change sends the whole list.
+The read sets those two flags the way it sets `content_redacted`: only when masking
+changed the stored value. The type control sends only the kind, so it stays
+(`ArtifactDetailPage.maskedEdit.test.tsx`).
+
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
 The generic artifact page loads `PublishHub` in its own chunk, so the

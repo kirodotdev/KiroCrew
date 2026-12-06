@@ -172,7 +172,7 @@ export default function ArtifactDetailPageCanvas({
     onSidebarDraftDirtyChange(dirty)
   }, [onSidebarDraftDirtyChange])
   const { addTag, removeTag } = editorRead
-  const { versions, isCurrent, eventsQuery, versionsQuery } = documentRead
+  const { versions, isCurrent, renamable, tagsEditable, revertable, eventsQuery, versionsQuery } = documentRead
   const { pinning, togglePin, titleButtonRef, startRenaming, commitRename, cancelRename, endEditing, handleSnapshotLive } = editorRead
   const { guardCommentDraft } = composerRead
   const {
@@ -235,6 +235,8 @@ export default function ArtifactDetailPageCanvas({
                     {...ime.bindEnter({ onEnter: () => void commitRename(true), onEscape: cancelRename, onBlur: () => void commitRename(false) })}
                     className="h-8 w-56 px-2 text-[14px] font-semibold"
                   />
+                ) : !renamable ? (
+                  <span className="min-w-0 max-w-[18rem] truncate px-2 py-1 text-[14px] font-semibold text-text-strong" data-testid="canvas-page-title">{artifact.name}</span>
                 ) : (
                   // min-w-0 down to the button, through HoverTip's own wrapper, so a long title truncates.
                   <span className="flex min-w-0 [&>span]:min-w-0">
@@ -301,7 +303,7 @@ export default function ArtifactDetailPageCanvas({
                     {/* A past version is read-only; Revert writes it as the new live version. The
                         generic page shows this as a button beside its picker; here it leads the
                         menu so the pill keeps two buttons. handleRevert asks first. */}
-                    {!isCurrent && (
+                    {revertable && (
                       <>
                         <DropdownMenuItem disabled={saving} onSelect={() => { void handleRevert() }} data-testid="canvas-page-menu-revert">
                           <RotateCcw size={13} className="shrink-0 text-warn" aria-hidden="true" />
@@ -366,7 +368,7 @@ export default function ArtifactDetailPageCanvas({
               <PopoverContent align="start" className="w-[min(320px,calc(100vw-1.5rem))]" data-testid="canvas-page-tags">
                 <div className="mb-2 text-[12px] font-semibold text-text-strong">{i18nT('pages.artifactsPage.tags')}</div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} stateRead={stateRead} />
+                  <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} readOnly={!tagsEditable} stateRead={stateRead} />
                 </div>
               </PopoverContent>
               </Popover>
