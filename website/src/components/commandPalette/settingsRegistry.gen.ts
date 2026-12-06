@@ -2989,6 +2989,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "display.bot-status-mark",
+    "label": "Bot status mark",
+    "labelKey": "pages.settings.displayPanel.bot_indicator",
+    "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "theme"
+    }
+  },
+  {
     "id": "display.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",

@@ -342,6 +342,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Theme page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;

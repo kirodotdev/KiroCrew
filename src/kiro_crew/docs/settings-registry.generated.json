@@ -2002,6 +2002,14 @@
       "guidable": true
     },
     {
+      "id": "display.bot-status-mark",
+      "label": "Bot status mark",
+      "tab": "display",
+      "route": "/settings/display/theme?highlight=display.bot-status-mark",
+      "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+      "guidable": true
+    },
+    {
       "id": "display.color-the-thread-header",
       "label": "Color the thread header",
       "tab": "display",

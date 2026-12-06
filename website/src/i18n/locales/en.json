@@ -6357,6 +6357,7 @@
       "driving_empty_body": "The workers will show up here. Right now it is on its own.",
       "patrol_error_roster": "Couldn't load patrol status for the roster.",
       "loop_on": "On watch",
+      "status_dot_failed": "Last turn failed",
       "row_goal": "Has a goal",
       "filter_starred": "Starred",
       "filter_starred_description": "Show only starred bots",

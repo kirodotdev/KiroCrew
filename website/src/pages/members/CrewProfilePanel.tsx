@@ -468,6 +468,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   slotKey={p.slotKey}
                   running={p.running}
                   automation={p.automation}
+                  surface="elevated"
                   indicatorTestId="crew-profile-loop-indicator"
                   size={PROFILE_FACE_PX}
                   working="full"
