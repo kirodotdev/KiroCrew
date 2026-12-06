@@ -3196,7 +3196,8 @@ cleanup-identity writes), `run_lifecycle.py` (`_run_impl`, the session teardown,
 reap ending, the activity stamp and the lifecycle events, the turn cap and the
 completion keep), `run_turn.py` (`_run_inner_impl`: the session, the prompt and the
 streamed turn with its nested `_stream_with_transient_retry`; the pre-stream steps it
-calls -- the inherited approval policy, the shared or dedicated session acquisition,
+calls -- the restore of a continuation's protected memory mode (`restore_memory_mode`),
+the inherited approval policy, the shared or dedicated session acquisition,
 the cleanup identity, the child's memory and folder steering, the spawn records,
 the `AgentSpawn`/`UserPromptSubmit` hooks, and on a new claude session the line
 naming a named agent's `model` pin it does not apply, prepended to
