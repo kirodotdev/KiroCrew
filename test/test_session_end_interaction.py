@@ -37,9 +37,7 @@ async def test_session_end_remove_exception_swallowed(_mock_owner):
     assert _dismissed_key(orch) == "dashboard:chat-1-100", "the dismissal still lands"
 
 
-# ---------------------------------------------------------------------------
 # The dismissal record: the half that makes End take the row off the list
-# ---------------------------------------------------------------------------
 
 
 def _dismissal(orch) -> dict:

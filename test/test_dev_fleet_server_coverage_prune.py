@@ -25,9 +25,7 @@ from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, 
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
-# --------------------------------------------------------------------------
 # prune verdicts
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_prunable_dirty_check_failure(monkeypatch):
     monkeypatch.setattr(fleet_state, "_pr_status_cached", AsyncMock(return_value=None))
@@ -398,9 +396,7 @@ async def test_prune_candidates_splits_and_skips_main(monkeypatch):
     assert [k["name"] for k in out["kept"]] == ["wt-b"]
 
 
-# --------------------------------------------------------------------------
 # _prune_candidates -- concurrent bounded scan, deterministic output (Defect 1)
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_prune_candidates_scans_concurrently(monkeypatch):
     """The per-worktree verdicts must run CONCURRENTLY, not one-at-a-time.

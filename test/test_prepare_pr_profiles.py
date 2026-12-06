@@ -86,9 +86,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -1241,9 +1239,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1301,9 +1297,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"

@@ -29,9 +29,7 @@ from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
 
-# =============================================================================
 # auto-prune reaper
-# =============================================================================
 def test_auto_prune_cfg_disabled_by_default():
     with patch.object(repository_mod, "_load_dev_fleet_cfg", return_value={}):
         enabled, interval = mod._auto_prune_cfg()
@@ -257,9 +255,7 @@ async def test_auto_prune_reaper_audits_scan_failure():
     assert "gh down" in events[0]["error"]
 
 
-# =============================================================================
 # parallel prune
-# =============================================================================
 async def _await_prune_idle(timeout: float | None = None) -> None:
     """Wait until the background prune task drains (running -> False)."""
     await async_wait_until(

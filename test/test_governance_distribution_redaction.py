@@ -227,9 +227,7 @@ class TestTheBootReRaiseIsSanitised:
         assert "policy.example" not in str(caught.value)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Read-only posture
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestPosture:

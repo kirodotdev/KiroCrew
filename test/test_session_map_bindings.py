@@ -516,9 +516,7 @@ def test_the_ownership_conflict_resolves_by_its_facade_path() -> None:
     assert _resolve(cls.__module__, cls.__qualname__) is cls
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps its module surface, and its moved names are the owners' objects.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_binds_every_name_it_bound_before_the_split() -> None:
@@ -540,9 +538,7 @@ def test_the_links_owner_takes_the_lock_through_the_stores_decorator() -> None:
     assert session_map_store._guarded.__globals__["_MAP_LOCK"] is facade._MAP_LOCK
 
 
-# --------------------------------------------------------------------------- #
 # Every name patched through the facade reaches the code that reads it.
-# --------------------------------------------------------------------------- #
 
 #: The test tree the patch scan reads; a test edit there can change what this file checks.
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"

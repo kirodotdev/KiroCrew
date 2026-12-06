@@ -734,9 +734,7 @@ async def test_the_instance_store_and_the_route_agree_on_the_states():
     } == {"empty", "live", "stale", "error"}
 
 
-# --------------------------------------------------------------------------- #
 # the helpers the route leans on, driven directly
-# --------------------------------------------------------------------------- #
 
 #: The REAL helper, bound at import time. The autouse ``_env`` fixture stubs
 #: ``routes._write_session`` so the route cases get a dashboard with no history row,
