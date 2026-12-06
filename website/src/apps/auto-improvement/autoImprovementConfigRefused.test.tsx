@@ -22,7 +22,7 @@ import { i18nT } from '../../i18n/t'
 import AutoImprovementPage from './AutoImprovementPage'
 
 const API = '/api/apps/auto-improvement'
-const BRANCHES = ['origin/main', 'origin/feature']
+const BRANCHES = ['origin/main', 'origin/feature', 'origin/release']
 const REFUSAL = 'a run is in progress: changing config would move the run\'s workspace.'
 const CHAIN = { timeout: 5000 }
 
@@ -51,6 +51,39 @@ function installBackend(refusal: Refusal) {
     else if (path === '/findings') body = { findings: [] }
     return new Response(JSON.stringify(body), { status: 200 })
   }))
+}
+
+// Two picks in flight: the first PUT is held until `failFirst()` rejects it; every later
+// PUT is stored and answered at once.
+function installRacingBackend() {
+  const config: Record<string, unknown> = {
+    clone: '/c',
+    target_display: 'o/r',
+    target_url: 'https://github.com/o/r',
+    branch: 'origin/main',
+  }
+  let failFirst: () => void = () => {}
+  const firstHeld = new Promise<never>((_, reject) => {
+    failFirst = () => reject(new TypeError('Failed to fetch'))
+  })
+  let puts = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).replace(API, '')
+    const method = init?.method ?? 'GET'
+    if (path === '/config' && method === 'PUT') {
+      puts += 1
+      if (puts === 1) return firstHeld
+      Object.assign(config, JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ config, rejected: [] }), { status: 200 })
+    }
+    let body: unknown = {}
+    if (path === '/config') body = config
+    else if (path === '/branches') body = { branches: BRANCHES }
+    else if (path === '/run') body = { status: 'idle' }
+    else if (path === '/findings') body = { findings: [] }
+    return new Response(JSON.stringify(body), { status: 200 })
+  }))
+  return { failFirst, stored: () => config.branch }
 }
 
 function mountPage() {
@@ -109,6 +142,29 @@ describe('Auto-Improvement refused config write', () => {
     expect(await screen.findByRole('alert', {}, CHAIN)).toBeInTheDocument()
     await waitFor(() => expect(qc.isFetching()).toBe(0), CHAIN)
     await waitFor(() => expect(picker()?.value).toBe('origin/feature'), CHAIN)
+  })
+
+  it('keeps a newer saved branch when an older pick fails after it', async () => {
+    const backend = installRacingBackend()
+    const qc = mountPage()
+    await waitFor(() => expect(picker()?.value).toBe('origin/main'), CHAIN)
+
+    fireEvent.change(picker() as HTMLElement, { target: { value: 'origin/feature' } })
+    fireEvent.change(picker() as HTMLElement, { target: { value: 'origin/release' } })
+    await waitFor(() => {
+      expect(qc.getQueryData<Record<string, unknown>>(['auto-improvement-config'])?.branch).toBe('origin/release')
+      expect(qc.isFetching()).toBe(0)
+    }, CHAIN)
+
+    expect(qc.isMutating()).toBe(1)
+    backend.failFirst()
+
+    await waitFor(() => {
+      expect(qc.isMutating()).toBe(0)
+      expect(qc.isFetching()).toBe(0)
+    }, CHAIN)
+    expect(backend.stored()).toBe('origin/release')
+    expect(picker()?.value).toBe('origin/release')
   })
 
   it('shows the reason when the autocommit toggle is refused', async () => {

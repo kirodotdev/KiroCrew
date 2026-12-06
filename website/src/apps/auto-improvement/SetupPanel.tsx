@@ -161,6 +161,9 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
     clone.mutate(u)
   }
 
+  const storedBranch = () =>
+    String(qc.getQueryData<Record<string, unknown>>(['auto-improvement-config'])?.branch || '')
+
   // One mutation for any allowlisted config key. The backend rejects anything
   // not on its allowlist (clone/target_url can only move through setup-clone), so
   // this cannot be used to retarget the repository.
@@ -169,11 +172,13 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
       postJson<{ error?: string }>('/config', patch, 'PUT'),
     // A refused write (the run-in-progress 409) leaves the stored config as it was, so the
     // picker goes back to it; `configBranch` did not change, so the effect above will not.
+    // The branch is read from the cache, not this render's `configBranch`: an older write
+    // that fails after a newer one was saved must not restore the branch from before both.
     onSuccess: (r) => {
-      if (r?.error) setBranch(configBranch)
+      if (r?.error) setBranch(storedBranch())
     },
     onError: () => {
-      setBranch(configBranch)
+      setBranch(storedBranch())
     },
     // A failed request may still have been applied, so every outcome rereads the config.
     onSettled: () => qc.invalidateQueries({ queryKey: ['auto-improvement-config'] }),
