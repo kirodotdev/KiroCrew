@@ -2275,7 +2275,11 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    npm's own `node` find that toolchain when the shell's `PATH` does not carry
    it. The install and build output goes to `<data home>/logs/frontend-build.log`
    (`0600`, overwritten per run; a file, not a pipe, so a timed-out build's
-   survivors cannot block the reap). A `failed` result does not skip the install:
+   survivors cannot block the reap). While the install or `npm run build` runs,
+   the terminal shows `Still running <step>: <m>m<ss>s so far` every
+   `step_progress.PROGRESS_SECS` (30 s), ending `(output in <log>)` when a log is
+   open; the wait is taken in slices of the same budget, so the timeouts are
+   unchanged. A `failed` result does not skip the install:
    the tree has already moved and nothing retries the update, so its
    dependencies must still land or any later restart dies at import. After the
    install the update prints the failure, the log path and the log's last lines
@@ -2410,7 +2414,9 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    (`wheel_engine_build_child._spawn_build_child`: own process group, the
    gateway's trusted `PATH` inside the gateway, the full shell environment for
    `kirocrew update`, killed on cancel or after `ENGINE_INSTALL_TIMEOUT_SECS`,
-   900 s).
+   900 s). Its output goes to anonymous files, so while it runs both routes'
+   progress lines say `Still running the KAS engine install: <m>m<ss>s so far`
+   every 30 s (the build context's `progress`, called from the spawn's poll loop).
    The child runs in `/`, so a `KIROCREW_HOME` override reaches it as the
    absolute data home this process resolved, never as a relative spelling.
 3. Only then is the release switched to. On the wheel route the engine step runs
