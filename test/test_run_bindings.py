@@ -4,7 +4,7 @@
 MCP notices and its tool-approval ladder, and binds every other member by name from five
 sibling owners: ``run_records``, ``run_lifecycle``, ``run_turn``, ``run_yields`` and
 ``run_start``. Each body is a module-level function whose first parameter is ``self`` (the
-two ``*_db`` members are bound through ``staticmethod``), so ``bind_component_globals`` and
+``*_db`` members and ``_park_cause`` are bound through ``staticmethod``), so ``bind_component_globals`` and
 every test that reaches a member through the class see the code they always did. This file
 pins that contract:
 
@@ -327,6 +327,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(coordinator: 'Any', store: 'Any', task_id: 'str', signal: 'Any', generation: 'int | None', hold_rowless: 'bool' = False) -> 'Any'",
         "run_yields",
     ),
+    "_park_cause": ("staticmethod", "(signal: 'Any') -> 'str'", "run_yields"),
     "_dependency_verdict": (
         "coroutine",
         "(self, coordinator: \"'Any'\", info: \"'SubagentInfo'\", signal: \"'Any'\") -> \"'Any'\"",
