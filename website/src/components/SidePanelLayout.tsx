@@ -152,6 +152,18 @@ const SidePanelLeaveGuardContext = React.createContext<
   ((guard: SidePanelLeaveGuard) => () => void) | null
 >(null)
 
+/** The layout's own ask, for a second-level list inside a pane (`SettingsSubNav`)
+ *  whose selection also unmounts what the pane holds. Null outside a layout. */
+const SidePanelMayLeaveContext = React.createContext<((leave: () => void) => boolean) | null>(null)
+
+/** `mayLeavePane` of the enclosing `SidePanelLayout`, for an exit the layout does
+ *  not own. Call it from an event handler only. True means no guard refused and
+ *  the caller leaves now; false means a guard asked, and it runs `leave` itself
+ *  once the person confirms. */
+export function useMayLeaveSidePanelPane() {
+  return React.useContext(SidePanelMayLeaveContext)
+}
+
 /**
  * Let the mounted pane veto a tab switch that would unmount it.
  *
@@ -357,7 +369,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
    *  without asking the rest. `leave` is the action itself, handed to the
    *  refusing guard as its `proceed`. A guard may show a confirm, so this must
    *  only ever be called from an event handler — never during render. */
-  const mayLeavePane = (leave?: () => void) => askLeaveGuards([...leaveGuards.current], 0, leave)
+  const mayLeavePane = React.useCallback((leave?: () => void) => askLeaveGuards([...leaveGuards.current], 0, leave), [])
   // The pane's guard answers for exits this layout owns. An in-app route change
   // unmounts this whole layout and takes the pane's draft with it, and that click
   // belongs to the app shell. Forwarding the SAME guard keeps a pane registering
@@ -372,7 +384,9 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
    *  never called it before. */
   const renderPane = () => (
     <SidePanelLeaveGuardContext.Provider value={registerLeaveGuard}>
-      {children(tab)}
+      <SidePanelMayLeaveContext.Provider value={mayLeavePane}>
+        {children(tab)}
+      </SidePanelMayLeaveContext.Provider>
     </SidePanelLeaveGuardContext.Provider>
   )
 
