@@ -267,9 +267,10 @@ def _coerce_client_stale_turn_timeouts(raw: object) -> dict[str, float]:
         return {}
     out: dict[str, float] = {}
     for key, value in raw.items():
-        if not isinstance(key, str):
+        if not isinstance(key, str) or (key and not key.strip()):
             logger.warning(
-                "Config: watchdog.client_stale_turn_timeouts key %r must be a string; skipping",
+                "Config: watchdog.client_stale_turn_timeouts key %r must be a "
+                "backend name; skipping",
                 key,
             )
             continue

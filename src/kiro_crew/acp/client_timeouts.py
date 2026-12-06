@@ -245,7 +245,7 @@ def _configured_stale_turn_timeouts() -> dict[str, float]:
                 return ()
             items: list[tuple[str, float]] = []
             for key, value in raw.items():
-                if not isinstance(key, str) or isinstance(value, bool):
+                if not isinstance(key, str) or (key and not key.strip()) or isinstance(value, bool):
                     continue
                 try:
                     secs = float(value)
