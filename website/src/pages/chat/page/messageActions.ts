@@ -5,7 +5,7 @@ import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
-import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, setPendingInput, toggleActivity } from '../../../store/chatSlice'
+import { openActivityToTab, openActivityPanel, truncateAfterIndex, appendMessage, replaceMessages, toggleActivity } from '../../../store/chatSlice'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../../lib/panelToggleShortcuts'
 import { usePanelTerminalsPending } from '../../../hooks/usePanelTabs'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
@@ -22,8 +22,7 @@ import { rewindWithRollback } from '../../../lib/rewindCall'
 import type { RefusedPressAction } from './turnActions'
 import { i18nT } from '../../../i18n/t'
 import { speakReply } from '../speakReply'
-import { joinDraft, keepInComposer } from '../../../utils/composerRestore'
-import { loadDrafts } from '../../../utils/chatDrafts'
+import { restoreToComposer } from '../../../utils/composerRestore'
 
 interface PageSelectionActionsOptions {
   dispatch: AppDispatch
@@ -130,15 +129,12 @@ export function useMessageActions({
     // slot identity so the UI stays in place (no new tab, no title change).
     const slot = activeSlot
     rewindWithRollback(slot, ts, newContent, (e) => {
-      // The editor is already closed, so the edit goes back to this chat's composer.
-      // With no composer mounted and a draft the browser would not store, the
-      // seed carries it to this chat's composer when the page comes back.
-      // shortcut: a seed fills whichever chat is active on return, so with another
-      // chat active by then the edit is not kept; a per-chat seed would cover it.
-      const kept = keepInComposer(slot, newContent)
       // The store, not the page's render-time ref: the chat can change while the page is unmounted.
       const showing = store.getState().chat.activeSlot === slot
-      if (kept === 'lost' && showing) dispatch(setPendingInput(joinDraft('after', loadDrafts()[slot], newContent)))
+      // The editor is already closed, so the edit goes back to this chat's composer,
+      // its stored draft, or (when the browser will not store it) is held until a
+      // composer shows this chat.
+      restoreToComposer(slot, newContent)
       // A refusal landing after a slot switch finds another session on screen:
       // its rows, its notice and its pending press are not this edit's to touch.
       if (!showing) return

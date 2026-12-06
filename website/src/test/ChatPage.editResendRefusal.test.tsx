@@ -23,6 +23,8 @@ import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import { ApiError } from '../api/apiError'
 import { loadDrafts, __resetForTests as resetDrafts } from '../utils/chatDrafts'
+import { __heldTextForTests, __resetHeldTextForTests } from '../utils/composerRestore'
+import { handBackQuestionDraft } from '../lib/questionDraftHandBack'
 
 interface VirtuosoMockProps {
   data?: unknown[]
@@ -105,9 +107,9 @@ function makeStore() {
 
 const NOTICE_READY = { timeout: 5000 }
 
-async function renderPage() {
+async function renderPage(existing?: ReturnType<typeof makeStore>) {
   details.rows = { 'slot-a': slotA, 'slot-b': slotB }
-  const store = makeStore()
+  const store = existing ?? makeStore()
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let unmount = () => {}
   await act(async () => {
@@ -141,6 +143,7 @@ beforeEach(() => {
   rewind.mockReset()
   localStorage.clear()
   resetDrafts()
+  __resetHeldTextForTests()
 })
 
 describe('a refused Edit & resend gives the edit back', () => {
@@ -173,6 +176,7 @@ describe('a refused Edit & resend gives the edit back', () => {
     await act(async () => { reject(new ApiError(409, 'slot is running')) })
 
     await waitFor(() => expect(loadDrafts()['slot-a']).toBe('edited question'), NOTICE_READY)
+    expect(__heldTextForTests()).toEqual({})
     expect(store.getState().chat.activeSlot).toBe('slot-b')
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['other chat question', 'other chat answer'])
     expect(composerText()).toBe('')
@@ -181,6 +185,7 @@ describe('a refused Edit & resend gives the edit back', () => {
     await act(async () => { await store.dispatch(switchSlot('slot-a')) })
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['original question', 'first answer'])
     await waitFor(() => expect(composerText()).toBe('edited question'))
+    expect(__heldTextForTests()).toEqual({})
   })
 
   it('leaves the press of the chat on screen alone when an earlier chat\'s refusal lands', async () => {
@@ -199,11 +204,12 @@ describe('a refused Edit & resend gives the edit back', () => {
     await act(async () => { rejectFirst(new ApiError(409, 'slot is running')) })
 
     await waitFor(() => expect(loadDrafts()['slot-a']).toBe('edited question'), NOTICE_READY)
+    expect(__heldTextForTests()).toEqual({})
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['edited other question'])
     expect(screen.queryByTestId('edit-message')).toBeNull()
   })
 
-  it('seeds the edit for the chat page\'s return when no composer is mounted and storage refuses it', async () => {
+  it('keeps the edit for that chat when no composer is mounted and storage refuses it', async () => {
     let reject: (e: unknown) => void = () => {}
     rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
     const store = await renderPage()
@@ -216,10 +222,11 @@ describe('a refused Edit & resend gives the edit back', () => {
 
     await act(async () => { reject(new TypeError('Failed to fetch')) })
 
-    expect(store.getState().chat.pendingInput).toBe('edited question')
+    expect(__heldTextForTests()).toEqual({ 'slot-a': 'edited question' })
+    expect(store.getState().chat.pendingInput).toBeNull()
   })
 
-  it('seeds nothing and touches no rows when another chat was opened while the page was away', async () => {
+  it('keeps the edit for the edited chat and touches no rows when another chat was opened while the page was away', async () => {
     let reject: (e: unknown) => void = () => {}
     rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
     const store = await renderPage()
@@ -233,9 +240,115 @@ describe('a refused Edit & resend gives the edit back', () => {
 
     await act(async () => { reject(new TypeError('Failed to fetch')) })
 
-    expect(refuse).toHaveBeenCalled()
+    expect(__heldTextForTests()).toEqual({ 'slot-a': 'edited question' })
     expect(store.getState().chat.pendingInput).toBeNull()
     expect(store.getState().chat.messages.map(m => m.content)).toEqual(['other chat question', 'other chat answer'])
+  })
+
+  it('keeps each chat\'s refused edit when both land with no composer mounted, and gives each back in its own chat', async () => {
+    const rejects: ((e: unknown) => void)[] = []
+    rewind.mockImplementation(() => new Promise((_resolve, rej) => { rejects.push(rej) }))
+    const store = await renderPage()
+
+    editAndResend('edited question')
+    await waitFor(() => expect(rewind).toHaveBeenCalledOnce())
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    editAndResend('edited other question')
+    await waitFor(() => expect(rewind).toHaveBeenCalledTimes(2))
+    store.unmountPage()
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    onTestFinished(() => refuse.mockRestore())
+
+    await act(async () => { rejects[0](new ApiError(409, 'slot is running')) })
+    await act(async () => { rejects[1](new ApiError(409, 'slot is running')) })
+
+    expect(__heldTextForTests()).toEqual({ 'slot-a': 'edited question', 'slot-b': 'edited other question' })
+    refuse.mockRestore()
+    await renderPage(store)
+    await waitFor(() => expect(composerText()).toBe('edited other question'))
+    expect(__heldTextForTests()).toEqual({ 'slot-a': 'edited question' })
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await waitFor(() => expect(composerText()).toBe('edited question'))
+    expect(__heldTextForTests()).toEqual({})
+  })
+
+  it('keeps an edit refused while another chat is on screen when storage refuses it and the page goes away', async () => {
+    let reject: (e: unknown) => void = () => {}
+    rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
+    const store = await renderPage()
+
+    editAndResend('edited question')
+    await waitFor(() => expect(rewind).toHaveBeenCalledOnce())
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    onTestFinished(() => refuse.mockRestore())
+
+    await act(async () => { reject(new ApiError(409, 'slot is running')) })
+    store.unmountPage()
+    refuse.mockRestore()
+
+    await renderPage(store)
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await waitFor(() => expect(composerText()).toBe('edited question'))
+    expect(__heldTextForTests()).toEqual({})
+  })
+
+  it('stores an edit refused while another chat is on screen, so a reload brings it back', async () => {
+    let reject: (e: unknown) => void = () => {}
+    rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
+    const store = await renderPage()
+
+    editAndResend('edited question')
+    await waitFor(() => expect(rewind).toHaveBeenCalledOnce())
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    await act(async () => { reject(new ApiError(409, 'slot is running')) })
+
+    expect(loadDrafts()['slot-a']).toBe('edited question')
+    expect(__heldTextForTests()).toEqual({})
+    store.unmountPage()
+
+    await renderPage()
+    await waitFor(() => expect(composerText()).toBe('edited question'))
+  })
+
+  it('stores an off-screen edit once when only the text draft write succeeds', async () => {
+    let reject: (e: unknown) => void = () => {}
+    rewind.mockImplementation(() => new Promise((_resolve, rej) => { reject = rej }))
+    const store = await renderPage()
+
+    editAndResend('edited question')
+    await waitFor(() => expect(rewind).toHaveBeenCalledOnce())
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    const write = Storage.prototype.setItem
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError')
+      write.call(this, key, value)
+    })
+    onTestFinished(() => refuse.mockRestore())
+
+    await act(async () => { reject(new ApiError(409, 'slot is running')) })
+
+    expect(loadDrafts()['slot-a']).toBe('edited question')
+    expect(__heldTextForTests()).toEqual({})
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await waitFor(() => expect(composerText()).toBe('edited question'))
+  })
+
+  it('holds a retired question card\'s answer for its chat when storage refuses it while another chat is on screen', async () => {
+    const store = await renderPage()
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    onTestFinished(() => refuse.mockRestore())
+    const card = { slot: 'slot-a', questions: [{ question: 'Which port?' }], draftAnswers: { 'Which port?': '8080' } } as unknown as Parameters<typeof handBackQuestionDraft>[0]
+
+    act(() => { handBackQuestionDraft(card, store.dispatch) })
+    store.unmountPage()
+    refuse.mockRestore()
+
+    await renderPage(store)
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await waitFor(() => expect(composerText()).toBe('8080'))
+    expect(__heldTextForTests()).toEqual({})
   })
 
   it('a successful rewind keeps the edit out of the composer', async () => {
@@ -245,8 +358,7 @@ describe('a refused Edit & resend gives the edit back', () => {
     editAndResend('edited question')
 
     await waitFor(() => expect(rewind).toHaveBeenCalledOnce())
-    await act(async () => { await Promise.resolve() })
-    expect(store.getState().chat.messages.map(m => m.content)).toEqual(['edited question'])
+    await waitFor(() => expect(store.getState().chat.messages.map(m => m.content)).toEqual(['edited question']))
     expect(composerText()).toBe('')
     expect(loadDrafts()['slot-a']).toBeUndefined()
   })
