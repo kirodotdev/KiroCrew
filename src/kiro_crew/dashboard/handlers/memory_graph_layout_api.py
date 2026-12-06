@@ -86,8 +86,41 @@ def _nodes_revision(graph: Any) -> str:
     (:func:`kiro_crew.memory_graph_redact.exemptions`: its code and the installed
     context's two exemption sets). A redacted label and the salted ids depend on
     those, so a rule that masks more moves it and the browser asks again."""
-    exempt = hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4)
-    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{exempt.hexdigest()}"
+    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{_exempt_digest()}"
+
+
+def _exempt_digest() -> str:
+    """A digest of the redaction chain's inputs besides the text: a change spells
+    the salted ids differently."""
+    return hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4).hexdigest()
+
+
+def _gone(graph: Any, since: str | None) -> dict:
+    """``gone_at``, the token a later overview names its removals from, and with
+    *since* (an earlier ``gone_at``) ``gone``: the page ids, spelled as the nodes
+    route spells them, of every row that left the layout after it, or None when
+    that cannot be told (another build, process or redaction set, a token older
+    than the kept removals, or one this route did not write). The page drops a
+    gone row from every cached picture at once and reloads on None."""
+    exempt = _exempt_digest()
+    parts = (since or "").rsplit(".", 3)
+    mine = len(parts) == 4 and parts[1].isdigit() and parts[2:] == [_PROCESS, exempt]
+    built_at, removals, raws = graph.sidecar.removed_since(int(parts[1]) if mine else None)
+    if mine and parts[0] != built_at:
+        raws = None
+    body: dict = {"gone_at": f"{built_at}.{removals}.{_PROCESS}.{exempt}"}
+    if since is not None:
+        salt = graph.sidecar.id_salt() if raws else b""
+        # Through this process's redaction memory only: a forgotten row files nothing.
+        body["gone"] = (
+            None
+            if raws is None
+            else [
+                _salted(r, s, salt)
+                for r, s in zip(raws, graph_redact.redact_many([(r, None) for r in raws]))
+            ]
+        )
+    return body
 
 
 #: A graph node kind -> the Memories list's record kind for the same row.
@@ -185,7 +218,11 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
             {"status": status} if done is None else {"status": status, "progress": done, **state}
         )
 
+    since = request.query.get("gone_since")
+
     def read() -> dict:
+        # First, so a row that leaves while the rest is read is named next time.
+        gone = _gone(graph, since)
         clusters = graph.sidecar.clusters()
         for c in clusters:
             if c["label"] is not None:
@@ -197,6 +234,7 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
             "clusters": clusters,
             **graph.sidecar.summary(),
             "revision": _nodes_revision(graph),
+            **gone,
         }
 
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
