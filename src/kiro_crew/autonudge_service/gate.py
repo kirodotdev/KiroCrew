@@ -1549,7 +1549,13 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         # overwrite text an earlier wake is still owed, and the follow-up tick that
         # retries a refused fire returns before polling and produces no verdict of
         # its own.
-        self._pending_monitor_wake[loop.id] = str(verdict.body or "")
+        #
+        # ADDED to a wake still owed, never written over it: a tick a worker's push
+        # brought forward polls while a wake is owed, and the probe has already
+        # spent the earlier report, so this verdict's body names only the newer one.
+        self._pending_monitor_wake[loop.id] = _with_owed_wake(
+            self._pending_monitor_wake.get(loop.id, ""), str(verdict.body or "")
+        )
     else:
         # A fallback is an OBSERVATION outcome, not a delivery, so it is
         # counted here where it happened.
@@ -1557,6 +1563,22 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
     monitor.last_observed_at = time.time()
     self._persist_soon()
     return False
+
+
+def _with_owed_wake(owed: str, body: str) -> str:
+    """The wake text to owe after a WAKE verdict: *owed*'s news, then *body*'s.
+
+    A *body* already inside *owed* adds nothing. The kernel ends every body with
+    its probe's footer (``irq.Probe.wake_suffix``), so when both texts end in
+    the same last paragraph *owed*'s copy is dropped and the footer stays once,
+    after every brief. Nothing else is dropped from either text.
+    """
+    if not owed or body in owed:
+        return owed or body
+    head, sep, footer = owed.rpartition("\n\n")
+    if sep and body.endswith(sep + footer):
+        return f"{head}{sep}{body}"
+    return f"{owed}\n\n{body}"
 
 
 def _publish_holds_settlement(loop: NudgeLoop, staged: NudgeLoop) -> None:
