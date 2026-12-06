@@ -1063,7 +1063,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _policy_fetch,
         _print_denied_command_summary,
         _print_policy_source,
+        _print_type_counts,
         _security,
+        _window_text,
         parse_time_selector,
     )
     from kiro_crew.cli_commands_usage import (  # noqa: F401
