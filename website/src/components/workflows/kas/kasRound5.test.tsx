@@ -90,9 +90,38 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
     // Outside its chat the card's one button is Pause, and Stop run sits under More actions.
     fireEvent.pointerDown(screen.getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('apps.workflows.kas.stop_run') }))
-    expect(confirmStop()).not.toBeNull()
+    await waitFor(() => expect(confirmStop()).not.toBeNull())
     rerender(<KasRunCard row={finished()} approvals={[]} />)
     await waitFor(() => expect(confirmStop()).toBeNull())
+    expect(control).not.toHaveBeenCalled()
+  })
+})
+
+describe("a confirm a run's ⋯ menu opens", () => {
+  const ended = (): KasRunRow => ({ ...finished(), actions: ['restart', 'delete'] })
+  /** Runs the timers already queued, such as a closing menu's return of focus to its trigger. */
+  const settleQueuedTimers = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+
+  it.each([
+    ['Stop run', running, 'apps.workflows.kas.stop_run'],
+    ['Delete', ended, 'apps.workflows.kas.delete'],
+    ['Run again', ended, 'apps.workflows.kas.run_again'],
+  ] as const)('%s: focus is inside the confirm while it is open, and Cancel puts it back on the ⋯', async (_name, row, item) => {
+    // Given: a run's controls with every control under its ⋯ menu, opened from the keyboard
+    renderWithProviders(<IconControls row={row()} buttons={0} withDelete />)
+    const trigger = screen.getByTestId('kas-run-more')
+    act(() => trigger.focus())
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    // When: the person picks the control, then cancels its confirm
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: i18nT(item) }))
+    const dialog = await screen.findByRole('dialog')
+    await settleQueuedTimers()
+    const insideWhileOpen = dialog.contains(document.activeElement)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Then: focus was in the confirm, and is back on the ⋯ that opened the menu
+    expect(insideWhileOpen).toBe(true)
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
     expect(control).not.toHaveBeenCalled()
   })
 })

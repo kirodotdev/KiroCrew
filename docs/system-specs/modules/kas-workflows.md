@@ -707,7 +707,7 @@ rewind guard that disables an edit past a live run before the gateway's 409
 which are lookup keys and never translated (`wireNames.ts`). The launch helper
 starts the run in the chat it is given and creates nothing; given no chat, which
 is the two Overview launch forms' case, it files a new chat under the Workflows
-folder, sets its project and starts the run in it, and the form then opens that
+folder, sets its project and starts the run in it, and the form then offers Open
 chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
@@ -1085,7 +1085,10 @@ a Stop, whatever a step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
 button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
-and it never animates. A failed control, approval answer,
+and it never animates. Stop run, Delete and Run again ask for a confirm first;
+one a run's "..." menu item opens takes focus once the menu has closed and
+hands it back to that "..." when it closes (`useMenuOpensDialog`,
+`ConfirmOptions.returnFocusTo`). A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to, titled with what failed and with the reason as it came as
 its message: "Workflow request failed" for a refused run, step or loop control,
