@@ -4,10 +4,12 @@ On a home whose old top-level ``crons.json`` has not moved yet, the first write 
 it under the store lock. When that lock is held, the writer gets ``CronStoreBusy``, as
 for any other contended write, so the handlers that retry a busy store still run: a
 finished ``delete_after_run`` one-shot is disabled and its removal deferred, ``stop()``
-leaves the held run records unsaved, and a scheduled settlement stays pending.
+leaves the held run records unsaved, and a scheduled settlement stays pending. A move
+that fails for another reason refuses writers with ``CronStoreMigrationError``, and the
+same handlers treat that as a write that did not land.
 
-The move's lock is made to raise what the real spin raises after its timeout; the
-service code runs unmodified.
+The move's lock is made to raise what the real spin raises after its timeout (or a
+permission error); the service code runs unmodified.
 """
 
 from __future__ import annotations
@@ -31,17 +33,28 @@ from kiro_crew.testing.wait import await_until
 _ADMITTED = SimpleNamespace(admitted=True, reason="")
 
 
-class _HeldMoveLock:
-    """While ``on``, the move's store lock raises ``CronStoreBusy``."""
+def _busy() -> Exception:
+    return CronStoreBusy("simulated: another writer held the store lock")
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+def _refused() -> Exception:
+    return PermissionError(13, "Permission denied", ".crons.lock")
+
+
+_FAILURES = pytest.mark.parametrize("failure", [_busy, _refused], ids=["busy", "refused"])
+
+
+class _HeldMoveLock:
+    """While ``on``, the move's store lock raises what *failure* builds."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, failure=_busy) -> None:
         self.on = True
         real = store_location.cron_store_lock
 
         @contextmanager
         def lock(*args: object, **kwargs: object):
             if self.on:
-                raise CronStoreBusy("simulated: another writer held the store lock")
+                raise failure()
             with real(*args, **kwargs):  # type: ignore[arg-type]
                 yield
 
@@ -97,8 +110,9 @@ async def _tick(service: CronService, job_id: str) -> None:
 
 
 @pytest.mark.asyncio
+@_FAILURES
 async def test_a_finished_one_shot_does_not_fire_again_while_the_move_waits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure
 ) -> None:
     job = CronJob(
         id="remind-once",
@@ -108,7 +122,7 @@ async def test_a_finished_one_shot_does_not_fire_again_while_the_move_waits(
         delete_after_run=True,
     )
     _unmoved_home(tmp_path, job)
-    held = _HeldMoveLock(monkeypatch)
+    held = _HeldMoveLock(monkeypatch, failure)
     runs: list[str] = []
     service = await _started(tmp_path, runs)
     try:
@@ -131,11 +145,12 @@ async def test_a_finished_one_shot_does_not_fire_again_while_the_move_waits(
 
 
 @pytest.mark.asyncio
+@_FAILURES
 async def test_stop_leaves_held_run_records_unsaved_while_the_move_waits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure
 ) -> None:
     _unmoved_home(tmp_path, CronJob(id="j", name="j", message="m"))
-    _HeldMoveLock(monkeypatch)
+    _HeldMoveLock(monkeypatch, failure)
     service = await _started(tmp_path, [])
 
     await service.stop()
@@ -145,8 +160,9 @@ async def test_stop_leaves_held_run_records_unsaved_while_the_move_waits(
 
 
 @pytest.mark.asyncio
+@_FAILURES
 async def test_a_scheduled_settlement_stays_pending_while_the_move_waits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure
 ) -> None:
     job = CronJob(
         id="scheduled-terminal",
@@ -157,7 +173,7 @@ async def test_a_scheduled_settlement_stays_pending_while_the_move_waits(
         last_run_ts=1_767_333_540.0,
     )
     _unmoved_home(tmp_path, job)
-    _HeldMoveLock(monkeypatch)
+    _HeldMoveLock(monkeypatch, failure)
     service = CronService(base_dir=tmp_path)
 
     reason = await service._merge_terminal_state_with_retry(
@@ -170,5 +186,6 @@ async def test_a_scheduled_settlement_stays_pending_while_the_move_waits(
         run_generation=1,
     )
 
-    assert reason is not None and reason.startswith("CronStoreBusy")
+    expected = "CronStoreBusy" if failure is _busy else "CronStoreMigrationError"
+    assert reason is not None and reason.startswith(expected)
     assert service._held_run_records[job.id].last_error == "cancelled"
