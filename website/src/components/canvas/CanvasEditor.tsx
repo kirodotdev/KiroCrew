@@ -1301,12 +1301,12 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       })}
       {showFrame && selShapes.length === 1 && !editing && (['nw', 'ne', 'sw', 'se'] as Corner[]).map(c => {
         const r = screenBox(selShapes[0])
-        // Round purple handles with a white edge, centred on the selection ring's corners.
+        // Rounded-square handles (white fill, accent border) so they read differently from the round connect dots, centred on the selection ring's corners.
         const left = (c.endsWith('w') ? r.x - SEL_GAP : r.x + r.w + SEL_GAP) - 8
         const top = (c.startsWith('n') ? r.y - SEL_GAP : r.y + r.h + SEL_GAP) - 8
         return (
           <div key={c} data-handle={c} data-shape={selShapes[0].id} data-testid={`handle-${c}`} className="absolute"
-            style={{ left, top, width: 16, height: 16, borderRadius: '50%', background: 'var(--accent)', border: `3px solid ${STICKER_EDGE}`, boxShadow: '0 1px 3px rgba(0,0,0,.3)', cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
+            style={{ left, top, width: 16, height: 16, borderRadius: 4, background: '#fff', border: '2px solid var(--accent)', boxShadow: '0 1px 3px rgba(0,0,0,.3)', cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }} />
         )
       })}
 
