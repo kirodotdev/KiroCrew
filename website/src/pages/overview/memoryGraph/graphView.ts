@@ -305,6 +305,8 @@ export const LABEL_GAP = 8
 /** Between two names that each sit inside their own disc: the discs already keep them apart. */
 export const ROOMY_GAP = 2
 export const LABEL_PX = 12
+/** The dashboard's standard motion: a camera move, a fade into a lit set. */
+export const MOTION_MS = 250
 
 /** A label's horizontal padding (the overlay's `px-1.5`), inside its box. */
 export const LABEL_PAD = 6

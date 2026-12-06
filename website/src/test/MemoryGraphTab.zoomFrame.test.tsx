@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // What one frame of a zoom sends to cosmos.gl, with and without this repo's
@@ -44,7 +45,11 @@ const cosmos = vi.hoisted(() => {
     setPointActivity() { return true }
     renderOneFrame() {}
     setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c); if ('pointSizeScale' in c) this.calls.push('scale') }
-    render(_a?: number, duration?: number) { this.renders.push(duration); this.calls.push(`render ${duration}`) }
+    render(_a?: number, duration?: number) {
+      this.renders.push(duration); this.calls.push(`render ${duration}`)
+      // The patched draw's hook: the tab shows its controls after the first frame of dots.
+      ;(this.config.kcAfterDraw as (() => void) | undefined)?.()
+    }
     setViewTransform(t: { k: number; x: number; y: number }) { this.view = t }
     destroy() {}
   }
@@ -52,10 +57,13 @@ const cosmos = vi.hoisted(() => {
 })
 type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
-vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn() } }))
+vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn() } }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
 
 import { api } from '../api/client'
+
+// The picture's dots pages answer as these tests' node pages do.
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 
@@ -74,7 +82,7 @@ const inkOf = (g: FakeGraph) => (g.config.kcActivity as { ink: number }).ink
 /** Draws the tab, waits for exactly `marks` marks, then takes the clock. */
 async function open(count: number, r: number, marks: number, clusters?: object[]) {
   vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(count, r), ...(clusters && { clusters }) } as never)
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryGraphTab store="s" /></QueryClientProvider>)
+  render(<QueryClientProvider client={graphClient()}><MemoryGraphTab store="s" /></QueryClientProvider>)
   // The overview query, the dynamic graph import, the tile read and the timed swap all land first.
   await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(marks * 2), { timeout: 5000 })
   const g = cosmos.instances.at(-1)!
