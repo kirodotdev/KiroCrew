@@ -4981,10 +4981,17 @@ inside the url ending the link), an `https?://` scheme, no whitespace in the url
 and a label holding no `[`, `]` or line break, so the HTML and plaintext branches
 link exactly what the screen collapsed. The HTML translation links before its emphasis
 passes, as the screen's rendered form does, with each `<a>` tag stashed, so emphasis
-formats a link's label and never its url. An emitted form is rendered and redacted
-again until the text stops changing, at most `DISPLAY_SETTLING_PASSES` (4)
-times; past that, every markup character outside a redaction tag is removed
-before the final redaction.
+formats a link's label and never its url. Its last step, `nest_tags`
+(`telegram/html_nesting.py`), nests the tags it emitted: the emphasis passes pair
+`**`, `__`, `*` and `_` one after another and the quote pass runs after them, so
+markers that close at one spot (`***x***`, `**a *b***`) and an emphasis run that ends
+inside a link label or a quote come out crossed, and Telegram refuses crossed tags for
+the whole message. Where two elements cross, the link, quote or code element stays
+whole, else the one that ends later; the other closes where the crossing starts and
+opens again inside it. Moving a tag changes no character the reader sees, so the
+screen's reading still holds. An emitted form is rendered and redacted again until
+the text stops changing, at most `DISPLAY_SETTLING_PASSES` (4) times; past that,
+every markup character outside a redaction tag is removed before the final redaction.
 
 ### Telegram's stall marks, and why it has no phase reactions
 
