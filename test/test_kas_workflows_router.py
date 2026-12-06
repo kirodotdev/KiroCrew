@@ -96,7 +96,7 @@ async def _started(tmp_path, router=None):
         "initialState": {"status": "running", "workflowName": "investigate"},
     }
     sink = router.sink_for(chat_rt)
-    # The launch turn names the chat's session before it starts the run.
+    # The launch route names the chat's session before it starts the run.
     router.note_chat_session("chat-1", _Provider(chat_rt))
     launch = router.launch_request(str(tmp_path), "bundled://investigate", {"q": "why"})
     row = await router.start_in_session(chat_rt, "acp-parent", launch)
