@@ -1,8 +1,8 @@
 """Screen a workflow step's tool call against the operator's command deny rules.
 
-A KAS workflow step runs in a session KAS opened itself, under a ``wf-*`` agent
-that carries none of Crew's hooks, so the deny rules a chat turn enforces never
-see its commands. Before a step's permission request reaches a person, its
+A KAS workflow step runs in a session KAS opened itself, and KAS runs none of
+Crew's hooks there, so the deny rules a chat turn enforces never see its
+commands. Before a step's permission request reaches a person, its
 command is run through the same three gates the cron ``command`` field uses
 (``mcp_cron``): the effective deny set (Settings > Security opt-outs honoured,
 governance pins re-added), the sensitive-path check and the exfiltration audit.
@@ -207,16 +207,25 @@ def _gate_refusal(event: Any, session_key: str) -> str | None:
         return refusal_for(event, session_key=session_key, security_only=False)
 
 
-async def step_gate(event: Any, session_key: str, *, fire_hooks: bool = True) -> StepGate:
+async def step_gate(
+    event: Any,
+    session_key: str,
+    *,
+    provider: Any,
+    agent: str,
+    step_session: str,
+    fire_hooks: bool = True,
+) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
     The same checks, in the chat turn's order, on the identity event under the
     owning chat's *session_key*: ``HookManager.on_tool_call`` (governance ceiling,
     the operator's ``auto_deny_tools`` and deny rules, every deny tier) through
     :func:`kiro_crew.permission_floor.refusal_for`, any ``TOOL_DENY`` refusing;
-    then, with *fire_hooks*, the Hooks page's PreToolUse hooks on the call's own
-    arguments (``permission_pre_tool_block``, the channel and sub-agent gate), a
-    block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
+    then, with *fire_hooks*, the PreToolUse hooks a Kiro Agent turn of the step's
+    *agent* in its ACP session *step_session* fires on the chat's session
+    *provider* (:func:`kiro_crew.agent_sdk.turn_pre_tool_block.turn_pre_tool_block`),
+    a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
     which hold the call for a person. A re-judgement passes ``fire_hooks=False``:
     the hooks fired once for the request, as the chat path fires them once and
     re-judges an overridden call on the gate alone. Fails closed: a gate that
@@ -224,26 +233,15 @@ async def step_gate(event: Any, session_key: str, *, fire_hooks: bool = True) ->
     """
     import asyncio
 
-    from kiro_crew import hooks as hooks_mod
     from kiro_crew import mate_held_rules
+    from kiro_crew.agent_sdk.turn_pre_tool_block import turn_pre_tool_block
 
     reason = await asyncio.to_thread(_gate_refusal, event, session_key)
     if reason:
         return StepGate(refusal=reason)
     if fire_hooks:
-        blocked = await hooks_mod.permission_pre_tool_block(
-            None,
-            (),
-            None,
-            str(event.title or ""),
-            event.tool_input,
-            tool_identity=str(getattr(event, "tool_name", "") or ""),
-            mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
-            harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
-            session_key=session_key or None,
-            # The payload's ``tool_input`` is built from these, as on a chat turn:
-            # an edit's ``tool_input`` is the diff shown to the person, not JSON.
-            raw_tool_params=getattr(event, "raw_tool_params", None),
+        blocked = await turn_pre_tool_block(
+            provider, agent, event, session_key=session_key, acp_session_id=step_session
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
