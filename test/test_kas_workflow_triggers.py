@@ -161,7 +161,7 @@ async def _held_step(tmp_path, mode: list[str]):
     }
     router = make_router(name_grant=_no_refusal, audit=lambda **_f: None)
     sink = router.sink_for(chat_rt)
-    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://investigate", {})
+    launch = router.launch_request(str(tmp_path), "bundled://investigate", {})
     await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(
         wire.NOTIFY_RUN_START,

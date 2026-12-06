@@ -33,8 +33,8 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
 from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
-from kiro_crew.kas_workflows.router import launch_from_turn as launch_kas_workflow_from_turn
 from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
+from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_workflow_from_turn
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
@@ -1569,7 +1569,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)
     if _kas_launch:
-        _launch_reply = await launch_kas_workflow_from_turn(slot.key, message, client)
+        _launch_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
         slot.append("assistant", _launch_reply or "", "msg msg-a")
         state.push_slots_update()
         return _Flow.END

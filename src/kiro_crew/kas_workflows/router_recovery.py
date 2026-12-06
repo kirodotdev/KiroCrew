@@ -30,8 +30,8 @@ from kiro_crew.kas_workflows.router_base import (
     BOOT_RECOVERY_CONCURRENCY,
     BOOT_RECOVERY_MAX_CHATS,
     BOOT_RECOVERY_MAX_ROOTS,
-    LAUNCH_TTL_SECS,
-    MAX_PENDING_LAUNCHES,
+    MARKER_TTL_SECS,
+    MAX_PENDING_RECONNECTS,
     RECONNECT_INTERVAL_SECS,
     RECONNECT_MAX_TRIES,
     KasWorkflowError,
@@ -99,9 +99,9 @@ def _undriven_live(self: KasWorkflowRouter, slot_key: str | None = None) -> list
 def prepare_reconnect(self: KasWorkflowRouter, slot_key: str) -> str:
     """A single-use reconnect message for *slot_key*'s next turn."""
     now = self._clock()
-    for token in [t for t, (_s, at) in self._reconnects.items() if at < now - LAUNCH_TTL_SECS]:
+    for token in [t for t, (_s, at) in self._reconnects.items() if at < now - MARKER_TTL_SECS]:
         self._reconnects.pop(token, None)
-    while len(self._reconnects) >= MAX_PENDING_LAUNCHES:
+    while len(self._reconnects) >= MAX_PENDING_RECONNECTS:
         self._reconnects.pop(next(iter(self._reconnects)))
     token = secrets.token_hex(16)
     self._reconnects[token] = (slot_key, now)
