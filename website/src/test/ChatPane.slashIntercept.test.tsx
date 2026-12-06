@@ -92,7 +92,7 @@ import { PANE_DICTATION_SCOPE, _resetDictationProvenance, isDictated, markDictat
 
 const SLOT = 'pane-slash'
 
-function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boolean; agentLocked?: boolean } = {}) {
+function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boolean; agentLocked?: boolean; kasEngine?: boolean } = {}) {
   const store = configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
@@ -105,6 +105,8 @@ function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boo
     } as Partial<RootState>,
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // The engine probe's answer the pane's own reads (its slash menu) see.
+  if (opts.kasEngine) qc.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
   const tree = (slot: string) => (
     <Provider store={store}>
       <QueryClientProvider client={qc}>
@@ -276,6 +278,32 @@ describe('ChatPane client-only slash commands', () => {
     expect(names.length).toBeGreaterThan(0)
     for (const c of shown) expect(names).toContain(c)
     for (const c of hidden) expect(names).not.toContain(c)
+  })
+
+  it('/workflow-run is refused on the pane (its run card shows in the main chat only), and the text stays', async () => {
+    // Given: Kiro Workflows on, and a pane
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    onTestFinished(() => queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY }))
+    renderPane({ openSideChat: () => true })
+    // When: the person sends /workflow-run
+    const box = await typeAndSend('/workflow-run count-notes')
+    // Then: the pane says the command is not available here; nothing is sent and the command stays
+    expect(await screen.findByText(i18nT('pages.chatPage.command_not_available_here', { command: '/workflow-run' }))).toBeTruthy()
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(box.value).toBe('/workflow-run count-notes')
+  })
+
+  it("the pane's slash menu leaves out /workflow-run and keeps the other workflow commands", async () => {
+    // Given: Kiro Workflows on, and a pane
+    renderPane({ openSideChat: () => true, kasEngine: true })
+    // When: the person types "/workflow" in the pane's composer
+    const box = (await screen.findAllByRole('textbox'))[0]
+    await act(async () => { fireEvent.change(box, { target: { value: '/workflow' } }) })
+    const list = await screen.findByRole('listbox')
+    const names = Array.from(list.querySelectorAll('[role="option"] .font-mono')).map(n => n.textContent)
+    // Then: the menu offers the other workflow commands but not /workflow-run
+    expect(names).toContain('/workflow-status')
+    expect(names).not.toContain('/workflow-run')
   })
 
   it('/agent <name> is refused on an agent-locked pane, and the text stays', async () => {

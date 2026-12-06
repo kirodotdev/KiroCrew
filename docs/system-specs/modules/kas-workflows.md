@@ -878,7 +878,12 @@ Stop only.
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`);
   in a chat Pause all holds the reason is "This crew is paused. Resume it from
-  the Board.".
+  the Board.". A Split View pane draws no dock, so it refuses `/workflow-run` as
+  it refuses `/fork` ("/workflow-run only works on the Chat page. Your message
+  is still in the chat box.", `pages.chatPage.command_not_available_here`) and
+  its slash menu leaves it out (`PANE_REFUSED_COMMANDS` in
+  `useChatPaneSend.ts`); a run started elsewhere still shows its step requests
+  in a pane.
   When several share the name, the reason asks for the workflow's full path,
   the source Kiro Agent lists for a user workflow, which launches that one. A
   name or path with spaces goes in double quotes (`/workflow-run "<name>"
