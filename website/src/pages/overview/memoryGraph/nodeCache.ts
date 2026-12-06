@@ -81,12 +81,9 @@ export class NodeCache {
       this.refs.set(r.id, (this.refs.get(r.id) || 0) + 1)
       this.moving.delete(r.id)
     }
+    // A row that left this tile stays drawn until every needed tile, its new one
+    // too, was read again (`retain`): a tile never read yet is not stale either.
     for (const row of left) if (row && !this.nodes.has(row.id)) { this.nodes.set(row.id, row); this.moving.add(row.id) }
-    // Every tile read again: a row no tile holds is gone from the store.
-    if (!this.stale.size) {
-      for (const id of this.moving) if (!this.refs.has(id)) this.nodes.delete(id)
-      this.moving.clear()
-    }
     this.version++
   }
 
