@@ -47,6 +47,9 @@ RULES_SLOT = "reply-format-rules"
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
+#: The slot of a caller's standing guidance at the head of its request prefix
+#: (a Bot conversation's reply-first paragraph).
+PREFIX_GUIDANCE_SLOT = "prefix-guidance"
 
 
 @asynccontextmanager
@@ -93,7 +96,8 @@ class EssentialDelivery:
     """One provider's current candidates and last acknowledged conversation state.
 
     Each candidate sits in its own slot (:data:`ESSENTIALS_SLOT`,
-    :data:`RULES_SLOT`, :data:`RUNTIME_SLOT`, :data:`PROJECT_SLOT`), with its own
+    :data:`RULES_SLOT`, :data:`RUNTIME_SLOT`, :data:`PROJECT_SLOT`,
+    :data:`PREFIX_GUIDANCE_SLOT`), with its own
     acknowledgment, so a member turn can carry its essentials, the reply-format
     rules and the context lines and the conversation is sent each once. A forced
     bind drops only its own slot's acknowledgment; anything that can drop what

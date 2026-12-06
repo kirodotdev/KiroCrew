@@ -52,8 +52,10 @@ RESPONSIVE_KEY = "_responsive_human"
 # human authority still come only from the live entry.
 QUEUED_ROW_META_KEY = "queuedEntryId"
 
+# Sent once per conversation, not on every turn (``once_prefix_context`` of
+# ``build_message``), so it speaks of every turn the person sends.
 RESPONSE_GUIDANCE = (
-    "For this turn, the person is waiting in your Bot conversation. "
+    "On each turn the person sends, they are waiting in your Bot conversation. "
     "Start with a brief text reply to the person before calling tools: give the useful "
     "answer when it is already known, or acknowledge their message when it needs work. "
     "Tool checks and other substantial work follow that first reply. "

@@ -452,6 +452,12 @@ not interactive, a harness outside the set) withdraws the slot's candidate, so
 the line goes out as built. `[ACTIVE MODEL]` is not bound: its one harness,
 goose, is outside the set.
 
+A Bot conversation's reply-first guidance (`responsive_chat.RESPONSE_GUIDANCE`)
+heads the request prefix of every turn the person sends. The dashboard passes it
+as `once_prefix_context`, and the builder binds it the same way in
+`PREFIX_GUIDANCE_SLOT`, only when the prefix starts with it, so whatever follows
+it there (a recovery reference, a `$skill` body) still goes out on its turn.
+
 The bind is forced for one event only, the one the delivery cannot see: a
 compaction in a turn the agent started by itself. Kiro Crew reads that turn with
 `stream_unsolicited`, which sends no prompt and so passes no delivery stream; its
