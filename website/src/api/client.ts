@@ -235,6 +235,7 @@ export type {
   DashboardManifest,
 } from './client/agents'
 export { SLASH_COMMANDS_TIMEOUT_MS } from './client/chatSlotSettings'
+export type { GitLoginStatus, SessionEnvironmentsCheck } from './client/chatSlotSettings'
 export type {
   WebhookFreshness,
   WebhookOutcome,
@@ -1129,21 +1130,6 @@ export interface RemoteGitResult {
   /** Subprocess failure only; a non-repository or unborn branch is not an error. */
   error_text?: string
   truncated?: boolean
-}
-
-/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
- *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
-export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
-
-export interface SessionEnvironmentsCheck {
-  coder: { ok: boolean; owner?: string; error?: string }
-  profiles: { id: string; ok: boolean; error?: string }[]
-  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
-  sprites?: { id: string; ok: boolean; error?: string }[]
-  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
-  boxd?: { id: string; ok: boolean; error?: string }[]
-  /** Absent from a gateway that predates the git rows. */
-  git?: Record<string, GitLoginStatus>
 }
 
 export interface SessionEnvironmentWorkspace {

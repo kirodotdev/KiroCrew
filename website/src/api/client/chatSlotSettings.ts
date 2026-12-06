@@ -13,7 +13,6 @@ import type {
   RemoteEnvironmentHealth,
   RemoteFileContent,
   RemoteGitResult,
-  SessionEnvironmentsCheck,
   SessionEnvironmentWorkspace,
   SlotEnvironment,
 } from '../client'
@@ -71,6 +70,22 @@ export interface FollowDefaultCount {
   default_model: string
   models: { model: string; count: number }[]
   titles: string[]
+}
+
+/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
+ *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
+export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
+
+/** What `POST /api/session-environments/check` answers. */
+export interface SessionEnvironmentsCheck {
+  coder: { ok: boolean; owner?: string; error?: string }
+  profiles: { id: string; ok: boolean; error?: string }[]
+  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
+  sprites?: { id: string; ok: boolean; error?: string }[]
+  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
+  boxd?: { id: string; ok: boolean; error?: string }[]
+  /** Absent from a gateway that predates the git rows. */
+  git?: Record<string, GitLoginStatus>
 }
 
 export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fetch, jSlotEnvironment }: ClientTransport) {
