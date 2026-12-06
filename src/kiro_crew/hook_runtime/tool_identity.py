@@ -877,7 +877,9 @@ def set_builtin_app_agents(mapping: "Mapping[str, str]") -> None:
     Called beside the two sets (``builtin_adoption_gate.publish_gate_app_trust``)
     with ``apps.execution.builtin_app_agents()`` —
     derived only from shipped manifests whose install is builtin-owned (or adopted
-    with a kept server, ``apps.builtin_adoption_gate``), with
+    from its pin with a kept server or with agent tools its wheel copy declares,
+    ``apps.builtin_adoption_gate``; once a release deleted that copy, the agent
+    names its pin row froze), with
     ambiguous names already dropped. Dependency-inverted like
     ``set_builtin_app_names`` so ``hooks`` never imports ``apps``. Idempotent; a
     later call replaces the map.
@@ -912,7 +914,9 @@ def _builtin_app_for_agent(resolved_agent: str) -> str:
     itself is built solely from IMMUTABLE shipped manifests, so nothing the
     client sent decides which app an agent belongs to.
 
-    Used ONLY to satisfy the app-own-server auto-approve. Deliberately NOT
+    Used ONLY to satisfy the app-own-server auto-approve and the app-own-tools
+    one (``apps.own_agent_tools.gate_grants``, which also needs the run's own app
+    stamp to name the same app). Deliberately NOT
     written back to ``Slot._app``: that field also drives app ISOLATION (which
     app may delete or retitle a slot), so marking a dashboard-created slot
     app-owned would widen those checks. Pure in-memory lookup; fail-closed before
