@@ -580,6 +580,26 @@ class TestRoute:
         (pin,) = pm.load(_KEY).pins
         assert pin.kind == "fact" and content in pm.read_record(store, "fact", pin.id).text
 
+    def test_remember_and_pin_of_an_edited_fact_pins_nothing(self, world, monkeypatch):
+        from kiro_crew.memory_provider.builtin import BuiltinMemoryProvider
+
+        store = world.store("")
+        monkeypatch.setattr(BuiltinMemoryProvider, "_vectors", lambda self, scope: store)
+        content = "The staging cluster for this project is staging-2 in us-west-2."
+        body = {"op": "remember_and_pin", "kind": "fact", "content": content}
+        first = _route_call(world, monkeypatch, body)
+        assert first["ok"] is True
+        key = first["id"]
+        assert _route_call(world, monkeypatch, {"op": "unpin", "kind": "fact", "id": key})["ok"]
+        # The same text again names the same fact, and pins it as it is.
+        again = _route_call(world, monkeypatch, body)
+        assert again["ok"] is True and again["existing"] is True and again["id"] == key
+        assert _route_call(world, monkeypatch, {"op": "unpin", "kind": "fact", "id": key})["ok"]
+        # An edit keeps the key: the old text now names a fact that says something else.
+        assert store.set_semantic(key, "staging-3 now.", 1, "user_explicit") is None
+        assert _route_call(world, monkeypatch, body) == {"ok": False, "reason": "already_saved"}
+        assert pm.load(_KEY).pins == ()
+
     def test_remember_and_pin_of_a_lesson_saves_through_the_lesson_writer(self, monkeypatch):
         from kiro_crew import mcp_core
         from kiro_crew.mcp_tools import learn

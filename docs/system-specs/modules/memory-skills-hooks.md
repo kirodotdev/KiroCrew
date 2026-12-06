@@ -6451,7 +6451,9 @@ pin anything.
   not a pin. An episode the store already holds is not written again: the live episode
   its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
   says it already existed; when the match was by similarity and cannot be named, the
-  answer says it already exists and to pin it by its id. Every pin and unpin appends one
+  answer says it already exists and to pin it by its id. A fact the store already holds
+  under the key its text hashes to is pinned only while that fact's value is still the
+  same text; a fact edited since answers that it already exists, and nothing is pinned. Every pin and unpin appends one
   display-only `card` row of surface `pinned` for the person, `status` `pinned` or
   `unpinned` (and `expired`, which names the memory it still sends) and `text` the
   memory's first 80 characters (through the live window on

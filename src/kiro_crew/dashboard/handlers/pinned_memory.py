@@ -421,6 +421,15 @@ async def _remember_and_pin(
     saved_id = (result.id or "").split(":", 1)[-1] if result.id else ""
     if not result.stored or not saved_id:
         return _refusal("not_remembered", detail=result.reason or result.outcome)
+    if kind == "fact" and result.outcome == "deduped":
+        # The key is a hash of the text first saved under it, and an edit keeps the
+        # key, so the fact it names may now say something else.
+        if not await asyncio.to_thread(_fact_says, vectors, saved_id, content):
+            return _refusal("already_saved")
+        pinned = await _pin(state, slot, binding, vectors, current, records, kind, saved_id)
+        if pinned.status == 200 and _ok(pinned):
+            return web.json_response({**json.loads(pinned.text or "{}"), "existing": True})
+        return pinned
     pinned = await _pin(state, slot, binding, vectors, current, records, kind, saved_id)
     if pinned.status == 200 and _ok(pinned):
         return pinned
@@ -457,6 +466,18 @@ def _existing_episode(vectors: Any, content: str) -> str:
         return ""
     row = vectors._fetch_one_locked("SELECT text FROM episodic_memories WHERE id = ?", (found,))
     return str(found) if row is not None and str(row[0]).strip() == content.strip() else ""
+
+
+def _fact_says(vectors: Any, key: str, content: str) -> bool:
+    """Whether the live fact *key* holds *content* as its value."""
+    row = vectors.get_semantic(key)
+    if row is None:
+        return False
+    try:
+        value = json.loads(row.get("value_json") or "null")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(value, str) and value.strip() == content.strip()
 
 
 def _ok(response: web.Response) -> bool:
