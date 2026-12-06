@@ -3511,6 +3511,7 @@ jobs:
             test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
+            test/test_sandbox_kiro_hook_links_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \

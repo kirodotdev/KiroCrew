@@ -469,9 +469,7 @@ def test_live_host_filters_caller_parents_by_what_this_uid_can_rename(
         seen.append(uid)
         return path != str(parent)
 
-    from kiro_crew import sandbox_workspace
-
-    monkeypatch.setattr(sandbox_workspace, "_caller_can_rename", _can_rename)
+    monkeypatch.setattr(sandbox, "_caller_can_rename", _can_rename)
     request = SandboxRequest(
         tier="strict", backend=BACKEND_NAMESPACE, extra_hidden_dirs=(str(parent / "item.bin"),)
     )

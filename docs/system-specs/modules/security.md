@@ -327,7 +327,36 @@ creating its absent target the same way when the target's folder exists (no pare
 are made); like the MCP registry's, that step never refuses a spawn. Reads are
 unchanged, and Kiro Crew writes no file there. These targets are not part of the
 agents targets, so the delegated-workspace guard (``sandbox_delegation``) refuses no
-new workspace.
+new workspace. The seal covers the folder's names, not what a link there points to, and
+kiro-cli follows a link when it loads a hook, so `sandbox_seals._linked_kiro_hook_files`
+adds the file a `*.json` or `*.sh` link reaches outside the folder, as written and as it
+resolves; the plan seals it with the project MCP files (`PlanHost.project_mcp_targets`),
+after any operator write exception, so it never refuses an exception that holds it, and
+a link on the way of each listed spelling is pinned. Only the OS seal covers it: the file tools are not fenced there. A
+target is kept by the project MCP files' own test (`project_mcp_files._sealable`): a regular file
+or a missing one. A link to a device such as `/dev/null`, a fifo, a socket or a folder adds
+nothing and is logged, since sealing it would break every sandboxed process that writes to it. A
+dangling link's missing target is listed like a missing project MCP file, so Seatbelt denies
+creating it. Crew never creates a file in the person's folder, so the Linux launcher seals only a
+file that exists at spawn, and there a dangling link is only logged: the agent can create its
+target (a known limit). Every link outside the folder on a hook's chain that sits in a folder
+the agent can write or owns, and so could make writable (a system link such as `/tmp`, in a
+root-owned folder, is left out), is guarded whatever the chain
+ends at (a missing file, a loop, including one through the hook link itself, a device or a
+folder), so the agent cannot break the chain with a hook file of its own: Seatbelt denies
+writing it, and the Linux launcher, which refuses to seal a name it cannot open, pins the link
+itself without following it (`PlanHost.project_ancestor_guards`). Such a chain is logged. A folder
+outside the hooks folder that a hook's chain steps through, one a `..` climbs back out of
+included, is guarded against rename on both backends, so it cannot be swapped for a link that
+redirects the hook. The
+written spelling of a link is dropped only
+when it resolves elsewhere, as a `..` after a link does, since the kernel resolves the `..` after
+the links before it; a relative link (`ln -sr`, stow) keeps it, so its links stay pinned. A hook
+file, or the file a hook link reaches, with a second hard link is logged as well: its other
+name cannot be found to seal, so it stays writable through that name. A chain past the
+kernel's 40-link limit is logged and seals no file, since the Linux seal would refuse the spawn
+on it; its links stay guarded. One too long for `os.path.realpath` to follow is logged and adds
+nothing. None of these refuses a spawn.
 
 The MCP registries are the person's, not the agent's
 ([decision](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md)).

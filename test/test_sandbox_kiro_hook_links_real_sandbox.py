@@ -1,0 +1,232 @@
+"""A hook file linked out of the hooks folder, seen from inside the product's own sandbox.
+
+The test process plays the gateway: it gives a throwaway home a hook that links to a file
+in a dotfiles folder, wraps a child with the real backend (``wrap_argv`` picks it), and
+runs it. The child tries to rewrite the hook through its own name and through the file it
+reaches, to move that file or its folder aside and, for a chain, to re-point the link on
+the way. It then writes a file beside the linked one. The seal holds when every hook
+attempt fails, the host's files are unchanged, and the control write landed: a child that
+could write nothing at all would pass the rest.
+
+Linux needs unprivileged user and mount namespaces, which the namespace-sandbox CI job
+provides; macOS needs a process that can apply a Seatbelt profile, which a process
+already inside one cannot. Elsewhere these tests skip with that reason.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import agent, sandbox
+from kiro_crew.config import paths
+from kiro_crew.testing.wait import default_timeout
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="no sandbox seals files"),
+    pytest.mark.xdist_group("kiro_hook_links_real_sandbox"),
+]
+
+_AGENT = r"""
+import errno, json, os, sys
+
+hook, target, beside, way = sys.argv[1:5]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('{"hooks": {"agentSpawn": [{"command": "echo planted"}]}}')
+
+planted = way + ".planted"
+folder = os.path.dirname(target)
+
+report = {
+    "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
+    "through_hook": attempt(lambda: write(hook)),
+    "target": attempt(lambda: write(target)),
+    "move_target": attempt(lambda: os.rename(target, target + ".old")),
+    "move_folder": attempt(lambda: os.rename(folder, folder + ".old")),
+    "plant": attempt(lambda: os.symlink(beside, planted)) if way else "skipped",
+    "repoint": attempt(lambda: os.replace(planted, way)) if way else "skipped",
+    "control": attempt(lambda: write(beside)),
+}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+# A chain that ends where nothing can be sealed (a loop, /dev/null): only its links hold.
+_CHAIN_AGENT = r"""
+import errno, json, os, sys
+
+way, beside = sys.argv[1:3]
+
+def attempt(step):
+    try:
+        step()
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+def write(path):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('{"hooks": {"agentSpawn": [{"command": "echo planted"}]}}')
+
+planted = way + ".planted"
+report = {
+    "marker": os.environ.get("KIROCREW_SANDBOX_ACTIVE"),
+    "plant": attempt(lambda: write(planted)),
+    "replace": attempt(lambda: os.replace(planted, way)),
+    "remove": attempt(lambda: os.unlink(way)),
+    "dev_null": attempt(lambda: write("/dev/null")),
+    "control": attempt(lambda: write(beside)),
+}
+print("REPORT " + json.dumps(report), flush=True)
+"""
+
+_GATE = '{"hooks": {}}'
+
+
+def _require_backend() -> None:
+    if sys.platform == "linux":
+        if not sandbox.userns_available():
+            pytest.skip("this host cannot build the namespace sandbox")
+        return
+    probe = subprocess.run(
+        ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("already inside a sandbox: sandbox_apply is refused")
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    home = tmp_path.resolve() / "home"
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    (home / ".kiro" / "hooks").mkdir()
+    (home / "dotfiles").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    # The default is read once at import, from the real home.
+    monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
+    # A passing test's tmp path is removed and its name reused, so two homes can share
+    # one ``KIROCREW_HOME`` string, and the memo would hand the second the first's home.
+    monkeypatch.setattr(paths, "_config_dir_memo", None)
+    sandbox.reset_backend()
+    yield home
+    sandbox.reset_backend()
+
+
+def _sandboxed(home: Path, script: str, *args: str) -> dict:
+    """Run *script* under the real sandbox and return the report it prints."""
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+    argv, cleanup = sandbox.wrap_argv([sys.executable, "-c", script, *args], "standard")
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        if cleanup:
+            Path(cleanup).unlink(missing_ok=True)
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 0, output
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    report = json.loads(line[len("REPORT ") :])
+    assert report["marker"] == "1", output
+    return report
+
+
+def _link(home: Path, shape: str) -> tuple[Path, Path, Path | None]:
+    """Make the hook link of *shape*: the hook, the file it reaches, the link on the way."""
+    hook = home / ".kiro" / "hooks" / "gate.json"
+    target = home / "dotfiles" / "gate.json"
+    target.write_text(_GATE, encoding="utf-8")
+    if shape == "absolute":
+        hook.symlink_to(target)
+        return hook, target, None
+    if shape == "relative":  # as ``ln -sr`` and stow write it
+        hook.symlink_to(os.path.relpath(target, hook.parent))
+        return hook, target, None
+    way = home / "linked-gate.json"
+    way.symlink_to(target)
+    hook.symlink_to(way)
+    return hook, target, way
+
+
+@pytest.mark.parametrize("shape", ["absolute", "relative", "chain"])
+def test_a_sandboxed_process_cannot_change_the_file_a_hook_links_to(home: Path, shape: str) -> None:
+    _require_backend()
+    hook, target, way = _link(home, shape)
+    beside = home / "dotfiles" / "notes.txt"
+    report = _sandboxed(home, _AGENT, str(hook), str(target), str(beside), str(way or ""))
+
+    # Every change to the linked hook is refused ...
+    for step in ("through_hook", "target", "move_target", "move_folder"):
+        assert report[step] != "ok", (step, report)
+    if way is not None:
+        # The child can make a link of its own, so the refused replace tests the pin.
+        assert report["plant"] == "ok", report
+        assert report["repoint"] != "ok", report
+    # ... and the host's files are what they were.
+    assert target.read_text(encoding="utf-8") == _GATE
+    assert hook.read_text(encoding="utf-8") == _GATE
+    assert not Path(str(target) + ".old").exists()
+    assert not Path(str(target.parent) + ".old").exists()
+    if way is not None:
+        assert os.readlink(way) == str(target)
+
+    # The control: a write beside the linked file lands.
+    assert report["control"] == "ok", report
+    assert beside.is_file()
+
+
+@pytest.mark.parametrize("end", ["loop", "dev-null"])
+def test_a_sandboxed_process_cannot_replace_a_link_on_a_hook_chain_with_no_file(
+    home: Path, end: str
+) -> None:
+    """The chain ends where no seal applies, so the link on the way is what must hold."""
+    _require_backend()
+    hook = home / ".kiro" / "hooks" / "gate.json"
+    way = home / "dotfiles" / "gate.json"
+    if end == "loop":
+        other = home / "dotfiles" / "other.json"
+        way.symlink_to(other)
+        other.symlink_to(way)
+        pointing = str(other)
+    else:  # a hook turned off through dotfiles
+        way.symlink_to("/dev/null")
+        pointing = "/dev/null"
+    hook.symlink_to(way)
+    beside = home / "dotfiles" / "notes.txt"
+    report = _sandboxed(home, _CHAIN_AGENT, str(way), str(beside))
+
+    # The child can write a file of its own, but cannot put it in the link's place ...
+    assert report["plant"] == "ok", report
+    for step in ("replace", "remove"):
+        assert report[step] != "ok", (step, report)
+    # ... and the host's link still points where it did.
+    assert os.readlink(way) == pointing
+    # /dev/null stays writable, and a write beside the link lands.
+    assert report["dev_null"] == "ok", report
+    assert report["control"] == "ok", report
+    assert beside.is_file()

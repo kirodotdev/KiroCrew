@@ -570,6 +570,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _default_kiro_hooks_dirs,
         _delete_file_command,
         _is_link_or_junction,
+        _linked_kiro_hook_files,
         _materialize_kiro_hooks_dirs,
         _materialize_kiro_mcp_registry,
         _materialize_mate_ledger,
