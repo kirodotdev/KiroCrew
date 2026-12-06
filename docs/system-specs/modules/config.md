@@ -2138,6 +2138,11 @@ the work tool server asks on every `work_report`, and the gateway on every repor
 ledger write, wake push and patrol tick. `apps.routes_static._ui_stream_timeout_secs`
 reads `agent.apps_ui_stream_timeout_secs` through it for every app UI file the
 `/apps/<app>/ui/` route streams.
+`hook_scope._member_id_for` keeps the loaded config itself in it, because once a scoped
+hook exists every tool call asks which bot its session belongs to: it only reads the
+`agents` rows, never hands the object out, and reads the session's worker and
+execution records afresh on every call, so a record written after a session's first
+lookup is seen. Pinned by `test_hook_scope.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.
