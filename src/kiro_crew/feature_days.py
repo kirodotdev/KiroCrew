@@ -25,8 +25,8 @@ in ``milestones.json``.
 **Exported.** The name is in ``product_metrics.PRODUCT_METRICS``, so the build's
 Kiro destination sends it, and a destination with its own ``allow`` sends it only
 when that list admits it. A destination with no ``allow`` sends it too: an
-operator's entry, or the collector an LTS build's policy names
-(``otlp_governance.policy_destination``). It is not in ``BEHAVIORAL_METRICS``:
+operator's entry, an edition destination with no ``allow``, or the collector an
+LTS build's policy names (``otlp_governance.policy_destination``). It is not in ``BEHAVIORAL_METRICS``:
 it keeps its own attribute names and the ``kiro_crew`` scope. Like every
 metric, it is recorded and sent only while usage data is on.
 
