@@ -272,7 +272,8 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
     A chat whose turn is running is waited for, up to ``BOOT_RECOVERY_TURN_SECS``:
     that turn most likely ran on the process that died, and turn admission
     reattaches runs only on an ordinary turn, which the failed one is not. A chat
-    still busy after the wait is left to its own next ordinary turn.
+    still busy after the wait is left to its own next ordinary turn, and so is a
+    chat Pause all holds, whose next turn comes after Resume all.
     """
     from kiro_crew.kas_workflows import router as router_mod
 
@@ -281,7 +282,7 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
         return []
     if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
         return []
-    from kiro_crew.dashboard.handlers.kas_workflows import _send_reconnect
+    from kiro_crew.dashboard.handlers.kas_workflows import _busy_or_paused, _send_reconnect
     from kiro_crew.dashboard.state import load_window_off_loop
 
     async def one(slot_key: str) -> bool:
@@ -303,7 +304,7 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
         if slot is not None:
             await load_window_off_loop(slot)  # before the checks below (_send_reconnect)
             slot = state.get_slot(slot_key)
-        if slot is None or getattr(slot, "running", False) or _gateway_stopping(state):
+        if slot is None or _busy_or_paused(slot) or _gateway_stopping(state):
             return False
         return await _send_reconnect(state, router, slot_key)
 
