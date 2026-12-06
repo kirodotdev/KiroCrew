@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
 import { createTestStore } from '../../../test/helpers'
+import { kasRow } from '../../../test/kasFixtures'
 import { i18nT } from '../../../i18n/t'
 import { cleanInputs, kasChatTitle, kasLaunchSteps, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
 
@@ -22,7 +23,7 @@ function recordingSteps(overrides: Partial<KasLaunchSteps> = {}) {
     }),
     launch: vi.fn(async body => {
       calls.push(['launch', body])
-      return { slot: body.slot, queued: false }
+      return { slot: body.slot, workflowId: 'wf-1' }
     }),
     discardChat: vi.fn(async slot => {
       calls.push(['discardChat', slot])
@@ -42,7 +43,7 @@ describe('launchKasWorkflow', () => {
       project: ' /work/proj ',
       inputs: { target: 'src', empty: '  ' },
     })
-    expect(result).toEqual({ slot: 'chat-new', queued: false })
+    expect(result).toEqual({ slot: 'chat-new', workflowId: 'wf-1' })
     expect(calls).toEqual([
       ['ensureFolder', null],
       ['createChat', { title: 'Workflow: Review and fix', folderId: 'folder-wf', project: '/work/proj' }],
@@ -92,6 +93,44 @@ describe('launchKasWorkflow', () => {
     await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p' })).rejects.toThrow('project refused')
     expect(steps.launch).not.toHaveBeenCalled()
     expect(steps.discardChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('launchKasWorkflow into a given chat', () => {
+  it('launches into the chat it is given and creates nothing', async () => {
+    // Given: the chat the person is in
+    const { steps, calls } = recordingSteps()
+
+    // When: the run is launched into it
+    await launchKasWorkflow(steps, { recipe: RECIPE, project: '/p', slot: 'chat-open' })
+
+    // Then: the launch alone is posted, naming that chat, with no folder, chat or discard
+    expect(calls).toEqual([['launch', { slot: 'chat-open', source: 'opaque:review-fix', name: 'Review and fix' }]])
+    expect(steps.ensureFolder).not.toHaveBeenCalled()
+    expect(steps.createChat).not.toHaveBeenCalled()
+    expect(steps.discardChat).not.toHaveBeenCalled()
+  })
+
+  it('a refused launch into a given chat discards nothing and surfaces the refusal', async () => {
+    // Given: a chat whose launch the route refuses
+    const refusal = new ApiError(409, 'This crew is paused. Resume it from the Board.', JSON.stringify({ code: 'crew_paused' }))
+    const { steps } = recordingSteps({ launch: vi.fn(async () => { throw refusal }) })
+
+    // When / Then: the refusal reaches the caller as it was thrown, and the chat is left alone
+    await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p', slot: 'chat-open' })).rejects.toBe(refusal)
+    expect(steps.discardChat).not.toHaveBeenCalled()
+  })
+
+  it('answers the run id the route gave', async () => {
+    // Given: a route that started run wf-77 in the chat and answered its row
+    const run = kasRow({ workflowId: 'wf-77' })
+    const { steps } = recordingSteps({ launch: vi.fn(async body => ({ slot: body.slot, workflowId: 'wf-77', run })) })
+
+    // When: the run is launched into the chat
+    const result = await launchKasWorkflow(steps, { recipe: RECIPE, project: '/p', slot: 'chat-open' })
+
+    // Then: the caller gets the chat, the run id and the row
+    expect(result).toEqual({ slot: 'chat-open', workflowId: 'wf-77', run })
   })
 })
 
