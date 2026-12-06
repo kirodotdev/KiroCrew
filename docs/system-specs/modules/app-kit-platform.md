@@ -3427,7 +3427,13 @@ first read of each record (it skips a disabled app, which costs no manifest
 read). The scan reads an enabled app's record again as `list_apps` does, with a
 reader of the manifest. A third, the app-loop disabled check
 (`_slot_app_disabled`), reads only `enabled` and passes it too. The owner's
-disable still applies.
+disable still applies. No reachable answer of `staged_app_grants` depends on
+the flag either: the protected store alone decides what is approved
+(`_effective_approved_grants` drops the record). It hands both its record reads
+a reader that only stats `app.json` where the consent check would parse it, so
+the check leaves the flag as decoded, the manifest is not opened or parsed
+there, and a stat that raises from `Path.is_file()` raises from the grant check
+where it did before.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the

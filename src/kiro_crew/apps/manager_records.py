@@ -549,7 +549,10 @@ def _read_installed(
     check passes it so the pending decision uses the same manifest that
     showed the grant, rather than a second read that could differ. It may
     also be a reader from :func:`_manifest_reader`, which the consent check
-    calls only when it needs the manifest and the caller then reuses.
+    calls only when it needs the manifest and the caller then reuses, or one
+    that only stats it (``staged_app_grants``); with that one, as with
+    ``check_consent=False``, ``sessionApprovalConsentPending`` is only the value
+    decoded from the file.
 
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
@@ -1463,7 +1466,14 @@ def staged_app_grants(
     declared = read_declared()
     if declared is None:
         return []
-    meta = _read_installed(name)
+
+    # The store alone decides what is approved, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
@@ -1479,7 +1489,7 @@ def staged_app_grants(
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
-            if _read_installed(name) != meta:
+            if _read_installed(name, manifest=stat_only) != meta:
                 return []
             granted = list(declared)
         else:
