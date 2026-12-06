@@ -188,7 +188,12 @@ Every run has a visible parent, the chat it belongs to:
   `turn_start`, or with a synthetic `end_turn` when neither a `turn_start` nor a
   permission request arrives within 20 s. `observe_from_turn` refuses a token that
   is spent, foreign or expired, and a chat whose claimed session is not the one KAS
-  woke.
+  woke or was started afresh for this turn. A first claim of a session whose process
+  drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
+  afresh: the launch route starts a run on a chat's session without claiming it, so
+  the observe turn reads that session, and as a turn that sends no prompt it leaves
+  the session-start context (the history replay, the member's reinjection) to the
+  chat's next turn.
 - **Rows in the chat.** Each run end and each step note to the parent writes one
   `notice` row in the chat (`DashboardHooks.append_marker`), and each held ask
   posts one critical bell note (`DashboardHooks.notify`) that is marked read once
@@ -440,8 +445,10 @@ chat's own turns. The session manager's idle hold (`SessionManager.set_idle_hold
 run is running or paused on an ask for a person: the workflow triggers install
 `kas_workflow_triggers.idle_held_sessions`, which names the chat of each run a live
 process here drives that is running, or paused with an ask waiting for a person.
-Such a chat's process does not expire on `session.timeout_secs`; a run paused for
-any other reason, a finished one and one with no live process hold nothing.
+Such a chat's process does not expire on `session.timeout_secs`, and a pre-warm no
+turn has claimed is not removed by the pre-warm limit or eviction
+(`remove_if_unclaimed`) while it holds one; a run paused for any other reason, a
+finished one and one with no live process hold nothing.
 
 - `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
   chat's live process. A run KAS reconciled to paused with
@@ -520,10 +527,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   what a chat turn runs before its claim: the session reset the chat owes
   (`_consume_pending_reset`, only while no turn holds the chat) and the Kiro account
   check (`_retire_sessions_on_identity_change`); a session that still owes a
-  retirement, or a reset that would tear it down (`_pending_reset_stops_session`:
-  not one only a project pick armed while the session already runs in the chat's
-  project, which is spent with no teardown), counts as no session, since the
-  chat's next turn would stop a run started on it. It reads the
+  teardown (`_owed_teardown_stops_session`: a retirement, a conversation discard,
+  or a reset other than one only a project pick armed while the session already
+  runs in the chat's project, which is spent with no teardown) counts as no
+  session, since that teardown would stop a run started on it. It reads the
   chat's live provider without claiming it (`state.sessions.get_provider` on
   `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
   chat's background start still in flight, else starts one at once
@@ -537,14 +544,14 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   session. Send a message first, then start it again.", which names no command
   because a form's Launch reaches it too), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
-  500 `kas_workflow_failed`. Once the run starts, the route takes the session's
-  first-turn observation (`SessionManager.take_first_turn`), as the claim of the
-  chat turn that started a run did: the session then reads as claimed, so the
+  500 `kas_workflow_failed`. The route claims nothing: a session no turn has
+  claimed stays a pre-warm, and the chat's next turn is its first claim, with the
+  session-start context and every first-claim row (the project MCP server cards,
+  the withheld-hook and session notices, the agent's welcome). While the run works
+  or waits for a person the idle hold names the session, which keeps it from the
   resume pre-warm's 600 s limit and the pre-warm eviction (`remove_if_unclaimed`)
-  keep it, and the run-end observe turn reads it as the session the run lives on. The session-start context goes to the chat's next turn as for a
-  turn that sends no prompt (a history replay for a fresh session, the member's
-  reinjection for a resumed one), with a first claim's member activity row and Bot
-  harness notice. A started run writes the chat one assistant row
+  as from the idle clock, and the run-end observe turn reads it ("Observe",
+  above). A started run writes the chat one assistant row
   ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
   approvals appear in the run view. Kiro Agent posts a summary here when the run
   ends."), records `workflow.kas.start allowed` and answers 200

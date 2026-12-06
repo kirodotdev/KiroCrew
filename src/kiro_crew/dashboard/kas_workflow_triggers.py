@@ -18,7 +18,8 @@
   reconnects; none of them repeats on a clock.
 - A chat whose run is working or waiting on a person is held off the idle clock
   (:func:`idle_held_sessions`, installed as the session manager's idle hold), so
-  the idle sweep does not stop the process the run lives in.
+  neither the idle sweep nor the pre-warm teardown stops the process the run
+  lives in.
 """
 
 from __future__ import annotations
@@ -139,7 +140,9 @@ def idle_held_sessions(state: Any) -> frozenset[str]:
     The session manager's idle hold (``SessionManager.set_idle_hold``). A run
     lives in its chat's Kiro Agent process, and only the chat's own turns move
     the idle clock, so without the hold a step still working an idle timeout
-    after the chat's last turn dies with the process. A run counts while a live
+    after the chat's last turn dies with the process. The pre-warm teardown
+    (``remove_if_unclaimed``) reads it too: the launch route starts a run on a
+    chat's session without claiming it. A run counts while a live
     process of this gateway drives it and it is running, or paused on an ask
     that waits for a person (``attention``). A run paused for any other reason,
     a finished one, one with no live process and one whose chat is gone hold
