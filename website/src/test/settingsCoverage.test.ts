@@ -304,6 +304,15 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { input: 6, SimpleSelect: 1 },
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
+  'MemoryTab.tsx': {
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    reason:
+      'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
+      'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
+      'records, not settings; and the consolidation idle-hours and history-retention number ' +
+      'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
+      'indexed for search yet',
+  },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
     reason:
