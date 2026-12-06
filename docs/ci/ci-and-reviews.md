@@ -503,9 +503,9 @@ Out-of-band lanes that never gate a PR:
 - **Maintenance:** `ship-report.yml` (a scheduled Slack summary),
   `test-durations.yml` (re-measures `.test_durations`, which no sharding lane reads
   any more, and opens a PR with the update), `shard-pin-refresh.yml` (a weekly
-  cron replans the Linux shard pin file from recent pull-request runs and opens
-  a PR only when the checked-in pins are past its bar; the rules are
-  `scripts/ci_file_shard_pins_refresh.py`'s), `issue-triage.yml`
+  cron replans the Linux and the Windows shard pin and weights files from recent
+  pull-request runs and opens a PR only when a platform's checked-in pins are
+  past its bar; the rules are `scripts/ci_file_shard_pins_refresh.py`'s), `issue-triage.yml`
   (a model picks `type:` / `area:` / `platform:` labels from the repository's own
   live label set, because keyword rules mislabel often enough to be worse than no
   label), `issue-summary.yml` (a second, deliberately separate lane posts ONE

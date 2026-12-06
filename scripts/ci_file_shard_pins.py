@@ -19,8 +19,9 @@ Refresh one from several green runs (the artifacts are kept 7 days)::
     gh run download <run-id> -p 'windows-pytest-progress-*' -D <dir>/<run-id>
     python scripts/ci_file_shard_pins.py --platform windows <dir>/<run-id> [...]
 
-``scripts/ci_file_shard_pins_refresh.py`` makes the ``--every-file`` Linux plan
-every week from pull-request runs and rewrites the pin file only past a bar.
+``scripts/ci_file_shard_pins_refresh.py`` makes both platforms' plans every
+week from pull-request runs, and rewrites a pin file and its weights file only
+past a bar.
 
 Each file's weight is its median share of a run's total test time, scaled by the
 median total, so one slow runner does not dominate. Pins are placed heaviest
