@@ -45,6 +45,7 @@ from kiro_crew.mcp_cleanup import (  # noqa: F401 - include_mcp_json is re-expor
     mcp_entry_is_muted,
     mcp_server_muted_in_any_store,
 )
+from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_mcp import NativeSettingsUnreadable
@@ -56,9 +57,6 @@ CREW_SETTINGS_MCP_KEY = "_crewSettingsMcp"
 
 logger = logging.getLogger(__name__)
 
-#: kiro-cli's per-server timeout when none is set (``default_timeout``), in ms.
-#: KAS reads ``timeout`` in ms too and defaults it to 60 000.
-KIRO_CLI_MCP_TIMEOUT_MS = 120_000
 #: KAS clamps a larger ``timeout`` to this (``MAX_MCP_TIMEOUT_MS``).
 KAS_MAX_MCP_TIMEOUT_MS = 600_000
 #: A remote server's floor when none is set: KAS's own sign-in wait

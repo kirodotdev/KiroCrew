@@ -37,7 +37,8 @@ from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation_parts.input_bounds import (
+from kiro_crew.validation_parts.input_bounds import (  # noqa: F401 - mcp_dashboard serves the caps
+    BROADCAST_DELIVERY_BUDGET_SECS,
     BROADCAST_RESPONSE_MARGIN_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
@@ -1013,22 +1014,13 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
         resp = ctx.client.post(
             "/api/session-control/broadcast",
             payload,
-            # The backend delivers SEQUENTIALLY, so one request covers up to
-            # `MAX_BROADCAST_TARGETS` deliveries and the 30-second default would
-            # expire mid-fleet: the client then reports a failure for a broadcast
-            # the server went on to deliver, discarding the per-target report that
-            # is this verb's whole contract, and the caller's natural retry
-            # delivers the whole message twice.
-            #
-            # The same per-target allowance the backend ENFORCES per delivery, read
-            # from one name so the two cannot drift. Multiplied by the cap because
-            # the deliveries are sequential, then given the shared response margin:
-            # the client budget must EXCEED the backend's worst-case delivery time,
-            # never merely equal it, or the per-target report can still be lost.
-            timeout=(
-                MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS
-                + BROADCAST_RESPONSE_MARGIN_SECS
-            ),
+            # The backend delivers SEQUENTIALLY and stops starting targets once
+            # `BROADCAST_DELIVERY_BUDGET_SECS` has less than one allowance left, so
+            # its reply is due within the budget plus the shared response margin.
+            # The 30-second default would expire first and discard the per-target
+            # report, and the caller's natural retry would deliver the whole
+            # message twice.
+            timeout=BROADCAST_DELIVERY_BUDGET_SECS + BROADCAST_RESPONSE_MARGIN_SECS,
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
@@ -1085,6 +1077,16 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
         lines.append(
             "Some targets were not reached — the rows above say which and why. "
             "Nothing retries them for you."
+        )
+    not_sent = [str(row.get("target", "")) for row in rows if row.get("not_sent")]
+    if not_sent:
+        # Named one by one so the retry goes to exactly these: resending the whole
+        # broadcast would deliver it a second time to every target above that got it.
+        lines.append(
+            "The broadcast ran out of time before "
+            + ", ".join(f"`{target}`" for target in not_sent)
+            + ". Nothing reached them: broadcast again with targets set to just these, "
+            "not to the whole audience."
         )
     return redact("\n".join(lines))
 
