@@ -235,7 +235,8 @@ class RunEventCoordinator(ManagerComponent):
     _write_run_agent = staticmethod(write_run_agent)
     __slots__ = ()
     # Each member below is bound from the owner module that defines it, as a function whose
-    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members).
+    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members and
+    # ``_park_cause``).
     # ``bind_component_globals`` rebinds a bound ``*_impl`` in place onto ``kiro_crew.subagent``'s
     # globals, exactly as one defined in this class body; a member without the suffix runs on
     # its owner's globals.
@@ -275,6 +276,7 @@ class RunEventCoordinator(ManagerComponent):
     _yield_for_infra_retry_impl = _run_yields._yield_for_infra_retry_impl
     ensure_running_marked = _run_yields.ensure_running_marked
     _dependency_report_db = staticmethod(_run_yields._dependency_report_db)
+    _park_cause = staticmethod(_run_yields._park_cause)
     _dependency_verdict = _run_yields._dependency_verdict
     lane_wait_for_status = _run_yields.lane_wait_for_status
     _taskq_note_stop_recovery_impl = _run_yields._taskq_note_stop_recovery_impl

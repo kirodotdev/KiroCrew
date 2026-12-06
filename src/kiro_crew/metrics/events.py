@@ -153,6 +153,55 @@ def subagent_outcome(raw: object) -> str:
     return SUBAGENT_OUTCOME_UNKNOWN
 
 
+#: One increment per dependency wait the coordinator accepted for a sub-agent run, in
+#: the park's database phase (``subagent_manager/run_yields.py::_dependency_report_db``,
+#: on the store's writer thread in production) right after the ``wait`` verdict: a run
+#: parked again after its wake counts again. It counts accepted waits, not provider
+#: errors: a 5xx or the MCP gateway's capacity parks too, and an error that does not
+#: park (no durable queue, a ``no_row``, ``unpersisted`` or ``deadline`` verdict, a
+#: terminal signal, the in-turn retry, a model fallback) is not counted. ``kind`` is the
+#: folded :data:`SUBAGENT_DEPENDENCY_WAIT_KINDS` and ``scope`` the folded
+#: :data:`SUBAGENT_DEPENDENCY_WAIT_SCOPES`; no unbounded scope value, no adapter text and
+#: no run id reaches an attribute.
+SUBAGENT_DEPENDENCY_WAITS = "kirocrew.subagent.dependency_waits"
+
+#: Every value ``kind`` can carry on :data:`SUBAGENT_DEPENDENCY_WAITS`: the
+#: dependency signal kinds a run can wait on (``taskq.dependency.SIGNAL_KINDS``
+#: minus its ``TERMINAL_KINDS``; ``quota_exhausted`` only with a known reset, which no
+#: built-in adapter produces today),
+#: restated here because ``metrics`` sits below ``taskq`` in the dependency order
+#: (``test/test_subagent_dependency_wait_visibility.py`` pins the two), plus
+#: ``other``.
+SUBAGENT_DEPENDENCY_WAIT_KINDS = frozenset(
+    {
+        "dependency_unavailable",
+        "rate_limited",
+        "concurrency_exceeded",
+        "quota_exhausted",
+        "other",
+    }
+)
+
+#: Every value ``scope`` can carry on :data:`SUBAGENT_DEPENDENCY_WAITS`: the part of
+#: the ``dependency_scope`` before its first ``:``, the scope family. It is not always
+#: the dependency that refused: the built-in adapters run GitHub, then HTTP, then ACP,
+#: so a provider error whose text names GitHub or keeps an HTTP status can be
+#: ``github`` or ``http``. The ACP adapter's scopes are ``provider``, the
+#: infrastructure rung's ``mcp_gateway``; any other family folds to ``other``.
+SUBAGENT_DEPENDENCY_WAIT_SCOPES = frozenset({"provider", "mcp_gateway", "http", "github", "other"})
+
+
+def subagent_dependency_wait_kind(kind: object) -> str:
+    """Fold a signal kind onto :data:`SUBAGENT_DEPENDENCY_WAIT_KINDS`; never raises."""
+    return kind if isinstance(kind, str) and kind in SUBAGENT_DEPENDENCY_WAIT_KINDS else "other"
+
+
+def subagent_dependency_wait_scope(scope: object) -> str:
+    """Fold a dependency scope onto :data:`SUBAGENT_DEPENDENCY_WAIT_SCOPES`; never raises."""
+    family = scope.split(":", 1)[0] if isinstance(scope, str) else ""
+    return family if family in SUBAGENT_DEPENDENCY_WAIT_SCOPES else "other"
+
+
 #: Every value ``result`` can carry on :data:`SUBAGENT_COMPLETED`: ``text`` for a
 #: completed run that returned a non-empty result, ``empty`` for a completed run
 #: whose result is empty (the "finished with no answer" failure mode), and
