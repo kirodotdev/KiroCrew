@@ -251,6 +251,24 @@ describe('the graph while it waits', () => {
     expect(result.current.steps).toBeNull()
   }, 8000)
 
+  it('a refused progress poll also ends a Refresh read in flight: its late answer draws nothing', async () => {
+    const catching = { ...OVERVIEW, catchup: { done: 10, total: 40 } }
+    const refusal = new ApiError(403, 'owner authorization required', '{"code":"owner_only"}')
+    vi.mocked(api.memoryGraphNodes).mockResolvedValueOnce(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(catching as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture).not.toBeNull(), SLOW)
+    // A Refresh whose tiles were answered before the refusal is still in flight.
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(r => { answer = r }) as never)
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { poll?: boolean }) => o?.poll ? Promise.reject(refusal) : Promise.resolve(OVERVIEW)) as never)
+    act(() => { result.current.refresh() })
+    await waitFor(() => expect(result.current.error).toBe(refusal), SLOW)
+    await act(async () => { answer(page([NODE(A, 0), NODE(B, 0.5)])) })
+    expect(result.current.picture).toBeNull()
+    expect(result.current.error).toBe(refusal)
+  }, 8000)
+
   it('an answer that names no topic is no topic named', () => {
     const p = { layout: 'B1.0' } as never
     expect(namesFor(p, { ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], label: null }] } as never)).toEqual(new Map())
