@@ -5640,6 +5640,13 @@
       "updated": "Leçon mise à jour : {{rule}}",
       "review": "Voir les leçons"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Épinglé : {{text}}",
+      "unpinned": "Désépinglé : {{text}}",
+      "deleted": "Un souvenir épinglé a été supprimé. Il n’est plus envoyé.",
+      "replaced": "Une leçon épinglée a été remplacée. La nouvelle est épinglée à sa place.",
+      "expired": "Expiré, toujours épinglé : {{text}}"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} a changé de nom",
       "changed_description": "{{name}} a mis à jour sa description",
@@ -14998,6 +15005,9 @@
         "lesson_request_failed": "Impossible d’ajouter la leçon",
         "settings_save_failed": "Impossible d’enregistrer les paramètres de mémoire",
         "settings_load_failed": "Impossible de charger les paramètres de mémoire",
+        "pinned_memory": "Mémoire épinglée",
+        "pinned_memory_help": "Garde les souvenirs que tu épingles à une discussion sous les yeux de son agent pendant toute la discussion. Demande à l'agent, dans une discussion, d'en épingler un.",
+        "pinned_memory_preview": "Aperçu",
         "lessons": "Leçons",
         "lessons_empty_subtitle": "Les corrections et préférences sont enregistrées ici lorsque vous enseignez à l'agent.",
         "lessons_refresh_failed": "Leçon supprimée, mais la liste n’a pas pu être actualisée",

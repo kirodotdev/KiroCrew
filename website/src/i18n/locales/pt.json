@@ -5640,6 +5640,13 @@
       "updated": "Lição atualizada: {{rule}}",
       "review": "Revisar lições"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Fixado: {{text}}",
+      "unpinned": "Desafixado: {{text}}",
+      "deleted": "Uma memória fixada foi apagada. Ela não é mais enviada.",
+      "replaced": "Uma lição fixada foi substituída. Agora a nova está fixada.",
+      "expired": "Expirado, ainda fixado: {{text}}"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} mudou de nome",
       "changed_description": "{{name}} atualizou a descrição",
@@ -14998,6 +15005,9 @@
         "lesson_request_failed": "Não foi possível adicionar a lição",
         "settings_save_failed": "Não foi possível guardar as configurações de memória",
         "settings_load_failed": "Não foi possível carregar as configurações de memória",
+        "pinned_memory": "Memória fixada",
+        "pinned_memory_help": "Mantém as memórias que você fixa em um chat diante do agente dele durante todo o chat. Peça ao agente, em um chat, para fixar uma.",
+        "pinned_memory_preview": "Prévia",
         "lessons": "Lições",
         "lessons_empty_subtitle": "Correções e preferências são salvas aqui quando você ensina o agente.",
         "lessons_refresh_failed": "Lição excluída, mas não foi possível atualizar a lista",

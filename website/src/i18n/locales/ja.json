@@ -5424,6 +5424,13 @@
       "updated": "レッスンを更新しました: {{rule}}",
       "review": "レッスンを確認"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "固定しました：{{text}}",
+      "unpinned": "固定を解除しました：{{text}}",
+      "deleted": "固定した記憶が削除されました。今後は送信されません。",
+      "replaced": "固定したレッスンが置き換わりました。新しい方を固定しています。",
+      "expired": "期限切れ、固定中：{{text}}"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} が名前を変更しました",
       "changed_description": "{{name}} が説明を更新しました",
@@ -14264,6 +14271,9 @@
         "lesson_request_failed": "レッスンを追加できませんでした",
         "settings_save_failed": "メモリ設定を保存できませんでした",
         "settings_load_failed": "メモリ設定を読み込めませんでした",
+        "pinned_memory": "ピン留めメモリ",
+        "pinned_memory_help": "チャットに固定した記憶を、そのチャットの間ずっとエージェントの前に置いておきます。チャットでエージェントに固定を頼んでください。",
+        "pinned_memory_preview": "プレビュー",
         "lessons": "レッスン",
         "lessons_empty_subtitle": "エージェントを教えるとき、修正と優先設定がここに保存されます。",
         "lessons_refresh_failed": "レッスンは削除されましたが、一覧を更新できませんでした",

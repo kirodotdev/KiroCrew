@@ -5532,6 +5532,13 @@
       "updated": "सीख अपडेट की गई: {{rule}}",
       "review": "सीखें देखो"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "पिन की गई: {{text}}",
+      "unpinned": "पिन हटाया गया: {{text}}",
+      "deleted": "एक पिन की गई स्मृति हटा दी गई। अब वह नहीं भेजी जाती।",
+      "replaced": "एक पिन की गई सीख बदल दी गई। अब नई सीख पिन है।",
+      "expired": "अवधि खत्म, अब भी पिन की गई: {{text}}"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} ने अपना नाम बदला",
       "changed_description": "{{name}} ने अपना विवरण बदला",
@@ -14631,6 +14638,9 @@
         "lesson_request_failed": "पाठ जोड़ा नहीं जा सका",
         "settings_save_failed": "मेमोरी सेटिंग सहेजी नहीं जा सकीं",
         "settings_load_failed": "मेमोरी सेटिंग लोड नहीं हो सकीं",
+        "pinned_memory": "पिन की गई स्मृति",
+        "pinned_memory_help": "चैट में तुम्हारी पिन की गई स्मृतियाँ पूरी चैट के दौरान उसके एजेंट के सामने रहती हैं। किसी चैट में एजेंट से एक पिन करने को कहो।",
+        "pinned_memory_preview": "प्रीव्यू",
         "lessons": "सीख",
         "lessons_empty_subtitle": "जब तुम एजेंट को सिखाते हो तो सुधार और प्राथमिकताएं यहां सहेजी जाती हैं।",
         "lessons_refresh_failed": "पाठ हटा दिया गया, लेकिन सूची ताज़ा नहीं हो सकी",

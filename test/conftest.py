@@ -608,6 +608,9 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
 # ``from conftest import make_dir_link`` keeps working.
 from kiro_crew.testing.links import make_dir_link  # noqa: E402,F401
 
+# Pinned memory's per-test reset, on its own line apart from the sorted lists above.
+from conftest_resets_pinned_memory import _reset_pinned_memory  # noqa: E402,F401  # isort: skip
+
 # The PEM anchor is ASSEMBLED from fragments and split mid-word, so no source line
 # here carries a whole BEGIN...KEY header for the internal content scan to flag.
 # The runtime value is byte-identical to the marker the redactor matches.

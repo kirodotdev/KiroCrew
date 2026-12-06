@@ -68,6 +68,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
         "redaction_seams.py",
+        # Pinned memory redacts a pinned record's text before it goes into the
+        # agent's prompt, as recalled memory is; the module emits nothing off the
+        # host.
+        "pinned_memory.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text

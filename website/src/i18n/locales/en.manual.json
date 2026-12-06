@@ -2845,6 +2845,13 @@
       "updated": "Lesson updated: {{rule}}",
       "review": "Review lessons"
     },
+    "pinnedMemoryChanged": {
+      "pinned": "Pinned: {{text}}",
+      "unpinned": "Unpinned: {{text}}",
+      "deleted": "A pinned memory was deleted. It is no longer sent.",
+      "replaced": "A pinned lesson was replaced. The new one is pinned instead.",
+      "expired": "Expired, still pinned: {{text}}"
+    },
     "selfChange": {
       "changed_display_name": "{{name}} changed its name",
       "changed_description": "{{name}} updated its description",
@@ -8030,6 +8037,9 @@
         "lesson_request_failed": "Could not add the lesson",
         "settings_save_failed": "Could not save the memory settings",
         "settings_load_failed": "Could not load the memory settings",
+        "pinned_memory": "Pinned memory",
+        "pinned_memory_help": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one.",
+        "pinned_memory_preview": "Preview",
         "persistent_lessons_injected_into_every_session_a": "Persistent lessons injected into every session that uses Global memory. Auto-extracted from task runner failures. Add manually via 'kirocrew learn add'. When vector memory is active, lessons are managed in the Memories tab as lesson.* entries.",
         "save": "Save",
         "skipped_incognito_session_one": "incognito session",
