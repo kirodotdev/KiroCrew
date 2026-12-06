@@ -4405,7 +4405,10 @@ slot-detail `queue[]` item and a requeued steer, and the queue card hides exactl
 the envelope that mark matches (`knowledgeEnvelopeEnd`). A card whose text no
 longer matches the mark, or that has none, shows the whole text. The mark has its
 own key because the drain copies entry meta onto the user row, and a row's
-`meta.knowledge` draws the knowledge chip from the full record.
+`meta.knowledge` draws the knowledge chip from the full record. The drained row
+keeps the mark (the `queue_pop` rebuild copies it from the card, and the
+persisted row has it from the drain), and its bubble hides the envelope the mark
+matches, as a row's `meta.knowledge.envelope` does.
 
 **Discard all queued messages.** With two or more cards, the collapsed
 `QueueStack` shows a Discard all button beside the "N queued" count. The button
