@@ -845,7 +845,28 @@ sticky header and its More menu (`ArtifactDetailPageHeader.tsx`); and everything
 below the header (`ArtifactDetailPageBody.tsx`). Every other module imports the
 page, never an owner.
 
+The page offers Edit only on a current document of an editable kind whose read
+masked nothing. When the read set `content_redacted`, a Save would write the whole
+text with the placeholders over the text they hide, so the document stays
+read-only on the page, as a masked canvas does. Every other write that sends back
+what the read showed follows the same rule, on the generic header and on the canvas
+page alike: a past version whose read set `content_redacted` offers no Revert, a
+read that set `name_redacted` offers no rename, and one that set `tags_redacted`
+shows its tag chips with no add or remove, since a tag change sends the whole list.
+The read sets those two flags the way it sets `content_redacted`: only when masking
+changed the stored value. The type control sends only the kind, so it stays
+(`ArtifactDetailPage.maskedEdit.test.tsx`).
+
 ### Publish panel (`PublishHub`) — reading a publish outcome
+
+The generic artifact page loads `PublishHub` in its own chunk, so the
+dashboard's first load does not carry it. The page fetches that chunk at idle
+once it mounts (`components/publishPanelLoad.ts`), so a Publish click renders
+the panel without a fetch. A warm-up that fails does not reload the page:
+`main.tsx` skips its stale-chunk reload for it, as for the app registry's
+speculative load. It shows nothing; Publish loads the chunk again and takes the
+normal recovery, and a chunk that will not load shows a notice in the panel's
+place with Try Again.
 
 `PublishHub` posts to the row's declared `endpoint` and must recognize **two**
 response shapes, because two different routes answer that POST:
@@ -1312,6 +1333,9 @@ inputs, distinguished by the leading **star** column:
   transient status notice on the page (a colliding slug shows the collision
   banner instead). Search matches name/source (incl. the
   originating session title); the file-type filter applies to both inputs.
+
+A refused folder create, rename, move or delete shows the page's error banner;
+a refused delete leaves the folder where it was.
 
 The page opens on the **All** view by default. The Starred/All selection is
 persisted per-browser (`localStorage['mc-artifacts-pinned-only']`), so a user
@@ -3005,9 +3029,11 @@ chat**. Any other failure shows an `ErrorNotice` with **Try again**, never the
 chat that was open before.
 
 **Send to a session (frontend)** — the **More** menu's submenu
-(`ArtifactSendToSessionSubmenu`, driven by the page-owned
-`useArtifactSendToSession` so a New-session create outlives the menu closing) lists "New session" plus the ten most recent live
-sessions, leaving out artifact-bound companion chats.
+(`ArtifactSendToSessionSubmenu`; the page-owned `useArtifactSendToSession`
+keeps the New-session create, so it outlives the menu closing) lists "New session"
+plus the ten most recent live sessions, leaving out artifact-bound companion chats.
+The submenu reads that list itself while it is open, so another session's row
+write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
@@ -3084,7 +3110,9 @@ the Redux slots snapshot (`slot.artifact === slug`), so no extra endpoint exists
 the WS `slots` event already carries the binding. The flow keeps it to at most
 one *active* bound session per slug by archiving before creating; the resolver
 tolerates more by picking the most recently active, so a race or a History-page
-resume degrades gracefully rather than erroring.
+resume degrades gracefully rather than erroring. The page selects only the
+bound rows (`shallowEqual`), so a write to any other session's row does not
+re-render it.
 
 **Create is one round trip** — the `POST /api/chat/slots` response carries the
 binding, so it is dispatched straight into the slots list (`addSlotOptimistic`)

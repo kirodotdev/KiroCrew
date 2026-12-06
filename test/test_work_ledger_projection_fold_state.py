@@ -89,13 +89,11 @@ def test_a_worker_entry_older_in_wall_time_does_not_pull_the_board_age_backwards
     """THE fold-order defect. ``last_entry_at`` must be the newest stamp ACCEPTED, not
     the stamp of whichever entry happened to be folded last.
 
-    ``_work_units`` returns the conductor's units first and then each bound worker's, so
-    the fold order is by UNIT, never by wall time. A worker whose report was appended
-    before the conductor's latest round is therefore folded after it, and an
-    unconditional write hands the board that older stamp. The board's age is then
-    computed from it, inflating to the gap between the two, and the drawer reads a
-    current board as stale. It reproduces on every re-fold because the log order never
-    changes.
+    The fold order is the log order, never wall time, so an entry folded later can carry
+    an older stamp, and an unconditional write hands the board that older stamp. The
+    board's age is then computed from it, inflating to the gap between the two, and the
+    drawer reads a current board as stale. It reproduces on every re-fold because the log
+    order never changes.
     """
     state = projection._work_start()
     later = 1790000010000  # T+10s, the conductor's own round

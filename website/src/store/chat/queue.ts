@@ -190,6 +190,9 @@ export const queueReducers = {
       // The queued row's paste blocks go with the text: the user row renders
       // them as the chip at once (`recollapsePastes` on render) instead of
       // showing the expanded paste until the next reconcile finds the blocks.
+      // The card's knowledge envelope mark goes with the text too, so the row
+      // hides the injected block as the persisted row does. Read from the CARD
+      // only: the frame never carries the mark.
       // A peer's queued `session_send` names its sender (`meta.relay`) on the
       // frame, so the rebuilt row draws the incoming session-message card. Read
       // from the FRAME only: the gateway drops the sender when the entry is
@@ -197,7 +200,7 @@ export const queueReducers = {
       // messageAuthor validates and normalizes the server-stamped principal
       // before it reaches the rebuilt row.
       const author = messageAuthor(meta)
-      const rowMeta: Record<string, unknown> = { ...queueEntryAttachments(queued?.meta), ...queueEntryQuote(queued?.meta), ...queueEntryBanner(queued?.meta), ...queuedRowPastes(queued?.meta), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntryDecisionStrip(meta), ...queueEntrySendId(meta), ...queueEntryRelay(meta), ...(author ? { author } : {}) }
+      const rowMeta: Record<string, unknown> = { ...queueEntryAttachments(queued?.meta), ...queueEntryQuote(queued?.meta), ...queueEntryBanner(queued?.meta), ...queuedRowPastes(queued?.meta), ...queueEntryKnowledgeEnvelope(queued?.meta), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntryDecisionStrip(meta), ...queueEntrySendId(meta), ...queueEntryRelay(meta), ...(author ? { author } : {}) }
       if (queue_id && sendId) rowMeta.queueId = queue_id
       if (at >= 0 && clientTs) rowMeta.clientTs = clientTs
       delete rowMeta.optimistic

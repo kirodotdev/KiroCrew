@@ -49,6 +49,9 @@ def _telegram(resolved: tuple[str, str | None] | None = ("42", "7")) -> MagicMoc
     tr = MagicMock()
     tr.capabilities = TransportCapabilities(supports_proactive_send=True, max_message_chars=4000)
     tr.send_message = AsyncMock(return_value="mid-1")
+    # The base transport's ``send_markdown`` is the plain send; one mock for both
+    # keeps an ``assert_not_awaited`` on ``send_message`` covering either send.
+    tr.send_markdown = tr.send_message
     tr.resolve_configured_target = AsyncMock(return_value=resolved)
     return tr
 

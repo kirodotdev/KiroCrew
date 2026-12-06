@@ -115,7 +115,9 @@ def first_prompt_brief_wait(
 
     * Not waited for by the START: the agent's own servers when a person is
       waiting on it (:func:`person_waits`). Kiro CLI does not wait for them
-      either. The host reads its server
+      either. KAS itself holds ``session/new`` for one that sets
+      ``waitForReady`` and was moved onto the session
+      (``kas_agents_session_hoist.waited_start_secs``). The host reads its server
       list when a tool is loaded, so a server that connects during the turn
       serves it. They are left to the first turn (:func:`left_to_first_turn`),
       and what that turn does turns on one fact, never on who is waiting alone:

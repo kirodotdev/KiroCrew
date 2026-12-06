@@ -669,9 +669,10 @@ def harness_tool_match_names(tool_id: str) -> tuple[str, ...] | None:
 def _fused_server_spelling(backend: str, server: str) -> str:
     """*server* as *backend* writes it in a fused ``<server>_<tool>`` title.
 
-    The same spelling its ``_mcp_splits`` compares against, so the fused name a
-    matcher is handed is the one the harness stated: MiMo Code's writes a
-    character outside the BMP as ``__`` (:func:`mimocode_spelling`).
+    The same spelling ``_opencode_mcp_splits`` / ``_mimocode_mcp_splits`` compare
+    against, so the fused name a matcher is handed is the one the harness stated:
+    MiMo Code's writes a character outside the BMP as ``__``
+    (:func:`mimocode_spelling`).
     """
     if backend == ACP_BACKEND_MIMOCODE:
         return mimocode_spelling(server)

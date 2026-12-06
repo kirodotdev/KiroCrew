@@ -14,6 +14,7 @@ starts as cold as it is after a restart.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import io
 import json
@@ -150,7 +151,7 @@ async def test_newest_page_of_a_rotated_chat_opens_no_archive_file(
 ) -> None:
     """One, two and many archive files: the page and its row numbers equal the full read's."""
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, rows)
+    await asyncio.to_thread(_append, state.conversation_log, 0, rows)
     segments = _segments(rotating)
     assert len(segments) >= {150: 1, 240: 2, 600: 4}[rows]
     corpus = _corpus(rotating)
@@ -181,7 +182,7 @@ async def test_a_restored_row_reads_its_page_without_loading_its_window(
 ) -> None:
     """The first open after a restart: no window in memory, none loaded, no archive read."""
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     corpus = _corpus(rotating)
     slot = state.get_or_create_slot(SLOT)
     loads: list[Any] = []
@@ -210,7 +211,7 @@ async def test_a_refresh_with_a_cursor_reads_the_same_as_the_full_reader(
     rotating: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     _resident_slot(state)
     cursor = (await _get(state, BOT_PAGE))["cursor"]
     echo = f"&from={cursor['from']}&since={cursor['since']}&digest={cursor['digest']}"
@@ -225,7 +226,7 @@ async def test_rows_not_saved_yet_follow_the_live_rows(
     rotating: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     slot = _resident_slot(state)
     slot.append("user", "a question not saved yet", broadcast=False)
     slot.append("assistant", "an answer not saved yet", broadcast=False)
@@ -246,7 +247,7 @@ async def test_a_page_longer_than_the_live_file_is_filled_from_the_archive(
 ) -> None:
     """Right after a rotation the live file holds fewer rows than a page."""
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     assert len(state.conversation_log.read_messages_chained(KEY)) < 200
     _resident_slot(state)
 
@@ -260,7 +261,7 @@ async def test_a_rotation_cut_off_half_way_takes_the_full_reader(
     """Rows in both files: the archive write landed, the live rewrite did not."""
     state = _make_state(rotating)
     log = state.conversation_log
-    _append(log, 0, 240)
+    await asyncio.to_thread(_append, log, 0, 240)
     path = log._path(KEY)
     head = path.read_text(encoding="utf-8").splitlines(keepends=True)[1:21]
     _archive_lines(path.stem, head, reason="rotate", base=rotating)
@@ -278,7 +279,7 @@ async def test_a_rotation_cut_off_half_way_takes_the_full_reader(
     assert _recorded_rows(rotating) is None
 
     # The next append rotates again and archives those rows a second time.
-    _append(log, 240, 400)
+    await asyncio.to_thread(_append, log, 240, 400)
     state = _make_state(rotating)
     _resident_slot(state)
     corpus = _corpus(rotating)
@@ -297,7 +298,7 @@ async def test_a_later_chain_member_that_rotated_takes_the_full_reader(
     older, name = "dashboard:chat-1-100", "chat-2-200"
     key = f"dashboard:{name}"
     _append(log, 0, 6, key=older, tab_id="tabchain0001")
-    _append(log, 6, 246, key=key, tab_id="tabchain0001")
+    await asyncio.to_thread(_append, log, 6, 246, key=key, tab_id="tabchain0001")
     assert log.chained_keys(key) == [older, key]
     assert _segments(rotating, key) and not _segments(rotating, older)
     from kiro_crew.dashboard import archived_prefix
@@ -321,7 +322,7 @@ async def test_a_first_chain_member_that_rotated_is_a_counted_prefix(
     log = state.conversation_log
     older, name = "dashboard:chat-1-100", "chat-2-200"
     key = f"dashboard:{name}"
-    _append(log, 0, 240, key=older, tab_id="tabchain0001")
+    await asyncio.to_thread(_append, log, 0, 240, key=older, tab_id="tabchain0001")
     _append(log, 240, 300, key=key, tab_id="tabchain0001")
     assert _segments(rotating, older) and not _segments(rotating, key)
     corpus = _corpus(rotating, key)
@@ -344,7 +345,7 @@ async def test_a_rotation_that_lands_during_the_read_takes_the_full_reader(
 
     state = _make_state(rotating)
     log = state.conversation_log
-    _append(log, 0, 240)
+    await asyncio.to_thread(_append, log, 0, 240)
     before = len(_segments(rotating))
     _resident_slot(state)
     compose = chat_handlers._bounded_slot_page
@@ -375,7 +376,7 @@ async def test_a_window_loaded_before_a_rotation_is_not_served_twice(
     _append(log, 0, 90)
     assert not _segments(rotating)
     _resident_slot(state)
-    _append(log, 90, 240)
+    await asyncio.to_thread(_append, log, 90, 240)
     assert _segments(rotating)
 
     data = await _get(state, PLAIN_PAGE)
@@ -392,11 +393,11 @@ async def test_a_save_that_puts_archived_rows_back_is_not_counted_twice(
     log = state.conversation_log
     _append(log, 0, 90)
     slot = _resident_slot(state)
-    _append(log, 90, 130)
+    await asyncio.to_thread(_append, log, 90, 130)
     assert _segments(rotating) and _recorded_rows(rotating)
     slot.append("user", "a prompt typed after the rotation", broadcast=False)
     slot.drain()
-    state.flush_slot_now(slot)
+    await asyncio.to_thread(state.flush_slot_now, slot)
     live = log.read_messages_chained(KEY)
     assert live[0]["content"].startswith("row 0000"), "the save must have restored archived rows"
 
@@ -407,7 +408,7 @@ async def test_a_save_that_puts_archived_rows_back_is_not_counted_twice(
     _assert_newest_page(await _get(state, BOT_PAGE), corpus)
 
     # The next rotation archives those rows a second time; the read still dedupes.
-    _append(log, 130, 260)
+    await asyncio.to_thread(_append, log, 130, 260)
     assert len(_segments(rotating)) >= 2
     state = _make_state(rotating)
     _resident_slot(state)
@@ -437,7 +438,13 @@ async def test_equal_rows_on_both_sides_of_the_cut_stay_with_the_full_reader(
         "".join(json.dumps(row) + "\n" for row in [head, *rows]), encoding="utf-8"
     )
     state = _make_state(rotating)
-    state.conversation_log.append(KEY, "assistant", "the row that rotates " + "z" * 60, mid="mid-t")
+    await asyncio.to_thread(
+        state.conversation_log.append,
+        KEY,
+        "assistant",
+        "the row that rotates " + "z" * 60,
+        mid="mid-t",
+    )
     assert _segments(rotating)
     assert _recorded_rows(rotating) is None
     _resident_slot(state)
@@ -464,7 +471,7 @@ async def test_an_empty_archive_file_counts_no_rows(
 ) -> None:
     """A segment a crash left empty holds no row; it does not send every read to the archive."""
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     (rotating / "archive" / "dashboard_bot__20000101-000000.jsonl").touch()
     corpus = _corpus(rotating)
     _resident_slot(state)
@@ -484,7 +491,7 @@ async def test_an_archive_with_no_stored_count_is_counted_once(
 ) -> None:
     """An archive made before the count was stored: one full read, then none."""
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     corpus = _corpus(rotating)
     _record(rotating).unlink()
     assert _recorded_rows(rotating) is None
@@ -511,7 +518,7 @@ async def test_a_record_that_cannot_be_trusted_takes_the_full_reader(
     rotating: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 240)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 240)
     corpus = _corpus(rotating)
     assert _recorded_rows(rotating) == len(corpus) - len(
         state.conversation_log.read_messages_chained(KEY)
@@ -546,7 +553,7 @@ async def test_a_segment_retention_removed_leaves_the_rest_counted(
     rotating: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = _make_state(rotating)
-    _append(state.conversation_log, 0, 600)
+    await asyncio.to_thread(_append, state.conversation_log, 0, 600)
     _segments(rotating)[0].unlink()
     corpus = _corpus(rotating)
     assert len(corpus) < 600
@@ -595,7 +602,9 @@ async def test_a_prompt_only_the_archive_holds_is_still_found(
     log = state.conversation_log
     log.append(KEY, "user", "the one typed prompt", mid="mid-prompt")
     for i in range(1, 240):
-        log.append(KEY, "assistant", f"row {i:04d} " + "x" * 60, mid=f"mid-{i}")
+        await asyncio.to_thread(
+            log.append, KEY, "assistant", f"row {i:04d} " + "x" * 60, mid=f"mid-{i}"
+        )
     assert all(m["role"] == "assistant" for m in log.read_messages_chained(KEY))
     _resident_slot(state)
 

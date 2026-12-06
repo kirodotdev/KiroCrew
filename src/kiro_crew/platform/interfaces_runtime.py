@@ -562,10 +562,10 @@ class BrowserCredentialProvider(Protocol):
     the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service;
     answer it from memory. Requests to those hosts go on (the bulk :meth:`cookies`
     may seed the browser's own session there, both domain lists permitting). When a
-    tab's main frame is sent there for a site, the gateway fails that one bounce
-    (unless the bounce leaves a sign-in host's own page, is the agent's own navigate
-    there, or falls in that site's fallback window after a refusal, when it goes on
-    unsigned) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
+    tab's main frame is sent there for a site, the gateway holds that one bounce
+    (unless it leaves a sign-in host's own page, is the agent's own navigate there,
+    is a form post, or that site was asked about within 30 s, when it goes on
+    unasked) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
     (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
     site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
     and need not be a host the agent asked for: a page may have moved the tab there,
@@ -573,10 +573,11 @@ class BrowserCredentialProvider(Protocol):
     ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
     service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
     the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
-    the intercepted URL, or EMPTY for a page's own request (below). With
-    ``target.reason == "page_request"`` a page (or a host off the lists) built that
-    URL: run it only as *origin*'s OWN sign-in (its redirect target is *origin*'s
-    host), else start the sign-in at *origin* itself. *site_cookies* the site's own
+    the intercepted URL, or EMPTY for a page's own request (below), with
+    ``target.reason == "page_request"``: start the sign-in at *origin* itself. When
+    the answer signs, the bounce is dropped and the page opened again; any other
+    answer lets the bounce go on to the sign-in host, so the browser signs in with
+    its own session. *site_cookies* the site's own
     ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
     [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
     or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,
@@ -606,6 +607,24 @@ class BrowserCredentialProvider(Protocol):
     neither :meth:`domains` nor ``browser.credentials.domains`` answered with its
     own 3xx (that host wrote the URL). Only a listed host's own 3xx URL comes plain;
     without this method, a host off the lists is never signed.
+
+    OPTIONAL ``sign_in_hop(hop_url) -> Optional[str]``, read with ``getattr`` and
+    used only beside ``sign_in_hosts`` and ``sign_in_for_origin``; absent, nothing
+    changes. The gateway asks it, in a worker thread bounded at 15 s, for one step
+    at the sign-in service: a main-frame ``GET`` to a sign-in host the background
+    signer did not sign, named by a sign-in host's own server redirect or reached by
+    the site's own move. Answer the callback URL that step would redirect to, or
+    ``None``; sign only a step your service would finish for the browser, and never
+    log the callback. The tab is redirected there only when it is ``https`` on one of
+    the step's hosts (for a site's own move, only that site) and passes the caller's
+    URL gate (``browser_harness.sign_in_hop``).
+
+    OPTIONAL ``sign_in_fetch(url, origin) -> Optional[str]``, read the same way and
+    used only beside ``sign_in_hop``: the body your sign-in host would answer the page
+    at *origin*'s own ``fetch`` or XHR ``GET`` of *url* with, or ``None``. The gateway
+    asks only when *url* carries one ``https`` ``redirect_uri`` on *origin*'s own host;
+    answer only a result issued to that host, and never log it. It is served ``200``,
+    readable by *origin* only.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the

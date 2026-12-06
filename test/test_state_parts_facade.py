@@ -805,6 +805,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "source_links_off": ("value", "False"),
     "_source_links_off_hydrated": ("value", "True"),
     "tags": ("value", "[]"),
+    "_hidden_tag_ids": ("value", "[]"),
     "tags_revision": ("type", "builtins.str"),
     "theme_consent": ("value", "False"),
     "theme_consent_sha": ("value", "None"),

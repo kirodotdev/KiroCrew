@@ -85,6 +85,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
+    # engine this host's Crew sign-in (access tokens only) while it is on.
+    "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
@@ -528,6 +531,23 @@ class DashboardConfig:
             "by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation "
+            'should read, in your own words, for example "Start with the repo name, then a verb". '
+            "It replaces only the built-in style (a short title of 3-6 words, no quotes, no "
+            "punctuation), for a dashboard chat's first title and every refresh and for a Slack "
+            "or Telegram conversation's name. The rules around it stay fixed: the conversation "
+            "is never a task, no tools, and SKIP, plus KEEP and the title language for a "
+            "dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or "
+            "Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, "
+            "and one longer than 80 characters is cut. Empty (default) keeps the built-in style. "
+            "Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you "
+            "renamed by hand is never changed. Takes effect on the next title; no restart.",
+        ),
+    )
     upload_max_mb: int = field(
         default=100,
         metadata=_meta(
@@ -762,7 +782,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "

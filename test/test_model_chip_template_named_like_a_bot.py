@@ -13,6 +13,7 @@ resolved-model handler answers the chip's question.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest.mock
 from pathlib import Path
@@ -106,7 +107,9 @@ async def _turn(tmp_path: Path, cfg: KiroCrewConfig, agent: str, kind: str, mode
     """Run one real turn on a slot named *agent*, stamped *kind*; answer the turn's state."""
     if kind == "member":
         # The Bot's private-store grant, as an owner-gated route writes it.
-        bind_private_session_store(f"dashboard:{SLOT_KEY}", cfg.agents[agent].memory_store)
+        await asyncio.to_thread(
+            bind_private_session_store, f"dashboard:{SLOT_KEY}", cfg.agents[agent].memory_store
+        )
     state, client = _turn_state(tmp_path)
     # Sync setters the turn calls without awaiting; as AsyncMock children they warn.
     client.set_mcp_report_changed_hook = unittest.mock.MagicMock()

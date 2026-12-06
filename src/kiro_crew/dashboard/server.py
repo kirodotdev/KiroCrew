@@ -807,6 +807,9 @@ async def start_dashboard(
 
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # Credit the skill-usage ledger for skill bodies the model reads directly
     # (a file-read tool or `cat`), which bypass the loader entirely.
@@ -1379,7 +1382,7 @@ async def start_dashboard(
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
     # The listener is up -- keep it up. One failed accept() on Windows would

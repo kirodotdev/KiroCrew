@@ -612,6 +612,11 @@ class SubagentInfo:
     # wall-clock step or a respawned process never settles a warming row.
     _first_stream_mono: float | None = None
     _first_stream_generation: int = -1
+    # The adaptive controller's id for the timed-out ``session/new`` this execution's
+    # session start failed with (``AcpSessionStartTimeout.start_sample``), or 0. Set by
+    # ``acquire_session`` when the start fails and reset by ``_run_inner`` for every
+    # execution, so the run's failure counts once with that start.
+    _timed_out_start_sample: int = 0
     # ``runtime_global`` frames this execution received while still in
     # startup; named in the startup reap's error. Reset with the marker.
     _startup_cotenant_frames: int = 0

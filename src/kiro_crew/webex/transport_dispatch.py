@@ -578,17 +578,26 @@ class WebexDispatcher:
             if self.approval_mode == APPROVAL_INTERACTIVE
             else None
         )
-        # Files become prompt material before the turn starts, so the agent sees
+        # Files become prompt material before the turn is sent, so the agent sees
         # them as context rather than as a separate event. A message carrying
         # files is never steered (steer forwards TEXT ONLY and would drop every
         # file), which the busy path above already guarantees by queueing it.
+        # The fetch runs once the turn holds the session (``prepare``): Webex
+        # scans a file before serving it, and a message sent while it downloads
+        # must find the session busy and queue behind it, not run ahead of it.
         temp_paths: list[str] = []
         images: list[str] = []
-        if inbound.file_urls:
-            ingested = await process_webex_attachments(self.client, inbound)
-            temp_paths = list(ingested.temp_paths)
-            images = list(ingested.image_paths)
-            body = append_attachment_context(body, ingested)
+        fetched: list[Any] = []
+        client = self.client
+
+        async def _prepare(_provider: Any, prompt: str) -> str:
+            # Fetched once per message, so a second attempt reuses the files.
+            if not fetched:
+                ingested = await process_webex_attachments(client, inbound)
+                temp_paths.extend(ingested.temp_paths)
+                images.extend(ingested.image_paths)
+                fetched.append(ingested)
+            return append_attachment_context(prompt, fetched[0])
 
         renderer = WebexRenderer(
             self.client,
@@ -642,6 +651,7 @@ class WebexDispatcher:
                     conversation_id=conversation_id,
                     agent=agent,
                     user_text=body,
+                    prepare=_prepare if inbound.file_urls else None,
                     skill_trigger_text=skill_trigger_text,
                     quick_prompts=not option_press,
                     renderer=renderer,

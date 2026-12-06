@@ -36,7 +36,8 @@ must not choose:
 * **Crew log.** :meth:`ChatSlotSDK.append_log_entry` appends an entry under this
   app's own type namespace to the crew log of its own live slot, bounded in size and
   in a per-app byte budget, and :meth:`ChatSlotSDK.read_log` reads back only those
-  entries (``chat_slot_crew_log``).
+  entries (``chat_slot_crew_log``), and, asked, the gateway-written entries of the core
+  types a former built-in's pin row names.
 
 Present on ``ctx.chat_slots`` only when the manifest declares
 ``permissions.chatSlots`` as the literal ``true`` (App Kit seam level 7). Every
@@ -1003,7 +1004,13 @@ class ChatSlotSDK:
         return await append(self, state, key, action, data)
 
     async def read_log(
-        self, state: Any, key: str, *, since: SlotLogCursor | None = None, limit: int = 0
+        self,
+        state: Any,
+        key: str,
+        *,
+        since: SlotLogCursor | None = None,
+        limit: int = 0,
+        legacy: bool = False,
     ) -> SlotLogRead:
         """This app's own entries in the crew log of its slot *key*, oldest first (seam level 30).
 
@@ -1016,11 +1023,18 @@ class ChatSlotSDK:
         (``restarted``). *limit* caps the entries returned (``0`` is the most a read
         returns), and a read it stops answers ``complete=False``
         (``chat_slot_crew_log.read_entries``).
+
+        *legacy* (seam level 53) also returns, from the same units, the entries of the
+        core types this app's adoption pin row names (``legacyLogEntryTypes``) that the
+        gateway's own writer signed: the record a former built-in's ledger appended before
+        this seam existed. Each carries its whole type as ``legacy_type``. With no such
+        row, or a row naming none, it reads what a read without it reads; a pin table or
+        row that cannot be read refuses the read as ``crew_log_unreadable`` and is audited.
         """
         read = _host("kiro_crew.apps.chat_slot_crew_log", "read_entries")
         most = int(_host("kiro_crew.apps.chat_slot_crew_log", "READ_LIMIT"))
         chosen = most if limit == 0 and not isinstance(limit, bool) else limit
-        return await read(self, state, key, since=since, limit=chosen)
+        return await read(self, state, key, since=since, limit=chosen, legacy=legacy)
 
     # ── AutoNudge ───────────────────────────────────────────────────────────
 

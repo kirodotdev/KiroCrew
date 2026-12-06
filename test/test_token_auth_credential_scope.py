@@ -150,7 +150,7 @@ def test_reserved_app_path_segments_stay_in_sync() -> None:
     """Drift guard: RESERVED_APP_PATH_SEGMENTS is defined
     INDEPENDENTLY in dashboard.token_auth and apps.manifest (duplicated rather
     than shared to avoid a manifest <-> token_auth import cycle). Both sets, plus
-    the literal /api/apps/<segment> route table in apps.routes.setup_routes, are
+    the literal /api/apps/<segment> route table in apps.routes.register_app_routes, are
     hand-maintained sources of truth that must agree; if they silently drift the
     _app_owns_path carve-out reopens for the un-mirrored segment (the CWE-269
     authorization bypass this fix closes). This asserts the two module sets are

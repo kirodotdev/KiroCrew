@@ -48,6 +48,7 @@ from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
@@ -231,10 +232,17 @@ class AppContext:
     # and writes only under the data directory the app can already write, and it
     # builds its store on first use, so a context that never touches it costs nothing.
     appearance_packs: AppearancePacks = field(init=False)
+    # This app's one record in the sealed ``host-exec-grants/`` folder, which every
+    # sandbox mounts read-only and only the gateway writes (seam level 54,
+    # ``sealed_record_sdk``). Unconditional, like `untrusted`: built from `name`, it
+    # reads and writes that app's own record and no other, from code that already runs
+    # in the gateway.
+    sealed_record: SealedRecordSDK = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
+        self.sealed_record = SealedRecordSDK(self.name)
 
     @property
     def browser(self) -> BrowserSDK | None:
@@ -358,9 +366,7 @@ class AppContext:
         Not gated by a permission: it only ever removes access. The import is
         lazy so this module keeps its aiohttp-free import.
         """
-        from kiro_crew.dashboard.handlers._shared import (
-            require_owner_dashboard_request,
-        )
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
         label = (
             operation
@@ -516,6 +522,24 @@ class AppContext:
         from kiro_crew.apps.local_caller_sdk import is_local_internal_caller
 
         return is_local_internal_caller(self.name, request)
+
+    def checkout_start_reservation(self, path: str) -> Any:
+        """Hold the checkout at *path* against removal leases while a start runs (level 57).
+
+        ``async with ctx.checkout_start_reservation(path) as reserved:`` yields whether
+        the start may go ahead: ``False`` while a removal lease names *path* (live or in
+        its grace barrier), and ``False`` without this app's approved exact entry
+        ``=/api/gateway/live-target/removal-lease`` and its owner's enable, read on every
+        call; otherwise the start is recorded in the gateway's lease registry until the
+        block exits, and a removal lease on that checkout is refused meanwhile. The check
+        and the record are one step with no await between them. In-process only: the
+        registry is the gateway's memory. ``apps.checkout_start_sdk``; every call writes
+        one Security Event Log row as ``<app>.checkout_start_reservation``. A *path* that
+        is not a non-empty ``str`` without NUL bytes raises.
+        """
+        from kiro_crew.apps.checkout_start_sdk import checkout_start_reservation
+
+        return checkout_start_reservation(self.name, path)
 
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:

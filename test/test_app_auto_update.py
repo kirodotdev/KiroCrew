@@ -684,8 +684,19 @@ class TestUpdateOne:
         await auto_update.update_one(state, _CAND)
         body = state.notes[0][2]["body"]
         # The note still says what failed; only the token is gone.
-        assert body.startswith("1.0.0 is still running. clone failed with token ")
+        assert "Error: clone failed with token " in body
         assert secret not in body
+
+    def test_a_failure_note_says_what_happens_next_before_the_error(self):
+        # The feed cuts a row at its end, and the note is posted once per
+        # version, so the retry must come first and the raw error last.
+        note = auto_update.failed_note(_CAND, "git clone failed: repository not found")
+        assert note["title"] == "my-app 1.1.0 could not be installed"
+        assert note["body"] == (
+            "1.0.0 is still running. Kiro Crew tries again at the next check, "
+            f"{auto_update.MAX_FAILED_ATTEMPTS} tries in all. If the app stays on that "
+            "version, check its source. Error: git clone failed: repository not found"
+        )
 
     @pytest.mark.asyncio
     async def test_a_retryable_refusal_records_nothing(self, ledger_home, apply):

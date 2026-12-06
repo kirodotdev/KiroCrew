@@ -32,16 +32,18 @@ from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
 # Allowlist for hook-command paths (config.json is LLM-writable, so this guards against
 # indirect command injection). kiro-cli and run_script_hook run the command through a shell, so
-# the class refuses every character a shell reads as syntax, and on POSIX _merge_kiro_hooks also
-# writes the path shell-quoted. Windows needs the `\` and drive colon of `D:\Users\...`, which
-# cmd and PowerShell read literally, or EVERY Windows hook path is rejected (autoimport loads
-# nothing); the is_sensitive_path + absolute-path + resolve() checks below still apply. A Windows
-# profile folder is often named after its owner (`C:\Users\José`); autoimport scans under it, so
-# the Windows class also admits Unicode letters and digits: `\w` in a str pattern,
-# which still refuses the space, every shell metacharacter and their fullwidth forms. POSIX is
-# ASCII with no `\` or `:`. Both admit `+` (`C++`): each shell that runs a hook reads it literally.
+# the class refuses every character a shell reads as syntax bar the Windows space, and
+# _merge_kiro_hooks writes the path quoted where a shell would split it (_spec_hook_command).
+# Windows needs the `\` and drive colon of `D:\Users\...`, which cmd and PowerShell read
+# literally, or EVERY Windows hook path is rejected (autoimport loads nothing); the
+# is_sensitive_path + absolute-path + resolve() checks below still apply. A Windows profile
+# folder is often named after its owner, with an accented letter or a space in it; autoimport
+# scans under it, so the Windows class also admits Unicode letters and digits (`\w` in a str
+# pattern) and the ASCII space, which _spec_hook_command quotes; it still refuses every other
+# space, every shell metacharacter and their fullwidth forms. POSIX is ASCII with no space, `\`
+# or `:`. Both admit `+` (`C++`): each shell that runs a hook reads it literally.
 if platform_compat.IS_WINDOWS:
-    _SAFE_PATH_RE = re.compile(r"^[\w/.+\-\\:]+$")
+    _SAFE_PATH_RE = re.compile(r"^[\w /.+\-\\:]+$")
 else:
     _SAFE_PATH_RE = re.compile(r"^[a-zA-Z0-9/_.+\-]+$")
 _SAFE_MATCHER_RE = re.compile(r"^[a-zA-Z0-9_.*\-]+$")
@@ -246,7 +248,8 @@ _HOOK_EVENT_CANONICAL = {
 # at blob ``2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`` (twelve canonical triggers with
 # their identity rows, the IDE's legacy camelCase spellings, the CLI aliases and one
 # Open Plugins legacy alias), plus ``PreCompact`` and ``PostCompact`` from the same table
-# in the pinned engine 0.66.117's bundle: fourteen in all. Re-read both to add a name.
+# in engine 0.66.117's bundle and ``SubagentStop`` from engine 0.66.127's: fifteen in all.
+# Re-read them to add a name.
 #
 # One deliberate difference: kiro-agent matches the spelling exactly, while the
 # keys here are lowercased so a spec's casing does not matter — the same leniency
@@ -268,6 +271,7 @@ _KAS_TRIGGER_CANONICAL = {
     "manual": "Manual",
     "precompact": "PreCompact",
     "postcompact": "PostCompact",
+    "subagentstop": "SubagentStop",
     # IDE legacy camelCase, as a .kiro.hook ``when.type`` emits it
     "agentstop": "Stop",
     "promptsubmit": "UserPromptSubmit",
@@ -283,11 +287,11 @@ _KAS_TRIGGER_CANONICAL = {
     "afterfileedit": "PostFileSave",
 }
 
-# The KAS triggers a kiro-cli hook event can express. The other nine
+# The KAS triggers a kiro-cli hook event can express. The other ten
 # (``SessionEnd``, ``PreTaskExec``, ``PostTaskExec``, ``PostFileCreate``,
 # ``PostFileSave``, ``PostFileDelete``, ``Manual``, ``PreCompact``,
-# ``PostCompact``) have no kiro-cli event name, so a document carrying one stays
-# in Crew's stored spec and is left out of the kiro-cli emission.
+# ``PostCompact``, ``SubagentStop``) have no kiro-cli event name, so a document
+# carrying one stays in Crew's stored spec and is left out of the kiro-cli emission.
 #
 # plugin_import.AGENT_HOOK_EVENT_EQUIVALENT is the same map minus ``SessionStart``.
 # This map has it because ``agentSpawn`` is kiro-cli's name for that trigger. Plugin
@@ -588,8 +592,9 @@ def _hook_command_reaches_a_share(command: str) -> bool:
     And ``unc_probe_allowed`` is the user's own consent — a roaming profile whose
     data home IS a share must be able to run a hook script that lives on it.
 
-    One caller: :func:`_resolved_hook_command`, where the resolve is the first
-    thing that touches the path. ``_validate_hook_command`` deliberately does NOT
+    Two callers: :func:`_resolved_hook_command`, where the resolve is the first
+    thing that touches the path, and :func:`_spec_hook_script`, before its existence
+    check on a spec hook's command text. ``_validate_hook_command`` deliberately does NOT
     ask — the object form has always resolved its command there, autoimport hands
     it a path already resolved and stat-ed, and refusing on shape at that point
     would silently un-install every hook on a host whose hooks directory lives on
@@ -816,7 +821,7 @@ def hook_documents_to_object_form(docs: Sequence[dict]) -> dict[str, list[dict]]
     """Derive the kiro-cli object form from normalized hook documents.
 
     Only a ``command`` action on one of the five triggers kiro-cli names is
-    expressible. An ``agent`` action, one of the nine triggers kiro-cli has no
+    expressible. An ``agent`` action, one of the ten triggers kiro-cli has no
     name for, and the per-document ``name``, ``description`` and ``timeout`` have
     no object-form slot, so they are dropped HERE, on the emission path, and kept
     in Crew's stored spec.
@@ -1165,6 +1170,49 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     return result
 
 
+def _windows_cmd_prefix() -> str:
+    """How :func:`_spec_hook_command` opens a Windows path that holds a space."""
+    return f'{platform_compat.trusted_system_bin_quiet("cmd") or "cmd"} /d /c "'
+
+
+def _spec_hook_command(path: str) -> str:
+    """The command a validated hook *path* is written into a kiro-cli spec as.
+
+    kiro-cli runs it through ``$SHELL -c`` on POSIX, so there it is shell-quoted. On
+    Windows kiro-cli runs it through ``cmd.exe /d /s /c`` (engine v3) or ``powershell
+    -Command`` (v2), and Kiro Crew through ``%ComSpec% /c``. A path with a space is
+    handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three run as
+    the one program it names; any other Windows path is written as it is.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return shlex.quote(path)
+    if " " not in path:
+        return path
+    return f'{_windows_cmd_prefix()}{path}"'
+
+
+def _spec_hook_script(command: str) -> str:
+    """A spec hook's *command* with :func:`_spec_hook_command`'s Windows ``cmd.exe`` form read back.
+
+    Applied to an agent spec's own hooks only, so a ``~/.kiro/hooks/*.json`` file or a
+    Hooks-page hook that names an autoimported script by exactly its path still matches
+    the spec's copy when that absolute path, an existing file, has a space. Every other command
+    comes back as it is.
+    """
+    if platform_compat.IS_WINDOWS and command.endswith('"'):
+        prefix = _windows_cmd_prefix()
+        inner = command[len(prefix) : -1]
+        if (
+            command.startswith(prefix)
+            and " " in inner
+            and os.path.isabs(inner)
+            and not _hook_command_reaches_a_share(inner)
+            and os.path.isfile(inner)
+        ):
+            return inner
+    return command
+
+
 def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
     """Append user-defined kiro_hooks to bundled hooks (per event type).
 
@@ -1172,7 +1220,8 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
     ``(command, matcher)`` tuple so the same hook doesn't fire twice.
     Malformed entries (missing ``command``) are silently skipped.
     Commands are validated: must be absolute paths to existing files,
-    with no shell metacharacters and not in sensitive locations.
+    with no shell metacharacters (a Windows space is written quoted, by
+    :func:`_spec_hook_command`) and not in sensitive locations.
     """
     if not isinstance(user_hooks, dict):
         agent_mod.logger.warning("kiro_hooks is not a dict, ignoring")
@@ -1282,7 +1331,7 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 )
                 agent_mod._sel_hook_rejected(event, entry["command"], "invalid matcher")
                 continue
-            command = resolved if platform_compat.IS_WINDOWS else shlex.quote(resolved)
+            command = _spec_hook_command(resolved)
             key = (command, matcher)
             if key not in existing_keys:
                 sanitized = {"command": command}

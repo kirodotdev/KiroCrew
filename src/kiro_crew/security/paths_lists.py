@@ -479,11 +479,15 @@ _CREW_SECRET_LEAVES: list[str] = [
     # state lives in the file. The gateway's own writers open the store
     # directly, not through this gate, so the cron service is unaffected; the
     # cost is that a human hand-edit through an agent shell is refused, the
-    # same trade-off every other keystone leaf makes. The ``cron-history``
+    # same trade-off every other keystone leaf makes. The store is the DIRECTORY
+    # ``cron-store`` so its temp files are fenced too. The ``cron-history``
     # sidecar directory (per-job records plus the index) sits on the same floor:
     # it is a tamperable audit trail of those runs, and one directory rule
     # covers the records, the index, and the lock/temp files — the same
     # treatment ``webhooks`` and ``profiles`` already get.
+    "cron-store",
+    # The pre-relocation location, still read by a gateway that has not migrated the
+    # store and by a standalone chat started before it did.
     "crons.json",
     "cron-history",
     # The in-flight run markers (``cron_inflight``) belong on the same floor for
@@ -1409,6 +1413,19 @@ _KIRO_SETTINGS_MCP_JSON = ".kiro/settings/mcp.json"
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_MCP_JSON]
 
 
+# ── The user's hook registrations (~/.kiro/hooks) ──
+# Each file is a hook: kiro-cli loads its ``*.json`` files, Crew fires them on its
+# permission path and folds the ``*.sh`` scripts into the agent specs it writes. An
+# agent that could delete or edit one would switch the person's PreToolUse gate off
+# from its next turn, so the whole directory is fenced, like the agents dir. Write
+# protection only: every reader still reads it. No Crew code writes a file there. The OS half
+# is ``sandbox_seals._resolved_kiro_hooks_targets``.
+_KIRO_HOOKS_DIR = ".kiro/hooks"
+
+
+_WRITE_PROTECTED_HOME_PATHS += [_KIRO_HOOKS_DIR]
+
+
 # ── Kiro Crew's own MCP registry (<data home>/mcp.json) ──
 # The MCP page's store: every agent spec the gateway renders merges it, and a
 # shared server's backend is launched from it outside the sandbox. Only the person
@@ -1459,6 +1476,7 @@ _KIRO_PERMISSION_RULE_LEAVES: tuple[str, ...] = (
 _KIRO_CLI_WRITE_TIER_LEAVES: tuple[str, ...] = (
     _KIRO_AGENTS_DIR,
     _KIRO_SETTINGS_MCP_JSON,
+    _KIRO_HOOKS_DIR,
     *_KIRO_PERMISSION_RULE_LEAVES,
     _KIRO_MATE_AGENTS_DIR,
     *_KIRO_MATE_STATE_LEAVES,

@@ -1014,15 +1014,13 @@ def test_the_build_child_opens_no_console_window(tmp_path: Path, monkeypatch) ->
 
 
 def _tied(monkeypatch, tied: bool) -> None:
-    """Make this platform tie the build child to the gateway, or not (Windows)."""
+    """Make this platform tie the build child to the gateway, or not."""
     from kiro_crew import memory_graph_files
 
     monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
 
 
-def test_on_windows_the_spawn_is_mains_plain_child_field_by_field(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_untied_the_spawn_is_mains_plain_child_field_by_field(tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.embeddings_child import _child_creationflags
     from kiro_crew.platform_compat import isolated_python_argv
 
@@ -1051,12 +1049,12 @@ def test_on_windows_the_spawn_is_mains_plain_child_field_by_field(
     assert "kiro_crew.memory_graph_build_child" not in seen["argv"]
 
 
-@pytest.mark.parametrize("platform, tied", [("win32", False), ("linux", True), ("darwin", True)])
-def test_only_windows_keeps_the_plain_child(monkeypatch, platform, tied) -> None:
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_every_platform_ties_the_build_child_to_its_gateway(monkeypatch, platform) -> None:
     from kiro_crew import memory_graph_files
 
-    monkeypatch.setattr(memory_graph_files.sys, "platform", platform)
-    assert memory_graph_files.child_tied_to_gateway() is tied
+    monkeypatch.setattr(sys, "platform", platform)
+    assert memory_graph_files.child_tied_to_gateway() is True
 
 
 def test_elsewhere_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
@@ -1118,7 +1116,7 @@ def test_build_in_a_child_process_writes_the_file(
     from kiro_crew import memory_graph_files
 
     if child == "plain":
-        # The plain child, which Windows always starts.
+        # The plain child, started where the tie is off.
         _tied(monkeypatch, False)
     tied = memory_graph_files.child_tied_to_gateway()
     _, _, store = two_topics
