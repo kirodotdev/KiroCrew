@@ -9965,6 +9965,9 @@
       "check_updates": "Nach Updates suchen",
       "refused": "Dieser Link kann diesen Ort nicht öffnen.",
       "open_settings": "Einstellungen öffnen"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
     }
   },
   "hooks": {

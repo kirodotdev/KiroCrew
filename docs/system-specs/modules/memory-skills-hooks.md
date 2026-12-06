@@ -6441,11 +6441,27 @@ pin anything.
   answer says it already exists and to pin it by its id. Every pin and unpin appends one
   display-only `card` row of surface `pinned` for the person, `status` `pinned` or
   `unpinned` (and `expired`, which names the memory it still sends) and `text` the
-  memory's first 80 characters (through the live window on
+  memory's first 80 characters, with the pin's `kind` and `id` beside the card at
+  `meta.memory` on a pin or unpin row (through the live window on
   the loop, else appended to the transcript off the loop); the state is the metadata
   line. The dashboard draws every `pinned` row as a plain centred line
-  (`cards/LessonSavedRow.PinnedMemoryRow`): nothing to press or focus, no hint, and
-  text that wraps, so the whole change reads on a phone. A bot's own chat draws a pin
+  (`cards/LessonSavedRow.PinnedMemoryRow`) with no hint and text that wraps. A
+  `pinned` row on the chat page (the host that provides `PinnedMemoryRevealContext`; a bot's chat on the Members page draws it plain) whose memory the chat still pins (matched by `memory`) is a button that opens the
+  chat's side panel at its Pinned memory item with that pin in view and focused
+  (`pages/chat/PinnedMemoryTab`); every other row has nothing to press or focus. The
+  item, view kind `pinned-memory`, lists every pin of the chat whole, as it reads
+  now, newest first, with no controls; it reads `GET
+  /api/chat/slots/{slot}/pinned-memory` (`handlers/pinned_memory_panel.py`: past the
+  per-slot owner checkpoint, a dashboard person only, a 403 for an app token or an
+  internal caller; the chat's own pins from its own transcript and store, the
+  binding checked again before any text leaves; `{enabled: false}` while the preview
+  is off) and exists only while that answers at least one pin, or while its read failed
+  and the closable `ErrorNotice` saying so is open (a failed read keeps the last good
+  list on screen): otherwise the + menu does not offer it and a stored tab is withheld.
+  While the read fails, a pinned row is still a button, by its own ref: pressing it
+  opens the item, opens a closed notice again and reads again, and the notice stays
+  until that read answers. A press that a settled read cannot serve (it failed, or the pin is
+  gone) is dropped, so a later good read moves no focus. A bot's own chat draws a pin
   and an unpin like a saved lesson, and none of the deleted, replaced or expired rows,
   as it draws no notice (`crewmateBubbles.isCrewmateChatRow`). A `remember_and_pin`
   of a new lesson draws only its pin row (`pin_follows` on the lessons route); a save

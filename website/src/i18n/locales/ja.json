@@ -9758,6 +9758,9 @@
       "check_updates": "アップデートを確認",
       "refused": "このリンクではその場所を開けません。",
       "open_settings": "設定を開く"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
     }
   },
   "hooks": {

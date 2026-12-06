@@ -337,7 +337,9 @@ compacted, each pinned memory is sent to the agent again as it reads now, so an 
 on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
 and the chat says so once; the chat also says once when a pinned lesson was replaced by
 a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
-still sent). A line in the chat shows each memory pinned or unpinned. A chat forked from
+still sent). A line in the chat shows each memory pinned or unpinned. Press the line of
+a memory that is still pinned to read it whole in the chat's side panel, under
+**Pinned memory**, which lists every memory the chat pins now, newest first. A chat forked from
 this one keeps its pins when it uses the same memory. A chat can pin as many memories
 as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
 out so it can unpin the ones the chat no longer needs.
