@@ -141,6 +141,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # report that lands in a mode the session may not hold stops the captured
         # process before its reader can dispatch an agent-started turn.
         self._claude_confirmed_mode: str | None = None
+        # The mode the session's latest bounded mode report names, written by
+        # _track_claude_starting_mode and _read_message; only the unasked-call audit reads it.
+        self._claude_reported_mode: str | None = None
         self._claude_mode_watched = False
         self._claude_mode_restore_due = False
         # Set by the installed-policy deny hook for the process it queued to stop,
