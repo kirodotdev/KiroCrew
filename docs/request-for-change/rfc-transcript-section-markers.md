@@ -1,6 +1,6 @@
 ---
 title: Transcript Section Markers — chapter breaks for one-at-a-time work
-status: draft
+status: accepted
 author: rnoack
 created: 2026-08-29
 last-audited: 2026-11-19
@@ -13,8 +13,11 @@ superseded-by: []
 ---
 # RFC: Transcript Section Markers — chapter breaks for one-at-a-time work
 
-- Status: draft — nothing implemented. All four phases are proposals; phases 3
-  and 4 are blocked on open questions.
+- Status: accepted by maintainer bolichen97
+  [on #36104](https://github.com/kirodotdev/KiroCrew/pull/36104#issuecomment-7448266387)
+  on 2026-12-06, on one condition: section markers are a chat setting that is
+  off by default (§5.10). Nothing is implemented yet. Phases 3 and 4 are still
+  blocked on open questions.
 - Author: rnoack
 - Created: 2026-08-29
 - Verified on `main` at `202770d13`. Code is cited by symbol; where a file is
@@ -408,12 +411,36 @@ all roles, carrying the label. The role is not in the
 never-persisted transient set `{chunk, done, streaming, queued, permission}`
 (`dashboard/state_parts/transcript_rows.py`).
 
+### 5.10 Off by default: the `dashboard.section_markers` setting
+
+The maintainer's condition for accepting this RFC: section markers are a chat
+setting that is off by default.
+
+- **Where it lives:** `dashboard.section_markers`, a `bool` defaulting to
+  `False` in `config/sections_dashboard.py`. It is shown under Settings →
+  Developer → Feature Previews, next to `dashboard.crewmate_threads`, which is
+  the precedent for a default-off chat feature read live with no restart.
+- **Off:** an agent's `section_marker` call does nothing visible. The tool
+  returns a plain string saying section markers are off, and encodes no
+  directive. The applier checks the setting again, because it can change
+  between the tool call and the apply, and writes no row. A marker row already
+  on disk from a time the setting was on is drawn as nothing. The transcript
+  renders exactly as it does without this RFC: no rule and no collapse.
+- **On:** the behaviour in §5.1–§5.9 applies: Phase 1's labelled rule, then
+  Phase 2's default collapse.
+- **Who reads it:** unit 2 (the `section_marker` tool and its applier branch)
+  and unit 4 (the row renderer in both renderer paths). Phase 2's collapse
+  derives from the markers the renderer draws, so it is off when they are.
+  The hold in §5.4 does not read it: with the setting off it never receives a
+  marker.
+
 ## 6. Phases
 
 What changes, at a glance:
 
 | Layer | Change |
 | ------------------ | ---------------------------------------------------------------------- |
+| Setting | `dashboard.section_markers`, default off (§5.10), read by the tool, the applier and the renderer |
 | MCP tool | new `section_marker(label?, collapse_earlier?)` in `mcp_tools/` |
 | Directive registry | add to `DIRECTIVE_TOOLS` (`session_directive.py`) |
 | Applier | new branch in `dashboard/session_directive_apply.py` |
@@ -429,8 +456,8 @@ are assertions, not intentions.
 
 ### Phase 1 — the event and the rule (no collapse)
 
-Add the role, the directive, the applier, and a renderer in both paths that draws
-an inline labelled rule. No collapse behaviour.
+Add the setting, the role, the directive, the applier, and a renderer in both
+paths that draws an inline labelled rule. No collapse behaviour.
 
 Ships alone: a labelled divider is useful by itself in a long session.
 
@@ -447,6 +474,9 @@ Exit criteria:
    refusal string naming the full hold (the cap is inherited; `429
    deferred_notes_full` is the `/note` HTTP route's answer, and a directive has
    no HTTP status).
+6. With `dashboard.section_markers` off, which is the default, a `section_marker`
+   call writes no row, and a session holding marker rows renders in `ChatPage`
+   and `ChatPane` with no rule.
 
 ### Phase 2 — default collapse and the summary bar
 
@@ -463,6 +493,8 @@ Exit criteria:
 4. A session with zero markers renders byte-identically to today.
 5. The summary bar and `EarlierMessagesBar` never render as two similar stacked
    bars (§5.8).
+6. With `dashboard.section_markers` off, a session holding markers shows every
+   row, with no summary bar and no collapse.
 
 ### Phase 3 — persisted expand override *(blocked on open question 2)*
 
