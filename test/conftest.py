@@ -451,6 +451,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_intent_answers,
+    _reset_discord_thread_titles,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
 
