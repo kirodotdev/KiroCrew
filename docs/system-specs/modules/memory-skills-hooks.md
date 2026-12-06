@@ -2321,6 +2321,11 @@ zooms into the focused cluster, and Escape clears it; Escape anywhere on the
 page also cancels an active box drag or a pending count and clears the selection,
 through the shared Escape stack (`useEscapeLayer`); a cancelled drag selects
 nothing on pointer-up, and a cancelled count cannot restore the selection.
+The selection has one clear (`clearSelection`, which moves `selectGen`) and one
+writer of a count's answer (`takeSelection`, which takes it only under the
+generation it was asked at): Escape, a click on empty canvas, a new box, a kind
+change, new search words, a new layout and Copy to all clear through it, so a
+count that lands after any of them is dropped.
 Labels and the focus ring are DOM text over the canvas. Tags are filter toggles in rows and in the detail panel, which
 shows each score as its bare value, the grouped source label (raw source on
 hover), one Created time and plain-text revisions ("Edited · time", "Current").
