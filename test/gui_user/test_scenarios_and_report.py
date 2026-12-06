@@ -27,7 +27,7 @@ SEED_HOME_PY = Path(__file__).resolve().parents[2] / "scripts" / "gui-user-test"
 
 SHIPPED_SMOKE = {
     "apps-discover-enable-auto-improvement",
-    "apps-library-enable-ops-mission-control",
+    "apps-library-enable-dev-fleet",
     "artifacts-library-table-and-kind-filter",
     "auth-sign-in-card-signed-out",
     "capabilities-agents-list-and-open-editor",
@@ -355,7 +355,7 @@ class TestShippedScenarios:
             "files": ["chat-files-side-panel-browse"],
             "apps": [
                 "apps-discover-enable-auto-improvement",
-                "apps-library-enable-ops-mission-control",
+                "apps-library-enable-dev-fleet",
             ],
             "task-runner": ["taskrunner-projects-page-compose"],
             "schedule": [

@@ -84,9 +84,6 @@ apps/builtins/dev_fleet/worktree_ops.py::_prune_task
 apps/builtins/dev_fleet/worktree_ops.py::_refresher_task
 apps/builtins/dev_fleet/worktree_ops_pods.py::_WT_LOCKS
 apps/builtins/dev_fleet/worktree_ops_sync.py::_SYNC_RID
-apps/builtins/ops_mission_control/backend/providers/incidentio.py::_roster_cache
-apps/builtins/ops_mission_control/backend/providers/schedule_file.py::_login_cache
-apps/builtins/ops_mission_control/backend/registry.py::_registry
 apps/credential_masks.py::_cache
 apps/dev_mode.py::_dev_apps_cache
 apps/dev_mode.py::_watch_task

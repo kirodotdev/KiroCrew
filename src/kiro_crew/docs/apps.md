@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Five apps ship inside the Kiro Crew package (Dev Fleet,
+backend process. Four apps ship inside the Kiro Crew package (Dev Fleet,
 Workflows and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -74,7 +74,6 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-| **Ops Mission Control** (`ops-mission-control`) | An autonomous ops first responder: claims what fires, investigates it, proposes a fix, and keeps what it learns. |
 
 ### Your cloud
 
@@ -97,8 +96,7 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Auto-Improvement ships four and Ops Mission Control two (the agents
-  its scheduled jobs run on). They are
+- **Agents.** Auto-Improvement ships four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
 - **Skills.** Auto-Improvement and Dev Fleet each add one or
@@ -106,11 +104,9 @@ may ship its own. Registration happens on enable and is undone on disable.
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
-- **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
-  enable and removed on disable.
 
-An app can also declare command-line tools it wants on your `PATH` — `aws` and
-`gh` for Ops Mission Control. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH` — `gh` or
+`glab` for Auto-Improvement. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 
