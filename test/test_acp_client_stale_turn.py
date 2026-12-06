@@ -1612,7 +1612,7 @@ class TestPerBackendStaleTurnTimeout:
 
         self._write_watchdog_overrides(
             isolated_config_home,
-            {"antigravity": 0, "kiro": -5, "claude": True, "codex": "bad"},
+            {"antigravity": 0, "kiro": -5, "claude": True, "codex": "bad", "   ": 240},
         )
         assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
         assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0

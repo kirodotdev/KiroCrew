@@ -923,12 +923,14 @@ class TestWatchdogClientStaleTurnTimeouts:
         )
         assert cfg.watchdog.client_stale_turn_timeouts == {"antigravity": 750.0}
 
-        # Non-finite values (NaN / Inf) and non-string keys are also dropped.
+        # Non-finite values (NaN / Inf), non-string keys, and whitespace-only
+        # non-empty keys (which would otherwise alias ACP_BACKEND_KIRO == "") are dropped.
         assert _coerce_client_stale_turn_timeouts(
             {
                 "antigravity": 600,
                 "nan_key": float("nan"),
                 "inf_key": float("inf"),
+                "   ": 300,
                 123: 300,
             }
         ) == {"antigravity": 600.0}
