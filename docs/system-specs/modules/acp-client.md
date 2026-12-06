@@ -5027,8 +5027,11 @@ stands for needs a turn that produced something; the log line and metric still
 carry the oracle's `DEAD` and its evidence. So before a first frame the bound is
 `watchdog.stale_window_secs` for UNKNOWN and DEAD, `watchdog.model_silent_probe_secs`
 for `established_flat` and `platform_limited`, and `watchdog.tool_stall_hard_cap_secs`
-for WORKING. After it, a DEAD reading probes at once, as it did after text. The per-chat `AcpClient`'s
-90 s stale-turn gate ("Stale-turn gate" above) still starts only after text, unless a retryable provider line logged on stderr since the last frame arms it.
+for WORKING. After it, a DEAD reading probes at once, as it did after text. The
+per-chat `AcpClient`'s stale-turn gate (using the backend's configured stale-turn
+window: 90 s by default, 600 s for Antigravity; "Stale-turn gate" above) still
+starts only after text, unless a retryable provider line logged on stderr since
+the last frame arms it.
 
 **Both idle clocks measure BACKEND silence, so consumer time is subtracted from them.** `_dispatch_events` is an async generator: it is suspended at its `yield` for the whole of a consumer-side await (a tool approval, an IM send, a hook), and `last_data_ts` does not advance while suspended. Charging that interval to the runtime lets the arm cancel a turn moments *after* a human approves a tool — and at that instant the tool has not started, so the oracle draws `UNKNOWN` or `DEAD`, and `DEAD` acts immediately regardless of the window. `prompt()` therefore times each park around its single re-yield (`_parked_since` → `_parked_total`, cleared in a `finally` so an abandoned generator does not read as parked forever), and the timeout arm subtracts the park accumulated since `last_data_ts` was taken. Both clocks take the correction from the baseline of the frame or touch they measure from, so it is exact.
 

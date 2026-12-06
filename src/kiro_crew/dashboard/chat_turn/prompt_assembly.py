@@ -111,8 +111,8 @@ if TYPE_CHECKING:
 # consolidation does not contend here -- it runs on its own memory-background
 # pool, not on the embed pool these slots gate.)
 # Sized well above a healthy build joining a busy pool yet strictly below the
-# backend's post-dispatch stall detector (``_STALE_TURN_TIMEOUT``, 90s), so a
-# saturated pool reads as a clear turn error here rather than later as a stall.
+# backend's configured stale-turn window (90s by default, 600s for Antigravity),
+# so a saturated pool reads as a clear turn error here rather than later as a stall.
 _BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 
 

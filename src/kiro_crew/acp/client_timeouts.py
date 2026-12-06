@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 
 from kiro_crew import constants
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY, backend_to_stored
@@ -231,29 +230,22 @@ _STALE_TURN_TIMEOUT_MAX_FRACTION = 0.9
 def _configured_stale_turn_timeouts() -> dict[str, float]:
     """Read per-backend stale-turn overrides from ``watchdog.client_stale_turn_timeouts``.
 
-    Memoized via ``config.load_memo`` so repeated turns skip full config
-    rebuilds while config files are unchanged, and degrades to ``{}`` when
-    config cannot be loaded.
+    Key/value normalization and validation happen once in
+    ``config.section_builders._coerce_client_stale_turn_timeouts`` when
+    ``KiroCrewConfig.load()`` builds ``WatchdogConfig``. Memoized via
+    ``config.load_memo`` so repeated turns skip full config rebuilds while
+    config files are unchanged, and degrades to ``{}`` when config cannot be
+    loaded.
     """
     try:
         from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
         def _read(cfg: KiroCrewConfig) -> tuple[tuple[str, float], ...]:
-            raw = getattr(cfg.watchdog, "client_stale_turn_timeouts", None)
-            if not isinstance(raw, dict):
+            configured = cfg.watchdog.client_stale_turn_timeouts
+            if not isinstance(configured, dict):
                 return ()
-            items: list[tuple[str, float]] = []
-            for key, value in raw.items():
-                if not isinstance(key, str) or (key and not key.strip()) or isinstance(value, bool):
-                    continue
-                try:
-                    secs = float(value)
-                except (TypeError, ValueError):
-                    continue
-                if math.isfinite(secs) and secs > 0:
-                    items.append((key.strip().lower(), secs))
-            return tuple(items)
+            return tuple(configured.items())
 
         return dict(
             load_memo.memoized(
@@ -329,8 +321,9 @@ async def _resolve_stale_turn_timeout_async(backend: str) -> float:
 # CONTRACT FOR BACKEND AUTHORS: a backend that emits NO frame at all while a
 # tool runs gets exactly this window for the whole tool, so a >10min build must
 # either stream tool_call_update progress frames or ping the session-keepalive
-# endpoint (both reset the clock).  This window — not the ~90s stale-turn
-# cutoff — is what governs an open tool call's silence.
+# endpoint (both reset the clock).  This window — not the backend's configured
+# stale-turn window (90s by default, 600s for Antigravity) — is what governs an
+# open tool call's silence.
 #
 # It must sit strictly ABOVE the longest wait a harness's own built-in tool may
 # legally spend silent, or a call the model was allowed to make is reaped as a

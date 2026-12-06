@@ -1617,9 +1617,21 @@ class TestPerBackendStaleTurnTimeout:
         assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
         assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0
 
+        from types import SimpleNamespace
+
+        from kiro_crew.config import load_memo
+
+        # Defensive fallback when a loaded config carries a non-dict value.
+        load_memo.forget()
+        fake_cfg = SimpleNamespace(watchdog=SimpleNamespace(client_stale_turn_timeouts=None))
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: fake_cfg))
+        assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
+        assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0
+
         def _broken_load(cls):
             raise OSError("unreadable")
 
+        load_memo.forget()
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_broken_load))
         assert resolve_stale_turn_timeout(ACP_BACKEND_ANTIGRAVITY) == 600.0
         assert resolve_stale_turn_timeout(ACP_BACKEND_KIRO) == 90.0

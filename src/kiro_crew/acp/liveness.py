@@ -1,8 +1,9 @@
 """Per-session liveness oracle — wellness is the detector, timeouts are the backstop.
 
-A timeout is a poor death detector: a stale-turn window (90s) or a tool-stall
-window (600s) kills healthy-but-slow work — a silent 30-minute redirected
-build, a ``wait(1800)`` poll, or a long non-streamed reasoning stretch. This
+A timeout is a poor death detector: a backend's configured stale-turn window
+(90s by default, 600s for Antigravity) or a tool-stall window (600s) kills
+healthy-but-slow work — a silent 30-minute redirected build, a ``wait(1800)``
+poll, or a long non-streamed reasoning stretch. This
 module inverts that shape: an EFFECTIVE per-session oracle returns a verdict
 with evidence, so the watchdog in ``session_handle_dispatch.py`` acts FASTER on real
 deaths and never on healthy work.

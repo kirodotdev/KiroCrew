@@ -1163,7 +1163,8 @@ def _retire_liveness_state(self: AcpClient) -> None:
     and both must retire the future TOGETHER with the oracle. Their lifetimes
     cannot diverge: if only the oracle were replaced, a walk wedged during the
     previous turn would answer every later poll with "prior consult still in
-    flight", so the new turn never samples its own process and the 90s cutoff
+    flight", so the new turn never samples its own process and the backend's
+    configured stale-turn window (90s by default, 600s for Antigravity)
     completes it early — the truncation this gate exists to prevent.
 
     Releasing the future costs at most one abandoned worker per boundary
