@@ -11317,7 +11317,7 @@
         "fork_inherits_pin": true,
         "auto_open_browser": true,
         "prevent_sleep": false,
-        "warm_task_brief": true,
+        "warm_task_brief": false,
         "quick_send": false,
         "model_picker_configured": false,
         "model_picker_hidden_models": [],
@@ -12622,7 +12622,7 @@
       "help": "When you return to a conductor mode chat or a bot thread after 30 minutes away, post a catch-up brief of its work. Off: a return posts no brief. Takes effect on the next return; no restart.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.quick_send",

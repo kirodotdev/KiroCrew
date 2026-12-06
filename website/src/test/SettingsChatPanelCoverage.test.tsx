@@ -763,27 +763,27 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
-  it('shows Since you left briefs right after Session summaries, on by default, and PATCHes it off', async () => {
+  it('shows Since you left briefs right after Session summaries, off by default, and PATCHes it on', async () => {
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
     const switches = screen.getAllByRole('switch')
     expect(switches.indexOf(sw)).toBe(switches.indexOf(screen.getByRole('switch', { name: 'Session summaries' })) + 1)
-    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
     expect(document.querySelector('[data-setting-key="dashboard.warm_task_brief"]')).toContainElement(sw)
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
     )
   })
 
-  it('reflects a stored-off Since you left briefs flag and turns it back on', async () => {
-    seedMc({ dashboard: { warm_task_brief: false } })
+  it('reflects a stored-on Since you left briefs flag and turns it back off', async () => {
+    seedMc({ dashboard: { warm_task_brief: true } })
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
     )
   })
 
