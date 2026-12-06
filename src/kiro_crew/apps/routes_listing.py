@@ -231,7 +231,11 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
-    return web.json_response(apps)
+    from kiro_crew.dashboard.conditional_get import conditional_json_response
+
+    # The dashboard re-reads this list on every load, tab return and reconnect, and
+    # each row carries its app's whole manifest: an unchanged list answers 304.
+    return await conditional_json_response(request, json.dumps(apps).encode())
 
 
 def _provider_is_configured(app_name: str, pp: dict[str, Any]) -> bool:
