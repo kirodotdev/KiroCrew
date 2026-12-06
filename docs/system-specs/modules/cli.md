@@ -2214,6 +2214,11 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    concurrently from another terminal can move the ref but never what this
    command checked and applies. A pin that cannot be resolved (or times out)
    is refused with a non-zero exit before anything else is judged.
+   The fetch (`UPDATE_FETCH_TIMEOUT_S`, 300 s) and the `git ls-remote` a checkout
+   on no branch or a `--release` update asks first (60 s) run through
+   `platform_compat.run_killing_tree_on_timeout`, so on Windows a timeout also
+   ends the real `git.exe` behind Git for Windows' `cmd\git.exe` launcher, and
+   the update exits with its timed-out message instead of waiting for that child.
    The reset only runs for a FAST-FORWARDABLE checkout — behind its upstream
    and not ahead of it (`git rev-list --count --left-right
    HEAD...<oid>` shows behind > 0, ahead = 0) — mirroring the

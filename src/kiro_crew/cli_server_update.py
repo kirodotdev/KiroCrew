@@ -93,7 +93,7 @@ def _remote_refs_present(
     message (``"branches"``, ``"release tags"``).
     """
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` for the same reason as the fetch in `_update`.
             ["git", "ls-remote", "--upload-pack=git-upload-pack", "origin", *refs],
             cwd=proj,
@@ -516,7 +516,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # Fetch + reset --hard: no merge conflicts, untracked files preserved
     print("  ⬇️  git fetch…")
     try:
-        result = subprocess.run(
+        result = platform_compat.run_killing_tree_on_timeout(
             # `--upload-pack` beats every configured upload-pack (an env pin does
             # not: git takes the first value it reads, the repository's). The bare
             # name is what an ssh server accepts.
