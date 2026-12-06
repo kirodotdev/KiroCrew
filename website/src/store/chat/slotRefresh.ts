@@ -762,8 +762,15 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       if (!raced && liveRows.some(m => m.role === 'assistant')) state.messages = state.messages.filter(m => m.role !== 'streaming')
       const viewIds = new Set(identitiesOf(rowsBeforeRefresh))
       for (const row of liveRows) {
+        const rowAt = rowsBeforeRefresh.indexOf(row)
         let at = -1
-        for (let prev = rowsBeforeRefresh.indexOf(row) - 1; prev >= 0 && at < 0; prev -= 1) {
+        for (let prev = rowAt - 1; prev >= 0 && at < 0; prev -= 1) {
+          // The reply streaming right above the row (a stop card pressed under it)
+          // has no identity; the rebuilt view's own streaming row stands for it.
+          if (prev === rowAt - 1 && rowsBeforeRefresh[prev].role === 'streaming') {
+            at = state.messages.findLastIndex(m => m.role === 'streaming')
+            continue
+          }
           const ids = rowIdentities(rowsBeforeRefresh[prev])
           if (ids.length) at = state.messages.findIndex(m => rowIdentities(m).some(id => ids.includes(id)))
         }

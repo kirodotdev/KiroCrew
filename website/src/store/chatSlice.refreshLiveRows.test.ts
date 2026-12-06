@@ -64,6 +64,8 @@ const rows = (store: Store) => store.getState().chat.messages.map(m => `${m.role
 const USER: Row = { role: 'user', content: 'q', cls: 'msg msg-u', ts: TS, meta: { mid: 'u1' } }
 const SEGMENT: Row = { role: 'assistant', content: 'abcde', cls: 'msg msg-a', ts: TS, meta: { mid: 'a1' } }
 const TOOL: Row = { role: 'tool', content: 'ls', cls: 'msg msg-t', ts: TS, meta: { mid: 't1', tool_call_id: 'c1' } }
+const STOP_META = { kind: 'stop_event', id: 'stop-1', state: 'stopping' }
+const STOP: Row = { role: 'system', content: JSON.stringify(STOP_META), cls: JSON.stringify(STOP_META), ts: TS, meta: { ...STOP_META, mid: 's9' } }
 const fold = (seq: number): Row => ({ role: 'streaming', content: 'abcde'.slice(0, seq), cls: 'msg msg-a', seq, gen: GEN })
 const live = (store: Store, row: Row) => store.dispatch(sseChatMessage({ slot: A, role: row.role, content: row.content, cls: row.cls, ts: row.ts, meta: row.meta }))
 
@@ -83,6 +85,18 @@ describe('refreshSlot.fulfilled keeps the rows live frames added while its page 
     PAGES = {}
     RUNNING = {}
     DURING_FETCH = {}
+  })
+
+  it('keeps a stop card below the streaming reply it followed', async () => {
+    const store = await streamingOnScreen()
+    PAGES[A] = [USER, fold(5)]
+    DURING_FETCH[A] = () => {
+      live(store, STOP)
+    }
+
+    await store.dispatch(refreshSlot(A))
+
+    expect(rows(store)).toEqual(['user:q', 'streaming:abcde', `system:${STOP.content}`])
   })
 
   it('keeps a finalized segment and its tool row beside the live reply', async () => {
