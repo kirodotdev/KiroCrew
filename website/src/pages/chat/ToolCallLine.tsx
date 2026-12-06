@@ -207,7 +207,7 @@ function WaitRemainingLabel({ deadlineTs }: { deadlineTs: number }) {
   return <>{i18nT('pages.chat.toolCallLine.wait_remaining', { time: label })}</>
 }
 
-type ToolCallLineProps = { message: ChatMessage; running: boolean; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
+type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
   /** True while the transcript is streaming at high frequency (host-derived
    *  from useStreamIdle). Gates the entrance/status height eases: a hot-stream
    *  mount lands at full height in one frame, a quiet-transcript mount keeps
@@ -286,7 +286,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const e = lookupLogEntry(index, toolCallId, label)
   if (e) {
     const rejected = !!e.rejected || wasRejectedByPerm()
-    const isDone = toolReturned(e) || rejected || autoDenied || !slotRunning
+    const isDone = toolReturned(e) || !!e.turn_ended || rejected || autoDenied || !slotRunning
     // A log entry seeded from `tool_status` (a slot this tab did not watch)
     // has no input or output. The persisted row carries both, and for a call
     // that still runs it holds the progress the watch-ack catch-up restored.
@@ -443,7 +443,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
   const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
     const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.rejected
+    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
   })
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
@@ -505,7 +505,7 @@ export default memo(function ToolCallLine(props: ToolCallLineProps) {
 
 // Not memo()ized: the wrapper above is the memo boundary, and every store
 // read below subscribes on its own.
-function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false }: ToolCallLineProps) {
+function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false }: ToolCallLineProps) {
   // memo() bails out of the provider-level repaint; subscribe directly. The
   // generation is also a dependency of the derived-title memo below, whose
   // `i18nT` output would otherwise stay in the previous locale after a switch.
@@ -571,8 +571,9 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
   const isRun = runMembers.length > 1
 
   // The tool log is authoritative here: its output/rejection/turn-running
-  // state survives the ACP initial-call → update handoff, while the parent
-  // `running` prop is not present on every historical/live rendering path.
+  // state survives the ACP initial-call → update handoff. The host passes no
+  // running flag: one derived from the slot state would flip for every tool
+  // row of the turn and re-render each of them without changing any.
   // `isDone` already folds in a merged run's still-running members.
   const turnRunning = !isDone
 

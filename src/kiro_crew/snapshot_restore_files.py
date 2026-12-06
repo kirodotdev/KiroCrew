@@ -51,11 +51,14 @@ def _restore_files_at(
     fds: tuple[int, int, int],
     names: list[tuple[str, str]],
     installed: set[str] | None,
+    sidecars: Callable[[str], tuple[str, ...]],
 ) -> None:
     """The pinned half of :func:`_backup_and_copy` for the files of one directory.
 
     *fds* are the snapshot, data-home and backup descriptors of that directory; each
     entry of *names* is ``(path relative to the data home, name in that directory)``.
+    *sidecars* names the files that move aside with one (a database's ``-wal``); the
+    caller passes its own, so a patch of it there reaches this loop too.
     """
     src_fd, dst_fd, backup_fd = fds
     for f, name in names:
@@ -88,6 +91,9 @@ def _restore_files_at(
             if installed is not None:
                 installed.discard(f)
             raise
+        for side in sidecars(name):
+            if pinned_fs.stat_at(dst_fd, side) is not None:
+                os.rename(side, side, src_dir_fd=dst_fd, dst_dir_fd=backup_fd)
         try:
             copied = pinned_fs.copy_file_pinned(
                 str(snap / f),

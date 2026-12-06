@@ -329,6 +329,24 @@ checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` a
 ``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
 ``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
 spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
+
+Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
+
+Level 57 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
+
+Level 58 adds ``ctx.slack.link_thread``: an app links a thread it posted to a chat slot it
+owns, so a reply there reaches that slot. The link is checked as a post is, recorded as the
+app's in the sandbox-hidden post store before the binding is written, and invisible to
+both routing directions until that write lands; every turn mirrored into the thread asks
+the app's grant and governance again. It adds no backend SDK name: a refusal is
+``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
+``channel_agent_mismatch`` and ``link_limit``.
 """
 
-APP_SDK_LEVEL = 55
+APP_SDK_LEVEL = 58

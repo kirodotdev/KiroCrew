@@ -25,6 +25,7 @@ to the first user message and then to the session key, which turns a ranking
 label into prompt text and removes any way to tell a named conversation from an
 unnamed one. The tests below pin that only an explicit title is read.
 """
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -135,7 +136,9 @@ class TestClosedConversations:
     @pytest.mark.asyncio
     async def test_a_persisted_title_names_a_closed_conversation(self, tmp_path):
         log = ConversationLog(tmp_path)
-        log.set_title(slot_transcript_key("chat-1-1"), "Telemetry cost page")
+        await asyncio.to_thread(
+            log.set_title, slot_transcript_key("chat-1-1"), "Telemetry cost page"
+        )
 
         out = await _with_conversation_titles(
             _request({}, conversation_log=log), _cost("chat-1-1")
@@ -147,7 +150,7 @@ class TestClosedConversations:
         # The shape a naive f"dashboard_{slot}" join silently misses.
         slot_key = "slack_1785370133.085469"
         log = ConversationLog(tmp_path)
-        log.set_title(slot_transcript_key(slot_key), "Support thread")
+        await asyncio.to_thread(log.set_title, slot_transcript_key(slot_key), "Support thread")
 
         out = await _with_conversation_titles(
             _request({}, conversation_log=log), _cost(slot_key)
@@ -159,7 +162,7 @@ class TestClosedConversations:
         # A rename lands on the slot first and is flushed to the transcript on a
         # worker thread, so the live value is the fresher of the two.
         log = ConversationLog(tmp_path)
-        log.set_title(slot_transcript_key("chat-1-1"), "Old name")
+        await asyncio.to_thread(log.set_title, slot_transcript_key("chat-1-1"), "Old name")
         slots = {"chat-1-1": SimpleNamespace(display_title="New name")}
 
         out = await _with_conversation_titles(
@@ -193,7 +196,7 @@ class TestClosedConversations:
         token = github_classic(seed=61)
         leaked = "notes for " + token
         log = ConversationLog(tmp_path)
-        log.set_title(slot_transcript_key("chat-1-1"), leaked)
+        await asyncio.to_thread(log.set_title, slot_transcript_key("chat-1-1"), leaked)
 
         out = await _with_conversation_titles(
             _request({}, conversation_log=log), _cost("chat-1-1")
@@ -205,7 +208,9 @@ class TestClosedConversations:
     @pytest.mark.asyncio
     async def test_rows_sharing_one_transcript_are_read_once(self, tmp_path):
         log = ConversationLog(tmp_path)
-        log.set_title(slot_transcript_key("chat-1-1"), "Telemetry cost page")
+        await asyncio.to_thread(
+            log.set_title, slot_transcript_key("chat-1-1"), "Telemetry cost page"
+        )
         reads: list[str] = []
         real = log.get_metadata
 

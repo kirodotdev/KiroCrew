@@ -1293,10 +1293,10 @@ def antigravity_cached_negative() -> bool:
 
 
 def antigravity_install_hint() -> str:
-    """The registry/version guidance shared with the spawn failure."""
-    from kiro_crew.acp.harness.antigravity import ANTIGRAVITY_INSTALL_HINT
+    """The install steps for this host's archive, with the verified-version rule."""
+    from kiro_crew.acp.harness.antigravity import antigravity_install_hint as _hint
 
-    return ANTIGRAVITY_INSTALL_HINT
+    return _hint()
 
 
 def self_served_cached_negative(backend: str) -> bool:

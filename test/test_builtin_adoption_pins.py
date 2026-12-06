@@ -1436,6 +1436,17 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         (
             {},
+            {
+                "backend/pods.py": (
+                    "async def f(ctx, p):\n"
+                    "    async with ctx.checkout_start_reservation(p) as ok:\n"
+                    "        return ok\n"
+                )
+            },
+            {"ctx.checkout_start_reservation": 57},
+        ),
+        (
+            {},
             {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
             {"ctx.members": 36},
         ),

@@ -380,6 +380,8 @@ export default function SteeringTab() {
   useEffect(() => { selectedKeyRef.current = selectedKey }, [selectedKey])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  // The text Edit opened with, so an untouched editor closes without asking.
+  const draftSeedRef = useRef('')
   /** The project key in force when the draft was loaded.
    *
    *  Save must be judged against the project the CONTENT came from, not
@@ -663,7 +665,23 @@ export default function SteeringTab() {
     return Object.keys(out).length ? out : undefined
   }
 
-  const select = (f: SteeringFile) => { userPickedRef.current = true; setSelectedKey(f.key); setEditing(false); openDetail() }
+  /** Run `leave` at once when the editor holds nothing new; otherwise ask
+   *  first, and keep the edit when the user says no. */
+  const leaveEditor = (leave: () => void) => {
+    const dirty = editing && (draft !== draftSeedRef.current || changedDeclaration() !== undefined)
+    if (!dirty) { leave(); return }
+    void confirm({
+      title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.overview.mcpTab.discard'),
+    }).then(ok => { if (ok) leave() })
+  }
+
+  const select = (f: SteeringFile) => {
+    // The open file's own row returns to its editor: on a narrow screen it is
+    // the only way back from the list, so it must not close the edit.
+    if (editing && f.key === selectedKey) { openDetail(); return }
+    leaveEditor(() => { userPickedRef.current = true; setSelectedKey(f.key); setEditing(false); openDetail() })
+  }
 
   const renderRow = (f: SteeringFile) => {
     const isSel = f.key === selectedKey
@@ -910,7 +928,7 @@ export default function SteeringTab() {
                   </div>
                   <div className="flex gap-2 shrink-0">
                     {editing ? (<>
-                      <Btn onClick={() => setEditing(false)}>{i18nT('pages.overview.steeringTab.cancel')}</Btn>
+                      <Btn onClick={() => leaveEditor(() => setEditing(false))}>{i18nT('pages.overview.steeringTab.cancel')}</Btn>
                       <Btn primary disabled={!draft.trim() || updateFile.isPending || (draftMode === 'fileMatch' && !normalizePattern(draftPattern))} onClick={() => updateFile.mutate({ key: selected.key, content: draft, declaration: changedDeclaration() })}>{i18nT('pages.overview.steeringTab.save')}</Btn>
                     </>) : (<>
                       {/* Disabled rather than hidden for a linked entry, so the
@@ -919,7 +937,7 @@ export default function SteeringTab() {
                       <Btn
                         disabled={detail === undefined || selectedReadOnly}
                         title={selectedReadOnly ? linkedReason(selected) : undefined}
-                        onClick={() => { setDraft(detail?.content ?? ''); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
+                        onClick={() => { draftSeedRef.current = detail?.content ?? ''; setDraft(detail?.content ?? ''); setDraftProjectKey(projectKey); setDraftMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setDraftPattern(selected.file_match_pattern || ''); /* An unrecognised declaration resolves to `always`, so seeding either
    side from it is wrong, and the two failures are opposite. Seeding the
    BASE from it makes picking `always` a no-op, leaving the warning chip
    in place — a silent retry loop on the very failure this tab ends.

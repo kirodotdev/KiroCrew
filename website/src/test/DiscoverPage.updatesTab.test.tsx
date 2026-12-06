@@ -38,6 +38,8 @@ const mocks = vi.hoisted(() => ({
   updateAppNav: vi.fn(),
   openDetail: vi.fn(),
   announce: vi.fn(),
+  refreshAppStore: vi.fn(),
+  refreshRegistries: vi.fn(),
 }))
 
 // Data identity is pinned in useAppsData's own tests — here it is a fixture
@@ -74,7 +76,11 @@ vi.mock('../pages/apps/useAppActions', async () => {
 })
 
 vi.mock('../api/client', () => ({
-  api: { updateApp: (...a: unknown[]) => mocks.apiUpdateApp(...a) },
+  api: {
+    updateApp: (...a: unknown[]) => mocks.apiUpdateApp(...a),
+    refreshAppStore: (...a: unknown[]) => mocks.refreshAppStore(...a),
+    refreshRegistries: (...a: unknown[]) => mocks.refreshRegistries(...a),
+  },
 }))
 
 vi.mock('../i18n/t', async importOriginal => {
@@ -183,6 +189,8 @@ beforeEach(() => {
   sessionStorage.clear()
   mocks.appsData.mockReturnValue(baseData())
   mocks.apiUpdateApp.mockResolvedValue(undefined)
+  mocks.refreshAppStore.mockResolvedValue({ ok: true })
+  mocks.refreshRegistries.mockResolvedValue({ ok: true, registries: [] })
 })
 
 describe('Discover sub-tabs — URL sync', () => {
@@ -373,5 +381,52 @@ describe('Updates sub-page — empty state', () => {
     renderDiscover('/apps/-/updates')
     expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
     expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
+
+    // A failed read only needs its query again.
+    fireEvent.click(screen.getByRole('button', { name: 'pages.discoverPage.updates_retry' }))
+    expect(mocks.announce).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshAppStore).not.toHaveBeenCalled()
+  })
+
+  it('an offline catalog listing never asserts the false all-clear, even after its notice is dismissed', async () => {
+    // The listing answered 200 without the catalog's rows: the apps only the
+    // catalog lists are missing, so an empty worklist is not an all-clear.
+    mocks.appsData.mockReturnValue(baseData({
+      installedApps: [], updatables: [], catalogUnavailable: true, registryFetchFailures: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+    expect(screen.queryByText('pages.discoverPage.updates_empty')).not.toBeInTheDocument()
+
+    const notice = screen.getByTestId('registry-fetch-notice')
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss/i }))
+    expect(screen.queryByTestId('registry-fetch-notice')).not.toBeInTheDocument()
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_check_failed')
+
+    // Retry takes the store refresh, which drops the catalog's remembered
+    // failure; a bare refetch would answer from that memory.
+    fireEvent.click(screen.getByRole('button', { name: 'pages.discoverPage.updates_retry' }))
+    await waitFor(() => expect(mocks.refreshAppStore).toHaveBeenCalledTimes(1))
+    expect(mocks.refreshRegistries).toHaveBeenCalledTimes(1)
+    expect(mocks.announce).not.toHaveBeenCalled()
+    // The refresh reports its outcome last; wait for it so nothing settles after the test.
+    await waitFor(() => expect(mocks.setError).toHaveBeenCalled())
+  })
+
+  it('a catalog the operator held off the network keeps the all-clear', () => {
+    mocks.appsData.mockReturnValue(baseData({
+      installedApps: [], updatables: [], catalogUnavailable: true, catalogFetchSkipped: true, registryFetchFailures: [],
+    }))
+    renderDiscover('/apps/-/updates')
+    expect(screen.getByTestId('empty-state-title')).toHaveTextContent('pages.discoverPage.updates_empty')
+    expect(screen.queryByText('pages.discoverPage.updates_check_failed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'pages.discoverPage.updates_empty_back_to_featured' })).toBeInTheDocument()
+  })
+
+  it('an offline catalog listing still lists the updates other registries reported', () => {
+    mocks.appsData.mockReturnValue(baseData({ catalogUnavailable: true, registryFetchFailures: [] }))
+    renderDiscover('/apps/-/updates')
+    expect(rowUpdateButtons()).toHaveLength(2)
+    expect(screen.queryByTestId('empty-state-title')).not.toBeInTheDocument()
   })
 })

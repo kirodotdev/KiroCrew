@@ -1160,6 +1160,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
+    "id": "chat.approval-mode-for-new-chats",
+    "label": "Approval Mode for New Chats",
+    "labelKey": "pages.settings.chatPanel.default_approval_mode",
+    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
+  },
+  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
@@ -2276,6 +2289,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.title-instructions",
+    "label": "Title Instructions",
+    "labelKey": "pages.settings.chatPanel.title_instructions",
+    "hint": "How a dashboard chat title should read, in your own words, for example “Start with the repo name, then a verb”. It replaces only the built-in style, for the first title and every refresh. A title longer than 12 words (24 characters in Chinese, Japanese or Thai) or written as a sentence is not used, and one longer than 80 characters is cut. The rules shown under See the full prompt stay fixed, and a title you renamed yourself never changes.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.title_instructions"
+  },
+  {
     "id": "chat.title-lines-on-session-cards",
     "label": "Title Lines on Session Cards",
     "labelKey": "pages.settings.chatPanel.session_title_lines",
@@ -2973,6 +2999,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "terminal"
     },
     "configKey": "dashboard.terminal.completion.enabled"
+  },
+  {
+    "id": "display.contrast",
+    "label": "Contrast",
+    "labelKey": "pages.settings.displayPanel.contrast",
+    "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "view"
+    }
   },
   {
     "id": "display.copy-on-select",

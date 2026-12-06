@@ -350,6 +350,17 @@ def _components_absent_from_bundle(snap: Path, names: list[str]) -> list[str]:
     return absent
 
 
+def _db_sidecars(name: str) -> tuple[str, ...]:
+    """SQLite's own files beside core database *name*, which move aside WITH it.
+
+    Left in place, the live ``-wal`` is replayed over the bundle's copy on its next open
+    (the restore's own integrity check is one), installing the old database's pages.
+    """
+    if not name.endswith(".db"):
+        return ()
+    return tuple(name + suffix for suffix in ("-wal", "-shm", "-journal"))
+
+
 def _backup_and_copy(
     mc: Path,
     backup: Path,
@@ -421,6 +432,11 @@ def _backup_and_copy(
                 if installed is not None:
                     installed.discard(f)
                 raise
+            # After the ledger's except: the file is moved, so a failure here must leave
+            # it recorded for recovery to put back, sidecars with it.
+            for side in _db_sidecars(f):
+                if os.path.lexists(mc / side):
+                    shutil.move(str(mc / side), str(backup / side))
             # Not `copy2`, which opens the destination by name and follows a symlink
             # planted after the move; copy_file_pinned uses O_CREAT|O_EXCL|O_NOFOLLOW.
             # Skips are fatal: the live file is already in the backup, so a skip would
@@ -457,7 +473,7 @@ def _backup_and_copy(
                 for parent, names in groups.items():
                     if parent == ".":
                         fds = (src_fd, dst_fd, backup_fd)
-                        _restore_files_at(mc, snap, component, fds, names, installed)
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
                         continue
                     # A core file one directory down (the cron store). Absent from the
                     # bundle: nothing to restore there, as for an absent top-level file.
@@ -477,7 +493,7 @@ def _backup_and_copy(
                             )
                         )
                         fds = (sub[0], sub[1], sub[2])
-                        _restore_files_at(mc, snap, component, fds, names, installed)
+                        _restore_files_at(mc, snap, component, fds, names, installed, _db_sidecars)
                     finally:
                         for fd in sub:
                             os.close(fd)
@@ -1193,6 +1209,10 @@ def _drop_derived_indexes_absent_from_bundle(
             # Nothing was removed, so the live index is not reached and recovery keeps it.
             installed.discard(rel)
             raise
+        # A rebuilt index would otherwise replay the old one's log on first open.
+        for side in _db_sidecars(rel):
+            if os.path.lexists(mc / side):
+                shutil.move(str(mc / side), str(backup / side))
         print(f"  ↩️  {rel} is not in the archive — moved aside so it can be rebuilt")
 
 
@@ -1528,6 +1548,19 @@ def _restore_everything_from_rollback(
                     # the helper: `Path.unlink` cannot remove a Windows junction, and the
                     # helper falls through to `unlink` for an ordinary file anyway.
                     platform_compat.unlink_link_or_junction(target)
+            # Only once the database itself is back, and only for a sidecar this run saved:
+            # one that never moved aside is the live database's own and stays. COPIED, so a
+            # failure here still leaves the rollback directory holding database and log.
+            for side in _db_sidecars(rel) if rel in CORE_FILES_FLAT else ():
+                if not os.path.lexists(backup / side):
+                    continue
+                if os.path.lexists(mc / side):
+                    platform_compat.unlink_link_or_junction(mc / side)
+                pinned_fs.copy_file_pinned(
+                    str(backup / side),
+                    str(mc / side),
+                    on_skip=pinned_fs.fatal_skip_reporter(f"rollback of {side!r}"),
+                )
         # `PinnedPathRefusal` is not an OSError. Recorded per target: aborting the loop
         # would strand every remaining target.
         except (OSError, pinned_fs.PinnedPathRefusal) as e:

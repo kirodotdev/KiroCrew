@@ -311,6 +311,8 @@ def run_script_sandboxed(
         "from kiro_crew.cron_script import child_persistence_preflight\n"
         "child_persistence_preflight()\n"
         "from kiro_crew.cron_script import ScriptContext, Skip, Done, Report\n"
+        # Before the script's own directory joins sys.path, which could shadow it.
+        "import inspect\n"
         # Record the granted key NAMES so _clean_cron_env strips them from
         # every descendant env (ctx.call_tool's MCP server subprocess): the
         # grant authorizes THIS approved body, not the binaries it calls.
@@ -343,6 +345,11 @@ def run_script_sandboxed(
         f"fn = getattr(mod, {func_name!r}, None)\n"
         "if fn is None:\n"
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
+        "    sys.exit(0)\n"
+        # Called unawaited, an async def only builds a coroutine: nothing in it
+        # would run, and the run would still read as ok.
+        "if inspect.iscoroutinefunction(fn):\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function is async def; use a plain def'})\n"
         "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
         "ctx = ScriptContext(\n"

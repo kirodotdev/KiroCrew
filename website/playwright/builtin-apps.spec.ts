@@ -70,9 +70,20 @@ test.describe('Builtin App Route resolution', () => {
 
   // ── /issue-radar — IssueRadarPage ─────────────────────────────────────────
 
-  test('/issue-radar renders Issue Radar welcome (no repos on fixture)', async ({ page }) => {
+  // The minimal fixture leaves Issue Radar disabled, so its real /repos answers
+  // 403. A failed read is an error, not "no repositories", so the welcome case
+  // answers the empty list it is about.
+  test('/issue-radar renders Issue Radar welcome (no repos)', async ({ page }) => {
+    await page.route('**/api/apps/issue-radar/repos', route => route.fulfill({ json: { repos: [] } }))
     await page.goto('/issue-radar', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(/\/issue-radar/)
     await expect(page.getByText('Welcome to Issue Radar')).toBeVisible({ timeout: 10000 })
+  })
+
+  test('/issue-radar shows the failed repository read, not the welcome', async ({ page }) => {
+    await page.goto('/issue-radar', { waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/issue-radar/)
+    await expect(page.getByText('issue-radar is disabled')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText('Welcome to Issue Radar')).toHaveCount(0)
   })
 })

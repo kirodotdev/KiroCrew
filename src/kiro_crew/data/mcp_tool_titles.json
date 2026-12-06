@@ -40,6 +40,7 @@
     "chat_rename": "Rename session",
     "suggest_followup": "Suggest follow-ups",
     "request_server": "Request MCP server",
+    "propose_hook": "Propose hook",
     "send_message": "Send message",
     "send_notification": "Send notification",
     "dismiss_notification": "Dismiss notification",

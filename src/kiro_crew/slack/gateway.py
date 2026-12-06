@@ -628,6 +628,7 @@ from kiro_crew.slack.gateway_runtime.runtime_charge import (
     _charge_failure,
     _cron_auth_expiry,
     _cron_failure_attribution,
+    _record_delivered_success,
     _streak_after_charge,
 )
 from kiro_crew.slack.gateway_runtime.service_boot import (
@@ -1147,6 +1148,7 @@ class GatewayOrchestrator:
         _admission._start_subagent_dispatch_after_memory_ready
     )
     _register_child_liveness = _admission._register_child_liveness
+    _register_session_key_probe = _admission._register_session_key_probe
     _start_adaptive_controller = _admission._start_adaptive_controller
     _wire_overload_health = _admission._wire_overload_health
     _subagent_dependency_coordinator = _admission._subagent_dependency_coordinator

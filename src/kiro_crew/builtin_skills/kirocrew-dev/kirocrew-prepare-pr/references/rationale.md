@@ -433,6 +433,23 @@ that could edit its own profile could drop the lane that reviews it. Reading
 closes that. A ref resolving to nothing is a hard error rather than a silent fall
 back to the checkout, because the fall-back case is exactly the attack.
 
+The markers then select `profiles/kirocrew.json` beside the running script, which
+is usually the installed skill, not the repository's file. An installed copy from an
+earlier release gates a change with an earlier gate list and still reads all-pass. So
+`resolve_profile.py` compares the profile that copy resolves to with the one the base
+ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
+resolves to, field by field, and exits 2 on any difference, naming the fields. Line
+endings and formatting do not count. The checkout's own copy is compared like any
+other: a branch that is behind the base, or that edits the file, would otherwise gate
+itself with its own list. A copy no commit of the base ref held is refused too, because
+a local edit of an earlier install carries an earlier gate list that only its content
+shows, and history cannot tell it from a newer copy: a shallow clone has none. A base
+ref with no file at that path has nothing to compare with, and a listing or read of the
+base ref's copy that fails is exit 2, never a pass. The refusal names a detached
+worktree of the base commit rather than reading the base ref's profile into the running
+copy, because the running copy's scripts and `SKILL.md` ship with its profile: an
+installed copy's are just as far behind, and the checkout's are the branch's.
+
 ## Why the gate list is data, not prose
 
 A gate an LLM has to notice in a paragraph is followed exactly as unreliably as the
@@ -770,7 +787,9 @@ runtime to be the bound that ends the loop. 600 x 144 is exactly 86400.
 ## How the profile resolves, and what its JSON carries
 
 Most-specific-wins: repo-root `.prepare-pr.toml` → Kiro Crew markers (auto-loads
-`profiles/kirocrew.json`) → stack auto-detect → generic fallback. The JSON always
+the `profiles/kirocrew.json` beside the running script, refused when it does not
+resolve to the base ref's copy, see *Why the profile is read from the base ref*) → stack
+auto-detect → generic fallback. The JSON always
 has `setup[]`, `gates[]`, `reviewers[]` (each
 `{name, model, model_tier, contract, rubric}`), `rule_files[]`, `single_commit`,
 `base_branch`, and `readiness{status_context, defer_label}`.

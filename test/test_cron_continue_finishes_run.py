@@ -209,6 +209,13 @@ async def test_a_continue_after_the_ending_records_the_answer(monkeypatch) -> No
     write.assert_awaited_once_with("ab12cd34", ANSWER, ENDED_AT)
 
 
+def test_a_withdrawn_steer_is_no_reply_from_the_person() -> None:
+    rows = _transcript()
+    withdrawn = {"steer": True, "steerState": "retracted", "human": True}
+    rows.insert(-1, {"role": "user", "content": "", "meta": withdrawn})
+    assert cron_run_ending._continued_ending_at(rows) == ENDED_AT
+
+
 @pytest.mark.asyncio
 async def test_a_continue_records_its_whole_reply_not_its_last_segment(monkeypatch) -> None:
     messages = _transcript()[:-1] + [

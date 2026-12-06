@@ -49,6 +49,7 @@ from kiro_crew.acp._dispatch import (
     parse_session_modes,
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
+from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
@@ -702,6 +703,9 @@ async def create_session(
                     )
 
     budget = await self._session_start_budget()
+    # KAS itself holds session/new while a server the array asks it to wait for
+    # connects; only that request's own timeout grows by it.
+    session_new_budget = budget + waited_start_secs(params)
     # The init scope opens BEFORE the admission gate, not after: the gate's
     # queue is unbounded in practice, and ``has_active_or_initializing_
     # sessions`` is the predicate every recycle and displacement decision
@@ -745,7 +749,7 @@ async def create_session(
         try:
             resp = await _kept_to_its_end(
                 self,
-                self._send_and_await(METHOD_SESSION_NEW, params, timeout=budget),
+                self._send_and_await(METHOD_SESSION_NEW, params, timeout=session_new_budget),
                 harness_state,
             )
         except AcpRuntimeError as first_refusal:
@@ -786,7 +790,9 @@ async def create_session(
                 try:
                     resp = await _kept_to_its_end(
                         self,
-                        self._send_and_await(METHOD_SESSION_NEW, params, timeout=budget),
+                        self._send_and_await(
+                            METHOD_SESSION_NEW, params, timeout=session_new_budget
+                        ),
                         harness_state,
                     )
                     break

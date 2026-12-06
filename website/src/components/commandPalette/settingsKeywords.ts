@@ -145,6 +145,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
+  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],
@@ -246,6 +247,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.technical-comfort': ['beginner', 'expert', 'how technical am i', 'explain simply', 'skill level'],
   'chat.text-link-patterns': ['auto link', 'linkify', 'ticket links', 'custom link rules', 'jira links'],
   'chat.text-streaming-style': ['typing animation', 'streaming animation', 'text appears word by word', 'smooth streaming'],
+  'chat.title-instructions': ['naming style', 'how chats are named', 'title prompt', 'chat name format'],
   'chat.title-lines-on-session-cards': ['title wrap', 'two line titles', 'session card title lines'],
   'chat.title-only-session-cards': ['title only', 'one line session cards', 'hide session preview', 'hide agent row', 'denser session list'],
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
@@ -311,6 +313,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Display
   'display.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
+  'display.contrast': ['high contrast', 'more contrast', 'increase contrast', 'follow system contrast', 'low vision'],
   'display.copy-on-select': ['terminal copy on select', 'select to copy in terminal'],
   'display.ctrl-c-and-ctrl-v-copy-and-paste': ['terminal copy paste', 'paste in terminal', 'ctrl c interrupts'],
   'display.cursor-style': ['block cursor', 'bar cursor', 'underline cursor', 'terminal cursor', 'caret'],

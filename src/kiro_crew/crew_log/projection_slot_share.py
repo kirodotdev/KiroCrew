@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from kiro_crew.config.paths import data_home
@@ -49,6 +49,7 @@ def _prime_group(
     marks = memo._unit_marks(units, home)
     if not all(mark.origin is not None for mark in marks):
         return
+    lead = memo._leading_run(names, slot, units)  # of the whole list, for every stream
     held: "dict[str, memo._FoldLock]" = {}
     starts: "dict[str, memo._Admitted | str | None]" = {}
     try:
@@ -60,7 +61,7 @@ def _prime_group(
             held[name] = entry
             with memo._slot_memo_guard:
                 memo._cold_keys.add((home, slot, name))
-            starts[name] = _shared_start(name, units, marks, slot=slot)
+            starts[name] = _shared_start(name, units, marks, slot=slot, lead=lead)
         cold = [name for name in held if starts[name] == "cold" and share_cold]
         resumed = {name: at for name, at in starts.items() if isinstance(at, memo._Admitted)}
         for name in list(held):
@@ -68,9 +69,9 @@ def _prime_group(
                 _release_held((home, slot, name), held.pop(name))
         with read_budget.fold_scope(slot, "+".join(held)):
             if len(cold) > 1:
-                _prime_joined(slot, home, units, marks, cold)
+                _prime_joined(slot, home, units, marks, cold, lead)
             if len(resumed) > 1:
-                _prime_joined(slot, home, units, marks, list(resumed), resumed)
+                _prime_joined(slot, home, units, marks, list(resumed), lead, resumed)
     finally:
         for name, entry in held.items():
             _release_held((home, slot, name), entry)
@@ -84,21 +85,28 @@ def _release_held(key: "tuple[str, str, str]", entry: "memo._FoldLock") -> None:
 
 
 def _shared_start(
-    name: str, units: "tuple[str, ...]", marks: "tuple[memo._UnitMark, ...]", *, slot: str
+    name: str,
+    units: "tuple[str, ...]",
+    marks: "tuple[memo._UnitMark, ...]",
+    *,
+    slot: str,
+    lead: "Mapping[str, str]",
 ) -> "memo._Admitted | str | None":
     """How :func:`_fold_slot_warm_locked` would start *name*, read without a walk: ``"cold"``,
     a savepoint beside the newest unit, or ``None`` for a warm cell or an older unit's."""
     with memo._slot_memo_guard:
         if (str(data_home()), slot, name) in memo._slot_memos:
             return None
-    admitted = memo._admit_slot_resume(name, units, marks, slot=slot)
+    admitted = memo._admit_slot_resume(name, units, marks, slot=slot, lead=lead)
     if admitted is not None:
         return admitted
     older = range(1, len(units))
-    if any(memo._admit_slot_resume(name, units[:n], marks[:n], slot=slot) for n in older):
+    if any(
+        memo._admit_slot_resume(name, units[:n], marks[:n], slot=slot, lead=lead) for n in older
+    ):
         return None
     if memo._admit_backfill(name, units[-1]):
-        return memo._admit_slot_resume(name, units, marks, slot=slot) or "cold"
+        return memo._admit_slot_resume(name, units, marks, slot=slot, lead=lead) or "cold"
     return "cold"
 
 
@@ -108,6 +116,7 @@ def _prime_joined(
     units: "tuple[str, ...]",
     marks: "tuple[memo._UnitMark, ...]",
     names: "list[str]",
+    lead: "Mapping[str, str]",
     admitted: "dict[str, memo._Admitted] | None" = None,
 ) -> None:
     """*names* over one walk (cold, or the tail from the lowest *admitted*), then each cell."""
@@ -120,7 +129,7 @@ def _prime_joined(
             for saver in savers:
                 saver(*at)
 
-        stream = memo._SlotStream(units, save=save)
+        stream = memo._SlotStream(units, lead=lead, save=save)
         memo._walk(folds, lambda: registry.prime(slot, stream))
     else:
         stream = min(admitted.values(), key=lambda at: at.saved.reached).tail
@@ -131,13 +140,20 @@ def _prime_joined(
         key = (home, slot, name)
         if admitted is None:
             memo._fold_slot_cold(
-                name, key, units, marks, slot=slot, known=True, primed=(own, stream, before)
+                name,
+                key,
+                units,
+                marks,
+                slot=slot,
+                lead=lead,
+                known=True,
+                primed=(own, stream, before),
             )
             continue
         view = copy.copy(stream)  # its own: the resume may raise ``reached`` to its savepoint's
         view.heights = dict(stream.heights)
         cell = memo._resume_slot_fold(
-            name, units, marks, slot=slot, primed=(admitted[name], own, view)
+            name, units, marks, slot=slot, lead=lead, primed=(admitted[name], own, view)
         )
         if cell is not None:
             memo._note_slot_fold_origin("savepoint")

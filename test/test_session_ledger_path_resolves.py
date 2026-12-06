@@ -23,6 +23,7 @@ from kiro_crew import session_ledger as sl
 from kiro_crew.config.paths import data_home
 from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log import late_writes
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.resolved_pass import resolved_pass
@@ -33,8 +34,17 @@ UNIT = "acp-resolves"
 
 
 class _SyncWriter:
-    def on_ledger_recorded(self, session_id: str, data: dict) -> None:
-        CrewLog.open(lg.KIND_SESSION, session_id).append(sl.LEDGER_ENTRY_TYPE, data, src="gateway")
+    def on_ledger_recorded(
+        self, session_id: str, data: dict, *, slot: str = "", publish=None
+    ) -> late_writes.Receipt:
+        entry = CrewLog.open(lg.KIND_SESSION, session_id).append(
+            sl.LEDGER_ENTRY_TYPE, data, src="gateway"
+        )
+        if publish is not None:
+            publish(session_id)
+        receipt = late_writes.Receipt(session_id)
+        receipt.settle(session_id, entry.seq, landed=True)
+        return receipt
 
     def flush(self, timeout: float = 0.0) -> bool:
         return True

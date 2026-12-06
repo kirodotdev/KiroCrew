@@ -181,7 +181,7 @@ function DiscoverPageBody() {
   const {
     apps, appsError, registryError, loading,
     browseApps, featuredSections, categories, sources, updatables,
-    announceAppsChanged, registriesUnknown, catalogUnavailable, registryFetchFailures,
+    announceAppsChanged, registriesUnknown, catalogUnavailable, catalogFetchSkipped, registryFetchFailures,
   } = useAppsData()
 
   // Each added Kiro Space store is one more source in the rail.
@@ -599,19 +599,41 @@ function DiscoverPageBody() {
                loaded: on a failed registry/apps fetch the count is UNKNOWN —
                a success checkmark there would visually assert "up to date"
                over a dismissed error notice, so the failed state wears the
-               warning glyph and offers a refetch instead of an exit. */
-            registryError || appsError ? (
+               warning glyph and offers a refetch instead of an exit. The
+               offline listing (`catalogUnavailable`) is the same case: it
+               answers 200 without the catalog's rows, so the apps only the
+               catalog lists are missing and the count is incomplete. A listing
+               the operator held off the network (`catalogFetchSkipped`) is a
+               choice, not a failed check, and keeps the all-clear. */
+            registryError || appsError || (catalogUnavailable && !catalogFetchSkipped) ? (
               <EmptyState
                 icon={<AlertTriangle size={36} />}
                 title={i18nT('pages.discoverPage.updates_check_failed')}
                 action={
-                  <button
-                    type="button"
-                    className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer"
-                    onClick={announceAppsChanged}
-                  >
-                    {i18nT('pages.discoverPage.updates_retry')}
-                  </button>
+                  registryError || appsError ? (
+                    <button
+                      type="button"
+                      className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer"
+                      onClick={announceAppsChanged}
+                    >
+                      {i18nT('pages.discoverPage.updates_retry')}
+                    </button>
+                  ) : (
+                    // The offline listing takes the store refresh, not the
+                    // refetch a failed read gets: the refresh drops the
+                    // catalog's remembered failure first, or the retry would
+                    // answer from that memory. It is a gateway write, so it
+                    // carries the header refresh's offline gate.
+                    <button
+                      type="button"
+                      className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer aria-disabled:opacity-30 aria-disabled:cursor-default"
+                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'))}
+                      onClick={handleRefresh}
+                      aria-disabled={refreshing || !connected || undefined}
+                    >
+                      {i18nT('pages.discoverPage.updates_retry')}
+                    </button>
+                  )
                 }
               />
             ) : (

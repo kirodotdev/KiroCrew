@@ -157,19 +157,22 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         # The memory setting of its conversations with a Bot; null without bots:chat.
         "memory": view["memory"],
         "status": view["status"],
+        # Who paused it and when, null unless it is paused.
+        "pause": view["pause"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
     }
 
 
 async def list_grants(request: web.Request) -> web.Response:
-    """The grants that work now, oldest first. A revoked grant is not listed."""
+    """The grants that work now, oldest first. A revoked grant is not listed; without
+    ``status`` the active and the paused ones are."""
     if (denied := await _host_owner_refusal(request, "crew_api.grants.list")) is not None:
         return denied
     query = request.query
-    wanted = query.get("status", "active")
+    wanted = query.get("status")
     raw_limit = query.get("limit", str(_LIMIT_DEFAULT))
-    if wanted not in _GRANT_STATUSES:
+    if wanted is not None and wanted not in _GRANT_STATUSES:
         return _error(400, "invalid_request", "status must be active, throttled, paused or revoked")
     if len(raw_limit) > len(str(_LIMIT_MAX)) or not (
         raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= _LIMIT_MAX
@@ -179,8 +182,8 @@ async def list_grants(request: web.Request) -> web.Response:
         views = await asyncio.to_thread(lambda: la.gateway_local_authorization().grants())
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    # A local grant is active or gone: the other three statuses match nothing.
-    rows = [_grant(v) for v in views] if wanted == "active" else []
+    # A local grant is active, paused or gone: throttled and revoked match nothing.
+    rows = [_grant(v) for v in views if wanted is None or v["status"] == wanted]
     if "after" in query:
         ids = [r["id"] for r in rows]
         if query["after"] not in ids:

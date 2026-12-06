@@ -117,7 +117,7 @@ export function KiroSignInStrip({
   reauth?: boolean
   requestId?: string
   testId?: string
-  /** Its own row under the line: a failed turn's Resume once the sign-in works. */
+  /** Its own row under the line: a failed turn's Resume once the sign-in works, or the chat prompt's key line. */
   action?: ReactNode
 }) {
   const [open, setOpen] = useState(false)

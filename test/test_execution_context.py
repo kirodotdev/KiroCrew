@@ -1,5 +1,6 @@
 """Canonical execution routing is independent of labels and parent lifetime."""
 
+import asyncio
 import logging
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
@@ -410,7 +411,7 @@ async def test_workflow_carrier_survives_closed_parent_and_uses_single_record(me
     from kiro_crew.workflow_memory import WorkflowScope
 
     parent = execution.resolve_member_execution(members, "alice")
-    execution.bind_session_execution("dashboard_workflow", parent)
+    await asyncio.to_thread(execution.bind_session_execution, "dashboard_workflow", parent)
     context = SimpleNamespace(_session_memory_modes={})
     scope = await WorkflowScope.admit("wf_test", context, "dashboard_workflow")
     members.agents.clear()

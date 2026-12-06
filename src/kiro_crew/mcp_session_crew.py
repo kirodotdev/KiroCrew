@@ -3,102 +3,26 @@
 The gateway decides everything (switch, caller, crew, target fence, redaction) in
 ``dashboard/handlers/remote_dispatch_routes.py``; the bodies here only carry the
 call on the same ``/api/session-control/*`` route the local verb uses and render
-the answer. :func:`with_crew_schema` adds the ``crew`` argument to the advertised
+the answer. :func:`with_crew_schema` (kept with the server's tool list in
+``kiro_crew.mcp_dashboard_tool_list``) adds the ``crew`` argument to the advertised
 schemas while ``work_ledger.remote_dispatch`` is on, and leaves them untouched
 while it is off.
 """
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 from urllib.parse import quote
 
 from kiro_crew.conductor_patrol import reply_line
+from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
+    CREW_TOOLS,
+    with_crew_schema,
+)
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.platform import redact_via_context as redact
-
-#: The tools that take ``crew``.
-CREW_TOOLS = (
-    "session_create",
-    "session_send",
-    "session_read_message",
-    "session_stop",
-    "session_close",
-)
-
-#: The goal-conductor skill keeps its remote-dispatch procedure out of SKILL.md, so
-#: a conductor learns of it only from these descriptions, which exist only while
-#: the preview is on.
-_READ_FIRST = (
-    "Before your first crew or work_item call, read references/remote-dispatch.md "
-    "in the goal-conductor skill's directory and follow it."
-)
-
-_CREW_PROPERTY: dict[str, Any] = {
-    "type": "string",
-    "description": (
-        "Preview. Run this on a connected remote crew instead of this machine: the "
-        "crew's instance id or exact name. The session lives on that crew and shows "
-        "in its sidebar group. With crew, session_create takes only title, agent, "
-        'agent_kind ("template" only), model, work_item and requires (omit agent to '
-        "get the crew's own default), and send, read, stop and "
-        "close reach only a crew session YOU opened with session_create(crew=) on "
-        "that same crew, or one an open work item of yours is bound to there; only "
-        "the work-item binding survives a gateway restart. Pass the key it returned "
-        "as target. " + _READ_FIRST
-    ),
-}
-
-
-_WORK_ITEM_PROPERTY: dict[str, Any] = {
-    "type": "string",
-    "description": (
-        "Preview. One of YOUR open, unbound work items (it_<8 hex>): the crew "
-        "session is created already bound to it, so skip work_ledger_record bind. "
-        "Omit crew and the hub picks the connected crew with the most headroom; when "
-        "none has room the item stays unbound, and only a turn the owner sends can "
-        "retry. Its reports reach your next work_ledger_read, and a decide reaches "
-        "the worker. " + _READ_FIRST
-    ),
-}
-
-
-_REQUIRES_PROPERTY: dict[str, Any] = {
-    "type": "object",
-    "description": (
-        "Preview, with work_item. What the crew must have: tags (words the crew's "
-        "operator set in work_ledger.remote_dispatch_tags) and logins (gh, glab or "
-        'az, each reported "valid" by that crew), e.g. {"logins": ["gh"]}. Placement '
-        "skips a crew that lacks any of them; with crew, that crew is checked. When "
-        "none qualifies the call is refused crew_requirements_unmet naming what each "
-        "crew lacked."
-    ),
-    "properties": {
-        "tags": {"type": "array", "items": {"type": "string"}},
-        "logins": {"type": "array", "items": {"type": "string"}},
-    },
-    "additionalProperties": False,
-}
-
-
-def with_crew_schema(tools: list[dict[str, Any]], enabled: bool) -> list[dict[str, Any]]:
-    """*tools* with ``crew`` added to the five schemas when *enabled*, else unchanged."""
-    if not enabled:
-        return tools
-    out = []
-    for tool in tools:
-        if tool.get("name") in CREW_TOOLS:
-            tool = copy.deepcopy(tool)
-            props = tool.setdefault("inputSchema", {}).setdefault("properties", {})
-            props["crew"] = dict(_CREW_PROPERTY)
-            if tool.get("name") == "session_create":
-                props["work_item"] = dict(_WORK_ITEM_PROPERTY)
-                props["requires"] = copy.deepcopy(_REQUIRES_PROPERTY)
-        out.append(tool)
-    return out
 
 
 def _on(resp: dict[str, Any]) -> str:

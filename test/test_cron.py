@@ -37,10 +37,17 @@ class TestCronExprMatching:
         dt = datetime(2026, 2, 15, 9, 30, tzinfo=timezone.utc)
         assert cron_expr_matches("* * * * *", dt)
 
-    def test_specific_minute_hour(self) -> None:
-        dt = datetime(2026, 2, 15, 9, 30, tzinfo=timezone.utc)
-        assert cron_expr_matches("30 9 * * *", dt)
-        assert not cron_expr_matches("0 9 * * *", dt)
+    @pytest.mark.parametrize(
+        ("minute", "hit", "miss"),
+        [
+            pytest.param(30, "30 9 * * *", "0 9 * * *", id="specific_minute_hour"),
+            pytest.param(0, "0 9,10,11 * * *", "0 10,11 * * *", id="comma_list"),
+        ],
+    )
+    def test_matches_at_nine(self, minute: int, hit: str, miss: str) -> None:
+        dt = datetime(2026, 2, 15, 9, minute, tzinfo=timezone.utc)
+        assert cron_expr_matches(hit, dt)
+        assert not cron_expr_matches(miss, dt)
 
     def test_step(self) -> None:
         dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
@@ -58,11 +65,6 @@ class TestCronExprMatching:
     def test_named_days(self) -> None:
         dt_mon = datetime(2026, 2, 16, 9, 0, tzinfo=timezone.utc)  # Monday
         assert cron_expr_matches("0 9 * * MON-FRI", dt_mon)
-
-    def test_comma_list(self) -> None:
-        dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
-        assert cron_expr_matches("0 9,10,11 * * *", dt)
-        assert not cron_expr_matches("0 10,11 * * *", dt)
 
     def test_invalid_expr(self) -> None:
         dt = datetime(2026, 2, 15, 9, 0, tzinfo=timezone.utc)
@@ -1209,16 +1211,30 @@ class TestFormatSchedule:
         assert "PDT" in result or "PST" in result
         assert "Monday through Friday" in result
 
-    def test_cron_expr_single_day(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        ("expr", "tz_name", "expected"),
+        [
+            pytest.param("0 21 * * 5", "", "Friday", id="cron_expr_single_day"),
+            pytest.param("*/5 * * * *", "", "5 minutes", id="every_5_minutes"),
+            # An unknown zone still gets a description, without tz conversion.
+            pytest.param(
+                "0 22 * * 1-5",
+                "Invalid/Timezone",
+                "Monday through Friday",
+                id="invalid_timezone_falls_back",
+            ),
+        ],
+    )
+    def test_cron_expr_description(self, monkeypatch, expr, tz_name, expected) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
 
         monkeypatch.setattr(
             "kiro_crew.cron.KiroCrewConfig.load",
             staticmethod(lambda: type("C", (), {"timezone": ""})()),
         )
-        s = CronSchedule(kind="cron", cron_expr="0 21 * * 5")
-        result = format_schedule(s, tz_name="")
-        assert "Friday" in result
+        s = CronSchedule(kind="cron", cron_expr=expr)
+        result = format_schedule(s, tz_name=tz_name)
+        assert expected in result
 
     def test_single_digit_hour_with_timezone(self) -> None:
         from kiro_crew.cron import CronSchedule, format_schedule
@@ -1283,29 +1299,6 @@ class TestFormatSchedule:
 
         s = CronSchedule(kind="unknown")
         assert format_schedule(s) == "unknown"
-
-    def test_every_5_minutes(self, monkeypatch) -> None:
-        from kiro_crew.cron import CronSchedule, format_schedule
-
-        monkeypatch.setattr(
-            "kiro_crew.cron.KiroCrewConfig.load",
-            staticmethod(lambda: type("C", (), {"timezone": ""})()),
-        )
-        s = CronSchedule(kind="cron", cron_expr="*/5 * * * *")
-        result = format_schedule(s, tz_name="")
-        assert "5 minutes" in result
-
-    def test_invalid_timezone_falls_back(self, monkeypatch) -> None:
-        from kiro_crew.cron import CronSchedule, format_schedule
-
-        monkeypatch.setattr(
-            "kiro_crew.cron.KiroCrewConfig.load",
-            staticmethod(lambda: type("C", (), {"timezone": ""})()),
-        )
-        s = CronSchedule(kind="cron", cron_expr="0 22 * * 1-5")
-        result = format_schedule(s, tz_name="Invalid/Timezone")
-        # Should still return a description, just without tz conversion
-        assert "Monday through Friday" in result
 
     def test_config_timezone_fallback(self, monkeypatch) -> None:
         """An omitted tz_name falls back to the PUBLISHED config default.

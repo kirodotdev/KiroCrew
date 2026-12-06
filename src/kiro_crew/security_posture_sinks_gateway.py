@@ -1145,6 +1145,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential redactors first.",
     ),
     (
+        "Failed launch log on the launch card",
+        "cloud/launch_failure_log.py",
+        "What a machine printed before a launch that did not start removed it, kept "
+        "on the launch job and shown on the failed launch card behind Show log: the "
+        "credential redactors run over the whole text, the user name in a home path "
+        "becomes ~, and only the last 60 lines of at most 400 characters are kept. "
+        "When redaction cannot run, the text is withheld.",
+    ),
+    (
         "Browser page text handed to an app",
         "apps/browser_page_port.py",
         "Every string `ctx.browser.page(slot)` returns to an app's backend: the page "

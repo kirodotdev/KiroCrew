@@ -267,6 +267,14 @@ class ToolCall:
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
     #: empty unless the site overrides it; empty yields no identity (fail-closed).
     resolved_agent: str = ""
+    #: The agent the session was started with (``wrapper_chain.effective_agent``,
+    #: the reading behind ``resolved_agent``), for a surface that stamps no
+    #: ``resolved_agent``. A subagent and a task step stamp the one the session's own
+    #: switch moved it to; else a subagent stamps the agent its run names, since its
+    #: shared runtime's ``_agent`` is the parent's. Read only to check a standing
+    #: grant's launch binding (``tool_grant_launch_audit``), so it lends no app
+    #: identity. Not on the event; empty leaves the binding unchecked.
+    served_agent: str = ""
     #: ``(app, agent)`` of an unattended run that has no slot: the app the gateway
     #: stamped on the run (a cron job's ``created_by``) and the agent that actually
     #: ran it. Read by the ``app-own-tools`` grant alone, and only when the surface
@@ -349,9 +357,9 @@ class ToolCall:
     def kwargs(self) -> dict[str, Any]:
         """The event-derived keywords of ``HookManager.on_tool_call`` for this call.
 
-        ``title``, ``resolved_agent`` and ``app_run`` are left out: a site passes
-        the title positionally and the other two beside the surface keywords, so a
-        splat of this dict can never collide with any of them.
+        ``title``, ``resolved_agent``, ``served_agent`` and ``app_run`` are left
+        out: a site passes the title positionally and the others beside the surface
+        keywords, so a splat of this dict can never collide with any of them.
         """
         return {
             "tool_kind": self.kind,

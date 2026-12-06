@@ -95,6 +95,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "admission": (
         ("_start_subagent_dispatch_after_memory_ready", "async method", "(self) -> 'None'"),
         ("_register_child_liveness", "method", "(self) -> 'None'"),
+        ("_register_session_key_probe", "method", "(self) -> 'None'"),
         (
             "_start_adaptive_controller",
             "method",
@@ -252,7 +253,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_deliver_cron_to_channel",
             "async method",
             "(self, origin_key: 'str', text: 'str', *, actor_key: 'str',"
-            " pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            " pin: 'tuple[str, str] | None' = None, markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_job_is_silent", "method", "(self, parent_key: 'str') -> 'bool'"),
         ("_cron_dm_user", "method", "(self, job: 'CronJob') -> 'str'"),
@@ -548,7 +549,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_deliver_channel_reply",
             "async method",
-            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent') -> 'bool'",
+            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent', markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_outbound_thread", "method", "(self, parent_key: 'str') -> 'str | None'"),
         ("_persist_slot_title", "async method", "(self, slot: \"'_ChatSlot'\") -> 'None'"),

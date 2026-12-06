@@ -406,6 +406,11 @@ def _is_spa_shell_request(request: web.Request) -> bool:
     if request.method not in ("GET", "HEAD"):
         return False
     path = request.path
+    # A guide link opened as an address starts a guide in the shell, so the
+    # shell is its answer only for the person's own navigation, the same rule
+    # its route (``guide_link.go_page``) applies to a signed-in load.
+    if path.startswith("/go/") and request.headers.get("Sec-Fetch-User") != "?1":
+        return False
     # Fast-path: most paths don't start with /apps/
     if not path.startswith("/apps/"):
         if path in _APP_WINDOW_EXCLUDED_PATHS:

@@ -985,8 +985,11 @@ _EXEMPT_READ_DECIDE_WRITE: dict[tuple[str, str], str] = {
         "added later."
     ),
     ("src/kiro_crew/mcp_cron.py", "_call_tool_inner"): (
-        "The same verb-dispatcher shape as `_cron_dispatch` -- one branch per tool, "
-        "so no branch reads and then decides a write."
+        "A verb dispatcher whose branches do read and then decide (the id tools' "
+        "ownership check, cron_list, cron_remove_all). Only its gateway caller, "
+        "`POST /api/crons/tools`, refreshes the store and refuses on "
+        "`raise_if_store_unreadable()` before any branch runs; the direct-local "
+        "callers in `mcp_cron._call_tool` do not yet (#47802)."
     ),
 }
 

@@ -886,7 +886,7 @@ export default function ComposerDockView({
               approvalMode={displayMode}
               approveForMe={approveForMe}
               afterApprovalMode={crewModeMidChatOffered
-                ? <CrewModeChip testId="crew-mode-switch" onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
+                ? <CrewModeChip testId="crew-mode-switch" iconOnly onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
                 : undefined}
               providerId={provider.id}
               reasoningEffort={effectiveEffort}

@@ -191,7 +191,7 @@ class TestMergeShapes:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == {"feature.py"}
 
     def test_merge_made_on_main_is_still_recognised_without_a_remote(self, repo: Path) -> None:
@@ -221,7 +221,7 @@ class TestMergeShapes:
 
         paths, label = scope.changed_paths()
 
-        assert label == "main...HEAD"
+        assert label == "refs/heads/main...HEAD"
         assert paths == {"feature.py"}
 
     @pytest.mark.parametrize("merge_ref", [False, True], ids=["three-dot", "merge-ref"])
@@ -276,7 +276,7 @@ class TestReleaseBase:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == {"feature.py", "release_only.txt"}
 
     def test_a_push_names_its_branch_through_ref_name(
@@ -286,13 +286,44 @@ class TestReleaseBase:
         monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
         monkeypatch.setenv("GITHUB_REF_NAME", "release/1.2")
         assert scope._base_branch_refs() == (
-            "origin/release/1.2",
-            "release/1.2",
-            "origin/main",
-            "main",
+            "refs/remotes/origin/release/1.2",
+            "refs/heads/release/1.2",
+            "refs/remotes/origin/main",
+            "refs/heads/main",
         )
         monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-        assert scope._base_branch_refs() == ("origin/main", "main")
+        assert scope._base_branch_refs() == ("refs/remotes/origin/main", "refs/heads/main")
+
+
+class TestBaseNamesakes:
+    """A ref that shares the base's short name does not stand in for the base.
+
+    git reads a short ``origin/main`` as a local branch or tag of that name before
+    the remote's, and a bare ``main`` as a tag before the branch. Each namesake here
+    sits at the change's own tip, so a probe that read it would diff the change
+    against itself: an empty scope, and every consuming gate passes by judging
+    nothing.
+    """
+
+    def test_a_local_branch_named_origin_main(self, repo: Path) -> None:
+        _set_origin_main(repo)
+        _git(repo, "checkout", "feature")
+        _git(repo, "branch", "origin/main", "HEAD")
+
+        paths, label = scope.changed_paths()
+
+        assert label == "refs/remotes/origin/main...HEAD"
+        assert paths == {"feature.py"}
+
+    def test_a_tag_named_main(self, repo: Path) -> None:
+        # No remote ref, so the local branch is the probe that answers.
+        _git(repo, "checkout", "feature")
+        _git(repo, "tag", "main", "HEAD")
+
+        paths, label = scope.changed_paths()
+
+        assert label == "refs/heads/main...HEAD"
+        assert paths == {"feature.py"}
 
 
 class TestWholeTreeOverride:
@@ -316,7 +347,7 @@ class TestWholeTreeOverride:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == set()
 
     def test_the_override_answers_whole_tree(
@@ -355,7 +386,7 @@ class TestWholeTreeOverride:
         paths, label = scope.changed_paths()
 
         assert paths == set()
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
 
     def test_the_whole_tree_label_is_not_read_as_a_diff_range(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -378,7 +409,7 @@ class TestWholeTreeOverride:
         # copy of the label mapping there is how the two would come to disagree.
         _set_origin_main(repo)
         merge_base = _git(repo, "merge-base", "origin/main", "HEAD")
-        assert scope.base_ref("origin/main...HEAD") == merge_base.strip()
+        assert scope.base_ref("refs/remotes/origin/main...HEAD") == merge_base.strip()
         assert scope.base_ref("merge HEAD^1..HEAD") == "HEAD^1"
         assert scope.base_ref("merge parents") == "HEAD^1"
         assert scope.base_ref("nosuchref...HEAD") is None
@@ -419,7 +450,7 @@ class TestDirtyTree:
         _set_origin_main(repo)
         (repo / "feature.py").write_text("feature.py\nuncommitted\n", encoding="utf-8")
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert 2 in added["feature.py"]
@@ -446,7 +477,7 @@ class TestDirtyTree:
             "wip_a = 0\nwip_b = 0\nrecorded = 1\nadded_a = 2\nadded_b = 3\n", encoding="utf-8"
         )
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert 3 not in added["victim.py"]
@@ -464,7 +495,7 @@ class TestDirtyTree:
         _git(repo, "checkout", "feature")
         (repo / "feature.py").write_text("feature.py\nuncommitted\n", encoding="utf-8")
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert "base.txt" not in added
@@ -476,7 +507,7 @@ class TestDirtyTree:
         _git(repo, "checkout", "feature")
         _set_origin_main(repo)
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added == {"feature.py": {1}}
 
@@ -934,6 +965,22 @@ class TestChangeMergeBase:
         repo.git("update-ref", "refs/remotes/upstream/main", new_main)
         base, how = scope.change_merge_base(cwd=repo.root, env={})
         assert base == new_main and "upstream/main" in how
+
+    def test_branches_named_for_the_remote_bases_are_not_read(self, repo: _RepoHelper) -> None:
+        # Local branches named upstream/main and origin/main at the change's tip: git
+        # reads each short name as that branch, which measures the change against itself.
+        main = repo.git("rev-parse", "main")
+        repo.git("update-ref", "refs/remotes/origin/main", main)
+        repo.git("branch", "upstream/main", "change")
+        repo.git("branch", "origin/main", "change")
+        base, how = scope.change_merge_base(cwd=repo.root, env={})
+        assert base == main and how == "the merge-base with refs/remotes/origin/main"
+
+    def test_the_local_fallback_reads_the_branch_and_not_a_tag(self, repo: _RepoHelper) -> None:
+        repo.git("tag", "main", "change")
+        base, how = scope.change_merge_base(cwd=repo.root, env={})
+        assert base == repo.git("rev-parse", "refs/heads/main")
+        assert how == "the merge-base with refs/heads/main"
 
     def test_the_env_override_wins_and_an_unresolvable_value_is_rejected(
         self, repo: _RepoHelper

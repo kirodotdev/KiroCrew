@@ -269,8 +269,11 @@ holding their Kiro token. Name each operation in the manifest:
 Installing approves none of them: the trust prompt lists the names, and the owner
 approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
 its notice lists the waiting names, and its button reads **Approve these Kiro
-operations**, or **Approve new permissions** when other permissions wait too or some
-names were approved before. An update that adds a name holds it there too;
+operations**. When other permissions an install leaves off wait too and nothing of
+these kinds, Kiro operations included, is approved yet, it reads **Approve these
+permissions**; when some are approved already, or an update widened another
+permission, **Approve new permissions**. An
+update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -570,7 +573,8 @@ What the embed does not do, one line each:
   When the host passes `slotPush` (below), a change to the slot triggers the
   read at once; otherwise the embed polls every 1 s while a turn runs and every
   5 s when idle. After 10 s of failed reads it backs off, up to 30 s between
-  attempts.
+  attempts; after 10 s of reads answering 404 in a row it stops polling
+  instead.
 - No reasoning display. Model thinking is sent only as the `chat_thinking`
   WebSocket event, which the poll never sees.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
@@ -705,7 +709,13 @@ lost), the transcript stays on its last update, the header stops showing the
 session as running and its dot turns muted, a half-written reply loses its live
 caret, and a notice with a Reconnect button appears above the composer. The poll
 then backs off, waiting as long as the outage has lasted, up to 30 seconds
-between reads. Reconnect reads the session at once: the button is disabled and
+between reads. Once reads have answered 404 for 10 seconds in a row (the gateway
+no longer lists the session) the poll stops instead; another failure or a
+success in between starts that count again. With a page shown and every failed
+read a 404, that is the moment `onStatus` reports `gone`. A push signal, a reconnect of the
+channel, Reconnect or a send still
+reads, and the first one that succeeds starts the poll again. Reconnect reads
+the session at once: the button is disabled and
 marked busy while that read is in flight, and a read that fails announces the
 notice again. The first successful read clears the notice. Sending stays
 available during the outage, since the gateway may be back before the next
@@ -1173,6 +1183,7 @@ page.
 | `error` | `Error \| null` | The last failure, or the refusal |
 | `hasNextPage`, `fetchNextPage` | `boolean`, `() => void` | Paging |
 | `isFetchingNextPage` | `boolean` | A next page is loading |
+| `isFetchNextPageError` | `boolean` | The last failure was a next-page read; absent on an older host |
 | `refetch` | `() => void` | Read every loaded page again |
 
 | `IssueList` prop | Type | Required | Purpose |
@@ -2608,10 +2619,10 @@ read the Gateway's MCP files yourself.
 
 ### Slack (`ctx.slack`)
 
-Level 50. Your app's own messages in the team's Slack, through the Gateway's Slack
-connection, so your app holds no Slack token: post one, edit it as things change, and
-reply under it. Linking a thread to a chat slot of your own is not part of this seam yet
-(kirodotdev/KiroCrew#47506), so keep your own record of which thread belongs to what.
+Level 50 (`link_thread` level 58). Your app's own messages in the team's Slack, through
+the Gateway's Slack connection, so your app holds no Slack token: post one, edit it as
+things change, reply under it, and link its thread to a chat of your own so a reply there
+reaches that chat.
 Declare [`permissions.slack`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
 your app's page, and `ctx.slack` is `None` without it. Every call checks the declaration,
@@ -2636,19 +2647,29 @@ async def publish(ctx, channel, incident):
 | `allows_channel(channel)` | `bool` | Whether *channel* (a channel id such as `C0123456789`) is one the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (a key of `slack.channels`). Blocking (it reads the config) |
 | `await post(channel, text, *, blocks=None, thread_ts=None)` | `str` | Posts *text*, with Block Kit *blocks* when given, in *channel*, and returns the new message's timestamp (`""` when Slack answered with none). *thread_ts* replies under a thread, and must be one of your app's own messages. The Gateway redacts the text and every string in the blocks first |
 | `await update(channel, ts, *, text, blocks=None)` | `None` | Edits *ts*, which must be a message your app posted through `post` |
+| `await link_thread(slot_key, channel, thread_ts)` | `None` | Level 58. Routes replies in the thread under *thread_ts*, a message your app posted through `post` in *channel*, to your app's own live chat slot *slot_key* (one [`ctx.chat_slots`](#chat-slots-ctxchat_slots) opened), and mirrors that chat's turns into the thread. Feature-detect it with `getattr(ctx.slack, "link_thread", None)`. Linking a thread that already stands linked to that slot is a no-op |
 
 A refused call raises `AppSlackRefused` (a `PermissionError`; import it from
 `kiro_crew.apps.backend_sdk`) before anything reaches Slack, with `code`
 `"channel_not_configured"`, `"not_own_message"`, `"channel_not_permitted"` (the owner's
 policy denies your app's messaging or Slack as a channel), `"invalid_argument"`,
-`"not_declared"`, `"not_approved"` or `"not_enabled"`. With no Slack connection a call
+`"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `link_thread` also
+`"not_own_slot"` (no live chat slot of your app's has the key), `"thread_linked"` (another
+conversation holds the thread, or the slot another thread: a link never takes one over),
+`"channel_agent_mismatch"` (the channel is pinned to an agent the chat does not run) or
+`"link_limit"` (your app has linked 4,096 threads). With no Slack connection a call
 raises `AppSlackUnavailable` (a `RuntimeError`), and a Slack API failure raises what the
 Slack client raised. A message that went out but that the Gateway could not record as your
 app's own raises `AppSlackUnrecorded` (a `RuntimeError`), whose `ts` is the posted
 message: it is in Slack, but you cannot edit it or reply under it. Only messages your app
 posted through `post` count as its own, for 90 days and up to the newest 4,096; a message
 your app posted some other way is not one, so post a new one. Every post and edit writes
-one Security Event Log row under your app, a refusal as a denial. Text is at most 40,000
+one Security Event Log row under your app, a refusal as a denial, and so does every
+link. A linked thread stays under your app's rules: every turn of the chat that would be
+mirrored into it, and its approval prompts and notices, ask your app's grant and the
+owner's policy again first, so a revocation after the link stops them, and the chat still
+answers on the dashboard. The Gateway records which app linked a thread where no sandbox
+can reach, so nothing an agent edits changes whose rules the thread is under. Text is at most 40,000
 characters. *blocks* are plain JSON (a list; a tuple is sent as a list) from a fixed
 subset the Gateway rebuilds: a `header` with a `plain_text` text, a `section` with a text
 and up to 10 fields, a `context` with up to 10 text elements and a `divider`, each text a
@@ -3700,6 +3721,16 @@ route all the same.
   stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
   the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
   since it is what renews and releases the lease.
+- `ctx.checkout_start_reservation(path)`, level 57, in-process apps only, holds a checkout
+  against removal leases while a start from it runs in the Gateway (a preview instance
+  your in-process route brings up from a worktree, say): `async with
+  ctx.checkout_start_reservation(path) as reserved:` gives `reserved` `False` while a
+  removal lease names `path`, and otherwise keeps every new lease on it refused until the
+  block ends. It needs the same declared and approved `=/api/gateway/live-target/removal-lease`
+  entry as the lease route; without it `reserved` is `False`. `path` is a non-empty string
+  without NUL bytes, at most 4,096 characters. Start nothing when `reserved` is `False`.
+  A spawned backend has no such call: take a lease for its removals and serialize its own
+  starts against them.
 - `POST /api/gateway/live-target/cutover` is the cutover itself, with
   `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
   page calls it with the person's session through a declared
@@ -4010,7 +4041,10 @@ model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_s
 [`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
 `read_sealed_record` and `SealedRecordUnreadable`, and level 55 adds the backend SDK's
 pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
-`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`);
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
+`--expect-checkout` on `pod down`, and level 57 adds
+[`ctx.checkout_start_reservation`](#live-target-routes), and level 58 adds Slack's
+`link_thread`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -259,6 +259,29 @@ def test_pre_push_gate_gate_command_and_git_call(monkeypatch, launchers):
     assert ended == launchers and len(launchers) == 2
 
 
+def test_pr_status_gate_call(monkeypatch, launchers):
+    mod = load_skill_script("pr_status_bounded_under_test", SCRIPTS / "pr_status.py")
+    assert hasattr(mod, "_bounded_run"), "the gate calls do not go through _bounded_run.py"
+    ended = _windows(monkeypatch, mod._bounded_run)
+    monkeypatch.setattr(mod._tool_argv, "resolve", lambda args: ([sys.executable, *args[1:]], None))
+
+    no_answer = f"gh: no answer within {FALLBACK_TIMEOUT_SECS}s"
+    assert mod.bounded_run(["gh", "api"], timeout=FALLBACK_TIMEOUT_SECS) == (124, "", no_answer)
+    assert ended == launchers and len(launchers) == 1
+
+
+def test_review_pushes_gh_call(monkeypatch, launchers):
+    mod = load_skill_script("review_pushes_bounded_under_test", SCRIPTS / "_review_pushes.py")
+    assert hasattr(mod, "_bounded_run"), "the gh calls do not go through _bounded_run.py"
+    ended = _windows(monkeypatch, mod._bounded_run)
+
+    rc, out, err = mod._gh(["gh", "api"])
+    assert (rc, out) == (1, "") and "timed out" in err
+    (proc,) = launchers
+    assert ended == [proc]
+    assert proc.reads == [mod._GH_TIMEOUT_S, mod._bounded_run.DRAIN_SECS]
+
+
 def test_check_fix_contract_git_call(monkeypatch, tmp_path, launchers):
     mod = load_skill_script("check_fix_contract_bounded_under_test", CHECK_FIX_CONTRACT)
     ended: list = []

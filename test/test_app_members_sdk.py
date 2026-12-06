@@ -137,7 +137,7 @@ class _Manager:
         self.agents[key] = agent or ""
         self.live.add(key)
         if self.on_open is not None:
-            self.on_open(key)
+            await asyncio.to_thread(self.on_open, key)
         return _Provider(), True, False
 
     def get_agent(self, key: str) -> str:

@@ -1,6 +1,7 @@
 """What a sub-agent's turn does on its session before the stream starts.
 
-``run_turn._run_inner_impl`` calls these in order: the tool-approval policy the run
+``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
+(``restore_memory_mode``, before any session exists), the tool-approval policy the run
 inherits (``resolve_parent_policy``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
@@ -8,6 +9,7 @@ the child's memory, crew activity and folder steering (``prepare_child_context``
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
+``restore_memory_mode``, which needs only the run's record, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
 session does not apply, which needs only the session.
 
@@ -135,6 +137,36 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+async def restore_memory_mode(info: SubagentInfo) -> None:
+    """Restore a continuation's protected memory mode, off the loop, on *info*.
+
+    The mode becomes the tighter of the original conversation's and this run's. A
+    conversation identity that is not a sub-agent's, or a mode that cannot be read, fails
+    the run with ``memory_unavailable``.
+    """
+    from kiro_crew.subagent_persistence import tighten_run_memory_mode
+    from kiro_crew.workflows.registry import _await_owned
+
+    if not info.conversation_key.startswith("subagent:"):
+        raise ValueError("memory_unavailable: unrecognized conversation identity")
+    original_id = info.conversation_key.removeprefix("subagent:")
+    requested_mode = info.memory_mode
+
+    def restore_mode():
+        mode = tighten_run_memory_mode(original_id, requested_mode)
+        return tighten_run_memory_mode(info.id, mode)
+
+    owned = asyncio.create_task(asyncio.to_thread(restore_mode))
+    info._state_drain_active = True
+    try:
+        info.memory_mode = await _await_owned(owned)
+        info._memory_mode_ready = True
+    except (OSError, ValueError):
+        raise ValueError("memory_unavailable: conversation memory mode is unavailable") from None
+    finally:
+        info._state_drain_active = False
 
 
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:

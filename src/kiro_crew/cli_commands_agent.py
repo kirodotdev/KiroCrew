@@ -524,9 +524,11 @@ def _handle_agent(args: argparse.Namespace) -> None:
             bound_template = bound if isinstance(bound, str) else ""
             from kiro_crew.member_memory_adopt import stamp_former_owner
 
-            stamp_former_owner(doc, entry, args.name)
+            kept[:] = [stamp_former_owner(doc, entry, args.name)]
             del agents[args.name]
             return doc
+
+        kept: list[str | None] = []
 
         # Same best-effort drop as the dashboard delete route, and in the same
         # place: AFTER the registry write has committed and still INSIDE its
@@ -538,7 +540,12 @@ def _handle_agent(args: argparse.Namespace) -> None:
         # failure; the recreate-under-the-same-name harm is closed on the
         # create path (release_name), not here.
         def _drop_from_team() -> None:
+            from kiro_crew.member_memory_adopt import stop_copies_of_deleted
+
             crew_teams.drop_member(args.name)
+            # The copies into the kept store end after the commit too.
+            for store in kept:
+                stop_copies_of_deleted(store)
 
         # The teardown runs under the same namespace hold as the delete: a
         # same-name create in another process needs that hold too, so it cannot

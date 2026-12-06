@@ -17,6 +17,7 @@ import Workspace from './Workspace'
 import RefSheet from './components/RefSheet'
 import WelcomeCarousel from './WelcomeCarousel'
 import ConnectRepoModal from './ConnectRepoModal'
+import ErrorNotice from '../../components/ErrorNotice'
 
 import { i18nT } from '../../i18n/t'
 // Retention for the whole `['issue-radar', ...]` key space is no longer set here.
@@ -86,6 +87,12 @@ export default function IssueRadarPage() {
 
   if (reposQuery.isLoading) {
     return <div className="flex h-full items-center justify-center text-muted text-xs">{i18nT('apps.issueRadar.issueRadarPage.loading')}</div>
+  }
+
+  // A failed read is not "no repositories": the onboarding carousel would tell a
+  // person with connected repos to connect their first one.
+  if (reposQuery.isError && repos.length === 0) {
+    return <ErrorNotice message={reposQuery.error.message} askAgent className="m-4" />
   }
 
   // First run (no repos yet): the full-screen onboarding carousel. Adding

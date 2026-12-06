@@ -139,7 +139,16 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     it, which is worse than the leak it reports. The caller raises it after the ``yield``
     instead, beside :func:`_refuse_a_resolved_real_default_home`, which is the established
     place for "this test left damage".
+
+    The background primes are waited out FIRST, on their own module: a prime imports the
+    eager module as its first step, on its own thread (``slot_prime._run``), so while a
+    worker's first prime runs, that module is absent or half imported here and the drain
+    inside ``retire_for_tests`` is unreachable.
     """
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    reset_primes = getattr(primes, "reset_for_tests", None)
+    if reset_primes is not None:
+        reset_primes()
     mod = sys.modules.get("kiro_crew.crew_log.eager")
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:

@@ -73,6 +73,46 @@ def test_the_terminal_settings_read_the_overlay(tmp_path: Path, monkeypatch) -> 
     assert terminal_session._read_terminal_config() == {"enabled": False}
 
 
+@pytest.mark.parametrize(
+    ("key", "base", "local"),
+    [
+        pytest.param("read_buffer_limit_bytes", None, 5_000_000, id="read-limit-overlay-only"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, 9_000_000, id="read-limit-overlay-wins"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, None, id="read-limit-base-only"),
+        pytest.param("read_buffer_limit_bytes", None, None, id="read-limit-default"),
+        pytest.param("response_spill_threshold_bytes", None, 0, id="spill-overlay-zero"),
+        pytest.param("response_spill_threshold_bytes", None, 123_456, id="spill-overlay-only"),
+        pytest.param("response_spill_threshold_bytes", 100_000, 0, id="spill-overlay-zero-wins"),
+        pytest.param("response_spill_threshold_bytes", 100_000, None, id="spill-base-only"),
+        pytest.param("response_spill_threshold_bytes", None, None, id="spill-default"),
+    ],
+)
+def test_the_mcp_broker_tunables_read_the_overlay(
+    tmp_path: Path, monkeypatch, key, base, local
+) -> None:
+    # Imported before the case's files exist, so pool's import-time read cannot see them.
+    from kiro_crew.mcp_gateway import pool, read_limits
+
+    reader, default = {
+        "read_buffer_limit_bytes": (
+            read_limits.config_read_buffer_limit,
+            read_limits._DEFAULT_READ_BUFFER_LIMIT,
+        ),
+        "response_spill_threshold_bytes": (
+            lambda: pool._resolve_spill_threshold(read_config=True),
+            pool._DEFAULT_SPILL_THRESHOLD,
+        ),
+    }[key]
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv("KIROCREW_MCP_SPILL_THRESHOLD", raising=False)
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"mcp_gateway": {key: value}})
+    expected = next((v for v in (local, base) if v is not None), default)
+
+    assert reader() == expected
+
+
 def test_the_voice_fallback_reads_the_overlay(tmp_path: Path, monkeypatch) -> None:
     import dataclasses
 

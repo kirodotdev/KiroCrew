@@ -222,6 +222,9 @@ cross-home flake three tests later.
      refresh that lands after a boot's snapshot would otherwise publish the
      previous home's apps into the next boot; the handle would keep the next
      boot from subscribing again once ``config.live`` dropped the subscription.
+   * ``context._workspace_config_sub`` -- the ``workspaces`` subscription handle
+     that drops a moved workspace's cached stores; held over, it would keep the
+     next boot's ``ContextBuilder`` from subscribing on the new watcher.
    * ``notifications.resource_pressure._current_posture`` and ``_worsened``
      -- the host posture the notifier last sampled and its latest step of
      decline. Every sample replaces them with that moment's reading, so two
@@ -327,6 +330,7 @@ from aiohttp import ClientSession, ClientTimeout
 from kiro_crew import agent as agent_mod
 from kiro_crew import (
     autonudge,
+    context,
     crash_guard,
     embeddings,
     executors,
@@ -891,6 +895,7 @@ def _reset_home_bound_globals() -> None:
         hidden_sessions._app_ids = frozenset()
         # ``config_live.reset_for_tests`` above dropped the subscription itself.
         hidden_sessions._trust_config_sub = None
+    context._workspace_config_sub = None
     config_loader._MATERIALIZED_AGENTS = frozenset()
     config_loader._MATERIALIZED_STEMS.clear()
     config_loader._MATERIALIZED_SEEN.clear()

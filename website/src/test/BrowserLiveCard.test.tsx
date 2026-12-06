@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 import { i18nT } from '../i18n/t'
@@ -13,6 +13,7 @@ import type { DisplayItem, TurnItem } from '../pages/chat/types'
 import { api } from '../api/client'
 import { browserLiveStore } from '../hooks/useBrowserLive'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
+import { browserStageStore } from '../hooks/useBrowserLive.stage'
 
 /**
  * BrowserLiveCard, driven through the store exactly as the websocket drives it.
@@ -255,6 +256,114 @@ describe('BrowserLiveCard faces', () => {
     render(card())
     expect(document.querySelector('img[onerror]')).toBeNull()
     expect(document.querySelector('b')).toBeNull()
+  })
+})
+
+describe('the in-control header and where the dashboard is read', () => {
+  const openIn = () => i18next.t('pages.chat.browserLiveCard.open_in', { browser: 'Chrome' })
+  const expand = () => i18next.t('pages.chat.browserLiveCard.expand')
+  let originalLocation: Location
+
+  beforeEach(() => {
+    browserStageStore.__resetForTests()
+    originalLocation = window.location
+  })
+  afterEach(async () => {
+    // Unmount inside act: the Radix menu and the stage sheet settle their exit a tick later.
+    await act(async () => { cleanup(); await Promise.resolve() })
+    Object.defineProperty(window, 'location', { value: originalLocation, writable: true, configurable: true })
+    browserStageStore.__resetForTests()
+  })
+
+  function dashboardOn(hostname: string) {
+    // happy-dom's location getters do not survive a spread, so each field is named.
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'http:', hostname, host: `${hostname}:6776`, origin: `http://${hostname}:6776`, pathname: '/chat', search: '', hash: '', href: `http://${hostname}:6776/chat` },
+      writable: true,
+      configurable: true,
+    })
+  }
+  // The menu is a Radix popper that positions itself a tick after opening.
+  const openMenu = () => act(async () => {
+    fireEvent.pointerDown(screen.getByLabelText(i18next.t('pages.chat.browserLiveCard.more_actions')), { button: 0, pointerType: 'mouse' })
+    await Promise.resolve()
+  })
+  // A store write (open, release, claim) settles a microtask later; let it land inside the test.
+  const settle = () => act(async () => { await Promise.resolve() })
+
+  it('on a phone (not the gateway host): the menu offers Expand and no Open in Chrome', async () => {
+    dashboardOn('crew.tailnet.example')
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    render(card())
+    expect(screen.getByTestId('browser-live-live').querySelector('.border-b')!.querySelectorAll('button')).toHaveLength(2)
+    await openMenu()
+    // Open in Chrome raises a window on the gateway host, which this device cannot see.
+    expect(screen.queryByText(openIn())).toBeNull()
+    expect(screen.getByText(expand())).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('browser-live-expand'))
+    expect(browserStageStore.get(S)).toMatchObject({ turnId: null, mode: 'live' })
+    await settle()
+  })
+
+  it('on the gateway host: the menu offers Expand and Open in Chrome', async () => {
+    dashboardOn('127.0.0.1')
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    render(card())
+    expect(screen.getByTestId('browser-live-live').querySelector('.border-b')!.querySelectorAll('button')).toHaveLength(2)
+    await openMenu()
+    expect(screen.getByTestId('browser-live-expand')).toBeInTheDocument()
+    fireEvent.click(screen.getByText(openIn()))
+    expect(writes.open).toHaveBeenCalledWith(S)
+    await settle()
+  })
+
+  it('the hand-back bar keeps its edits in the store, drops them on a new takeover, and never restores a choice no longer offered', async () => {
+    dashboardOn('crew.tailnet.example')
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    const first = render(card())
+    fireEvent.change(screen.getByTestId('browser-live-handback-note'), { target: { value: 'half ' } })
+    fireEvent.click(screen.getAllByTestId('browser-live-handback-choice')[0])
+    expect(browserLiveStore.handBackDraft(S, 't1')).toEqual({ choice: i18next.t('pages.chat.browserLiveHandback.choice_done'), note: 'half ' })
+    // The next bar of this turn (Expand, Bring back) shows the same edits, note as typed.
+    first.unmount()
+    const second = render(card())
+    expect(screen.getByTestId('browser-live-handback-note')).toHaveValue('half ')
+    expect(screen.getAllByTestId('browser-live-handback-choice')[0]).toHaveAttribute('aria-pressed', 'true')
+    // The agent now offers other choices: the kept one is not among them, so it is not pressed and not sent.
+    second.unmount()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control', handback_options: ['Signed in', 'Code needed'] })))
+    const third = render(card())
+    expect(screen.queryAllByTestId('browser-live-handback-choice').filter(b => b.getAttribute('aria-pressed') === 'true')).toHaveLength(0)
+    expect(screen.getByTestId('browser-live-handback-note')).toHaveValue('half ')
+    fireEvent.keyDown(screen.getByTestId('browser-live-handback-note'), { key: 'Enter' })
+    await waitFor(() => expect(writes.release).toHaveBeenCalledWith(S, { note: 'half' }))
+    await waitFor(() => expect(browserLiveStore.handBackDraft(S, 't1')).toBeUndefined())
+    // Leaving control by any route (here the gateway's own events, as when the person
+    // hands back and takes over again from a phone) ends the edits: a later takeover
+    // in the same turn starts empty, whatever an earlier bar held.
+    third.unmount()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    render(card())
+    fireEvent.change(screen.getByTestId('browser-live-handback-note'), { target: { value: 'left over' } })
+    act(() => browserLiveStore.applyEvent(ev({ state: 'live' })))
+    act(() => browserLiveStore.applyEvent(ev({ state: 'in_control' })))
+    expect(screen.getByTestId('browser-live-handback-note')).toHaveValue('')
+    await settle()
+  })
+
+  it('the live menu and the done row hide Open in Chrome off the gateway host too', async () => {
+    dashboardOn('crew.tailnet.example')
+    act(() => browserLiveStore.applyEvent(ev()))
+    const live = render(card())
+    await openMenu()
+    expect(screen.getByTestId('browser-live-expand')).toBeInTheDocument()
+    expect(screen.queryByText(openIn())).toBeNull()
+    live.unmount()
+    act(() => browserLiveStore.applyEvent(ev({ state: 'done' })))
+    render(card(false))
+    expect(screen.getByText(i18next.t('pages.chat.browserLiveCard.browsed_host', { host: 'jspaint.app' }))).toBeInTheDocument()
+    expect(screen.queryByText(openIn())).toBeNull()
+    await settle()
   })
 })
 

@@ -341,6 +341,7 @@ To avoid traffic spikes from thousands of users' jobs all firing at the same ins
 | Daily/weekly (every ≥24h, or daily cron like `0 9 * * *`) | 0–59 minutes |
 | Sub-hourly (every <1h, or `*/5 * * * *`) | None |
 | One-shot (`at`) | None |
+| Reminder (`notify_only`) | None: it runs no agent, so it rings at its time |
 
 While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts.
 

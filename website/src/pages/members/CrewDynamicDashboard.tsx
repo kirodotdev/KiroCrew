@@ -1155,6 +1155,12 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   )
   const timer = useRef<number | null>(null)
 
+  // The band is only ever about a page on probation. A read that names the page on
+  // screen again, as a rollback does, leaves none, so the band goes with it.
+  useEffect(() => {
+    if (!probating) setReverted(false)
+  }, [probating])
+
   // Promoted at once, for the reason above. Separate from the probation effect so the
   // two paths cannot both act on one candidate.
   useEffect(() => {

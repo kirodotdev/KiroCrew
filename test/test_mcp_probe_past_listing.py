@@ -71,7 +71,7 @@ def test_every_server_that_answers_early_is_one_the_probe_asks_again() -> None:
     assert set(mcp_entry.EARLY_ANSWERS) <= subcommands
     assert all(mcp_entry.lists_before_handlers([command]) for command in mcp_entry.EARLY_ANSWERS)
     assert not mcp_entry.lists_before_handlers([])
-    assert not mcp_entry.lists_before_handlers(["mcp-panel"])
+    assert not mcp_entry.lists_before_handlers(["mcp-crew-log"])
 
 
 @pytest.mark.asyncio
@@ -198,7 +198,7 @@ async def test_a_server_that_has_closed_its_input_is_the_same_error() -> None:
     [
         McpServerInfo(name="other-server", command="other", args=["mcp-cron"]),
         McpServerInfo(name="kirocrew-cron", command="kirocrew", args=["mcp-cron", "--verbose"]),
-        McpServerInfo(name="kirocrew-panel", command="kirocrew", args=["mcp-panel"]),
+        McpServerInfo(name="kirocrew-crew-log", command="kirocrew", args=["mcp-crew-log"]),
     ],
     ids=["not-ours", "not-the-bare-subcommand", "ours-but-loads-handlers-first"],
 )

@@ -225,8 +225,10 @@ export function SettingsTab() {
       >
         {/* Same restart badge as the pool-size row: the pools read the config
             once at startup, so a new effort value applies to workers spawned
-            after a restart, not to the live ones. */}
-        <div className="flex items-center gap-2">
+            after a restart, not to the live ones. The pill sits under the
+            control so its label does not squeeze the row's text column on a
+            narrow window. */}
+        <div className="flex flex-col items-end gap-1">
           <SimpleSelect
             options={effortOptions}
             optionLabels={effortChoiceLabels()}
@@ -245,7 +247,7 @@ export function SettingsTab() {
         label={i18nT('pages.knowledge.settings.pool_size_label')}
         description={i18nT('pages.knowledge.settings.pool_size_desc')}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1">
           <NumberInput
             value={localPoolSize}
             onChange={setLocalPoolSize}

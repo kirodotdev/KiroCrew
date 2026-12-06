@@ -58,7 +58,7 @@ from kiro_crew.dashboard.handlers.knowledge_sources import (
     retry_file,
     skip_file,
 )
-from kiro_crew.dashboard.handlers.knowledge_sync import sync_source
+from kiro_crew.dashboard.handlers.knowledge_sync import _reclaim_interrupted_syncs, sync_source
 from kiro_crew.knowledge.artifact_ingest import ArtifactKnowledgeSync
 from kiro_crew.knowledge.chunker import HeadingAwareChunker
 from kiro_crew.knowledge.connectors.base import BaseConnector
@@ -98,6 +98,35 @@ async def _reclaim_interrupted_ingest_jobs(app: web.Application) -> None:
     tasks = _task_registry(app, "_bg_tasks")
     tasks.add(task)
     task.add_done_callback(tasks.discard)
+
+
+async def _reclaim_interrupted_source_syncs(app: web.Application) -> None:
+    """Start the sweep of the sources a previous gateway left 'syncing'.
+
+    A startup hook that only schedules, like ``_reclaim_interrupted_ingest_jobs``:
+    the sweep runs as a tracked background task and startup does not wait for it.
+    It needs no boot cutoff: a claim this process takes meanwhile is named in
+    ``_LIVE_SYNC_CLAIMS`` and spared (``_reclaim_interrupted_syncs``).
+    """
+    task = asyncio.create_task(_run_sync_claim_reclaim(app))
+    tasks = _task_registry(app, "_bg_tasks")
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+
+
+async def _run_sync_claim_reclaim(app: web.Application) -> None:
+    """Move the sources a previous gateway left 'syncing' to 'error', off the loop.
+
+    A failure is logged and dropped: the rows keep answering 409 until a later
+    start's sweep moves them.
+    """
+    try:
+        moved = await asyncio.to_thread(_reclaim_interrupted_syncs, app["state"].knowledge_store)
+    except Exception:
+        logger.warning("could not reclaim interrupted knowledge source syncs", exc_info=True)
+        return
+    if moved:
+        logger.info("Moved %d knowledge source(s) left syncing to error", moved)
 
 
 async def _run_ingest_job_reclaim(app: web.Application) -> None:
@@ -369,6 +398,7 @@ def setup_knowledge_routes(app: web.Application) -> None:
         # can fall under it.
         app["_knowledge_ingest_boot_ts"] = datetime.now().isoformat()
         app.on_startup.append(_reclaim_interrupted_ingest_jobs)
+        app.on_startup.append(_reclaim_interrupted_source_syncs)
         # Start source watcher (auto-watches local_file sources)
         app.on_startup.append(_start_watcher_async)
         # Start artifact ingest watcher (no-op unless auto-ingest is enabled)

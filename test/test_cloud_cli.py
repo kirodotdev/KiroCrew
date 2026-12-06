@@ -641,7 +641,12 @@ class TestCloudLogin:
             lambda *a, **k: LoginPrompt(url="https://x/device?user_code=Z", code="Z"),
         )
         monkeypatch.setattr(cli_cloud.login_mod, "resume_login_daemon", lambda *a, **k: None)
-        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", lambda *a, **k: False)
+
+        def never(*_a, on_wait, **_k):
+            on_wait(120.0)  # the countdown callback is passed and runs
+            return False
+
+        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", never)
         rc = cli_cloud._cloud_login(_args(profile="", region="", tag="kc-1", no_browser=True))
         assert rc == 1
         assert "not detected yet" in capsys.readouterr().out

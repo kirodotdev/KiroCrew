@@ -138,7 +138,9 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   (`/apps/detail/<name>`), also for an app already installed: a permission the install
   did not approve, or one an update added, such as a Kiro operation the app calls with
   your Kiro sign-in. The app runs without it until you approve it there, while the app
-  is enabled, with **Approve these Kiro operations** or **Approve new permissions**.
+  is enabled, with **Approve these Kiro operations**, **Approve these permissions**
+  (when only permissions an install leaves off wait and none of them is approved yet, as
+  after an install) or **Approve new permissions**.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -149,6 +151,15 @@ The full boundary, including what revocation cannot reach, is in
 Discover flags an app whose catalog version is newer than yours. `/apps/-/updates`
 collects every one of those into a worklist with **Update All**; Library shows a
 one-line hint pointing there, and each tile keeps its own Update button.
+
+To skip the click, turn on **Update apps automatically** in Settings → About
+(`app_updates.mode`, off by default). Kiro Crew then checks every 6 hours and
+updates each app installed from the App Store or a registry once it is idle: no
+turn in flight in its sessions, and none of its cron jobs running. It uses the
+Update button's own steps. A version that asks for a new permission is not
+installed; you get a note asking you to update it yourself. Each outcome posts
+one note. `apps.<name>.auto_update` overrides the setting for one app: `always`
+or `never`.
 
 `/apps/migrate/:name` handles a different case: an app that used to ship inside the
 package and now lives outside it. The page tells you whether to install the external

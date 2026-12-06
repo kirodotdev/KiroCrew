@@ -770,7 +770,8 @@ async def fetch_issue(raw_url: str, *, refresh: bool = False) -> dict[str, Any]:
             raise _capacity_exhausted_error()
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # still awaited by another request for the same URL.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "issues"):
+        return await asyncio.shield(task)
 
 
 # A GitHub username/org login: alphanumeric or single hyphens, 1-39 chars. Used
@@ -859,7 +860,8 @@ async def fetch_app_contributors(url: str, *, refresh: bool = False) -> list[dic
             task.add_done_callback(lambda done: _finish_inflight(_contributors_inflight, key, done))
     # Shield the shared fetch so one disconnected browser cannot cancel work
     # another concurrent view is still awaiting for the same repo.
-    return await asyncio.shield(task)
+    with runner._cli_needed_notice(ref.provider, "contributors"):
+        return await asyncio.shield(task)
 
 
 # Issue search (``POST /api/source/issues``): key -> (stored_at, bytes, payload).

@@ -133,6 +133,7 @@ from kiro_crew.slack.files import (
     VOICE_MEMO_UNAVAILABLE,
     is_voice_memo,
     process_slack_files,
+    resolve_file_references,
     voice_memo_notes,
 )
 from kiro_crew.slack.format import assemble_forward_message
@@ -194,48 +195,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Socket Mode setup
 # ---------------------------------------------------------------------------
-
-
-def _wire_slack_code_capability_probe(
-    orch: GatewayOrchestrator, web_client: AsyncWebClient
-) -> None:
-    """Re-read the install's Slack Code capability on every socket (re)connect.
-
-    Slack sends ``{"type": "hello"}`` each time a Socket Mode connection opens,
-    so a message listener that answers it covers the first connect and every
-    reconnect. The probe runs as its own task: the listener must not hold the
-    socket's receive loop for an HTTP round trip.
-    """
-    from kiro_crew.slack import features, scope_probe
-
-    state = orch.dashboard_state
-    features.set_capability_notifier(
-        scope_probe.capability_notifier(state.notify if state is not None else None)
-    )
-    tasks: set[asyncio.Task[None]] = set()
-
-    async def _on_message(_client: Any, message: dict, _raw: Any = None) -> None:
-        if not isinstance(message, dict) or message.get("type") != "hello":
-            return
-
-        async def _probe() -> None:
-            # Live config, read off the loop: the toggles hot-apply, so the
-            # workspace-feature probe (and any notification it raises) runs only
-            # while Code channels is on.
-            try:
-                cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                wanted = features.code_channels_toggle(cfg)
-            except Exception:
-                wanted = False
-            await scope_probe.refresh_capabilities(web_client, probe_code_channels=wanted)
-
-        task = asyncio.create_task(_probe())
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-
-    listeners = getattr(orch._socket_client, "message_listeners", None)
-    if isinstance(listeners, list):
-        listeners.append(_on_message)
 
 
 async def init_socket_mode(
@@ -1106,6 +1065,7 @@ async def _route_message(
         )
         return
     if files and _ingest_slack and _user_authorized:
+        files = await resolve_file_references(_ingest_slack, files)
         memos = [f for f in files if is_voice_memo(f)]
         if memos:
             transcripts: list[str] = []
@@ -1888,6 +1848,7 @@ from kiro_crew.slack.events_inbound import _maybe_prompt_owner  # noqa: E402
 from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402
+from kiro_crew.slack.events_inbound import _wire_slack_code_capability_probe  # noqa: E402
 from kiro_crew.slack.events_inbound import _without_leading_mention  # noqa: E402
 from kiro_crew.slack.events_queue import _CHANNEL  # noqa: E402
 from kiro_crew.slack.events_queue import _configured_approval_mode  # noqa: E402

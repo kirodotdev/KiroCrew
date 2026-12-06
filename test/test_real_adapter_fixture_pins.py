@@ -1,7 +1,7 @@
 """A pinned adapter's live fixtures must have been captured at the pinned release.
 
 ``test/real_adapters/package.json`` pins the adapters the Real Adapter Contract
-lane installs, and Dependabot bumps it weekly; goose, a release binary, is pinned
+lane installs, and an upgrade pull request moves it; goose, a release binary, is pinned
 by ``test/real_adapters/goose.json`` instead. The lane's own contract tests
 re-measure the handshake on a bump, but the live captures under
 ``test/fixtures/acp_frames/<backend>/`` do not re-run: a feature that rests on one
@@ -236,7 +236,7 @@ def test_a_pi_bump_of_either_half_reds(monkeypatch, bumped) -> None:
 
 
 def test_the_gate_runs_in_the_real_adapter_lane() -> None:
-    """The lane a Dependabot bump runs is where this must go red."""
+    """The lane a bump runs is where this must go red."""
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     lane = re.split(
         r"\n  [a-z][\w-]*:\n", ci.split("\n  real-adapter-contract:\n", 1)[1], maxsplit=1

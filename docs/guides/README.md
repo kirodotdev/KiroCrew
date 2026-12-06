@@ -7,6 +7,7 @@ system is built, see [../architecture/](../architecture/README.md).
 |---|---|
 | [install.md](install.md) | Installing and building Kiro Crew: source, wheel, and first run. |
 | [worktree-verification-recipes.md](worktree-verification-recipes.md) | Copy-pasteable backend, frontend, agent-driving, diagnosis, and reclamation traces against an isolated worktree pod. |
+| [harness-auto-update.md](harness-auto-update.md) | How a harness pin that fell behind gets its upgrade pull request with nobody starting it: the weekly job and its text, the upgrade step by step, what an upgrade may change, and when it stops as a draft. |
 | [acp-compaction-capture.md](acp-compaction-capture.md) | Driving an ACP harness through `/compact` and MEASURING whether its context really shrank: the credential or local model each harness needs, `scripts/capture_acp_compaction.py`, how to read its verdict, how to review the captured frames, and the file-by-file checklist for landing a capture as `ACP_BACKENDS_COMPACT` membership. |
 | [tools-allowlist-capture.md](tools-allowlist-capture.md) | Recording which tools a KAS session on Kiro Crew's engine bundle is OFFERED for a probe agent, per spec variant: `scripts/capture_tools_allowlist.py`, the scratch home it needs, both offered-tools sources, the output shape, and the dated verdict table Phase 0 of the app-run tool-enforcement RFC rests on. |
 | [windows-install.md](windows-install.md) | Native Windows setup, and the per-feature status on Windows. |

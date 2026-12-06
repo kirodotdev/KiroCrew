@@ -1056,6 +1056,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
     # and then judged a REAL failure against that stale answer — swallowing it and
     # deleting the live pod's checkout pin.
     with rt.pod_name_mutex(cfg, name):
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.down", "denied", f"name={name}", error=refusal)
+                _die(f"{name}: {refusal}; nothing was stopped")
         was_up = rt.is_active(cfg, name)
         # Whether there is residue to reclaim is a separate question from whether
         # the pod is running: `down` is also the documented way to reclaim an

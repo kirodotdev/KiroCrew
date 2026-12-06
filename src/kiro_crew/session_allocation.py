@@ -1070,13 +1070,13 @@ class SessionAllocationService:
             owner._ensure_cleanup_task()
         try:
             provider = (
-                # The step's own agent, so a fresh conversation (a pool worker's
-                # reuse) keeps it instead of falling back to the host's.
+                # Both pass the step's own agent, so the provider reads the agent its session was
+                # created with, not the shared runtime founder's, and a fresh conversation keeps it.
                 self._deps.session_provider_type()(
                     handle, runtime, session_key=key, agent=agent or "", **identity
                 )
                 if host_chosen
-                else self._deps.session_provider_type()(handle, runtime)
+                else self._deps.session_provider_type()(handle, runtime, agent=agent or "")
             )
             # A live reload re-sends exactly the policy this SID stated.
             setattr(provider, "kas_memory_mode", handle.kas_memory_mode)
