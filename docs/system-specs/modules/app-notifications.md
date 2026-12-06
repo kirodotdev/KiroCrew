@@ -328,6 +328,11 @@ the `chat` param, `dashboard/chat_trust_restart.py::note_copy`);
 and the boot note on `safety` that a restart kept auto-approve, one id per kind of grant
 under one shared title (`auto_approve_kept_until_stop`, and `auto_approve_kept_timed` with
 the `minutes` param, `kept_yolo.py::note_copy`);
+and the boot note on `safety` that a restart dropped auto-approve with time left, one id
+per unit of that time under one shared title (`auto_approve_dropped_hours` with the
+`hours` param, `auto_approve_dropped_minutes` with the `minutes` param, each with the
+grant's `source`; a record that names no source keeps its English,
+`safety_override.py::dropped_grant_note_copy`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -348,6 +353,7 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_terminal_handler_child_process.py` pins each terminal exit id, its param and its English;
 `test_chat_trust_restart_notice.py` pins each restart mode id, its param and its English;
 `test_kept_grants.py` pins both kept auto-approve ids, the param and their English;
+`test_safety_override_restart_drop.py` pins both dropped auto-approve ids, their params and their English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

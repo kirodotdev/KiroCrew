@@ -2587,7 +2587,10 @@
         "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it.",
         "auto_approve_kept_title": "Auto-approve was kept after a restart",
         "auto_approve_kept_until_stop_body": "{{productName}} restarted without being stopped, so auto-approve is still on. It stays on until you stop {{productName}} or pick another approval mode.",
-        "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min)."
+        "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min).",
+        "auto_approve_dropped_title": "Auto-approve was dropped by a restart",
+        "auto_approve_dropped_hours_body": "Auto-approve (YOLO) is OFF: the grant from {{source}} had {{hours}}h left when {{productName}} restarted. Grants live in memory only, so a restart ends them. Re-enable it if you still want it.",
+        "auto_approve_dropped_minutes_body": "Auto-approve (YOLO) is OFF: the grant from {{source}} had {{minutes}}min left when {{productName}} restarted. Grants live in memory only, so a restart ends them. Re-enable it if you still want it."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
