@@ -5940,7 +5940,8 @@ destination writers and limits are reported as unsupported or skipped rather tha
 copied around those writers.
 
 User-authored **instruction** documents (`CLAUDE.md`, `AGENTS.md`,
-`~/.claude/rules/*.md`, a workspace's own `CLAUDE.md`) and the directive body of
+`~/.claude/rules/*.md`, a workspace's own `CLAUDE.md`, `.claude/CLAUDE.md` and
+`.claude/rules/*.md`) and the directive body of
 a **persona** document (`SOUL.md`) ARE in scope, and are rewritten into
 Kiro Crew's own tiers by the `instructions` category: each directive paragraph
 becomes a `Lesson(category="preference")` in `lessons.jsonl` — the highest-priority
