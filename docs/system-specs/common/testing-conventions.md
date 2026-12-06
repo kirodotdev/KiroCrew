@@ -5853,11 +5853,12 @@ summed test seconds come out even, and a file with no weight keeps its hash
 owner. A pin only changes which shard owns a file, so a new or renamed file is
 still collected, on its hash shard. `scripts/ci_file_shard_pins.py --every-file`
 regenerates the pin file from the `linux-pytest-progress-<N>` artifacts of
-several green runs. `shard-pin-refresh.yml` does that every Monday
-(`scripts/ci_file_shard_pins_refresh.py`): from the 20 newest green full-suite
-same-repository pull-request runs on the fleet runners, it plans pins from 15
-and replays them and the checked-in pins on the 5 newest, and it pushes a branch
-for a person to merge only when the checked-in pins leave the heaviest shard over
+several green runs. `shard-pin-refresh.yml` does that every Monday for Linux
+and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
+20 newest green full-suite same-repository pull-request runs on the fleet
+runners, it plans pins from 15 and replays them and the checked-in pins on the 5
+newest, and it rewrites the platform's pin and weights files, on a branch for a
+person to merge, only when the checked-in pins leave the heaviest shard over
 1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
@@ -5871,7 +5872,8 @@ runs, the Windows pins by 20%. The Windows file stays at the 800 heaviest
 (1.06x held out, against 1.02x with every file) because the Windows leaf scope
 in `ci.yml` reads that file as its list of heavy files (`WINDOWS_LEAF_MAX_PINNED`);
 listing every file there would send any leaf diff of five or more files to the
-full suite. Regenerate the Windows file when its shards drift apart: on 10 green
+full suite, so the weekly refresh plans the 800 heaviest there too. The Windows
+file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
@@ -5888,7 +5890,8 @@ shard computes the same placement from the list, the shard count and the
 platform's weights file: `scripts/ci_file_shard_weights.txt`, or
 `scripts/ci_file_shard_weights_windows.txt` on Windows. Each holds a file's
 measured test seconds, written by `scripts/ci_file_shard_pins.py` in the same run
-as the pin file (`--weights-out` writes it alone, beside a trial `--out`). A
+as the pin file (`--weights-out` writes it alone, beside a trial `--out`), and by
+the weekly refresh whenever it rewrites the pin file. A
 listed file with no weight gets the file's median, so new files spread too. The
 weights only move a listed file between shards; a stale one costs balance, never
 a test.
