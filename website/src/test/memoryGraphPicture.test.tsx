@@ -16,7 +16,7 @@ import { join } from 'node:path'
 vi.mock('../api/client', () => ({ api: { memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn() } }))
 
 import { api } from '../api/client'
-import { resetApiMocks } from './resetApiMocks'
+import { captureMockDefaults } from './mockDefaults'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { ApiError } from '../api/apiError'
 import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
@@ -24,10 +24,13 @@ import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
 import { __resetGraphPicturesForTests, __startTimedForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
 
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
+
 const original = globalThis.indexedDB
 let idb: ReturnType<typeof fakeIndexedDb>
 // First of this file's hooks: every later one sets its answers on clean api mocks.
-beforeEach(() => { resetApiMocks(api) })
+beforeEach(() => { restoreApi() })
 beforeEach(() => {
   idb = fakeIndexedDb()
   ;(globalThis as { indexedDB?: unknown }).indexedDB = idb.factory
@@ -143,9 +146,11 @@ describe('nothing a person wrote reaches the browser store', () => {
   it.each([
     ['a one-page store, read with its titles', 2, 'memoryGraphNodes'],
     ['a store of many tiles, read as dots', PAGE_ROWS + 1, 'memoryGraphDots'],
-  ] as const)('%s: the stored record holds only opaque ids and numbers', async (_what, count, route) => {
+  ] as const)('%s: the stored record holds only opaque ids and numbers', async (_what, count) => {
     vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(count) as never)
-    vi.mocked(api[route]).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [row(0, A), row(1, B)], cursor: null } as never)
+    // Both page routes give the same rows: the store's size picks the one the read uses.
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [row(0, A), row(1, B)], cursor: null } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: [row(0, A), row(1, B)], cursor: null } as never)
     const { picture: read } = await readPicture('s')
     await savePicture(read)
     expect(idb.data.has(pictureKey('s'))).toBe(true)

@@ -140,19 +140,17 @@ vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.red
 
 import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
-import { resetApiMocks } from './resetApiMocks'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 // The picture's dots pages answer as these tests' node pages do.
 // First of this file's hooks: every later one sets its answers on clean api mocks.
-beforeEach(() => { resetApiMocks(api) })
+beforeEach(() => { restoreApi() })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
-
-/** Every api mock back to its default before each test: no answer one test set reaches the next. */
-const restoreApi = captureMockDefaults(api)
-beforeEach(() => { restoreApi() })
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),

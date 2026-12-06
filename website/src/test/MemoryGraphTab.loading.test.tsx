@@ -14,15 +14,18 @@ vi.mock('../api/client', () => ({
 }))
 
 import { api } from '../api/client'
-import { resetApiMocks } from './resetApiMocks'
+import { captureMockDefaults } from './mockDefaults'
 
 // The picture's dots pages answer as these tests' node pages do.
 // First of this file's hooks: every later one sets its answers on clean api mocks.
-beforeEach(() => { resetApiMocks(api) })
+beforeEach(() => { restoreApi() })
 beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import { i18nT } from '../i18n/t'
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { BUILD_PHASES } from '../pages/overview/memoryGraph/graphBuildSteps'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const READY = {
   status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count: 1, label: 'topic' }],
