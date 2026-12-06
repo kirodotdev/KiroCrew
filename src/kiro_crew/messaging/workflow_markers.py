@@ -1,8 +1,9 @@
 """Workflow marker rows, as a linked channel thread should read them.
 
 The workflow router (``kas_workflows/router.py``) drives the turns it starts
-with three machine-written chat rows, each carrying a 32-hex token that only
-authorizes the turn::
+with machine-written chat rows, each carrying a 32-hex token that only
+authorizes the turn. It writes the reconnect and observe rows; a launch row is
+read only from a transcript that already holds one::
 
     Start workflow `name` in `/path` (launch <token>)
     Reconnect workflow runs (reconnect <token>)
@@ -26,6 +27,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+#: Launch rows already in transcripts; a new launch writes none.
 _LAUNCH_RE = re.compile(r"^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$")
 _RECONNECT_RE = re.compile(r"^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$")
 _OBSERVE_RE = re.compile(r"^\[Workflow `([^`\n]*)` ([a-z]+)\] .* \(observe [0-9a-f]{32}\)\s*$")
