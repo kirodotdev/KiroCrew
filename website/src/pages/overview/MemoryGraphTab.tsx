@@ -17,6 +17,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
+import { MEMORY_PAGE_POLL_MS } from './memoryPage/useReturnCount'
 import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { KindPills } from './memoryPage/KindPills'
@@ -138,7 +139,7 @@ function neededTiles(view: View, size: Size, kinds: string[] | undefined, bounds
  *  each tile again in place. One store at a time, so it holds at most what that
  *  store's tab held; leaving a different store's tab replaces it, a new build
  *  drops it on the return, and a page reload starts empty. */
-let keptTiles: { store: string; cache: NodeCache; layout: string | undefined } | null = null
+let keptTiles: { store: string; cache: NodeCache; layout: string | undefined; goneAt: string | undefined } | null = null
 /** Forget the kept tiles: each test starts from an empty tab. */
 export const dropKeptTiles = () => { keptTiles = null }
 
@@ -169,6 +170,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A return to the tab draws every tile it already read at once (`keptTiles`).
   const [firstCache] = useState(() => (keptTiles?.store === store ? keptTiles : null))
   const cacheRef = useRef(firstCache?.cache ?? new NodeCache())
+  /** The overview's `gone_at` the cache's rows are current to: the next overview
+   *  names every memory that left since (`gone_since`). A kept cache with none
+   *  sends one the server cannot answer, so it is dropped and read again. */
+  const goneAtRef = useRef(firstCache ? firstCache.goneAt ?? '' : undefined)
+  /** A kept cache is drawn at once but acts on nothing (no title, open or focus)
+   *  until this mount's first overview has dropped what left while it was away. */
+  const confirmedRef = useRef(!firstCache)
+  /** When this mount began: a cached overview from before it confirms nothing. */
+  const [mountedAt] = useState(() => Date.now())
   const colorsRef = useRef<GraphColors | null>(null)
   const hoveredRef = useRef<number | null>(null)
   /** The shown set cosmos.gl last picked a point against: at a press, and at each new
@@ -314,12 +324,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const overviewRead = useQuery({
     queryKey: ['memory-graph', 'overview', store],
     queryFn: () => {
-      if (!reconcileRef.current) return api.memoryGraphOverview(store)
+      const since = goneAtRef.current === undefined ? {} : { goneSince: goneAtRef.current }
+      if (!reconcileRef.current) return goneAtRef.current === undefined ? api.memoryGraphOverview(store) : api.memoryGraphOverview(store, since)
       // Cleared once answered, so a read that was cancelled and asked again still asks.
-      return api.memoryGraphOverview(store, { reconcile: true }).then(r => { reconcileRef.current = false; return r })
+      return api.memoryGraphOverview(store, { reconcile: true, ...since }).then(r => { reconcileRef.current = false; return r })
     },
     // The first open of a store starts its layout build: check again until it is in.
-    refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : false),
+    // Then every MEMORY_PAGE_POLL_MS while the tab is shown, so a memory forgotten
+    // anywhere leaves the picture (`gone`) however the tile reads are going.
+    refetchInterval: q => (q.state.data?.status === 'building' ? 1000 : MEMORY_PAGE_POLL_MS),
   })
   const { data: overview, isError, error, isFetching, refetch } = overviewRead
   const clusters = useMemo(() => overview?.clusters ?? [], [overview])
@@ -960,8 +973,26 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       } else if (sameBuild(firstCache.layout, layoutRef.current)) cacheRef.current.markStale()
       else cacheRef.current.clear()
     }
-    return () => { keptTiles = { store: storeRef.current, cache, layout: layoutRef.current } }
+    return () => { keptTiles = { store: storeRef.current, cache, layout: layoutRef.current, goneAt: goneAtRef.current } }
   }, [firstCache])
+  /** Memories forgotten here or anywhere (an overview's `gone`) leave every reader
+   *  at once, before any read: the canvas with their names and links, the lights,
+   *  the hover title, the focus and an opened detail. The server already has no row. */
+  const forgotten = useCallback((ids: readonly string[]) => {
+    if (!ids.length) return
+    const gone = new Set(ids)
+    for (const id of ids) cacheRef.current.forget(id)
+    setOpened(o => (o && gone.has(o.id) ? null : o))
+    setFocusId(f => (f && gone.has(f) ? null : f))
+    setLit(l => (l && ids.some(id => l.set.glow.has(id)) ? { ...l, set: { ...l.set, glow: new Map([...l.set.glow].filter(([id]) => !gone.has(id))) } } : l))
+    hoveredRef.current = null; hoverShownRef.current = false; setHover(null)
+    if (labelsRef.current.some(l => gone.has(l.anchor ?? l.id))) setLabels(labelsRef.current.filter(l => !gone.has(l.anchor ?? l.id)))
+    if (cosmosRef.current) liveFns.current.refreshShown('tiles')
+  }, [setLabels])
+  /** A dot a person may act on (hover title, open, focus): still in the cache, and
+   *  the cache checked by an overview of this mount. A gone one waits only on its
+   *  repaint (the end of a motion), and acts on nothing meanwhile. */
+  const live = (id: string) => confirmedRef.current && cacheRef.current.get(id) !== undefined
   // A successful overview refresh can change node text or membership without
   // moving the layout. React Query may share an identical overview object.
   // The server's `revision` moves with every change made through Kiro Crew's own
@@ -988,6 +1019,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (overview) keptLayoutRef.current = undefined
       const was = layoutRef.current ?? kept
       const wasRevision = revisionRef.current
+      // What left the layout goes before the revision is acted on: `forget` keeps a
+      // tile read begun before it from bringing the row back (NodeCache.add).
+      const gone = overview?.gone
+      if (overview?.gone_at !== undefined) goneAtRef.current = overview.gone_at
+      if (gone) forgotten(gone)
+      else if (gone === null && was !== undefined && sameBuild(was, overview?.layout)) {
+        // The server cannot say what left (another process, a token too old): drop
+        // the picture and read it again, never guess; no hold keeps it drawn.
+        fetchGen.current++; clearSelection(); setOpened(null); setFocusId(null)
+        failedTiles.current.clear(); cacheRef.current.clear()
+        if (cosmosRef.current) liveFns.current.refreshShown('tiles')
+      }
+      if (overview?.status === 'ready' && overviewRead.dataUpdatedAt >= mountedAt) confirmedRef.current = true
       layoutRef.current = overview?.layout
       revisionRef.current = overview?.revision
       if (relayoutPending.current) {
@@ -1031,7 +1075,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       }
       return false
     }
-  }, [clearSelection, holdPicture, overview, overviewRead.dataUpdatedAt, refetch])
+  }, [clearSelection, forgotten, holdPicture, mountedAt, overview, overviewRead.dataUpdatedAt, refetch])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -1105,7 +1149,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         hoveredRef.current = index
         pickedShownRef.current = shownRef.current
         // A finger has no hover: a mark under it while panning names nothing.
-        if (!item || touchInputRef.current) return
+        if (!item || touchInputRef.current || !live(item.id)) return
         const at = toScreen(viewRef.current, sizeRef.current, item)
         const size = sizeRef.current
         const fit = (t: string) => memoryLines(t, line => widthOf(line, LABEL_PX, true), Math.min(320, size.width))
@@ -1139,7 +1183,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // memory of the set shown then, even when the set changed before the click.
         const shown = pickedShownRef.current ?? shownRef.current
         const node = shown.items[index]
-        if (node) setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster })
+        if (node && live(node.id)) setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster })
       },
       onBackgroundClick: (event) => { flyIntoTopicAt(event) },
     } as ConstructorParameters<typeof Graph>[1])
@@ -1400,7 +1444,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     } else if (e.key === 'Enter' && focusId) {
       e.preventDefault()
       const node = shown.items.find(x => x.id === focusId)
-      if (node) setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster })
+      if (node && live(node.id)) setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster })
     } else if (e.key === 'Escape') { setFocusId(null); clearSelection() }
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1 / ZOOM_STEP) }
     else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(ZOOM_STEP) }
@@ -1419,12 +1463,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   // ---- render ------------------------------------------------------------------
 
-  /** A memory forgotten here leaves the canvas at once, with its name and its
-   *  links, before any read: the server already answered that it is gone. */
-  const forgotten = useCallback((id: string) => {
-    cacheRef.current.forget(id)
-    if (cosmosRef.current) liveFns.current.refreshShown('tiles')
-  }, [])
   /** Read everything again: the overview, the nodes in view and the search. */
   const reload = () => {
     setLiveError(e => e?.tiles ? e : null)
@@ -1495,7 +1533,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         </IconButtonGroup>
       </div>}
       {opened && <MemoryGraphDetail store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(opened.cluster)} phone={phone}
-        onClose={() => setOpened(null)} onRefresh={reload} onForgotten={() => forgotten(opened.id)} />}
+        onClose={() => setOpened(null)} onRefresh={reload} onForgotten={() => forgotten([opened.id])} />}
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
         {firstRead && canvasError == null && <p role="status" data-testid="memory-graph-reading" className="m-0 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-muted shadow-sm">
           {i18nT('pages.overview.memoryGraphTab.loading_graph_data')}

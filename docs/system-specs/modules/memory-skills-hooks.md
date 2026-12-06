@@ -2681,15 +2681,25 @@ from the Graph tab's detail leaves the canvas with its name and links in the
 frame the forget succeeds, before any read (`NodeCache.forget`; a read that
 started before the forget does not bring it back), and stays when the forget
 fails. During a new build's hold or a running morph it leaves when that ends.
-Another open page of the same store (another browser tab or device) gets no
-event for a forget: its dot leaves when that page's next overview read sees the
-new revision and the tile is read again, which is the page's 30 s poll
-(`MEMORY_PAGE_POLL_MS`) or its return to view, plus one whole re-read pass (about
-4 s on a 22k store, 11.6 s on a 92,060-row one at full network speed). A forget
-from the Memories tab of the same page reaches the mounted Graph tab the same
-way, through the invalidation of the `memory-graph` queries, within one overview
-read and one whole re-read pass. A memory moved by a placement can sit at its old place for the
-same time. Tiles that arrive within 250 ms join
+A memory forgotten anywhere else (the Memories tab, an agent, another browser
+tab or device) leaves at the next overview read, however the tile reads are
+going: the layout file records every row that leaves it (`LayoutSidecar.remove`
+writes `removed`, keeping the newest `REMOVED_KEEP` = 20,000), the overview
+carries `gone_at`, and the next overview the tab asks with `gone_since` names in
+`gone` every page id that left since (`LayoutSidecar.removed_since`, one
+snapshot). The tab drops each from every reader at once (`forgotten`: the cache,
+the lights, the hover title, the focus, an opened detail, placed names); a tile
+read begun before cannot bring it back. `gone: null` (another process or
+redaction set, a token older than the kept removals) drops the whole picture
+and reads it again, never a guess. The tab asks every 30 s while shown
+(`MEMORY_PAGE_POLL_MS`, its own `refetchInterval`) and on the invalidation of
+the `memory-graph` queries. A kept picture (`keptTiles`) keeps its `gone_at`
+and acts on nothing (no title, open or focus) until an overview of the new
+mount lands; one without a token is dropped. Until a gone dot's repaint (the
+end of a motion, or a new build's hold) it acts on nothing. A memory moved by a
+placement can sit at its old place until its new tile is read, about one whole
+re-read pass (about 4 s on a 22k store, 11.6 s on a 92,060-row one at full
+network speed). Tiles that arrive within 250 ms join
 in one redraw, and not while the view moves: each redraw uploads every drawn
 mark. A zoom resizes and re-inks the marks together at most every 100 ms, so
 their look never jumps when the zoom stops, and repaints once more when it
@@ -5514,7 +5524,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | DELETE | `/api/memory/semantic/{key}` | Tombstone + log event (gated). Optional JSON body for `kirocrew memory forget`: `expect_value_json` (compare-and-delete, 409 `value_changed`) and `superseded_by` (must be live and differ from the key: 409 `superseded_by_absent` / 400 `superseded_by_self`); other fields 400 `invalid_forget_body`. The dashboard sends no body |
 | GET | `/api/memory/events` | The write log, filtered by `event`/`kind`/`source`, `q`, `since`/`until` and `order`, one page with `total`, `has_more` and exact per-value `facets` (`memory_audit.list_events`) |
 | GET | `/api/memory/graph` | Memory as nodes and edges for the legacy graph API: preferences, projects, recent history, at most 200 semantic rows (first by key, lessons excluded, read on the key index) and the 200 newest lessons; `partial` (`{"semantic": bool, "lessons": bool}`) says which capped population left rows out. No longer read by the dashboard |
-| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
+| GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the page ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`) |
 | GET | `/api/memory/graph/search` | Laid-out points matching the Memories list's default word search for `q` (`meaning: false`); optional `kind`; each match carries `x`, `y`, `cluster` and `score: 1`; at most 50,000 matches plus the `total` |
 | GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q`, only the matches `/api/memory/graph/search` returns (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list, a bulk edit and a copy of it are |
