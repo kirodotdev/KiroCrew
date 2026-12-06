@@ -2938,7 +2938,15 @@ sits above the thread column the floating card opens in. The badge carries a
 Dismiss button that hides it on every bot's tab for good on that browser
 (`mc-dashboard-card-send-badge-dismissed`); the switch itself stays on Profile.
 
-**Profile** shows only the face and name in its head. Its body carries the crew
+**Profile** shows only the face and name in its head. For the owner (the same
+owner check as Pause and Make a copy) the head face is the door to the Bot's
+avatar (`CrewProfileFaceEdit.tsx`): a `CrewAvatarButton` named "Edit avatar" opens
+the avatar builder on a fresh read of the Bot's record, and Apply saves it with a
+`PUT /api/agents/{name}` that carries `avatar` alone, through the same draft and
+payload helpers the editor uses (`crew/crewAvatarDraft.ts`). Cancel writes
+nothing; a failed upload or save keeps the builder open with the error and the
+old face; while the builder is open or its save is in flight it joins the
+page's exit guards as the starters box does; a teammate's face stays a picture. Its body carries the crew
 description (two lines with a pushed full-text page); when the registry read fails,
 the About section shows the shared actionable `ErrorNotice` above any retained
 description, and only omits the no-description claim when no cached description

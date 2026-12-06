@@ -5872,7 +5872,10 @@ an unreadable scan is reported as unchecked rather than clean.
 tiers (ghost, icon, picture, pack). The icon, ghost and picture tiers are edited in the crew editor's avatar builder (`CrewAvatarBuilder.tsx`,
 reached from the header face, the Overview hub face, and the Avatar row of the
 Triggers pane) and both follow the editor's two-step Apply → Save: Apply commits
-to the editor draft only, Save changes writes the record. Every face that opens
+to the editor draft only, Save changes writes the record. The Bots page's Profile
+card face opens the same builder with `applySaves`: there Apply writes the record
+itself, so the builder drops its "press Save changes" hint (see
+[crew-mode.md](crew-mode.md), *Profile*). Every face that opens
 the builder renders through one component, `crew/CrewAvatarButton.tsx`: a real `<button>` named "Edit avatar" carrying a hover/focus scrim with a
 pencil glyph, a persistent corner pencil badge under `(hover: none)`, and an
 optional one-time "Edit this avatar" chip (`mc-avatar-edit-hint-dismissed`,
@@ -5884,9 +5887,10 @@ its pencil ("Edit member"), Permissions and Model entries open `CrewEditorModal`
 place, driven by the shared `useCrewEditor` state machine, so a save is the same
 `PUT /api/agents/{name}` or `PUT /api/agents` (name in body, the proxy-safe form for crew names whose percent-encoded path segment would be normalised by a proxy) (and a delete the same `DELETE`) the crew manager sends; one
 write path, reached from two surfaces (see [crew-mode.md](crew-mode.md)). The page's
-faces stay plain faces (no scrim, badge, text "Edit avatar" button or first-run
-chip), because it is a chat surface and those read as an oversized control inside a
-conversation. The crew manager keeps its own deep link,
+faces in the conversation (roster rows, the identity pill) stay plain faces (no
+scrim, badge, text "Edit avatar" button or first-run chip), because those read as
+an oversized control inside a conversation; the Profile card's head face, outside
+the conversation, is the one owner-facing door (no first-run chip). The crew manager keeps its own deep link,
 `/capabilities?tab=crews&crew=<name>`, which `KiroCrewAgentsPage` latches once the
 roster has loaded (open that crew's whole editor; an optional `&avatar=1` opens the
 builder on top) and then strips from the URL, so closing the editor never re-opens
