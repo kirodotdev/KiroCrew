@@ -1824,8 +1824,15 @@ the preflight, the task read and stop/start/delete answer it as a `503` carrying
 `code: sandbox_unavailable`, the exception's `kind`, `detail` and `remedy`, and
 an `error` that says the credentials were not checked and points at `kirocrew
 doctor`. The setup form keys on the code to show that sentence in the
-reader's language. When the preflight fails for any reason, its no-result line
-says the check did not run instead of "check your credentials".
+reader's language. For the `apparmor_userns` remedy the `503` also carries
+`fix_command`, the install guide's fix for this launch: `kirocrew service
+install`, or, on an AppImage launch, the bundled CLI by absolute path (plain
+`kirocrew` when that path cannot be found) running `sandbox install-profile
+--path <the AppImage>`, shell-quoted. The `error` and the setup alert name that
+command instead of `kirocrew doctor`, and the alert offers it to copy, saying it
+asks for a sudo password and needs a restart after it. When the
+preflight fails for any reason, its no-result line says the check did not run
+instead of "check your credentials".
 
 **A service row is not checked when the credentials are not.**
 `iam.reachability_check` calls EC2, CloudFormation and SSM only after

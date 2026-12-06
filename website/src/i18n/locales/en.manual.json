@@ -10105,6 +10105,7 @@
         "auto_connect_desc": "When on, opening the web app connects every crew automatically, and reconnects them when you come back to the tab. Turn off to connect a crew only when you switch to it.",
         "launch_status_unavailable": "Could not refresh the setup progress. The card below shows the last state received.",
         "copy_policy_failed": "Could not copy the policy JSON to the clipboard. Try again, or allow clipboard access for this site.",
+        "aws_check_apparmor_userns": "The AWS check could not run because an AppArmor setting on this computer stops the sandbox for the aws command. Your credentials were not checked. To fix it, run this command in a terminal on this computer (it asks for your sudo password), then restart {{productName}} and re-check.",
         "warm_cap": "Crews kept loaded",
         "warm_cap_desc": "Remote Crews kept loaded at once, the most recently opened first. Automatic keeps {{auto}}.",
         "warm_cap_auto": "Automatic ({{n}}) · more is faster to switch, uses more memory",
