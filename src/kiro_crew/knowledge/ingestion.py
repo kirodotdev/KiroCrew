@@ -543,6 +543,15 @@ class IngestionPipeline:
                 "items_processed, created_at, updated_at) "
                 f"VALUES (?, ?, '{DUPLICATE_JOB_STATUS}', 0, 0, ?, ?)",
                 (job_id, source_id, now, now))
+            if source_id:
+                # An upload stamps its row 'syncing' before the ingest and leaves the
+                # terminal write to the pipeline; a refused ingest is the one end that
+                # writes none. Compare-and-set, so a pause or an error stays.
+                # shortcut: a row whose best-effort 'syncing' stamp failed still reads
+                # 'pending' and is not moved; widen only if that stamp starts failing.
+                self.store.db.execute(
+                    "UPDATE sources SET sync_status = 'synced', last_synced = ? "
+                    "WHERE id = ? AND sync_status = 'syncing'", (now, source_id))
             # The caller's terminal state row, written INSIDE this transaction.
             # After the COMMIT is too late: the row may not exist yet (a first-time
             # aggregate document), and a `delete_source_cascade` landing in the gap
