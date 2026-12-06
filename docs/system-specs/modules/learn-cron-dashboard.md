@@ -904,6 +904,8 @@ The Schedule page's job form (`JobForm`) creates all three. Its **Once** option,
 
 The form checks its fields when it is submitted. A "Name is required" or "Message is required" notice clears as soon as that field has a value; any other notice below the form, including an error the server returns, stays until the next submit.
 
+On an edit the form sends the name and the message only when they differ from what it opened with. `GET /api/crons` masks every credential in both (see "Building and reloading the list"), so the form opens on the masked copy, and sending that back with an unrelated change (a rename, a new schedule or time limit) would store the mask in place of a webhook URL or key. `website/src/test/JobForm.maskedMessage.test.tsx` pins it. A person who edits the masked text itself still saves what the box shows, mask included.
+
 An overdue interval or one-shot job blocked by a skipped local date waits for the
 normal timer poll before another attempt. This leaves its run timestamp unchanged
 and preserves other jobs' earlier wake deadlines. It can run when its local skip
