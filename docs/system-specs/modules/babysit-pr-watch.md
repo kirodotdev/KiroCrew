@@ -322,6 +322,13 @@ loop and emits
 `slack/gateway_runtime/nudge_wiring.py`) says which bound or outcome stopped the loop
 and ends with the pull request a gated loop watched (`autonudge_judge.watched_pr_subject`),
 so a person with several loops can tell which watch ended.
+A structured monitor stopped on `provider_setup` names the command-line tool its kind
+reads through, says it was missing, would not run or was not trusted, and gives the
+sign-in command to run before restarting (`gh auth login` for `github_pull_request`,
+`glab auth login` for `gitlab_merge_request`), in this notice and in the monitor panel's
+terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
+the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
+stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured wall-clock

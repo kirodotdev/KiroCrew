@@ -83,6 +83,7 @@ import { shortcutEntry } from '../lib/shortcutRegistry'
 import { ariaKeyshortcutsFor, useKeyboardLayout, useShortcutsEnabled } from '../hooks/useNavShortcutHint'
 import type { MobileRosterBarState } from '../components/MobileNavRailContext'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useGuideGate, useGuidePredicate } from '../guide/guidePredicates'
 import { appNavTarget } from '../appNav'
@@ -158,6 +159,10 @@ const APP_LIST_RETURN_FLOOR_MS = 2000
 function ShellTabTitle({ isChat, isPopout, panelLabel, instanceName, tabProduct, totalAttention, locationKey }: {
   isChat: boolean; isPopout: boolean; panelLabel: string; instanceName: string; tabProduct: string; totalAttention: number; locationKey: string
 }) {
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new labels but
+  // dropping the effects that hand them on.
+  useLanguageGeneration()
   // A slot whose title is its key or the backend placeholder has no real title
   // yet (same rule as the chat popout).
   const activeSessionTitle = useAppSelector(s => {

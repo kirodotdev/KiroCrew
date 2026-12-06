@@ -138,6 +138,15 @@ def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
     return None
 
 
+#: Row meta key: a person, not an app, sent the request this row holds, though the
+#: row is marked as context (``TEXT_INJECTED_META_KEY``). ``POST /v1/chat/completions``
+#: writes both on a request that carried earlier messages, whose first run had the
+#: person's authority over session directives, so a regenerate of it has it too. It
+#: does not say the person wrote the words, which is ``HUMAN_TURN_META_KEY``'s claim.
+#: A send cannot supply it (``RESERVED_ROW_META_KEYS``).
+PERSON_REQUEST_META_KEY = "personRequest"
+
+
 #: The turn-opening kinds whose row is the gateway's own fixed text (a workflow
 #: follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so re-running
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
@@ -358,7 +367,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         )
         # The person can send that kept card again with its words unchanged: the row
         # keeps the mark and its first run was theirs, so the regenerate is theirs too.
-        _person_sent = (msgs[u_idx].get("meta") or {}).get(HUMAN_TURN_META_KEY) is True
+        # The same holds for an API request they sent with earlier messages.
+        _person_sent = any(
+            (msgs[u_idx].get("meta") or {}).get(key) is True
+            for key in (HUMAN_TURN_META_KEY, PERSON_REQUEST_META_KEY)
+        )
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:

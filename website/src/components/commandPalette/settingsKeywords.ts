@@ -28,6 +28,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // both listed; "auto-update on restart" is the name both switches shipped under.
   'about.install-app-updates-automatically': ['auto update', 'auto-update', 'automatic updates', 'auto update on restart', 'auto-update on restart', 'auto download', 'app updates', 'turn off auto update', 'stop automatic updates'],
   'about.release-notes': ['release notes', 'releases', 'changelog', 'change log', "what's new", 'whats new', 'what changed'],
+  'about.update-apps-automatically': ['update installed apps', 'auto update apps', 'auto-update apps', 'automatic app updates', 'keep apps up to date', 'update my apps', 'app store updates', 'stop apps updating'],
   'about.update-channel': ['stable', 'insider', 'nightly', 'release channel', 'beta', 'preview builds', 'switch to nightly'],
   'about.update-the-gateway-automatically': ['auto update', 'auto-update', 'automatic updates', 'gateway updates', 'auto update on restart', 'auto-update on restart', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
   'about.version': ['version', 'about', 'build', 'what version', 'licence', 'license', 'check for updates', 'which version am i on'],
@@ -144,6 +145,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
+  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],
@@ -188,6 +190,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.open-sidebar-sessions-in-a-session-tab': ['open chats in tabs', 'session tabs', 'tabbed sessions'],
   'chat.optimize-before-sending': ['improve my prompt', 'rewrite prompt before sending', 'prompt optimizer', 'auto optimize prompt'],
   'chat.optimize-prompt-effort': ['prompt optimizer effort', 'optimize effort'],
+  'chat.optimize-prompt-instructions': ['prompt optimizer rules', 'rewrite instructions', 'optimizer system prompt'],
   'chat.optimize-prompt-model': ['prompt optimizer model', 'model that rewrites prompts'],
   'chat.paste-code-as-a-code-block': ['code block paste', 'fence pasted code', 'wrap pasted code in a code block', 'paste code as plain text', 'syntax highlight pasted code'],
   'chat.pin-forks-of-pinned-sessions': ['pinned forks', 'keep forks pinned', 'fork pin'],
@@ -212,7 +215,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.session-summaries': ['chat summary', 'summarize session', 'summary panel', 'turn off summaries'],
   'chat.sessions-per-creator': ['session limit', 'max sessions per bot', 'too many sessions', 'open session cap'],
   'chat.show-agent-name-on-session-cards': ['hide agent name', 'agent name on cards', 'agent row', 'compact session cards', 'shorter session cards'],
-  'chat.show-all-bots-in-my-sessions': [
+  'chat.show-every-bot-s-sessions-in-sessions': [
     "show my bots' sessions in my sessions list", 'show bot sessions in the sidebar', 'bot sessions missing from sidebar',
     'bot sessions not showing', 'hide bot sessions', 'bot sessions in my sessions list',
   ],
@@ -244,6 +247,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.technical-comfort': ['beginner', 'expert', 'how technical am i', 'explain simply', 'skill level'],
   'chat.text-link-patterns': ['auto link', 'linkify', 'ticket links', 'custom link rules', 'jira links'],
   'chat.text-streaming-style': ['typing animation', 'streaming animation', 'text appears word by word', 'smooth streaming'],
+  'chat.title-instructions': ['naming style', 'how chats are named', 'title prompt', 'chat name format'],
   'chat.title-lines-on-session-cards': ['title wrap', 'two line titles', 'session card title lines'],
   'chat.title-only-session-cards': ['title only', 'one line session cards', 'hide session preview', 'hide agent row', 'denser session list'],
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],

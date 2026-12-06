@@ -3,6 +3,8 @@ import { X } from 'lucide-react'
 import type { ArtifactComment } from '../types'
 import { CommentDraftReportProvider, CommentRow } from './CommentsSidebar'
 import { useImeGuard } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
 import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import { codeAnchorElement, onCodeAnchorsChange } from './codeComments'
 import { CommentVoiceButton } from './CommentVoiceButton'
@@ -34,6 +36,11 @@ const cardW = (vw: number) => Math.min(CARD_W, vw - GAP * 2)
  *  code block that owns it): both are read live, so the card follows them. */
 const anchorElement = (rootId: string): HTMLElement | null =>
   (document.querySelector(`[data-mc-cid="${CSS.escape(rootId)}"]`) as HTMLElement | null) ?? codeAnchorElement(rootId)
+
+/** Whether a modal outside `card` is open over the page. */
+const modalOpenOutside = (card: Element | null): boolean => Array.from(
+  document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"]'),
+).some(el => !card?.contains(el))
 
 interface Props {
   comments: ArtifactComment[]
@@ -140,16 +147,23 @@ export function CommentThreadPopover({
   // popover. An Escape that closes a menu belongs to the menu. A press on the
   // toolbar's More trigger keeps the popover too, so the draft guard behind
   // Send to a session still sees the reply and can ask about it.
+  const modalOpen = () => modalOpenOutside(cardRef.current)
+  // Escape answers through the Escape stack (issue #25202), after the key
+  // handlers on the press's way, as when it listened on document bubble: an
+  // in-place edit box cancels its edit on Escape and claims the press, and
+  // the popover then stays open. It ranks just under the chat composer's
+  // layer, as when the composer's capture listener ran first: a press the
+  // composer owns (cancelling an optimize) is the composer's. Every flyout,
+  // sheet, menu and dialog answers first, the artifact panel's full-screen
+  // preview included; the docked panel answers after it. A menu, a modal and
+  // the IME (an Escape that cancels a candidate list in the reply box) are
+  // left the press.
+  useEscapeLayerAfterHandlers(true, e => {
+    if (e.isComposing) return 'yield'
+    const t = e.target as Element | null
+    return t?.closest?.('[role="menu"]') || modalOpen() ? 'yield' : 'act'
+  }, () => onClose(), { priority: ESCAPE_PRIORITY.composer - 1 })
   useEffect(() => {
-    const modalOpen = () => Array.from(
-      document.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"]'),
-    ).some(el => !cardRef.current?.contains(el))
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const t = e.target as Element | null
-      if (t?.closest?.('[role="menu"]') || modalOpen()) return
-      onClose()
-    }
     const onDown = (e: MouseEvent) => {
       if (modalOpen()) return
       const t = e.target as Element | null
@@ -162,12 +176,8 @@ export function CommentThreadPopover({
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
       onClose()
     }
-    document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onDown, true)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('mousedown', onDown, true)
-    }
+    return () => document.removeEventListener('mousedown', onDown, true)
   }, [onClose])
 
   useEffect(() => { composerRef.current?.focus() }, [rootId])

@@ -265,7 +265,7 @@ export function LaunchFormCard({
   identityQuery, identityChosen, identityUnknownCause, identityRadioShown, identityMode,
   identityStartUrl, identityStartUrlOk, identityRegion, identityRegionOk, onIdentity,
   launchBuiltin, launchReady, alreadyLaunched, launching, setupRunning, launchFailed,
-  launchFailedNothingCreated, launchFailedCrewListed, identityResolving, identityUnknown,
+  launchFailedNothingCreated, launchFailedCrewListed, launchCancelled, identityResolving, identityUnknown,
   identityOk, regionOk, blockingOk, blockingCheck, signinOnLaunch, setSigninOnLaunch,
 }: {
   profile: string
@@ -302,6 +302,8 @@ export function LaunchFormCard({
   launchFailed: boolean
   launchFailedNothingCreated: boolean
   launchFailedCrewListed: boolean
+  /** The launch these settings went out with was cancelled. */
+  launchCancelled: boolean
   identityResolving: boolean
   identityUnknown: boolean
   identityOk: boolean
@@ -560,6 +562,8 @@ export function LaunchFormCard({
         <span className="text-[12px] text-muted">
           {setupRunning && !launching
             ? i18nT('pages.settings.remoteCrewPanel.launch_wait_for_setup')
+            : launchCancelled && !launching
+            ? i18nT('pages.settings.remoteCrewPanel.launch_cancelled_same_settings')
             : alreadyLaunched && !launching
             ? i18nT('pages.settings.remoteCrewPanel.launched_same_settings')
             : signinOnLaunch && identityResolving

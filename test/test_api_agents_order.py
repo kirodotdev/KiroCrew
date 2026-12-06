@@ -8,7 +8,6 @@ unreadable. These tests pin both the ordering and the fallback contract.
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -16,15 +15,15 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.config.loader import KiroCrewAgentConfig
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 
 DEFAULT_AGENT = "alpha"
 CONFIG_ORDER = ["alpha", "beta", "gamma"]
 
 
 def _fake_config(names):
-    """A stand-in KiroCrewConfig: ordered agents dict + default_agent."""
-    return SimpleNamespace(
+    """A KiroCrewConfig holding only an ordered agents dict + default_agent."""
+    return KiroCrewConfig(
         agents={name: KiroCrewAgentConfig(kiro_agent=name) for name in names},
         default_agent=DEFAULT_AGENT,
     )

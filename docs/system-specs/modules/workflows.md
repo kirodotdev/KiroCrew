@@ -1680,9 +1680,14 @@ never spawns `kiro-cli` in tests. Two production adapters:
   through `StepStopWatch`, in both executors, so its cut-off text never becomes the
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
-  `run_finished`. Every executor path (cold, pooled worker, unpooled overflow)
-  writes the turn's usage row before that raise, so a cut-off turn's spend is still
-  recorded. Otherwise the output passes
+  `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
+  `refusal`, any other `error:` reason or an unknown one: the failed classes of
+  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  naming the stop, so that step resolves to `None` with its stop on the
+  `agent_finished` error and the run is not marked interrupted; `end_turn` and an
+  absent reason keep their text. Every executor path (cold, pooled worker, unpooled
+  overflow) writes the turn's usage row before either raise, so a cut-off turn's
+  spend is still recorded. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -2033,7 +2038,12 @@ as a success: the run ended inside it, so the phase did not complete. So does an
 earlier phase the run ended inside: `pipeline()` has no barrier between stages, so a
 later phase can start while an earlier one still has an agent in flight, and that
 phase reads **stopped** rather than ok beside its stopped row. A `finished`
-run's current phase is ok and a `failed` run's is failed. The tree
+run's current phase is ok and a `failed` run's is failed. A resumed host run reuses
+each step's agent id (`taskrunner:<index>`), so a step a pause or a gateway restart
+cut has no finish and then a second `agent_started`: the fold marks the earlier row
+`stopped` when the same id starts again, that row reads **stopped** whatever the run
+status, and both phase verdicts skip it so the retry decides them (pinned by
+`website/src/test/workflowRunModel.cutStep.test.tsx`). The tree
 (`WorkflowRunTree.tsx`) and the graph (`planModel.ts`, `WorkflowRunGraph.tsx`) share
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,
@@ -2214,6 +2224,11 @@ driver; there is no user-facing engine choice. The Customize →
 Workflows tab is the human management surface. Its Workflow library view owns
 listing, authoring unsaved drafts, lineage, source edits as new revisions,
 removal behind a confirmation that names the workflow, and exact saved runs; its Runs view owns common history and explicit promotion.
+The library editor holds unsaved source, so picking another workflow, starting a
+new one, switching the Customize rail to another tab or unloading the page asks
+first through the shared confirm dialog, and Discard loads the saved text as it
+stands when the person answers. After a revision conflict, picking the same
+workflow again asks too, since that reload drops source Save can no longer write.
 
 The `workflows` builtin app (`apps/builtins/workflows/`) is `defaultEnabled:
 false` and `hidden: true`; it exposes `/validate`, `/run` and `/examples` over its

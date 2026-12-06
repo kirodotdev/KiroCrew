@@ -1056,6 +1056,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
     # and then judged a REAL failure against that stale answer — swallowing it and
     # deleting the live pod's checkout pin.
     with rt.pod_name_mutex(cfg, name):
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.down", "denied", f"name={name}", error=refusal)
+                _die(f"{name}: {refusal}; nothing was stopped")
         was_up = rt.is_active(cfg, name)
         # Whether there is residue to reclaim is a separate question from whether
         # the pod is running: `down` is also the documented way to reclaim an
@@ -1135,6 +1141,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": p,
                     "health": rt.health(cfg, n, p),
                     **_limits_of(cfg, n).as_json(),
+                    **read_json.identity(cfg, n),
                 }
             )
         print(json.dumps(rows))
@@ -1582,6 +1589,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
     code = rt.health(cfg, name, port) if up else 0
     limits = _limits_of(cfg, name)
     if args.json:
+        pinned = read_json.pin(cfg, name)
+        if pinned["pin"] == read_json.PIN_UNREADABLE:
+            _audit("pod.status", "denied", f"name={name}", error="checkout pin unreadable")
         print(
             json.dumps(
                 {
@@ -1591,6 +1601,8 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "health": code,
                     **limits.as_json(),
                     **read_json.identity(cfg, name),
+                    **pinned,
+                    "build": read_json.build(cfg, name, pinned),
                 }
             )
         )

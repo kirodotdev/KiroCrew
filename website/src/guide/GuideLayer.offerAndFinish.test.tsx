@@ -288,6 +288,14 @@ describe('in-chat offer card', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members'))
   })
 
+  it('draws Dismiss as the shared secondary button beside Start, not muted, as on a change card', async () => {
+    pending = [guide()]
+    renderGuide('/chat/slot-A')
+    const classes = (await screen.findByTestId('guide-dismiss')).className.split(/\s+/)
+    expect(classes).not.toContain('text-muted')
+    expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
+  })
+
   it('Dismiss cancels and the card is REPLACED by one result line', async () => {
     pending = [guide()]
     onWrite = (name) => (name === 'cancel' ? guide({ status: 'cancelled', revision: 2, finished_at: 10 }) : null)
@@ -613,6 +621,20 @@ describe('the way back once a guide ends', () => {
     await endOwnedGuide('slot-A', 'cancel')
     fireEvent.click(await screen.findByTestId('guide-back'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat?slot=slot-A'))
+  })
+
+  it.each([['complete', 'finished_completed'], ['cancel', 'finished_cancelled']] as const)(
+    '%s of a link guide: the result shows with no way back, since no chat opened it',
+    async (how, finishedKey) => {
+      await endOwnedGuide('guide-link:tab-1', how)
+      await waitFor(() => expect(screen.getByTestId('guide-pill').textContent).toContain(L(finishedKey)))
+      expect(screen.queryByTestId('guide-back')).toBeNull()
+    },
+  )
+
+  it('names no way back for a link guide slot, whatever the roster says', () => {
+    expect(guideReturnFor('guide-link:tab-1', undefined, true)).toBeNull()
+    expect(guideReturnFor('guide-link:tab-1', [{ ...pilotRow, slot_key: 'guide-link:tab-1' }], false)).toBeNull()
   })
 
   it('shows no way back while the user is already on that mate\'s chat', async () => {

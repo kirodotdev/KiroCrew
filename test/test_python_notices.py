@@ -4,7 +4,8 @@
 (``packaging/build-desktop.sh``) and writes ``THIRD-PARTY-NOTICES.txt`` at the
 bundle root. These tests pin what it lists, that a distribution with no license
 text fails the build, that every native library of the runtime it names has a
-kept license text, and that both bundle writers run it after the prune.
+kept license text, as the runtime's own entry has for the code from other
+projects it lists, and that both bundle writers run it after the prune.
 """
 
 from __future__ import annotations
@@ -73,6 +74,10 @@ def _bundle(tmp_path: Path, monkeypatch):
     kept = tmp_path / "python-licenses"
     (kept / "rjieba-0.2.1").mkdir(parents=True)
     (kept / "rjieba-0.2.1" / "LICENSE").write_text("The MIT License (MIT)\n", encoding="utf-8")
+    (kept / "runtime" / "cpython").mkdir(parents=True)
+    (kept / "runtime" / "cpython" / "LICENSE.txt").write_text(
+        "incorporated code license\n", encoding="utf-8"
+    )
     monkeypatch.setattr(notices, "distributions", lambda: distributions(path=[str(site)]))
     monkeypatch.setattr(notices, "_runtime_license", lambda: runtime_license)
     monkeypatch.setattr(notices, "_RUNTIME_LIBRARIES", {sys.platform: {}}, raising=False)
@@ -92,6 +97,8 @@ def test_lists_the_runtime_and_every_distribution_with_its_license_files(
     assert body == (
         f"\nPython {platform.python_version()}\n"
         "  lib/python3.12/LICENSE.txt\n"
+        "  It also includes code from other projects; their license texts follow.\n\n"
+        "incorporated code license\n"
         "\nAlpha_Pkg 1.0\n"
         "  lib/python3.12/site-packages/Alpha_Pkg-1.0.dist-info/licenses/LICENSE\n"
         "\nbeta 2.0\n"
@@ -147,6 +154,8 @@ def test_lists_each_native_library_a_shipped_runtime_module_links_with_its_kept_
     assert body.startswith(
         f"\nPython {platform.python_version()}\n"
         "  lib/python3.12/LICENSE.txt\n"
+        "  It also includes code from other projects; their license texts follow.\n\n"
+        "incorporated code license\n"
         "\nOpenSSL, linked into the Python runtime (_hashlib, _ssl)\n"
         "  The runtime ships no license file for it; its license text follows.\n\n"
         "Apache License 2.0\n"
@@ -160,7 +169,7 @@ def test_every_native_library_the_table_names_has_a_kept_license_text() -> None:
         folder for table in notices._RUNTIME_LIBRARIES.values() for _, folder in table.values()
     }
     assert folders, "the table names no native library"
-    for folder in sorted(folders):
+    for folder in sorted(folders | {"cpython"}):
         kept = KEPT / "runtime" / folder
         texts = [p for p in kept.iterdir() if p.is_file()] if kept.is_dir() else []
         assert texts, f"no kept license text under {kept.relative_to(ROOT)}"

@@ -317,14 +317,18 @@ class _SilentQueue:
 
     With a ``clock`` installed on the dispatch module, each poll advances that
     clock by ``tick`` instead of sleeping, so the watchdog's idle clocks count
-    polls and a slow runner cannot stretch one tick past a window.
+    polls and a slow runner cannot stretch one tick past a window. A frame put
+    on it (the answer to a cancel, ``_answer_the_cancel``) is read first.
     """
 
     def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
         self._clock = clock
+        self._items: list = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         if self._clock is None:
             await asyncio.sleep(self._tick)
         else:
@@ -332,9 +336,24 @@ class _SilentQueue:
             await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        """Always empty — no frames accumulate in the silent queue."""
-        return 0
+        """Empty but for an answer put on it."""
+        return len(self._items)
+
+
+def _answer_the_cancel(handle: AcpSessionHandle) -> None:
+    """The engine ends the cancelled prompt (request 1), as kiro-cli does."""
+
+    async def _note(method, *args, **kwargs):
+        if method == "session/cancel":
+            handle._queue.put_nowait(
+                JsonRpcMessage(id=1, result={"stopReason": STOP_REASON_CANCELLED})
+            )
+
+    handle._runtime.send_notification.side_effect = _note
 
 
 class _SilentQueueWithBacklog:
@@ -401,6 +420,7 @@ async def test_dead_tool_verdict_cancels_within_one_tick():
         title="bash", command="long-build release > build.log 2>&1", is_shell=True
     )
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "dead",
         "shell child 4242 exited 16s ago, no result frame",
@@ -432,6 +452,7 @@ async def test_stuck_input_verdict_flagged_in_evidence():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="bash", command="ssh host", is_shell=True)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "stuck_input",
         "stuck_input: pid 7 blocked reading /dev/tty with flat subtree",
@@ -460,6 +481,7 @@ async def test_unknown_tool_verdict_waits_for_suspect_window(
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="mystery", command="", is_shell=False)
     handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: ("unknown", "mcp subtree flat")
 
     # Below the suspect window: no action.
@@ -496,6 +518,7 @@ async def test_established_flat_tool_verdict_narrows_to_model_silent_window():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="use_subagent", command="{}", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "unknown",
         "established_flat: mcp subtree flat (io +0B cpu +0t)",
@@ -554,6 +577,7 @@ async def test_narrowed_tool_window_never_exceeds_suspect_window():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="use_subagent", command="{}", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: (
         "unknown",
         "established_flat: mcp subtree flat (io +0B cpu +0t)",
@@ -1248,6 +1272,7 @@ async def test_hard_cap_below_suspect_window_fires_at_cap():
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="mystery", command="", is_shell=False)
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = lambda pid, tool: ("unknown", "mcp subtree flat")
 
     events = await _drain(handle, req_id=1, timeout=5.0)

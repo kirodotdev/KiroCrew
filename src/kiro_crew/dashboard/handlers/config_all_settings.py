@@ -71,13 +71,16 @@ READONLY_REASONS: dict[str, str] = {
     "agent.subagent_timeout_secs": WHY_SAFETY,
     "mcp.honour_auto_approve": WHY_SAFETY,
     "mcp.protect_kiro_permission_rules": WHY_SAFETY,
+    # Which gh, glab and az a monitor runs with the owner's sign-in; turning it
+    # off loosens what the monitors run, so it is set outside the dashboard.
+    "monitoring.require_system_cli": WHY_SAFETY,
     "hooks.batch_write_guard": WHY_SAFETY,
     "skills.project_skills_enabled": WHY_SAFETY,
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking; `PUT
-    # /api/dashboard/config` writes it with its own enum check.
+    # Reads, a new chat runs read-only commands without asking. Its own Settings row
+    # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.

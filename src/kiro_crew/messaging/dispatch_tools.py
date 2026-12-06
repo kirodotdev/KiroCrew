@@ -100,7 +100,12 @@ class ToollessTurnUnavailable(RuntimeError):
 
 
 def build_tool_gate(
-    ctx_builder: Any, *, session_key: str, agent: str, unattended: bool = False
+    ctx_builder: Any,
+    *,
+    session_key: str,
+    agent: str,
+    unattended: bool = False,
+    served_agent: str = "",
 ) -> Callable[[Any], str]:
     """PreToolUse security gate, channel-neutral (off ``ctx_builder.hooks``).
 
@@ -119,6 +124,9 @@ def build_tool_gate(
     ``unattended`` marks the turn as one nobody is watching (a monitor wake):
     each consultation runs under ``hooks.unattended_turn``, so a governance
     evaluation that raises refuses the call instead of allowing it.
+
+    ``served_agent`` is the gate's keyword of that name: a surface that passes the
+    agent serving the session has a bound grant's launch checked.
     """
 
     def _tool_gate(event: Any) -> str:
@@ -127,6 +135,7 @@ def build_tool_gate(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=agent,
+                served_agent=served_agent,
                 **hook_gate_kwargs(event),
             )
         denied = result.action == TOOL_DENY

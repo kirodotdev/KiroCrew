@@ -23,7 +23,21 @@ WRITERS = [
     ("context_assembly/store_admission.py", "embed_startup_query", "session_route"),
     ("context_assembly/store_admission.py", "prefetch_session_memory", "session_route"),
     ("dashboard/handlers/memory_member.py", "api_memory_recall", "session_route"),
-    ("dashboard/handlers/memory_member.py", "api_memory_seed", "provider_active_refusal"),
+    # A copy's owner checks, the provider refusal among them, live in copy_stores.
+    ("dashboard/handlers/memory_member.py", "copy_stores", "provider_active_refusal"),
+    ("dashboard/handlers/memory_member.py", "api_memory_seed", "copy_stores"),
+    # A new press is refused while a provider replaces the target (a replayed one
+    # is answered first). Undo asks the live check every view's actions come
+    # from, and the scheduler asks it before every group.
+    (
+        "dashboard/handlers/memory_copy_jobs.py",
+        "api_memory_copy_job_start",
+        "provider_active_refusal",
+    ),
+    ("dashboard/handlers/memory_copy_jobs.py", "api_memory_copy_job_undo", "_check"),
+    ("dashboard/handlers/memory_copy_jobs.py", "_check", "live_check"),
+    ("dashboard/memory_copy_scheduler.py", "live_check", "copy_allowed"),
+    ("dashboard/memory_copy_scheduler.py", "copy_allowed", "builtin_writes_allowed"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_create", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_delete", "session_route"),
     ("dashboard/handlers/cron_lessons.py", "api_lessons_update", "session_route"),

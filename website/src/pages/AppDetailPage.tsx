@@ -23,6 +23,7 @@ import { isNotFoundError } from '../api/apiError'
 import { PageHeader, Card, CardTitle, Badge, Btn } from '../components/ui'
 import { uiLocation } from '../uiLocations/uiLocation'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
+import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
@@ -59,6 +60,7 @@ import { HeroBanner, ScreenshotGallery } from './AppDetailPageArt'
 import { messageActionGrantLabel } from '../messageActions/messageActionRegistry'
 import AppDetailAdoptionNotice from './AppDetailAdoptionNotice'
 import AppDetailLinks from './AppDetailLinks'
+import AppDetailTags from './AppDetailTags'
 import AppDetailPageLocalOnlyNotice from './AppDetailPageLocalOnlyNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
@@ -69,7 +71,7 @@ import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetai
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import { managerLabel, originLabel } from './appDetailPageLabels'
-import { AgentToolsStaged, AppDetailAgentTools, GrantsReconsentUndo, BrowserRecipesBox, StagedBrowserRecipes, BrowserVerbsBox, BrowserVerbsStaged, KiroOperationsBox, StagedCodeList, ChatLaunchBox, ChatSlotsBox, DesktopCapabilitiesBox, DesktopCapabilitiesStaged, HiddenSessionsBox, HostDataStaged, hostDataLabels, UserSessionReachBox, UserSessionReachStaged, WebhookSourceBox, WorkerAutoApproveBox, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs } from './AppDetailGrantBoxes'
+import { AgentToolsStaged, AppDetailAgentTools, GrantsReconsentUndo, BrowserRecipesBox, StagedBrowserRecipes, BrowserVerbsBox, BrowserVerbsStaged, KiroOperationsBox, StagedCodeList, ChatLaunchBox, ChatSlotsBox, DesktopCapabilitiesBox, DesktopCapabilitiesStaged, HiddenSessionsBox, HostDataStaged, hostDataLabels, UserSessionReachBox, UserSessionReachStaged, WebhookSourceBox, WorkerAutoApproveBox, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
@@ -109,8 +111,8 @@ export default function AppDetailPage() {
   const {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
@@ -170,35 +172,31 @@ export default function AppDetailPage() {
   const overflowTriggerRef = useRef<HTMLButtonElement | null>(null)
   const uninstallOpenerRef = useRef<HTMLElement | null>(null)
 
-  // Contributors row (Details panel). Resolved GitHub repo URL for the app's
-  // source, its top contributors, and the fetch's loading state. The row hides
-  // entirely unless a GitHub repo URL resolves and the fetch yields entries.
-  const [repoUrl, setRepoUrl] = useState('')
-  const [contributors, setContributors] = useState<AppContributor[]>([])
-  const [contribLoading, setContribLoading] = useState(false)
-  /** A rejected contributors fetch, kept apart from `[]` so a transport failure
-   *  does not read as "no contributors". */
-  const [contribError, setContribError] = useState('')
-
-  useEffect(() => {
-    // Prefer the registry/manifest repo, then the git URL the app was trusted
-    // from, then its source. GitHub-only in v1; a non-GitHub value leaves the
-    // row hidden (the backend also returns [] for one).
-    const candidates = [app?.repo, app?.manifest?.repo, app?.trustRepository, app?.source]
-    const url = candidates.find(
-      (v): v is string => typeof v === 'string' && /^https:\/\/github\.com\//i.test(v),
-    ) || ''
-    setRepoUrl(url)
-    setContribError('')
-    if (!url) { setContributors([]); setContribLoading(false); return }
-    let cancelled = false
-    setContribLoading(true)
-    api.appContributors(url)
-      .then(res => { if (!cancelled) setContributors(res.contributors || []) })
-      .catch((e: unknown) => { if (!cancelled) { setContributors([]); setContribError(e instanceof Error ? e.message : String(e)) } })
-      .finally(() => { if (!cancelled) setContribLoading(false) })
-    return () => { cancelled = true }
-  }, [app])
+  // Contributors row (Details panel). Prefer the registry/manifest repo, then the
+  // git URL the app was trusted from, then its source. GitHub-only in v1; a
+  // non-GitHub value leaves the row hidden (the backend also returns [] for one).
+  // The row hides entirely unless a GitHub repo URL resolves and the fetch
+  // yields entries or fails; a failure is kept apart from `[]` so it does not
+  // read as "no contributors".
+  const repoUrl = [app?.repo, app?.manifest?.repo, app?.trustRepository, app?.source].find(
+    (v): v is string => typeof v === 'string' && /^https:\/\/github\.com\//i.test(v),
+  ) || ''
+  const contribKey = ['app-contributors', repoUrl]
+  const contribQuery = useQuery({
+    queryKey: contribKey,
+    queryFn: () => api.appContributors(repoUrl),
+    enabled: !!repoUrl,
+    // A missing gh does not fix itself between attempts; the notice's Retry does.
+    retry: false,
+  })
+  const contributors: AppContributor[] = contribQuery.data?.contributors || []
+  const contribLoading = contribQuery.isFetching && !contribQuery.isSuccess
+  const contribError = contribQuery.error ? (contribQuery.error instanceof Error ? contribQuery.error.message : String(contribQuery.error)) : ''
+  /** Retry bypasses the server's cached contributors (`refresh`); a failure
+   *  lands in the query's own error state, so the rejection is not rethrown. */
+  const retryContributors = () => {
+    void queryClient.fetchQuery({ queryKey: contribKey, queryFn: () => api.appContributors(repoUrl, true), staleTime: 0, retry: false }).catch(() => {})
+  }
 
   /** Journal an install failure WITH the tail of its log, then show it.
    *
@@ -342,7 +340,7 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
@@ -473,7 +471,7 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
@@ -1139,11 +1137,11 @@ export default function AppDetailPage() {
             <div className="text-text text-sm flex-1 min-w-0 grid gap-2">
               <span>
                 {app.enabled
-                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
+                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval ? 'pages.appDetailPage.grants_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
                   : reconsentInGrantsBox ? reconsentMsg
-                  : i18nT('pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
+                  : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && (
+              {app.enabled && !firstKiroApproval && !firstApproval && (
                 <span className="text-[13px] text-text">{i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>
               )}
               {stagedApi.length > 0 && (
@@ -1242,10 +1240,10 @@ export default function AppDetailPage() {
                 </div>
               )}
               {stagedOpenFullUrl && <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_link_open_full_url')}</div>}
-              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}
+              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
-              <BrowserVerbsStaged staged={stagedBrowser} /><AgentToolsStaged staged={stagedAgentTools} />
+              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} />
               {app.enabled && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} name={appDisplayName(app)} />}
             </div>
             {/* Approval is offered only on a running app: on a disabled one the
@@ -1256,7 +1254,7 @@ export default function AppDetailPage() {
               primary
               onClick={async () => {
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...(stagedSlack ? ['slack'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,
@@ -1270,7 +1268,7 @@ export default function AppDetailPage() {
                     linkOpenFullUrl: stagedOpenFullUrl ? ['fullUrl'] : [],
                     composerActions: stagedComposerActions.map(actionGrant),
                     selectionActions: stagedSelection,
-                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [],
+                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [],
                     reachableByUserSessions: stagedUserSessionReach,
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,
@@ -1294,7 +1292,7 @@ export default function AppDetailPage() {
               }}
               disabled={actionBusy}
             >
-              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : 'pages.appDetailPage.approve_new_permissions')}
+              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : 'pages.appDetailPage.approve_new_permissions')}
             </Btn>
             )}
           </div>
@@ -1848,17 +1846,9 @@ export default function AppDetailPage() {
 
           <AppDetailPageMcpServers servers={app.manifest?.mcpServers} />
 
-          {/* Tags */}
-          {(app.tags || []).length > 0 && (
-            <Card>
-              <CardTitle>{i18nT('pages.appDetailPage.tags')}</CardTitle>
-              <div className="flex items-center gap-1.5 flex-wrap mt-2">
-                {app.tags!.map(t => (
-                  <span key={t} className="bg-bg-elevated border border-border px-2 py-0.5 rounded text-[11px] text-muted">{t}</span>
-                ))}
-              </div>
-            </Card>
-          )}
+          {/* Automatic updates: only where the gateway could update this app itself. */}
+          {app.installed && canUpdate && isRegistrySourced(app) && <AppAutoUpdateCard name={app.name} />}
+          <AppDetailTags tags={app.tags} />
 
           {/* Resources (installed only) */}
           {app.installed && (agents.length > 0 || skills.length > 0 || crons.length > 0) && (
@@ -1940,7 +1930,10 @@ export default function AppDetailPage() {
                     </div>
                   ) : contribError ? (
                     /* Read-only details row: the hand-off has nothing to lose. */
-                    <ErrorNotice message={contribError} variant="inline" askAgent />
+                    <ErrorNotice
+                      message={contribError} impact="minor" askAgent
+                      actions={<Btn onClick={retryContributors}>{i18nT('pages.appDetailPage.retry')}</Btn>}
+                    />
                   ) : (
                     <div className="flex items-center gap-1.5 flex-wrap">
                       {contributors.slice(0, 6).map(c => (

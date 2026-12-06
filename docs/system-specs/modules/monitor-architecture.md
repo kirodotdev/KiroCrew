@@ -435,6 +435,21 @@ to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
 
+`monitoring.require_system_cli` (boolean, default `false`) decides which `gh`,
+`glab` and `az` a monitor may run (`_RELAXABLE_MONITOR_CLIS`, the three the maintainer's
+decision names); every other monitor CLI keeps the strict rule. It feeds the one decision
+`monitoring.provider_cli.monitors_require_system_cli`, which
+`resolve_provider_cli` and `resolve_monitor_gh` (the GitHub pull
+request and workflow-run providers, and the prompt loop's pull request fetcher
+`probes/gh_pr.py`) both read on every `gh`, `glab` or `az` probe. A `monitoring` section that is not an
+object is kept as degraded (`config/validation.py` `_FAIL_CLOSED_PATHS`) and
+answers on. Off, a monitor runs
+the binary the gateway user could run in a terminal; on, or with
+`KIROCREW_PROVIDER_BIN_STRICT=1`, only a root-owned, symlink-free one. It has no
+Settings control: `kirocrew config set monitoring.require_system_cli true` sets it
+(a hand edit of `config.json` waits for the owner's review like any other), and the
+Advanced page shows it read-only. The rule and its accepted risk are in [security](security.md).
+
 `monitoring.budget_notice_pct` (0, the default, is off; 1 to 99 turns it on, and
 any other value reads as 0 through `coerce_budget_notice_pct`) lets a structured
 watch's wake name its spend before a budget stops it. `budget_notice_pct()` reads

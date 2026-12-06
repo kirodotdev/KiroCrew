@@ -89,17 +89,18 @@ class TestFolderWatcherWalk:
         assert any("note2.md" in p for p in paths)
         assert any("deep.md" in p for p in paths)
 
-    def test_skips_git_dir(self, store, pipeline, vault):
+    @pytest.mark.parametrize(
+        "needle",
+        [
+            pytest.param(".git", id="git_dir"),
+            pytest.param("image.png", id="unsupported_extensions"),
+        ],
+    )
+    def test_skips(self, store, pipeline, vault, needle):
         fw = FolderWatcher(store, pipeline)
         files = fw._walk(str(vault), [], set())
         paths = [p for p, _ in files]
-        assert not any(".git" in p for p in paths)
-
-    def test_skips_unsupported_extensions(self, store, pipeline, vault):
-        fw = FolderWatcher(store, pipeline)
-        files = fw._walk(str(vault), [], set())
-        paths = [p for p, _ in files]
-        assert not any("image.png" in p for p in paths)
+        assert not any(needle in p for p in paths)
 
     def test_respects_ignore_patterns(self, store, pipeline, vault):
         fw = FolderWatcher(store, pipeline)

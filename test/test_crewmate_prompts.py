@@ -148,9 +148,9 @@ def test_no_sentence_of_a_piece_is_left_as_a_literal(rel: str) -> None:
 #: The server modules whose tools only a crewmate is given.
 _CREWMATE_SERVERS: tuple[str, ...] = (
     "mcp_mate_tool_list.py",
-    "mcp_panel.py",
+    "mcp_panel_tool_list.py",
     "mcp_crew_log.py",
-    "mcp_work.py",
+    "mcp_work_tool_list.py",
 )
 #: The guide tools a crewmate calls directly; the rest are driven by the guide skill.
 _GUIDE_TOOLS: tuple[str, ...] = ("search_docs", "find_ui")

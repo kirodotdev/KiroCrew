@@ -130,7 +130,7 @@ class TestEnqueueDurability:
     async def test_200_means_the_hold_is_already_durable(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s1")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -158,7 +158,7 @@ class TestEnqueueDurability:
         entry is built with a real bool and the 200 survives a restart."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s1")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -181,7 +181,7 @@ class TestEnqueueDurability:
         """No 200 may promise durability the write did not deliver."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s2")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s2")
         slot.task = asyncio.get_running_loop().create_future()
 
         def _boom(conversation_log, s, ensure, authorized_history_key):
@@ -208,7 +208,7 @@ class TestEnqueueDurability:
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "ordered-success")
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-success")
         running = asyncio.get_running_loop().create_future()
         slot.task = running
         entered, release = Event(), Event()
@@ -259,7 +259,7 @@ class TestEnqueueDurability:
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "ordered-failure")
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-failure")
         running = asyncio.get_running_loop().create_future()
         slot.task = running
         entered, release = Event(), Event()
@@ -310,7 +310,7 @@ class TestEnqueueDurability:
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "ordered-withheld")
+        slot = await asyncio.to_thread(_seeded_slot, state, "ordered-withheld")
         running = asyncio.get_running_loop().create_future()
         slot.task = running
         entered, release = Event(), Event()
@@ -352,7 +352,7 @@ class TestEnqueueDurability:
         already holds a durable 200; identity rollback removes THIS note."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s2b")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s2b")
         session = effective_session_key(slot)
         earlier = {"content": "same", "cls": "reconcile-note", "context": None, "session": session}
         failing = {"content": "same", "cls": "reconcile-note", "context": None, "session": session}
@@ -380,7 +380,7 @@ class TestEnqueueDurability:
         committed into the foreign transcript's metadata."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rb1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rb1")
         authorized_key = slot_history_key(slot)
         note = {
             "id": "rebound00001",
@@ -416,7 +416,7 @@ class TestEnqueueDurability:
         no live row, no durable entry, no committed row."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rbdrop")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rbdrop")
         authorized_key = slot_history_key(slot)
         note = {
             "id": "rebounddrop1",
@@ -450,7 +450,7 @@ class TestEnqueueDurability:
         replay."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "twindrop")
+        slot = await asyncio.to_thread(_seeded_slot, state, "twindrop")
         key = slot_history_key(slot)
         note = {
             "id": "twindropid01",
@@ -483,7 +483,7 @@ class TestEnqueueDurability:
         answer would make the caller re-post a line the user already saw."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "liverow")
+        slot = await asyncio.to_thread(_seeded_slot, state, "liverow")
         note = {
             "id": "liverowid001",
             "content": "delivered mid-persist",
@@ -517,7 +517,7 @@ class TestEnqueueDurability:
         same as the generic failure branch."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "hf2")
+        slot = await asyncio.to_thread(_seeded_slot, state, "hf2")
         note = {
             "id": "deliveredrace",
             "content": "drained by the flush mid-persist",
@@ -594,7 +594,7 @@ class TestEnqueueDurability:
         note. Immediate (non-held) notes keep the larger shared bound."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "s5")
+        slot = await asyncio.to_thread(_seeded_slot, state, "s5")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -621,7 +621,7 @@ class TestEnqueueDurability:
         """
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "header-full")
+        slot = await asyncio.to_thread(_seeded_slot, state, "header-full")
         slot.task = asyncio.get_running_loop().create_future()
         accepted: list[dict] = []
         refused = None
@@ -797,7 +797,7 @@ class TestEnqueueDurability:
         rolled back."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "sib1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "sib1")
         session = effective_session_key(slot)
         key = slot_history_key(slot)
         note = {
@@ -835,7 +835,7 @@ class TestEnqueueDurability:
         so the endpoint answers its uniform not-found shape instead."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "delwon")
+        slot = await asyncio.to_thread(_seeded_slot, state, "delwon")
         key = slot_history_key(slot)
         note = _hold_note(slot, "racing a permanent delete")
         note["id"] = "deletewonrace"
@@ -865,7 +865,7 @@ class TestEnqueueDurability:
         back."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rebsib")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rebsib")
         key = slot_history_key(slot)
         note = _hold_note(slot, "persisted before the rebind was seen")
         note["id"] = "rebindsibling"
@@ -916,7 +916,7 @@ class TestEnqueueDurability:
         assert len(content) <= MAX_DEFERRED_NOTE_CHARS
 
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "rg1")
+        slot = await asyncio.to_thread(_seeded_slot, state, "rg1")
         slot.task = asyncio.get_running_loop().create_future()
         try:
             async with self._make_client(state) as client:
@@ -952,7 +952,7 @@ class TestEnqueueDurability:
         """A caller that refuses a full queue is answered before an idle slot's row lands."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "full-queue")
+        slot = await asyncio.to_thread(_seeded_slot, state, "full-queue")
         for index in range(_MAX_PENDING_CONTEXT):
             seated = slot.append_pending_context(
                 {"content": f"queued {index}", "source": f"caller-{index}", "ephemeral": True}

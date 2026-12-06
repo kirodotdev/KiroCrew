@@ -436,7 +436,7 @@ def build_context(
         read = getattr(relay, "document_remote", None)
         if not callable(read):
             return None
-        tab = await _helper("current_tab")
+        tab = await helper("current_tab")
         target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
         return read(target, host) if isinstance(target, str) and target else None
 
@@ -445,18 +445,9 @@ def build_context(
         if sites
         else lambda url: committed_url_allowed(url, own_origins)
     )
-    guard_relay: list[Any] = []
 
-    async def _helper(name: str, **kwargs: Any) -> Any:
-        # Once a guard armed on a relay, every later helper of this op is pinned to
-        # it, in shared mode too: a daemon restart in between would otherwise run
-        # ``goto`` on a fresh browser no guard intercepts (``BrowserRestarted``).
-        if guard_relay:
-            kwargs.setdefault("relay", guard_relay[0])
-        return await helper(name, **kwargs)
-
-    op_ctx = harness_ops.OpContext(
-        helper=_helper,
+    return harness_ops.OpContext(
+        helper=helper,
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
@@ -475,23 +466,6 @@ def build_context(
         report_changes=_report_changes(),
         emulate=_emulate,
     )
-
-    def _nav_guard() -> Any:
-        # Read at the op, after the tab bind: the session's pinned relay when its
-        # op is isolated, else the daemon's. A missing relay or tab makes the guard
-        # refuse the navigation (fail closed), never skip the gate.
-        from kiro_crew.browser_harness.nav_guard import NavigationGuard
-
-        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
-        if relay is not None:
-            guard_relay[:] = [relay]
-        # Each hop meets the op's whole navigate gate, the host-name lookup included.
-        return NavigationGuard(
-            relay, hub.target_of(session_key), lambda url: harness_ops.url_passes(op_ctx, url)
-        )
-
-    op_ctx.nav_guard = _nav_guard
-    return op_ctx
 
 
 def _op_budget(op: str, ctx: harness_ops.OpContext) -> float:

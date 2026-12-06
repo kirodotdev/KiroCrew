@@ -1170,7 +1170,9 @@ async def _inject_subagent_into_channel_parent(
             # through the governed transport ladder; on failure
             # the dashboard notification below still fires.
             if _via_transport and response:
-                await self._deliver_channel_reply(parent_key, response, resolved_link=_reply_link)
+                await self._deliver_channel_reply(
+                    parent_key, response, resolved_link=_reply_link, markdown=True
+                )
             # Post only the LLM's synthesized response to Slack
             try:
                 if response and _via_slack and self.slack and self._owner_id:

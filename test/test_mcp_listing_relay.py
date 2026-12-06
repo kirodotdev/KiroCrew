@@ -444,7 +444,7 @@ def test_each_attempt_is_logged_once_and_a_timeout_as_a_warning(
     assert record.levelname == level and "mcp-core" in record.getMessage()
 
 
-@pytest.mark.parametrize(("command", "detached"), [("mcp-core", True), ("mcp-panel", False)])
+@pytest.mark.parametrize(("command", "detached"), [("mcp-core", True), ("mcp-crew-log", False)])
 def test_the_entry_does_not_ask_for_a_detached_server_or_one_with_no_early_answers(
     command: str, detached: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -500,7 +500,6 @@ class _Declared:
         values: dict[str, Any] = {
             "code": mcp_listing_gateway._CODE_AT_START,
             "place": relay.place_stamp(),
-            "private_member": False,
         }
         values.update(overrides)
         raw = mcp_listing_gateway.session_listing_body(
@@ -592,7 +591,6 @@ def _context(**fields: Any) -> Any:
         ("other code", {"code": "0" * 32}, None, None),
         ("other code", {"code": ""}, None, None),
         ("another data home", {"place": "0" * 32}, None, None),
-        ("private member", {"private_member": True}, None, None),
         ("platform overlay", {}, ("current_context", _context(profile="enterprise")), None),
         ("governance policy", {}, ("current_context", _context(governance=object())), None),
         ("governance profile", {}, ("resolve_active_scope", lambda *_a, **_k: object()), None),
@@ -623,7 +621,6 @@ def test_a_server_the_gateway_does_not_know_gets_no_list(declared: _Declared) ->
         "kirocrew",
         code=mcp_listing_gateway._CODE_AT_START,
         place=relay.place_stamp(),
-        private_member=False,
     )
     assert json.loads(raw) == {relay.LISTING_KEY: {relay.LOCAL_KEY: "unknown server"}}
 
@@ -826,7 +823,6 @@ def test_cores_gateway_built_list_is_its_server_built_list(
         "kirocrew",
         code=mcp_listing_gateway._CODE_AT_START,
         place=relay.place_stamp(),
-        private_member=False,
     )
     by_gateway = json.loads(raw)[relay.LISTING_KEY]["tools"]
 
@@ -918,7 +914,6 @@ async def test_the_route_builds_the_callers_listing_off_the_event_loop(
     assert kwargs == {
         "code": "c0de",
         "place": "p1ace",
-        "private_member": False,
         "unregistered": False,
     }
     assert thread != threading.get_ident()
@@ -963,12 +958,13 @@ async def test_a_policy_is_repeated_beside_the_listing(
 
 
 @pytest.mark.asyncio
-async def test_a_private_members_session_reaches_the_builder_as_one(
+async def test_a_private_members_session_is_answered_a_list_like_any_other(
     route: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The session's own execution record names a member's store, and the route's real
-    member scope reads it: the builder is told, and answers such a session "build
-    locally"."""
+    member scope reads it: the builder is asked exactly as for any session. That the
+    list is the member's server's own is ``test_a_client_reads_the_same_bytes_...``'s
+    ``member`` case; another session's key is still refused before any build."""
     members = ExecutionContext(
         member_id="someone",
         store=MemoryStoreRef("member-someone", "someone"),
@@ -978,8 +974,11 @@ async def test_a_private_members_session_reaches_the_builder_as_one(
     monkeypatch.setattr(
         "kiro_crew.execution_context.read_session_execution", lambda _key, **_k: members
     )
-    await sessions_mod.api_session_tool_policy(_ask())
-    assert route[0][4]["private_member"] is True
+    response = await sessions_mod.api_session_tool_policy(_ask())
+    assert response.status == 200 and _answer(response) == {relay.LISTING_KEY: _LISTING}
+    assert route[0][4] == {"code": "c0de", "place": "p1ace", "unregistered": False}
+    refused = await sessions_mod.api_session_tool_policy(_ask(session="dashboard:other"))
+    assert refused.status == 409 and len(route) == 1
 
 
 @pytest.mark.asyncio
@@ -1166,7 +1165,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "kirocrew",
                 code=(query.get(CODE_PARAM) or [""])[0],
                 place="elsewhere" if case == "elsewhere" else place,
-                private_member=False,
                 unregistered=unregistered,
             )
         else:
@@ -1196,7 +1194,18 @@ server.serve_forever()
 #: server is withheld by name, and each server is narrowed to a list of its own.
 _POLICIES: dict[str, Any] = {
     "open": None,
-    "excluding": {"exclude": ["spawn_run", "send_message", "cron_add", "search_docs", "set_goal"]},
+    "excluding": {
+        "exclude": [
+            "spawn_run",
+            "send_message",
+            "cron_add",
+            "search_docs",
+            "set_goal",
+            "work_ledger_rebuild",
+            "dashboard_rollback",
+            "chat_tag_list",
+        ]
+    },
     "including": {
         "exclude": ["spawn_list"],
         "include": {
@@ -1204,16 +1213,20 @@ _POLICIES: dict[str, Any] = {
             "kirocrew-cron": ["cron_list"],
             "kirocrew-guide": [],
             "kirocrew-mate": ["goal_read", "set_goal"],
+            "kirocrew-work": ["work_brief", "work_report"],
+            "kirocrew-panel": ["panel_publish", "dashboard_save"],
+            "kirocrew-dashboard": ["chat_folder_tree", "session_status"],
         },
     },
     "unregistered": None,
     "source": None,
+    "member": None,
 }
 _POLICIES["unregistered-excluding"] = _POLICIES["excluding"]
 
 #: The cases in which the gateway answers a list, and the ones in which the server
 #: builds its own although it asked.
-RELAYED = ("open", "excluding", "including", "unregistered")
+RELAYED = ("open", "excluding", "including", "unregistered", "member")
 LEFT_TO_THE_SERVER = ("refused", "unregistered-excluding", "source")
 
 #: What the relay step must not have loaded: the configuration loader, the platform and
@@ -1224,6 +1237,32 @@ _NOT_BEFORE_BOOT = (
     "kiro_crew.platform",
     "kiro_crew.sel",
 )
+
+
+#: Records each ``member`` session as a private member's (a Bot's) chat, the way its
+#: start commits it, and as running ``parent``, whose spec narrows the spawn roster:
+#: the one description that reads the asking session's own record.
+_MEMBER_RECORDS = """
+import sys
+from kiro_crew.execution_context import EXECUTION_CONTEXT_KEY, ExecutionContext, MemoryStoreRef
+from kiro_crew.history import ConversationLog
+
+execution = ExecutionContext(
+    member_id="mate",
+    store=MemoryStoreRef("member-mate", "mate"),
+    selection_kind="member",
+    template_id="parent",
+)
+for session in sys.argv[1:]:
+    ConversationLog().update_metadata(
+        session,
+        {
+            EXECUTION_CONTEXT_KEY: execution.to_record(),
+            "memory_store": execution.store.legacy_name,
+            "memory_mode": execution.memory_mode,
+        },
+    )
+"""
 
 
 def _loaded_too_early(modules: list[str]) -> list[str]:
@@ -1244,6 +1283,16 @@ class _Rig:
         agents.mkdir(parents=True)
         for name in ("probe", "scout"):
             (agents / f"{name}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+        parent = {"name": "parent", "toolsSettings": {"subagent": {"availableAgents": ["scout"]}}}
+        (agents / "parent.json").write_text(json.dumps(parent), encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-c", _MEMBER_RECORDS]
+            + [self.session(command, "member") for command in COMMANDS],
+            env=_child_env(root),
+            cwd=str(root),
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         port_file = root / "port"
         self._gateway = subprocess.Popen(
             [sys.executable, "-c", _GATEWAY, json.dumps(_POLICIES), str(port_file)],
@@ -1334,6 +1383,9 @@ def test_a_client_reads_the_same_bytes_from_a_relayed_and_a_server_built_list(
     # The relayed pair was written before the server loaded what builds it.
     assert _loaded_too_early(asked["modules"]) == []
     names = _names(relayed[1])
+    if case == "member" and command == "mcp-core":
+        # The roster read the member session's own record on both sides.
+        assert "restricted by this agent's" in relayed[1]
     if case == "unregistered":
         # Nothing was unresolved and nothing went out unfiltered by default, so the
         # relayed start records neither; the server that builds its own records both.

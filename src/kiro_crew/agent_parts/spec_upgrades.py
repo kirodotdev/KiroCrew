@@ -21,7 +21,6 @@ if TYPE_CHECKING:
         _AgentSpecUnreadable,
         _atomic_json_write,
         _conflicting_spec_for,
-        _load_json,
         _mc_config_path,
         _read_agent_spec,
         _read_spec_capped,
@@ -42,6 +41,22 @@ if TYPE_CHECKING:
     )
 
 
+def _global_agent_model() -> str:
+    """The global ``agent.model`` a spec refresh copies into the spec, or ``""``.
+
+    Read from ``config.json`` with ``config.local.json`` merged over it, as the loader
+    and ``resolve_effective_model`` read it, so a default model the overlay sets reaches
+    the spec and a base pin the overlay replaced does not. An "auto", blank or
+    non-string value reads as ``""`` (inherit), through the resolver's own
+    ``normalize_agent_model``.
+    """
+    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
+    from kiro_crew.config.loader_locations import config_local_path, read_merged_config_files
+
+    merged = read_merged_config_files(_mc_config_path(), config_local_path())
+    return normalize_agent_model(coerce_config_field(merged, "agent", dict, {}).get("model"))
+
+
 def _claim_propagated_model(config: dict, name: str) -> None:
     """Record *name*'s model as managed once a published spec carries the global.
 
@@ -51,12 +66,7 @@ def _claim_propagated_model(config: dict, name: str) -> None:
     what lets returning the global to "auto" clear it. An explicit pick
     (``False``) is never claimed, and an unreadable sidecar claims nothing.
     """
-    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
-
-    mc_cfg = _load_json(_mc_config_path()) or {}
-    global_model = normalize_agent_model(
-        coerce_config_field(mc_cfg, "agent", dict, {}).get("model")
-    )
+    global_model = _global_agent_model()
     if not global_model or config.get("model") != global_model:
         return
     try:

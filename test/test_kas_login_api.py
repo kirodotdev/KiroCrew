@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers import kas_login
 from kiro_crew.dashboard.handlers.kas_login import (
     api_kas_login_begin_device,
     api_kas_login_begin_loopback,
+    api_kas_login_begin_profile_choice,
     api_kas_login_cancel,
     api_kas_login_logout,
     api_kas_login_poll,
@@ -168,6 +169,7 @@ async def test_all_handlers_503_with_code_when_service_unavailable(monkeypatch):
         (api_kas_login_logout, {"identity": "social"}),
         (api_kas_login_begin_loopback, {"provider": "google"}),
         (api_kas_login_cancel, {"login_id": "x"}),
+        (api_kas_login_begin_profile_choice, None),
     ):
         resp = await handler(_FakeRequest(None, body))
         assert resp.status == 503
@@ -400,6 +402,7 @@ async def test_credential_mutations_reject_non_owner():
         (api_kas_login_logout, {"identity": "social"}),
         (api_kas_login_begin_loopback, {"provider": "google"}),
         (api_kas_login_cancel, {"login_id": "lid-lb"}),
+        (api_kas_login_begin_profile_choice, None),
     ):
         svc = _StubService()
         resp = await handler(_FakeRequest(svc, body, owner=False))
@@ -454,6 +457,7 @@ async def test_a_session_from_before_the_owner_is_told_to_sign_in_again(subject)
         (api_kas_login_logout, {"identity": "social"}),
         (api_kas_login_begin_loopback, {"provider": "google"}),
         (api_kas_login_cancel, {"login_id": "lid-lb"}),
+        (api_kas_login_begin_profile_choice, None),
     ):
         svc, req = _request_as(subject, body=body)
         resp = await handler(req)

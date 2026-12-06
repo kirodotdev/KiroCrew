@@ -152,6 +152,8 @@ STATUS_OWNERS = tuple(
         "_review_rounds.py",
         # The argv guard both entry scripts' runners use.
         "_tool_argv.py",
+        # The timed runner of pr_status.py's gate calls and _review_pushes.py's gh calls.
+        "_bounded_run.py",
     )
 )
 

@@ -1384,6 +1384,9 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({"permissions": {"members": "true"}}, {}, {}),
         ({"permissions": {"unattended": True}}, {}, {"app.json permissions.unattended": 44}),
         ({"permissions": {"unattended": 1}}, {}, {}),
+        ({"permissions": {"slack": True}}, {}, {"app.json permissions.slack": 50}),
+        ({"permissions": {"slack": "true"}}, {}, {}),
+        ({}, {"backend/_host.py": "def f(ctx):\n    return ctx.slack\n"}, {"ctx.slack": 50}),
         (
             {},
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
@@ -1430,6 +1433,17 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {},
             {"backend/routes.py": "def f(r, ctx):\n    return ctx.is_local_internal_caller(r)\n"},
             {"ctx.is_local_internal_caller": 31},
+        ),
+        (
+            {},
+            {
+                "backend/pods.py": (
+                    "async def f(ctx, p):\n"
+                    "    async with ctx.checkout_start_reservation(p) as ok:\n"
+                    "        return ok\n"
+                )
+            },
+            {"ctx.checkout_start_reservation": 57},
         ),
         (
             {},

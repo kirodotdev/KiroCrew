@@ -25,6 +25,7 @@ Four properties close it, each pinned below:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 import sys
@@ -357,7 +358,7 @@ class TestOwnerLivenessSweeper:
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: "1000")
         alive = {"v": True}
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: alive["v"])
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
         assert not stop.is_set(), "a live owner must not stop the daemon"
         alive["v"] = False
@@ -371,7 +372,7 @@ class TestOwnerLivenessSweeper:
         start = {"v": "1000"}
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: start["v"])
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
         assert not stop.is_set()
         start["v"] = "7777"  # same PID number, different process
@@ -384,10 +385,10 @@ class TestOwnerLivenessSweeper:
     ) -> None:
         """One EACCES between two good reads must not end a serving daemon."""
         stop = asyncio.Event()
-        seq = iter(["1000", None, None, None, "1000", "1000"])
+        seq = iter([None, None, None, "1000", "1000"])
         monkeypatch.setattr(gw, "_process_start_time", lambda pid: next(seq, "1000"))
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, 0.01, stop))
+        task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.15)
         assert not stop.is_set()
         stop.set()
@@ -395,50 +396,48 @@ class TestOwnerLivenessSweeper:
 
     @pytest.mark.asyncio
     async def test_no_baseline_disables_the_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An owner that EXISTS but will not report a start time is unknown, not gone.
+        """An owner that EXISTED but would not report a start time is unknown, not gone.
 
         Nothing to compare against, so the check stands down and the daemon
-        keeps serving. ``_pid_exists`` is True here on purpose: that is what
-        makes the unreadable start time inconclusive rather than a conclusion.
+        keeps serving. ``_pid_exists`` reports the owner gone NOW on purpose:
+        the classification was made before the bind, and a read here could
+        land after a served caller saw the owner die, stopping the daemon
+        under that caller.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
-        await finished(gw._owner_liveness_sweeper(4242, 0.01, stop), "owner liveness sweeper")
+        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, False, 0.01, stop), "owner liveness sweeper"
+        )
         assert not stop.is_set()
 
     @pytest.mark.asyncio
-    async def test_an_owner_already_gone_at_arm_time_stops_the_daemon(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_an_owner_already_gone_before_the_bind_stops_the_daemon(self) -> None:
         """The regression: no baseline AND no owner is gone, not unknown.
 
-        The listening socket is bound and advertised before this sweeper first
-        runs, so a contended host can lose the owner inside that gap. Standing
-        the check down there retires the only mechanism that would ever end
-        this daemon, so it outlives its owner indefinitely. A conclusive
-        ``pid_exists`` miss must take the same graceful drain path a later
-        conclusive miss takes.
+        The owner can be gone before the daemon binds, and the daemon then
+        serves anyway. Standing the check down there retires the only
+        mechanism that would ever end this daemon, so it outlives its owner
+        indefinitely. A conclusive ``pid_exists`` miss must take the same
+        graceful drain path a later conclusive miss takes.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
-        await finished(gw._owner_liveness_sweeper(4242, 0.01, stop), "owner liveness sweeper")
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, True, 0.01, stop), "owner liveness sweeper"
+        )
         assert stop.is_set(), "a daemon whose owner is already gone must not serve on"
 
     @pytest.mark.asyncio
-    async def test_arm_time_stop_does_not_wait_out_a_probe_interval(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The arm-time conclusion is reached before the first probe sleep.
+    async def test_a_gone_owner_does_not_wait_out_a_probe_interval(self) -> None:
+        """The conclusion is acted on before the first probe sleep.
 
         A long interval must not delay it: the sweeper already knows the owner
         is gone, so there is nothing to wait for.
         """
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: None)
-        monkeypatch.setattr(gw, "_pid_exists", lambda pid: False)
-        await finished(gw._owner_liveness_sweeper(4242, 3600.0, stop), "owner liveness sweeper")
+        await finished(
+            gw._owner_liveness_sweeper(4242, None, True, 3600.0, stop), "owner liveness sweeper"
+        )
         assert stop.is_set()
 
     def test_the_manager_names_itself_as_owner(self, tmp_path: Path) -> None:
@@ -534,6 +533,90 @@ async def test_a_real_daemon_exits_when_its_owner_dies(
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+
+
+@_POSIX_ONLY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_time", "alive", "reads", "handed"),
+    [
+        ("owner-baseline", True, ["start time"], ("owner-baseline", False)),
+        (None, True, ["start time", "liveness"], (None, False)),
+        (None, False, ["start time", "liveness"], (None, True)),
+    ],
+    ids=["readable", "unreadable-alive", "unreadable-gone"],
+)
+async def test_the_owner_is_classified_before_the_daemon_serves(
+    short_sock_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start_time: Any,
+    alive: bool,
+    reads: list[str],
+    handed: tuple[Any, bool],
+) -> None:
+    """The owner watch is handed a baseline and a verdict read before the bind.
+
+    A caller served right after the bind can kill the owner and send an orphan
+    claim. A read after that finds no owner, and the watch then stops the
+    daemon under the caller instead of letting it answer.
+    """
+    owner = os.getppid()
+    events: list[str] = []
+    real_start_time = gw._process_start_time
+    real_pid_exists = gw._pid_exists
+    real_serve = gw.transport.serve
+
+    def _start_time(pid: int) -> Any:
+        if pid == owner:
+            events.append("start time")
+            return start_time
+        return real_start_time(pid)
+
+    def _pid_exists(pid: int) -> bool:
+        if pid == owner:
+            events.append("liveness")
+            return alive
+        return real_pid_exists(pid)
+
+    async def _serve(*args: Any, **kwargs: Any) -> Any:
+        events.append("serve")
+        return await real_serve(*args, **kwargs)
+
+    armed: asyncio.Future[tuple[Any, ...]] = asyncio.get_running_loop().create_future()
+
+    async def _watch(*args: Any) -> None:
+        armed.set_result(args)
+        await args[-1].wait()
+
+    # ``run_gatewayd`` publishes these for the life of the process; put them back.
+    monkeypatch.setattr(gw, "_OWNER_PID", gw._OWNER_PID)
+    monkeypatch.setattr(gw, "_OWN_START_TIME", gw._OWN_START_TIME)
+    monkeypatch.setattr(gw, "_process_start_time", _start_time)
+    monkeypatch.setattr(gw, "_pid_exists", _pid_exists)
+    monkeypatch.setattr(gw.transport, "serve", _serve)
+    monkeypatch.setattr(gw, "_owner_liveness_sweeper", _watch)
+    stop = asyncio.Event()
+    run = asyncio.create_task(
+        gw.run_gatewayd(
+            short_sock_dir / "owner.sock",
+            max_backends=1,
+            idle_timeout_secs=60,  # flake-ok: backend eviction age, not a wait
+            stop_event=stop,
+            owner_pid=owner,
+        )
+    )
+    try:
+        args = await await_until(armed, what="the owner watch to arm")
+        stop.set()
+        await finished(run, "run_gatewayd to drain")
+    finally:
+        stop.set()
+        if not run.done():
+            run.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await run
+    assert events == [*reads, "serve"]
+    assert args[:3] == (owner, *handed)
 
 
 # ── 3. adoption gate ─────────────────────────────────────────────────────

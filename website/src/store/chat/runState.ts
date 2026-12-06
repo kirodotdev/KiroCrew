@@ -3,8 +3,9 @@
  *  `slotRun` entry with its receipt tick, the turn-start epoch, the failed-
  *  switch origin snapshot, and the navigation MRU. */
 import type { PayloadAction } from '@reduxjs/toolkit'
-import type { TurnIdentityFields } from '../../types'
+import type { ToolActivity, TurnIdentityFields } from '../../types'
 import type { ChatState, EndedTurn, SlotState, SlotStatusDetail } from './state'
+import { settleUnreturnedToolCalls } from './activity'
 import { isUnsafeKey, safeKey } from './wire'
 import { jsonEqual } from '../../utils/structuralEqual'
 import { boundSlotWindow, parkActiveTranscript, setPagingCursor } from './slotCache'
@@ -129,12 +130,15 @@ export const historyReportsRunning = (
   return running && !(identity && turnAlreadyEnded(state, slot, identity))
 }
 
-/** Finalize the last streaming row with turn-end semantics.
+/** Finalize the last streaming row with turn-end semantics, and settle the
+ *  turn's calls that never returned (`settleUnreturnedToolCalls`) in the
+ *  slot's tool log `log`.
  *
  *  Deliberately not `finalizeTrailingStreaming`: that segment-boundary helper
  *  drops placeholder rows such as "…" and "---", while `_done` preserves them.
  *  Live-slot settlement must leave the same transcript as `_done` alone. */
-const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
+const finalizeEndedTurn = (messages: ChatState['messages'], log: ToolActivity[] | undefined): void => {
+  settleUnreturnedToolCalls(log)
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'streaming') {
       const msg = messages[i]
@@ -150,7 +154,7 @@ const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
  *  the next turn starts. */
 export const finalizeActiveTurn = (state: ChatState): void => {
   state.slotState = 'idle'
-  finalizeTurnTranscript(state.messages)
+  finalizeEndedTurn(state.messages, state.toolLog)
   state.slotRunning = false
   state.slotStopping = false
 }
@@ -168,7 +172,7 @@ export const settleEndedBackgroundTurn = (state: ChatState, slot: string): void 
   // active slot's mark; the other background idle writers drop it too.
   delete settled.pendingTurn
   syncOriginRun(state, slot, 'idle')
-  finalizeTurnTranscript(messages)
+  finalizeEndedTurn(messages, state.slotActivity?.[key]?.toolLog)
   // A completed background turn is where this slot's array grows one assistant
   // row at a time -- a monitor loop in a background pane does it forever -- so
   // trim it to the retention window here (#11139). `boundSlotWindow` leaves a
@@ -413,7 +417,7 @@ export const runStateReducers = {
       // The `_done` this settlement stands in for would also have finalized
       // the trailing streaming row; a reply left as `streaming` hides its
       // final-only rendering and actions (GPT round 3).
-      finalizeTurnTranscript(state.slotMessages?.[safeKey(slot)] ?? [])
+      finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
       return
     }
     if (running) {
@@ -465,7 +469,7 @@ export const runStateReducers = {
       state.slotStopping = false
       state.slotState = 'idle'
       state.lastChunkSeq = undefined
-      finalizeTurnTranscript(state.messages)
+      finalizeEndedTurn(state.messages, state.toolLog)
       return
     }
     const run = state.slotRun?.[safeKey(slot)]
@@ -479,7 +483,7 @@ export const runStateReducers = {
     syncOriginRun(state, slot, 'idle')
     // Stand-in for the `_done` that never came: finalize the trailing
     // streaming row as that frame would have (GPT round 3).
-    finalizeTurnTranscript(state.slotMessages?.[safeKey(slot)] ?? [])
+    finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
   },
   setStopPressedAt(state: ChatState, action: PayloadAction<{ slotId: string; ts: number }>) {
     if (isUnsafeKey(action.payload.slotId)) return

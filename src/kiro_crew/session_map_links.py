@@ -15,7 +15,7 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_data``, ``_thread_to_session``.
+Instance fields written: ``_data``, ``_staged_slack_links``, ``_thread_to_session``.
 
 Instance fields read: none.
 """
@@ -284,6 +284,125 @@ def get_slack_link(self: SessionMap, key: str) -> tuple[str | None, str | None]:
     if not entry:
         return None, None
     return entry.get("slack_thread_ts"), entry.get("slack_channel_id")
+
+
+# ── A staged Slack link (``ctx.slack.link_thread``) ──
+#
+# A link an app asks for must be on disk before anything acts on it: the inbound router
+# resolves a reply through ``_thread_to_session`` and the outbound mirror reads the entry's
+# Slack fields through ``get_slack_link``, so a binding either of them could see before its
+# write landed would route a reply, or mirror a turn, on a link a restart may never have.
+# So the claim is staged OUTSIDE ``_data`` and the index, in ``_staged_slack_links``, which
+# no reader reads: only the file write sees it (``_persisted_entries``, the payload
+# ``_serialize`` writes). Once a flush has landed it, ``commit_slack_link`` moves it into
+# the entry and the index in one guarded step; a write that fails only drops the claim, and
+# there is nothing to roll back. The staged fields are a person's link's own (the
+# coordinates and a nonce): which app made a link is recorded only outside the sandbox's
+# reach (``apps.app_slack_posts.record_link``), never in this file.
+
+
+def _staged_link_fields(thread_ts: str, channel_id: str, nonce: str) -> dict:
+    """The entry fields a staged link writes, on disk and, once committed, in memory."""
+    return {"slack_thread_ts": thread_ts, "slack_channel_id": channel_id, "slack_link_nonce": nonce}
+
+
+@_guarded
+def _slack_thread_taken(self: SessionMap, key: str, thread_ts: str) -> bool:
+    """Whether *key* may not take *thread_ts*: someone else holds or stages it, or *key* is linked.
+
+    Every entry is read, not only the index, so a claimant the index does not route (a
+    self-derived ``slack:<ts>`` beside another) still counts.
+    """
+    if self._thread_to_session.get(thread_ts) not in (None, key):
+        return True
+    if any(k != key and e.get("slack_thread_ts") == thread_ts for k, e in self._data.items()):
+        return True
+    if any(c[0] == thread_ts for k, c in self._staged_slack_links.items() if k != key):
+        return True
+    entry = self._data.get(key) or {}
+    return bool(entry.get("slack_thread_ts") or entry.get("slack_channel_id"))
+
+
+@_guarded
+def stage_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str) -> str:
+    """Stage a link of *thread_ts* to *key*, for the next write and no reader; its nonce.
+
+    ``""``, staging nothing, when another entry holds or stages *thread_ts*, the index routes
+    it elsewhere, or *key* is linked or has a link staged already: a staged link never
+    takes a thread over. The caller lands it with ``aflush`` and then calls
+    :func:`commit_slack_link`, or :func:`drop_slack_link_claim` when the write failed.
+    """
+    key = canonical_key(key)
+    if not (thread_ts and channel_id) or key in self._staged_slack_links:
+        return ""
+    if self._slack_thread_taken(key, thread_ts):
+        return ""
+    nonce = self._new_binding_nonce()
+    self._staged_slack_links[key] = (thread_ts, channel_id, nonce)
+    # Owes the file a write; nothing a reader sees has changed.
+    self._save()
+    return nonce
+
+
+@_guarded
+def commit_slack_link(self: SessionMap, key: str, nonce: str) -> bool:
+    """Make the staged link *nonce* *key*'s Slack link, once a flush has written it.
+
+    The file already holds it (every write since it was staged carried it), so this only
+    moves it into the entry and the reverse index, both in this one guarded step, and
+    announces the binding. ``False``, committing nothing, when no such claim is staged or
+    the thread or *key* was linked meanwhile; the claim is dropped then, and the file is
+    owed a write without it.
+    """
+    key = canonical_key(key)
+    claim = self._staged_slack_links.get(key)
+    if claim is None or claim[2] != nonce:
+        return False
+    del self._staged_slack_links[key]
+    thread_ts, channel_id, _nonce = claim
+    if self._slack_thread_taken(key, thread_ts):
+        self._save()
+        return False
+    entry = self._data.setdefault(key, {"sid": ""})
+    entry.pop("slack_paused", None)
+    entry.update(_staged_link_fields(thread_ts, channel_id, nonce))
+    self._thread_to_session[thread_ts] = key
+    self._touch()
+    self._note_bind(key)
+    return True
+
+
+@_guarded
+def drop_slack_link_claim(self: SessionMap, key: str, nonce: str) -> None:
+    """Forget the staged link *nonce* of *key*; a write that landed it is owed one without it."""
+    key = canonical_key(key)
+    claim = self._staged_slack_links.get(key)
+    if claim is not None and claim[2] == nonce:
+        del self._staged_slack_links[key]
+        self._save()
+
+
+def _with_staged_link(entry: dict | None, claim: tuple[str, str, str]) -> dict:
+    """A copy of *entry* (or a new entry) carrying the staged link *claim*."""
+    staged = dict(entry or {"sid": ""})
+    staged.pop("slack_paused", None)
+    staged.update(_staged_link_fields(*claim))
+    return staged
+
+
+@_guarded
+def _persisted_entries(self: SessionMap) -> dict[str, dict]:
+    """The entries a write puts in the file: ``_data``, with every staged link applied.
+
+    A new dict only while a link is staged; ``_data`` itself is never changed here.
+    """
+    staged = self._staged_slack_links
+    if not staged:
+        return self._data
+    return {
+        **{k: _with_staged_link(e, staged[k]) if k in staged else e for k, e in self._data.items()},
+        **{k: _with_staged_link(None, c) for k, c in staged.items() if k not in self._data},
+    }
 
 
 @_guarded

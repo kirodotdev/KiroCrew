@@ -251,13 +251,15 @@ def pin_parent(
                 nxt = os.open(component, dir_flags(), dir_fd=dir_fd)
             except OSError as exc:
                 if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    # "open", not a verb of its own: readers, writers and removals
+                    # all pin their parent here, and the caller names only *what*.
                     raise refusal(
-                        f"refusing to write the {what}: the directory {component!r} on "
+                        f"refusing to open the {what}: the directory {component!r} on "
                         "the way to it is not usable: it either became a symbolic "
                         "link after the path was checked, was one all along because "
                         "this path was handed in unresolved - which the walk cannot "
                         "tell apart - or is not a directory at all. Each of those "
-                        "redirects or blocks the write however carefully the final "
+                        "redirects or blocks the path however carefully the final "
                         "name is opened, so it is refused."
                     ) from exc
                 raise

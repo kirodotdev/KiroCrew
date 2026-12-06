@@ -176,6 +176,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
         )
         apply = self._register(state)["agent.model"].callback()
         rebuilds: list[int] = []
@@ -208,6 +209,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             sessions=sessions,
         )
         apply = self._register(state)["agent.model"].callback()
@@ -362,6 +364,7 @@ class TestServerAppliers:
             channel_manager=None,
             push_refresh=MagicMock(),
             notify=MagicMock(),
+            _agent_folder_signatures={},
         )
         apply = self._register(state)[key].callback()
 
@@ -410,6 +413,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             notify=MagicMock(),
         )
         apply = self._register(state)["agent.model"].callback()
@@ -590,6 +594,25 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.channels_enabled"})))
+        state.push_refresh.assert_called_once_with("config")
+
+    def test_a_language_change_tells_every_dashboard_to_refresh(self) -> None:
+        """A new ``dashboard.language`` reaches the title-prompt preview in every tab.
+
+        The gateway words the preview in that language and the preview's query never
+        goes stale on its own, so only a refresh frame, pushed once the value is in
+        force, makes an open dashboard re-read it, the one that saved it included.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["dashboard.language"]
+        assert sub.prefixes == ("dashboard.language",)
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.language"})))
         state.push_refresh.assert_called_once_with("config")
 
     @pytest.mark.asyncio

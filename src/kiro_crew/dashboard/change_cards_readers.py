@@ -388,7 +388,7 @@ def after_shows_the_write(
         from kiro_crew.dashboard.handlers.member_capability_catalog import mask_settings
 
         # Undo removes the record this card wrote: the same card id and entry,
-        # read as the card shows it (the snapshot masks env and header values).
+        # read as the card shows it (the snapshot masks what the card masks).
         written = ev[0].get("card_id") if ev else None
         return (
             bool(written)
@@ -421,6 +421,10 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_HOOK_CREATE:
+        # The offered bot's label is what the preview showed: a rename since is no
+        # conflict, and a bot deleted since is refused by the create route itself.
+        return None
     if kind == catalog.KIND_CREWMATE_GOAL and isinstance(state, dict):
         # The Heartbeat a goal card may offer is not the goal it writes: a switch
         # flipped since is no conflict for the goal, and the card's own Heartbeat
@@ -745,6 +749,10 @@ def _sync_read_state(
         from kiro_crew.dashboard.handlers.request_server_page import server_state
 
         return server_state(p["server"], p)
+    if kind == catalog.KIND_HOOK_CREATE:
+        from kiro_crew.dashboard.handlers.request_hook import hook_snapshot
+
+        return hook_snapshot(p)
     if kind == catalog.KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import server_snapshot
 

@@ -1207,7 +1207,9 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
     slot._last_stop_reason = _stop_reason or ""
-    if _stop_reason == STOP_REASON_TOOL_STALL:
+    # A stale-recover end names the stalled call when the stall's cancel went
+    # unanswered; a stale probe's names none and leaves these empty.
+    if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
         _stall_tool_title = event.title
         turn._stall_tool_title = _stall_tool_title
         _stall_command = event.tool_input

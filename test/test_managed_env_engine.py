@@ -207,6 +207,20 @@ def test_a_failed_install_redacts_a_private_key_before_taking_the_tail(
     assert svc.ops()[-1] == "DeleteSandbox"
 
 
+def test_a_failed_step_hands_its_output_to_the_launch_card(world, svc):
+    """The environment is deleted next, so the error carries what the step printed;
+    ``run_launch`` keeps it on the job as ``failure_log``."""
+    engine, *_ = world
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    engine._run = lambda *a, **kw: remote.RemoteResult(
+        1, "python=/usr/bin/python3", "curl: (6) no host"
+    )
+    with pytest.raises(SandboxEngineError) as ei:
+        engine.provision(tag=TAG, profile="crew-a")
+    assert ei.value.code == "install_failed"
+    assert ei.value.failure_log.splitlines() == ["python=/usr/bin/python3", "curl: (6) no host"]
+
+
 @pytest.fixture
 def failed_step_output(world, svc, caplog):
     engine, *_ = world

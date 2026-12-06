@@ -356,8 +356,10 @@ class OtlpDestination:
 
     - ``allow`` -- when set, a metric whose NAME is not in the set is dropped
       before encoding for this destination.  ``None`` means send every metric the
-      core collected, which is what an operator's own collector gets.  The set
-      holds full instrument names, ``kirocrew.`` prefix included.
+      core collected, which is what an operator's own collector gets, except a
+      name in ``product_metrics.HELD_FROM_EXPORT``, which no destination receives
+      whatever its ``allow`` says.  The set holds full instrument names,
+      ``kirocrew.`` prefix included.
     - ``point_attributes`` -- fixed key/value pairs added to every exported data
       point of this destination.  Values are constants fixed at construction; keys
       are checked at construction against a short reviewed allowlist
@@ -560,10 +562,10 @@ class BrowserCredentialProvider(Protocol):
     the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service;
     answer it from memory. Requests to those hosts go on (the bulk :meth:`cookies`
     may seed the browser's own session there, both domain lists permitting). When a
-    tab's main frame is sent there for a site, the gateway fails that one bounce
-    (unless the bounce leaves a sign-in host's own page, is the agent's own navigate
-    there, or falls in that site's fallback window after a refusal, when it goes on
-    unsigned) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
+    tab's main frame is sent there for a site, the gateway holds that one bounce
+    (unless it leaves a sign-in host's own page, is the agent's own navigate there,
+    is a form post, or that site was asked about within 30 s, when it goes on
+    unasked) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
     (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
     site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
     and need not be a host the agent asked for: a page may have moved the tab there,
@@ -571,10 +573,11 @@ class BrowserCredentialProvider(Protocol):
     ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
     service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
     the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
-    the intercepted URL, or EMPTY for a page's own request (below). With
-    ``target.reason == "page_request"`` a page (or a host off the lists) built that
-    URL: run it only as *origin*'s OWN sign-in (its redirect target is *origin*'s
-    host), else start the sign-in at *origin* itself. *site_cookies* the site's own
+    the intercepted URL, or EMPTY for a page's own request (below), with
+    ``target.reason == "page_request"``: start the sign-in at *origin* itself. When
+    the answer signs, the bounce is dropped and the page opened again; any other
+    answer lets the bounce go on to the sign-in host, so the browser signs in with
+    its own session. *site_cookies* the site's own
     ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
     [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
     or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,

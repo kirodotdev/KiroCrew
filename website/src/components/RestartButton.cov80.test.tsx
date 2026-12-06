@@ -127,6 +127,62 @@ describe('RestartButton', () => {
     expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
   })
 
+  it('reports shared MCP servers that did not restart instead of claiming success', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: true,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it('names the servers that did not restart when the MCP sync failed too', async () => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: false,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: ['alpha', 'echo'],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    // One sentence for both failures: it says "Sessions restarted" once.
+    expect(notice).toHaveTextContent(/mcp sync failed and shared MCP servers didn't restart \(alpha, echo\)/i)
+    expect(notice.textContent?.match(/Sessions restarted/g)).toHaveLength(1)
+    expect(screen.queryByText(/config applied/i)).not.toBeInTheDocument()
+  })
+
+  it.each([true, false])('leaves out an empty server list (sync ok: %s)', async syncOk => {
+    restartSessions.mockResolvedValue({
+      ok: true,
+      sessions_reset: 2,
+      mcp_synced: 0,
+      mcp_sync_ok: syncOk,
+      mcp_broker_restarted: false,
+      mcp_not_restarted: [],
+    } as never)
+    render(<RestartButton />)
+
+    fireEvent.click(screen.getByRole('button'))
+    await confirmAction(/apply & restart/i)
+    const notice = await screen.findByTestId('restart-button-error')
+    expect(notice).toHaveTextContent(/shared MCP servers didn't restart — check gateway logs/i)
+    expect(notice).not.toHaveTextContent('()')
+  })
+
   it('still reports plain success when the reconcile is ok', async () => {
     restartSessions.mockResolvedValue({
       ok: true,

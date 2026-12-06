@@ -12,7 +12,11 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_KAS,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
+    ADVERTISED_PROMPT_TYPE,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import label_for
@@ -126,27 +130,95 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
     return backend if isinstance(backend, str) else ACP_BACKEND_KIRO
 
 
+#: How :func:`_harness_forward` forwards a word: by a command rule, or because the live
+#: session advertised it as a prompt (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``).
+FORWARD_COMMAND = "command"
+FORWARD_ADVERTISED_PROMPT = "advertised_prompt"
+
+
 async def _forwards_harness_command(
-    state: DashboardState, session_key: str, first_word: str, *, cc_provider: bool
+    state: DashboardState,
+    session_key: str,
+    first_word: str,
+    *,
+    cc_provider: bool,
+    message: str = "",
 ) -> bool:
     """Whether *first_word* reaches the harness on *session_key* as a command.
+
+    :func:`_harness_forward` with every rule on, as the app-grant send refusal reads it.
+    """
+    return bool(
+        await _harness_forward(
+            state, session_key, first_word, cc_provider=cc_provider, message=message
+        )
+    )
+
+
+async def _harness_forward(
+    state: DashboardState,
+    session_key: str,
+    first_word: str,
+    *,
+    cc_provider: bool,
+    message: str = "",
+    advertised_prompts: bool = True,
+) -> str:
+    """How *first_word* reaches the harness on *session_key* as a command, or ``""``.
 
     :func:`is_harness_slash_command`, with its harness-owned rule granted by the
     backend the command would reach (``runs_own_slash_commands``) as well as by the
     dormant ``claude_code`` label. Only a word that rule alone would forward pays for
     the backend lookup; a kiro-cli command name or plain text never does. A word
     naming the user's own quick prompt is a macro, like ``/plain``, so it is kept
-    for ``build_message`` to expand rather than forwarded.
+    for ``build_message`` to expand rather than forwarded. On a backend in
+    ``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``, with *advertised_prompts* on,
+    *message* (the whole message) is forwarded when it is only the name of a prompt
+    the live session advertised (:func:`_is_advertised_prompt`).
     """
     if is_harness_slash_command(first_word, cc_provider=False):
-        return True
+        return FORWARD_COMMAND
     if not is_harness_slash_command(first_word, cc_provider=True):
-        return False
+        return ""
+    kind = FORWARD_COMMAND
     if not cc_provider:
         backend = await _slash_command_backend(state, session_key)
         if not capabilities_for(backend).runs_own_slash_commands:
-            return False
-    return await asyncio.to_thread(user_quick_prompt, first_word) is None
+            if not (
+                advertised_prompts
+                and backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+                and await _is_advertised_prompt(state, session_key, first_word, message)
+            ):
+                return ""
+            kind = FORWARD_ADVERTISED_PROMPT
+    return kind if await asyncio.to_thread(user_quick_prompt, first_word) is None else ""
+
+
+async def _is_advertised_prompt(
+    state: DashboardState, session_key: str, first_word: str, message: str
+) -> bool:
+    """Whether *message* is only ``/<name>`` of a prompt the live session advertised.
+
+    Only a row kept as a ``prompt`` (``client_transport.bounded_commands``, which keeps
+    no prompt a skill, steering file or agent also lists under its name) counts: a
+    skill, steering or custom-agent row is never forwarded, nor is text after the
+    name. A kiro-cli-only command stays the dashboard's; a word in ``_SLASH_COMMANDS``
+    never reaches this. shortcut: the gate reads the list the session had read by now;
+    on the shared runtime a list KAS sends between turns is read by the next turn's
+    pre-turn drain, after this gate, so a prompt it newly lists runs from the turn after
+    that. Capture at the runtime's reader if that delay matters.
+    """
+    if message.strip() != first_word or first_word.lower() in KAS_KIRO_CLI_ONLY_COMMANDS:
+        return False
+    provider = state.sessions.get_provider(session_key)
+    if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
+        return False
+    name = first_word[1:]
+    return any(
+        row.get("type") == ADVERTISED_PROMPT_TYPE
+        and name in (row.get("name"), row.get("original_name"))
+        for row in provider.advertised_commands()
+    )
 
 
 async def _answer_slash_without_channel(
@@ -577,9 +649,19 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
-    is_slash = await _forwards_harness_command(
-        state, session_key, first_word, cc_provider=_is_cc_provider
+    # An app's turn never takes the advertised-prompt forward: its send was judged by
+    # the app-grant refusal when it arrived, maybe before the session advertised the
+    # prompt, so the words stay text, as they were then. Nor does a turn restored from
+    # disk, whose entry names no actor (``sanitize_restored_queue``).
+    _forward = await _harness_forward(
+        state,
+        session_key,
+        first_word,
+        cc_provider=_is_cc_provider,
+        message=message,
+        advertised_prompts=turn._turn_actor != "app" and not turn._turn_provenance_restored,
     )
+    is_slash = bool(_forward)
     turn.is_slash = is_slash
     # Linked surfaces still hear a command only the backend's own rule forwards
     # (``runs_own_slash_commands``: Claude Code's ``/review``, a skill): it answers
@@ -706,6 +788,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _prompt_on_channel=turn._prompt_on_channel,
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
+                    _sound_automation=turn._sound_automation,
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(
@@ -930,11 +1013,14 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         and first_word.lower() in KAS_KIRO_CLI_ONLY_COMMANDS
         and await asyncio.to_thread(user_quick_prompt, first_word) is None
     )
+    # A word forwarded because the live session advertised it as a prompt is the
+    # harness's to run, so it gets no answer here.
     if (
         (is_slash or _kas_only_word)
         and not _is_cc_provider
         and first_word != "/compact"
         and first_word not in _KIRO_ONLY_BLOCKED_SLASH_COMMANDS
+        and _forward != FORWARD_ADVERTISED_PROMPT
     ):
         _command_backend = await _slash_command_backend(state, session_key)
         _runs_from_prompt = ACP_BACKEND_PROMPT_HANDLER_COMMANDS.get(_command_backend)
@@ -988,6 +1074,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # code channel's own session. `_mirror_thread` keeps its ownership meaning.
     _mirror_post_ts: str | None = ""
     turn._mirror_post_ts = _mirror_post_ts
+    # Filled at dispatch (``recipient.app_link_verdicts``); until then no thread is cleared.
+    turn._slack_link_verdicts = {}
     turn._code_channel_turn = False
     _mirror_task_counter = 0
     turn._mirror_task_counter = _mirror_task_counter

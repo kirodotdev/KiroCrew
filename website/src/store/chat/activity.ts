@@ -7,6 +7,7 @@ import type { ApprovalTarget, ChatMessage, ToolActivity } from '../../types'
 import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
 import { SPAWN_LAUNCH_MARKER, TOOL_LOG_CAP } from '../../pages/chat/types'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
+import { toolReturned } from '../../utils/toolReturned'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName, MAX_TOOL_RESULT_CHARS } from '../../utils/askQuestionTool'
 import { entryActivityOpen, persistActivityOpen, restoreSavedActivityOpen, type ChatState } from './state'
 import { clampToolOutput, isUnsafeKey, safeKey } from './wire'
@@ -155,6 +156,56 @@ function noteToolReturn(state: ChatState, slot: string, tid: string | undefined,
   }
 }
 
+/** Mark a tool-log entry returned with no output of its own. A mid-stream
+ *  output is a prefix of the result, so it must not stand in for it: drop it and
+ *  readers fall back to the persisted row's output. */
+function markEntryReturned(own: ToolActivity): void {
+  if (own.output_partial === true) {
+    delete own.output
+    delete own.output_cut
+  }
+  own.output_partial = false
+}
+
+/** A transcript page settles the tool-log entry of each call its rows mark
+ *  `done`. `tool_result` frames are live only, so a call that returned while
+ *  the socket was down never reaches the log, and its entry would read as in
+ *  flight until the turn ends. A call is judged by its newest row: an id a
+ *  later backend session reissued leaves the earlier row its own `done`. An
+ *  entry made after the read started (`readStartedAt`, against the entry's
+ *  `created_at`, which a refinement does not move) may be such a reissued call
+ *  the page predates, so it is left to its own frames.
+ *  shortcut: the gateway broadcasts `tool_call` before it appends the row, so a
+ *  read landing in that gap after an id was reissued can still settle the new
+ *  call; closing it needs a per-occurrence id on the frame and the row. */
+export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: readonly ChatMessage[], readStartedAt: number): void {
+  if (!log?.length) return
+  const doneById = new Map<string, boolean>()
+  for (const row of rows) {
+    const tid = row.role === 'tool' ? row.meta?.tool_call_id : undefined
+    if (typeof tid === 'string' && tid) doneById.set(tid, row.meta?.done === true)
+  }
+  for (const [tid, done] of doneById) {
+    if (!done) continue
+    const own = log.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
+    if (own && own.output_partial !== false && (own.created_at ?? own.ts) <= readStartedAt) markEntryReturned(own)
+  }
+}
+
+/** A turn that ended leaves none of its calls running: mark each call of `log`
+ *  that has not returned `turn_ended`. Its result never came (the stall
+ *  watchdog cancelled it, the backend died under it, a Stop left it pending),
+ *  and only a user message clears the log (`applyActiveFrame`), so a turn the
+ *  gateway starts with an `inject`, `subagent` or `nudge` row would read it as
+ *  running again. The entry is not marked returned: the output it streamed
+ *  stays, a Stop still rejects it (`clearPendingPermissions`), and a later
+ *  result or a page marking its row `done` still settles it as a return. */
+export function settleUnreturnedToolCalls(log: ToolActivity[] | undefined): void {
+  for (const e of log ?? []) {
+    if (e.type === 'tool' && (e.output_partial === true || !toolReturned(e))) e.turn_ended = true
+  }
+}
+
 export const activityReducers = {
   // A toggle is the user's own choice for the panel, so it also cancels a reopen
   // the phone or embed hold is waiting to make (see `sidePanelReopenSlot`),
@@ -241,7 +292,8 @@ export const activityReducers = {
     }
     // `input` is fed by the server's `input_preview`, which `_redact_tool_field`
     // caps at the same 1 MB as a result, so it takes the same clamp.
-    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: Date.now(), auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
+    const now = Date.now()
+    const entry: ToolActivity = { type: 'tool', text: action.payload.tool, purpose: action.payload.purpose, kind: action.payload.kind, ts: now, created_at: now, auto: action.payload.auto, tool_call_id: action.payload.tool_call_id, is_shell: action.payload.is_shell, tool_name: action.payload.tool_name, mcp_server: action.payload.mcp_server }
     setClampedField(entry, 'input', action.payload.input_preview)
     log.push(entry)
     if (log.length > TOOL_LOG_CAP) log.splice(0, log.length - TOOL_LOG_CAP)
@@ -298,14 +350,7 @@ export const activityReducers = {
     noteToolReturn(state, slot, tid, action.payload.output ?? '')
     const log = slot !== state.activeSlot ? state.slotActivity[slot]?.toolLog : state.toolLog
     const own = log?.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
-    if (!own) return
-    // A mid-stream output is a prefix of the result, so it must not stand in
-    // for it: drop it and readers fall back to the persisted row's output.
-    if (own.output_partial === true) {
-      delete own.output
-      delete own.output_cut
-    }
-    own.output_partial = false
+    if (own) markEntryReturned(own)
   },
   sseToolResult(state: ChatState, action: PayloadAction<{ slot: string; output: string; tool_call_id?: string; final?: boolean }>) {
     const tid = action.payload.tool_call_id

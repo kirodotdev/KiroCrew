@@ -339,8 +339,16 @@ def _verify_operational(
         ui.detail(f"Verification code: {prompt.code}")
     login.resume_login_daemon(instance_id, profile, region, target=target)
     try:
-        with ui.Spinner(f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"):
-            signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+        with ui.Spinner(
+            f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
+        ) as spinner:
+            signed = login.wait_until_logged_in(
+                instance_id,
+                profile,
+                region,
+                target=target,
+                on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+            )
     finally:
         prompt.close()
     if signed:
@@ -766,8 +774,14 @@ def launch(
             try:
                 with ui.Spinner(
                     f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
-                ):
-                    signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+                ) as spinner:
+                    signed = login.wait_until_logged_in(
+                        instance_id,
+                        profile,
+                        region,
+                        target=target,
+                        on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+                    )
             finally:
                 prompt.close()
             if signed:

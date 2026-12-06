@@ -19,6 +19,7 @@ from member_memory_helpers import request
 
 from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
@@ -227,8 +228,8 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 async def test_a_box_over_a_capped_search_counts_only_the_lit_matches(env, monkeypatch):
     _seed(_tier(env, "default"), 6, every=3)
     await _ready(env, "default")
-    cap = api.SEARCH_CAP
-    monkeypatch.setattr(api, "SEARCH_CAP", 1)
+    cap = selection.SEARCH_CAP
+    monkeypatch.setattr(selection, "SEARCH_CAP", 1)
     searched = await _get(env, api.api_memory_graph_search, "default", q="zebra")
     assert searched["total"] == 2
     assert len(searched["matches"]) == 1
@@ -1302,6 +1303,20 @@ def _stores(env, *names):
     return [(n, _tier(env, n)) for n in names or ("default", "member-alice", "member-bob")]
 
 
+def _closed(env, *names):
+    """``(name, database path)`` pairs: stores the gateway has not opened."""
+    return [(n, _db(env, n)) for n in names]
+
+
+def _written_at(env, name, seconds: int) -> None:
+    """Set store *name*'s database and WAL modification times to *seconds* past
+    a fixed instant, so the pass's order does not hang on the clock's grain."""
+    ns = (10**9 + seconds) * 10**9
+    for path in (_db(env, name), Path(f"{_db(env, name)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
+
+
 def _spawned(monkeypatch, proc_for=lambda _db, _out: _HeldBuild()):
     """Record each build child the service starts; *proc_for* makes its stand-in."""
     started: list[Path] = []
@@ -1359,6 +1374,8 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
 async def test_start_up_builds_stores_with_memories_and_no_layout_one_at_a_time(env, monkeypatch):
     _seed(_tier(env, "member-alice"), 30)
     _seed(_tier(env, "member-bob"), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
     started = _spawned(monkeypatch)
     stores = _stores(env)
 
@@ -1397,7 +1414,7 @@ async def test_start_up_skips_a_store_whose_upkeep_is_off(env, monkeypatch):
 
 
 def _tied(monkeypatch, tied: bool) -> None:
-    """Make this platform tie the build child to the gateway, or not (Windows)."""
+    """Tie the build child to the gateway, or not (the plain child)."""
     monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
 
 
@@ -1477,8 +1494,8 @@ def _half_written(out: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypatch, tied):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1495,15 +1512,13 @@ async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypa
         assert body["status"] == memory_graph_service.STATUS_BUILDING
 
     assert not outs[0].exists()
-    # On Windows the journal waits for the next build's start, as on main.
+    # Untied, the journal waits for the next build's start.
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
-    env, monkeypatch, tied
-):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1526,7 +1541,7 @@ async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
         graph.stop()
 
     assert proc.killed
-    # On Windows the wait raises before the file is removed, as on main.
+    # Untied, the wait raises before the file is removed.
     assert outs[0].exists() is not tied
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
@@ -1663,7 +1678,7 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
+async def test_untied_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
     env, monkeypatch, caplog
 ):
     _tied(monkeypatch, False)
@@ -1686,7 +1701,9 @@ async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_READY
 
-    assert opened == []
+    # The one sidecar made on the work file is the reconcile's, before its adoption.
+    work_file = memory_graph_files.building_name(os.getpid())
+    assert opened == [_layout_file(env, name).with_name(work_file)]
     assert _graph_lines(caplog) == []
 
 
@@ -1718,12 +1735,15 @@ async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(env, monkeypatch, caplog):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(
+    env, monkeypatch, caplog, opened
+):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
     caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    stores = _stores(env, name)
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores) is True
     assert memory_graph_service.start_due_build(stores) is False
@@ -1747,6 +1767,8 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
         return True
 
     stores = _stores(env, "default", name)
+    _written_at(env, "default", 2)
+    _written_at(env, name, 1)
     assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
     assert checks == ["default", name]
     checks.clear()
@@ -1760,15 +1782,20 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch, opened):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(0))
     graph = memory_graph_service.graph_for(_db(env, name))
-    stores = _stores(env, name)
+    probed: list[str] = []
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph, "_has_rows", lambda self: probed.append(self.name)
+    )
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
-    assert started == [] and graph.due_to_ask()
+    assert started == [] and probed == [] and graph.due_to_ask()
     # A build a graph read started is not adopted while the check refuses the store.
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_BUILDING
@@ -1857,9 +1884,7 @@ async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_read_builds_as_on_main_whatever_the_stop_signal(
-    env, monkeypatch, caplog
-):
+async def test_untied_a_read_builds_whatever_the_stop_signal(env, monkeypatch, caplog):
     from kiro_crew import shutdown_event
 
     _tied(monkeypatch, False)

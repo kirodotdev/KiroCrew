@@ -36,6 +36,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import AskAgentButton from './components/AskAgentButton'
 import { Lightbox } from './components/MarkdownRenderer'
+const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -55,6 +56,7 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // App-contributed link opening (`contributes.linkOpen`): click detection only; an
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
+const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
@@ -100,7 +102,7 @@ import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
-import GlobalChatSearchDialog from './components/globalChatSearch/GlobalChatSearchDialog'
+import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
 import KiroAccountModal from './components/KiroAccountModal'
 import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
@@ -439,6 +441,8 @@ const MainRoutes = memo(function MainRoutes() {
           so this one arm serves /aws-control and /aws-control/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
+      {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
+      <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
@@ -696,6 +700,8 @@ export default function App() {
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
+    {/* A pop-out is its own window: the desktop app reports a refused link to it. */}
+    {isPopout && <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>}
     {/* The keyboard cycle, the session pickers and the auto-compact write all
         dispatch this notice in a popout and an embed window too, and for several
         of them it is the only surface: the picker closes on failure, and the
@@ -1093,6 +1099,9 @@ export default function App() {
       {/* Remote instance panes — embedded dashboards kept warm (mounted, hidden)
           so switching is instant; the active instance fills the pane. */}
       <InstancesViewport macInset={macInset} />
+      {/* Outside the Local pane: the desktop app reports a refused link to the
+          whole window, so it must show while a Remote Crew tab is active too. */}
+      <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>
       {/* The local pane hides its notices with it while a Remote Crew tab is
           shown, but the fullscreen hint is about the window, so it shows here. */}
       {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
@@ -1126,7 +1135,7 @@ export default function App() {
       openShortcuts={toggleShortcutsModal}
     />
     {/* Search all chats (⌘⇧F / Ctrl+Shift+F, the sidebar button). */}
-    <GlobalChatSearchDialog />
+    <GlobalChatSearchHost />
     {/* A registered theme's decorative overlays, and the composer clip on the
         decor slot (shell/RegisteredThemeOverlays.tsx). */}
     <RegisteredThemeOverlays colorTheme={colorTheme} overlays={branding?.overlays} slot={decorSlot} />

@@ -19,6 +19,7 @@ from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
 from kiro_crew.computer_use.types import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES_LIMIT
 from kiro_crew.computer_use.types import MIN_SCREENSHOT_MAX_PX as _CU_MIN_SCREENSHOT_MAX_PX
+from kiro_crew.config.integration_sections import APP_AUTO_UPDATE_OVERRIDES, APP_UPDATE_MODES
 from kiro_crew.config.loader import (
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -68,11 +69,13 @@ from kiro_crew.config.sections import (
     LIVE_QUALITIES,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     REMOTE_EDITOR_HOST_PATTERN,
     REMOTE_EDITOR_IDS,
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
@@ -257,6 +260,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
+    "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
     # How long an AD-HOC auto-approve grant lasts. Editable from Settings because
     # every value here still ends: the timed ones are capped at the SafetyOverride
@@ -361,6 +366,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",
         "min": MCP_PROBE_TIMEOUT_MIN,
@@ -389,6 +395,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "min": 0,
         "max": TITLE_REFRESH_EVERY_TURNS_MAX,
     },
+    # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
+    # keeps the built-in style. The gate refuses what the loader would cut.
+    "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -865,6 +874,9 @@ _APP_MODEL_SPEC: dict = {
 # Notifications → Sources writes: mute the sessions that app opens.
 _APP_MUTE_SESSIONS_SPEC: dict = {"type": "bool"}
 
+#: ``apps.<name>.auto_update``: follow the global mode (``""``), always, or never.
+_APP_AUTO_UPDATE_SPEC: dict = {"type": "enum", "values": list(APP_AUTO_UPDATE_OVERRIDES)}
+
 
 def _editable_config_spec(path_key: object) -> dict | None:
     """The PATCH spec for *path_key*: a listed field, a per-app setting path, or the
@@ -881,6 +893,8 @@ def _editable_config_spec(path_key: object) -> dict | None:
                 return _APP_MODEL_SPEC
             if parts[2] == "mute_sessions":
                 return _APP_MUTE_SESSIONS_SPEC
+            if parts[2] == "auto_update":
+                return _APP_AUTO_UPDATE_SPEC
         # The Advanced page's schema-derived rule, for a key with no curated one.
         from kiro_crew.dashboard.handlers.config_all_settings import generic_spec
 

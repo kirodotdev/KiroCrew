@@ -270,20 +270,39 @@ experiences in the Memories list and on the graph.
 ## 6. Migration plan
 
 There is no data migration. After a gateway start, once boot migration and
-re-embedding are over, the gateway's memory loop builds the layout of each open
-store that has memories and no usable layout file (missing, or of another
-`LAYOUT_VERSION`), one store at a time, the Global store first, and adopts each
-build itself once it exits, so the next start builds nothing for that store
-(`memory_graph_service.start_due_build`). That costs one core for the build at
-such a boot: 9-11 s for a 23,015-memory store of short texts, 16-19 s at 600
-characters a memory, 37-40 s at 2,500, with a child peak of 290-390 MB. Until the first build finishes, the graph's loading bar fills with how far that
+re-embedding are over, the gateway's memory loop builds the layout of each store
+that has memories and no usable layout file, open in the gateway or not, one store
+at a time, the store written last first, and each finished build is adopted (as
+below), so the next start builds nothing for that store
+(`memory_graph_service.start_due_build`). A layout file is unusable when it is
+missing, of another `LAYOUT_VERSION`, built for another vector width, from before a
+forget cleared its topics' names, or past the drift limit of rows placed one by
+one; for a store not open in the gateway the width check waits for its first graph
+read. A bot store that nothing has opened since boot is built from its database
+path without being opened, and its first graph read reconciles the adopted file.
+The loop adopts a finished build itself for an open store, and for a store not open
+only while no graph read has reconciled it in this process; otherwise the next read
+adopts it; that choice is made under the store's lock from one look at the child.
+A failed build is recorded on the loop's next pass over its store. Write times are
+compared among the stores still to ask, so an older bot store goes first once Global
+has a usable layout; a store with no rows when it is asked waits for its first open.
+That costs one core for one build at a time at such a boot: 9-11 s for a
+23,015-memory store of short texts, 16-19 s at 600 characters a memory, 37-40 s at
+2,500, and 67-83 s for 92,060 memories at 600 characters (a synthetic 534 MB bot
+store, measured in a pod), with
+a child peak of 290-390 MB at 23,015 memories and about 660 MB at 92,060. At most 8
+builds start this way per gateway process, and none for a store whose database and
+WAL together are over 1 GiB; those stores are built on their first open, as before.
+Extrapolated from the one 92,060-memory store, not measured: a store near the limit
+needs about 1.3 GB and 130-170 s, and eight such builds one after another keep one
+core busy for about 20 minutes after a start that finds no usable layout, which
+happens after a `LAYOUT_VERSION` change, not at every start. Until the first build finishes, the graph's loading bar fills with how far that
 build is, with the build's stages listed under it (read from a status file the build attempt writes beside its work file,
 never memory text, and written first thing in the child, before the redaction chain loads),
-and sweeps only before that first write. A
-person's own graph open is never queued behind it: a store whose layout is
-missing builds at once on its first open, beside any background build, and a
-store whose background build is running waits for that build. A bot store that
-nothing has opened since boot is built on its first open, as before. A build
+and sweeps only before that first write. A person's own graph open is never queued behind
+it: a store whose layout is missing builds at once on its first open, beside any
+background build, and a store whose background build is running waits for that
+build. A build
 that exits after the loop's last pass and before a stop is not adopted, and the
 next start builds that store again. The build child exits once its stdin
 pipe, which the gateway writes, closes, which happens on a stop, a crash, a kill
@@ -294,12 +313,13 @@ so a half-written file is never served. No new child is admitted after the gatew
 Each adopted build logs
 its store, rows, seconds and bytes, at the default log level too.
 
-On Windows none of the above runs (#46207). The build child is the plain one,
-with no tie to the gateway, and there is no build before the first open: the
-first open of a store with no layout file starts a build, as before. If the
-gateway stops or dies during a build, the child finishes that one build and
-exits, nobody adopts its output, and the next build's start removes its work
-file.
+On Windows all of the above runs too, with one difference (#46207): no thread in
+the build child reads its stdin pipe, because a read left waiting on a pipe
+handle there holds up other calls on the same handle, and the build stalled
+behind it. The gateway pid alone ties the child there: it exits at its next poll
+once that pid is gone, which an in-place restart there also causes, since it
+starts a new gateway process. The worst case above happens there while the child
+cannot prove that pid gone, as when another process takes it within one poll.
 
 ## 7. Backward compatibility
 

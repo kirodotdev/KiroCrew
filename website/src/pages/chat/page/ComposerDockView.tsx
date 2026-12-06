@@ -36,8 +36,6 @@ import { sessionMemoryTag } from '../../../lib/agentMemorySource'
 import { dismissFollowupItem, type FollowupItem } from '../../../store/chatSlice'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
-import type { OfferedAction } from '../../../app-sdk/protocol/optionActionTag'
-import { closeAskFor, closeSessionAsking } from '../../../hooks/useSessionActions'
 import { useNoteChips } from '../../../components/chat/noteChips'
 import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
@@ -226,8 +224,6 @@ interface ComposerDockViewProps {
   followUpPicked: Set<string>
   followUpPickedRef: MutableRefObject<Set<string>>
   followUpSourceKey: string | null
-  /** The zero-turn action the newest reply offers, or `null`. */
-  followUpAction: OfferedAction | null
   /** The labels the newest reply's note tags offer. */
   followUpNotes: readonly string[]
   toggleFollowUpOption: (o: string) => void
@@ -382,7 +378,7 @@ export default function ComposerDockView({
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
-  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpAction, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
+  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
@@ -890,7 +886,7 @@ export default function ComposerDockView({
               approvalMode={displayMode}
               approveForMe={approveForMe}
               afterApprovalMode={crewModeMidChatOffered
-                ? <CrewModeChip testId="crew-mode-switch" onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
+                ? <CrewModeChip testId="crew-mode-switch" iconOnly onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
                 : undefined}
               providerId={provider.id}
               reasoningEffort={effectiveEffort}
@@ -919,15 +915,9 @@ export default function ComposerDockView({
               followUpLayout={chatConfig.followUpLayout}
               followUpSourceKey={followUpSourceKey}
               followUpMulti={followUpMulti}
-              // Only the main chat page offers the close; an embedded panel's host owns its lifetime.
-              followUpAction={embedded || noteChips.spent ? null : followUpAction}
-              // An embedded panel offers notes too: a note leaves the panel's host in charge.
+              // An embedded panel offers notes as well: a note leaves the panel's host in charge.
               followUpNotes={shownFollowUpNotes}
               onFollowUpNote={noteChips.postNote}
-              // The close's own final check decides: where it would ask nothing, the chip arms.
-              onFollowUpAction={(_action, armInstead) => closeSessionAsking(dispatch, activeSlot, armInstead)}
-              // Click twice only where the shared close would not ask on its own.
-              followUpActionNeedsSecondClick={() => closeAskFor(activeSlot) === null}
               onFollowUpSelect={(o: string, e: React.MouseEvent, _key: string | null | undefined, sendNow: (text: string) => void) => {
                 // One-click: enabled + no shift + not busy + not already in multi-select.
                 // `sendNow` is the composer's chip send: it steers or queues per the slot's busy-send mode.

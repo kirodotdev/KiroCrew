@@ -250,7 +250,7 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
-    # Each agents folder's signature as last seen by a turn end or by the notes write that
+    # Each agents folder's signature as last seen by a turn end or by the route write that
     # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
     # default is never shared state.
     _agent_folder_signatures: "Mapping[tuple[str, str], Hashable]" = MappingProxyType({})
@@ -436,6 +436,8 @@ class DashboardState:
         # dashboard init (the broker starts before dashboard_state exists).
         # Read by the /api/mcp-gateway/* handlers off request.app['state'].
         self._mcp_gateway_manager: Any = None  # GatewayManager | None
+        # True while shared servers are served and no broker is up (a failed start).
+        self._mcp_gateway_down: bool = False
         self._mcp_gateway_apply: Any = None  # async (enabled: bool) -> dict
         self._mcp_gateway_apply_stub: Any = None  # async () -> dict
         self._mcp_resolve_refresh: Any = None  # async () -> dict
@@ -1395,6 +1397,7 @@ class DashboardState:
     get_linked_slot = _slot_directory.get_linked_slot
     resolve_slot = _slot_directory.resolve_slot
     link_slack = _slot_directory.link_slack
+    alink_slack = _slot_directory.alink_slack
     _link_slack_persisted = _slot_directory._link_slack_persisted
     get_or_create_slot = _slot_directory.get_or_create_slot
     live_slot_count = _slot_directory.live_slot_count

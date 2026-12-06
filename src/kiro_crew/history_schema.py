@@ -7,7 +7,7 @@ its delivery identity, and the one spelling and ordering of transcript timestamp
 from __future__ import annotations
 
 import uuid
-from collections.abc import Container
+from collections.abc import Container, Mapping
 from datetime import datetime, timedelta
 
 # The keys :meth:`ConversationLog.compact` is authoritative for; every other field
@@ -250,7 +250,7 @@ def carry_unowned_metadata(
 # The fields that record where a message came from: the session key it arrived
 # on (``source_thread``, e.g. ``slack:1785861252.833429``) and the platform user
 # who sent it (``source_user``). Written by :meth:`ConversationLog.append`, read
-# by :meth:`ConversationLog.get_source_threads` for cross-session citation and
+# by :meth:`ConversationLog.recent_with_provenance` for cross-session citation and
 # by SEL attribution.
 
 
@@ -267,7 +267,7 @@ def carry_provenance(dest: dict, src: dict) -> None:
 
     Absent stays absent, and an empty or non-string value is treated as absent:
     :meth:`ConversationLog.append` writes each field only when it is truthy and
-    :meth:`get_source_threads` filters on the same truthiness, so writing
+    :meth:`ConversationLog.recent_with_provenance` filters on the same truthiness, so writing
     ``""`` would create a third state that reads as present-but-unusable.
     """
     for field in PROVENANCE_FIELDS:
@@ -285,6 +285,27 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: ``meta.steerState`` of a steer the person took back before the turn read it
+#: (``dashboard/steer_retract.py``).
+STEER_STATE_RETRACTED = "retracted"
+
+
+def is_retracted_steer_row(row: Mapping) -> bool:
+    """Whether *row* is a steer the person took back before the turn read it.
+
+    The row keeps its place in the transcript, its ``user`` role and its
+    :data:`HUMAN_TURN_META_KEY`, with its text cleared. So a reader that asks
+    whether a person sent a row, or which row the person sent last, has to step
+    past it: the turn never read it, and the person did not send it in the end.
+    """
+    meta = row.get("meta")
+    return (
+        row.get("role") == "user"
+        and isinstance(meta, Mapping)
+        and meta.get("steer") is True
+        and meta.get("steerState") == STEER_STATE_RETRACTED
+    )
 
 
 def transcript_sort_key(ts: str) -> tuple[int, float]:

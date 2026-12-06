@@ -35,7 +35,7 @@ The person sees the chat; the crew it dispatched is the chat's to show.
 | A chat that turned conductor mode on carries the stamp `crew_mode_agent` (the slot field, persisted with the slot's own metadata), so a root on a custom conductor absent from the config stays conductor mode | `crew_mode.STAMP_FIELD`, `slot_persistence/metadata_codec.py` |
 | A **Conductor mode root** is a root session (nothing dispatched it) running a conductor as a template. Every session it dispatched, directly or through another, is its **crew member**: the slot list stamps `crew_mode_root: true` on the root and `crew_root: <root key>` on each member, following the persisted lineage past closed sessions, so a member whose root's tab closed after this gateway saw the root, or one reopened from History while its root is known, keeps its root. The known roots are in memory: a root still closed when the gateway starts is not remembered until it is reopened (the migration part reads closed roots from saved metadata) | `crew_mode.stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
 | The Crew panel's routes (`GET .../crew-workers`, `GET .../crew-timeline`, `POST .../crew-workers/{worker}/steer`, `POST .../crew-workers/{worker}/approve`) answer a **Bot thread** as a root too: its sessions are those stamped `mate_root` for it, live, and closed ones from the session tree; a closed Bot thread this gateway saw is answered from saved data like a closed conductor mode root. The list answer for a Bot carries `root_kind: "mate"`; a conductor mode root's answer is unchanged. The gate is the same owner-only, app-token-refused gate, and a session outside the named root's own tree is refused `not_a_worker` whatever the root's kind. A steer into a Bot's session is not counted as a conductor mode steer ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), migration step 3) | `dashboard/handlers/crew_workers.py` (`_live_root`, `_closed_root_kind`, `_tree_workers`), `crew_mode.mate_workers_of` |
-| A worker remains **Working** while it owns live work after its own turn goes idle: the shared session activity covers attached sub-agents, dynamic workflows, synthesis, preparation and compaction, while the existing loop signal covers automation between checks. The worker-list push key re-reads both the worker list and Board when any of those stores move; the matching milestone and root run line therefore cannot call active delegated work quiet. Queued or background work suppresses a false stale label but never hides an unanswered `needs_human` report; only the worker's next model turn does. The Board's `awaits_person` is the one place that decision is made: the server reads the worker's model turn for it, the milestone's Needs you and the Needs your input cards read only it, and the worker list carries no activity or turn field that could decide an ask. A Board from an older gateway carries no `awaits_person`, so the milestone falls back to its `alive`, which there meant the model turn | `dashboard/session_activity.py`, `dashboard/handlers/crew_workers.py`, `dashboard/handlers/work_ledger_board.py`, `website/src/pages/chat/command-center/CrewWorkerList.tsx`, `website/src/pages/chat/command-center/ConductorModeCrewPanel.tsx` |
+| A worker remains **Working** while it owns live work after its own turn goes idle: the shared session activity covers attached sub-agents, dynamic workflows, synthesis, preparation and compaction, while the existing loop signal covers automation between checks. The worker-list push key re-reads both the worker list and Board when any of those stores move; the matching milestone and root run line therefore cannot call active delegated work quiet. Queued or background work suppresses a false stale label but never hides an unanswered `needs_human` report; only the worker's next model turn does. The Board's `awaits_person` is the one place that decision is made: the server reads the worker's model turn for it, the milestone's Needs you and the Needs your input cards read only it, and the worker list carries no activity or turn field that could decide an ask. The Sessions row's count and the status line under the conductor's reply read the same model turn from the worker's live slot row (`running` with a `turn` number, which the row carries while the slot's own turn task runs, a turn waiting in admission included), never the worker list's `working` group. A Board from an older gateway carries no `awaits_person`, so the milestone falls back to its `alive`, which there meant the model turn | `dashboard/session_activity.py`, `dashboard/handlers/crew_workers.py`, `dashboard/handlers/work_ledger_board.py`, `website/src/pages/chat/command-center/CrewWorkerList.tsx`, `website/src/pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/src/lib/crewWork.ts` (`crewNeedsYou`, `hasModelTurn`), `website/src/components/crew/useCrewRootAttention.ts` |
 | Conductor-to-worker follow-ups never sit behind a worker's current turn: after the initial dispatch seed, every direct `session_send` for an answer, ruling, correction, nudge or follow-up passes `steer: true`. A busy worker receives it in the running turn; an idle worker starts a turn. The initial seed stays plain because the new session has no turn to steer. Older queued messages remain queued, so a superseding steer names what it replaces. The root and Bot conductors share this rule through `_LEDGER_CONDUCTOR_RULES` | `agent_parts/spec_prompts.py`, `builtin_skills/goal-conductor/SKILL.md`, `crewmate_prompts.json` |
 | A **Bot thread** (slot `mode` `member`) is a root of its own kind, kept apart from conductor mode: the same walk stamps `mate_root: <mate thread key>` and `mate_dispatched_by: <direct creator>` on each session it dispatched, directly or through another, stopping at the nearest root of either kind, and a Bot thread this gateway saw holds its sessions after its tab closes. No row gains `crew_root` from it. No list reads the two fields yet; the Crew panel's routes read them to answer a Bot thread as a root (next row) ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), Design 1) | `crew_mode.stamp_rows`, `crew_mode.live_stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
 | **The person closing a conductor closes its workers.** When `DELETE /api/chat/slots/{slot}` closes a conductor mode root or a Bot thread with no app token, the open sessions it still manages after its own close (`session_managers.holder`) close too, down the line, each archived to history, but only one that was in the conductor's tree just before that close (its stamped row names the conductor as `crew_root` or `mate_root`, read in one pass with no await before the close) or was opened while the line was closing; the response names them in `closed_workers` and any that stayed open in `failed_workers`. A session handed up or back by the conductor's own hand-back stays open, as does one that left the tree (`session_release`, an adoption elsewhere), which moves the tree edge and not the manager record, as do a plain chat's sessions and every close by an agent, an app or the idle sweep. `GET /api/chat/slots/{slot}/close-preview` answers `{"workers": N}`, the number of sessions that close would take now, with nothing closed or written: the same tree read, the conductor's own hand-back when the manager chain switch is on, then the same per-layer rule (`_managed_layer`) the close applies, so a tab adopted under the conductor that it does not manage is not counted. It sits behind the same gates as the `DELETE` (request authentication, the slot-ownership checkpoint, the App Kit check, the uniform 404), and an app caller is answered 0. Before such a close the dashboard asks once, "Close this session and its N workers?" with **Close all** and Cancel, with N from that preview, from the sidebar ✕, every session menu's Close, ⌘W / Ctrl+W and ⌥⇧W, whatever the confirm-before-close setting says; it reads the preview only when the live slot list holds a row stamped with the conductor as `crew_root` or `mate_root`, and when the read fails it still asks, "Close this session and its open workers?". Cancel closes nothing, and a close the preview says takes no workers asks only when any other close would. The folder Close sessions panel names the same count on the conductor's row instead, and its Close reads it again first: when it changed, nothing closes until Close is pressed again | `chat_api/slot_lifecycle.py` (`api_chat_slot_delete`), `chat_api/conductor_close.py` (`_conductor_line`, `_managed_layer`, `_close_managed`, `_close_preview`, `api_chat_slot_close_preview`), `session_control_parts/session_handoff.py` (`hand_back_changes`); the prompt: `website/src/lib/closeConfirmPrompt.ts` (`decideClosePrompt`, `closeWorkerCount`) |
@@ -1854,7 +1854,8 @@ in -- the configured `dashboard.language`, else the tab's `X-UI-Lang` header tha
 (`mate_welcome.hidden_turn_language`, `with_language`;
 [config](config.md#the-tag-also-writes-a-bots-hidden-turns)); a goal check-in's
 `wake.preamble` sentence is swapped the same way, telling it to follow the user's
-language in the thread. The route answers `{"outcome": ...}` (`started`, `already_greeted`,
+language in the thread, and so is a `[Worker report]` or `[User action]` turn's.
+The route answers `{"outcome": ...}` (`started`, `already_greeted`,
 `not_empty`, `busy`, `not_crewmate`, `no_thread`, `not_owed`). A welcome turn that
 fails surfaces through the ordinary turn error path once; the marker is already
 claimed, so it never loops, and the composer stays usable.
@@ -3152,15 +3153,19 @@ ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). Whil
 the Bot's thread is live, the same sessions leave the person's own lists (sidebar,
 Recents, grid, unread counts and a person's `GET /api/chat/slots`; `crewModeView`,
 `crew_mode.list_view`), unless a switch keeps them listed. Two switches do:
-**Show all bots in my Sessions** (`dashboard.show_bot_sessions_in_list`, in
-Settings > Chat > Sessions and at the top of every Bot's Sessions list) lists
-every Bot's sessions, and while it is on no Bot's own switch applies; while it is
-off, **Show {name} in my Sessions** (the Bot's `show_sessions_in_list`, at the top
-of that Bot's Sessions list, on by default) decides for that Bot. The server folds the two into
-one stamp on the Bot thread's row (`bot_sessions_listed`,
+**Show every bot's sessions in Sessions** (`dashboard.show_bot_sessions_in_list`,
+off by default, only in Settings > Chat > Sessions, `ShowAllBotsSessionsRow`)
+lists every Bot's sessions, and while it is on no Bot's own switch applies; while
+it is off, **Show {name}'s sessions in Sessions** (the Bot's
+`show_sessions_in_list`, the one switch at the top of that Bot's Sessions list,
+off by default, so a Bot whose config leaves it unset is not listed) decides for
+that Bot. Each switch's line says in plain words where the sessions show: on the
+Sessions page (the nav's own name, `nav.sessions`), in the Bot's folder. The server folds the
+two into one stamp on the Bot thread's row (`bot_sessions_listed`,
 `crew_mode.mate_lists_sessions`), which `list_view` and `crewModeView`
-(`mateThreadsHidingSessions`) read; a Bot's own switch reads on and cannot be
-pressed while the global one is on (`BotSessionListSwitches`). A listed session
+(`mateThreadsHidingSessions`) read; while the global one is on, a Bot's own switch
+reads on, cannot be pressed, and its line names the Settings switch as the reason
+(`BotSessionListSwitches`). A listed session
 sits in its Bot's home folder, so the Sessions list groups them by Bot, and it
 opens like any other row. A session's wait still reaches the
 person as a wait: while it waits on a tool approval or a question, the Bots
@@ -3410,6 +3415,25 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Paused since appears only inside the figures list (not while the card reads
   **Still counting**, has failed, or is hidden) and follows the worker-list
   poll and push; Last used follows the card's own reads.
+  The answer's `models` sums the same counted rows, in the same row pass, per
+  model: the key is `model_registry.canonicalize_for_provider(row model, row
+  provider)`, as the usage series keys its model buckets, so ids merge only on
+  rows recorded with provider `claude_code` (some writers stamp the install's
+  default provider, so one model can show under two ids, as on the install-wide
+  readers). A blank model is kept as one `""` entry (the card reads **Model not
+  reported**; other surfaces say "Unattributed" or `unknown`, and the card keeps
+  its own wording), and Auto turns are one `auto` entry. Each entry is exactly
+  `{model, credits, cost}`, both decided on that model's sums by
+  `usage_series._report_cell`'s rule, as the totals are; every model is listed,
+  no top-N and no "other" fold, credit models first by credits descending, then
+  dollar-only ones (`credits` null) by cost descending, then by id (credits and
+  dollars are never compared), `[]` when no row counts. The card shows them under
+  the figures as a **By model** list: the id in monospace, truncated with the
+  full id on hover and focus (`TruncatedText`), and its credits with the unit
+  (`goals_spend_value`) and its dollar cost, both joined when both are set, so
+  neither reads as zero. It is not shown while the answer is `partial` (a
+  dropped worker could have used a model it misses), for `[]`, or while the card
+  reads **Still counting**, has failed or is hidden.
   The card reads again on each open of the spend page and each period change;
 - **where they show**: neither card is on the Goals tab. The Profile tab has
   ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,
@@ -4105,7 +4129,8 @@ text ends in an `[OPTIONS: ...]` line, every `ask_question` card still waiting
 there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
-the chat, a steer) or by pressing a change card in that thread (applied,
+the chat, a steer, but not a steer the person took back,
+`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
 either ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
@@ -5386,9 +5411,11 @@ parts:
   session's merged spec's hooks on KAS (`spec_hooks._agent_spec` with the
   session key, via `mate_worker.mate_service_scope_spec`), on a chat turn and on
   a sub-agent or task-runner turn alike (`spec_hooks.provider_session_key` reads
-  the key from a shared client or a dedicated provider's `_client`). **Nothing from the
-  file reaches the conductor:** a Bot's chat runs the stock conductor spec,
-  hooks, permissions and tool settings included. Owner decision:
+  the key from a shared client or a dedicated provider's `_client`). A KAS session
+  that runs the Bot's key as its agent (`agent.default_agent` naming it, say) is
+  handed the file and fires its hooks (`kas_project_hooks.kas_handed_mate_file`).
+  **Nothing from the file reaches the conductor:** a Bot's chat runs the stock
+  conductor spec, hooks, permissions and tool settings included. Owner decision:
   `docs/decisions/2026-11-02-a-crewmates-worker-carries-its-template-policy.md`.
   **Per-tool limits are hidden, never a refusal:** every
   `mcpServers.<name>.disabledTools` entry -- the base's own and the file's,
@@ -5839,7 +5866,8 @@ the thread's flush delivers every queued line as ONE hidden turn
 person's Stop, once the next turn that starts in the thread has ended, as above):
 after an upgrade notice, before worker reports, never as a steer into a running
 turn. The turn is the
-`[User action]` envelope, `wake.preamble`, `user_action.head`, the lines and
+`[User action]` envelope, `wake.preamble` (its language sentence naming the
+configured tag, `mate_welcome.with_language`), `user_action.head`, the lines and
 `user_action.guidance`, which says these are facts about what the user already did,
 not a new request, and to end with `nothing_to_do` when they change nothing.
 - **Cards.** A user step through the card hook
@@ -6551,7 +6579,12 @@ record would refuse as unknown keys) of a server the gateway lists as switched o
 (`member_capability_catalog._switched_on`). A card's params and plan reach the
 proposing Bot, so the entry's `env` and `headers` values are masked on the card
 (`member_capability_catalog.mask_settings`: each set value reads `[REDACTED]`,
-the keys stay), and an entry that would still show a credential once masked
+the keys stay), as is a `url` that `agent_capabilities.safe_view` hides whole
+(user info, a query string, an address that does not parse, or a credential-shaped
+string or setting value inside it), which the apply fills in from the gateway's own
+entry like the setting values, so the Bot's file gets the main entry's name and
+address byte for byte and a remote server's sign-in carries over; an entry
+that would still show a credential once masked
 (`agent_capabilities.safe_view`: a credential argument such as
 `--api-key <value>`, `--token=<value>` or `-e NAME=<value>`, or a setting value
 repeated in an argument) is refused `carries_settings` and the conductor tells
@@ -6569,11 +6602,12 @@ Bot's): an id only the edition package registry holds is refused
 the conductor asks for it with `source: "gateway"`. A draft of additions takes
 only `additions` and `enroll`
 (`invalid_additions` otherwise): the card folds its raw rows under Details, so a
-raw operation riding along would be folded there unseen. The `crewmate.capabilities` card shows the full launch line, a
+raw operation riding along would be folded there unseen. The `crewmate.capabilities` card shows the full launch line
+(a masked value or url as `[REDACTED]`), a
 "comes from" row per server (this gateway's only while the draft's entry still
 equals, key for key, what a file takes from the gateway's switched-on entry
 (`transport_for_file`: command, args, env, headers, cwd and the rest), as it
-is or with its env and header values masked,
+is or as its card shows it masked (`mask_settings`),
 `member_capability_catalog.gateway_matches`, re-read when the card is built; the
 registry id otherwise). The `origins` map is the gateway's own record:
 `propose_change` (`POST /api/cards/agent/propose`) refuses a

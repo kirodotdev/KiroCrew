@@ -341,7 +341,8 @@ HARNESS_UNASKED_TOOL_IDS: dict[str, frozenset[str]] = {
     # ``ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL`` (``fs_read``, ``grep``, ``glob``) and
     # nothing that writes, fetches or starts a sub-agent. The tripwire is fail-closed:
     # any other call that completes unasked, a read whose name was never recorded
-    # included, stops the session after it ran.
+    # included, stops the session after it ran, except the ``edit_file`` step an
+    # allowed ``create_file`` ask vouches for (``acp.antigravity_new_file_ask``).
     ACP_BACKEND_ANTIGRAVITY: frozenset(
         {
             *ANTIGRAVITY_TOOL_IDS_BY_KIRO_TOOL["fs_read"],
@@ -668,9 +669,10 @@ def harness_tool_match_names(tool_id: str) -> tuple[str, ...] | None:
 def _fused_server_spelling(backend: str, server: str) -> str:
     """*server* as *backend* writes it in a fused ``<server>_<tool>`` title.
 
-    The same spelling its ``_mcp_splits`` compares against, so the fused name a
-    matcher is handed is the one the harness stated: MiMo Code's writes a
-    character outside the BMP as ``__`` (:func:`mimocode_spelling`).
+    The same spelling ``_opencode_mcp_splits`` / ``_mimocode_mcp_splits`` compare
+    against, so the fused name a matcher is handed is the one the harness stated:
+    MiMo Code's writes a character outside the BMP as ``__``
+    (:func:`mimocode_spelling`).
     """
     if backend == ACP_BACKEND_MIMOCODE:
         return mimocode_spelling(server)

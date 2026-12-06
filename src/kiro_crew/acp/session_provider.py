@@ -510,6 +510,7 @@ class AcpSessionProvider(LLMProvider):
     kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
     kas_relay_engine_version = _handle_str("kas_relay_engine_version")
     kas_untested_version_notice = _handle_str("kas_untested_version_notice")
+    kas_client_origin_notice = _handle_str("kas_client_origin_notice")
     kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
@@ -1465,14 +1466,13 @@ class AcpSessionProvider(LLMProvider):
         """The commands this session's ``available_commands_update`` last listed.
 
         Kept on the session's own harness state on a claude session of the shared
-        runtime (``ClaudeHarness.take_session_frame``), as the per-chat client keeps
-        them; empty for a session with no such state.
+        runtime (``ClaudeHarness.take_session_frame``), and on a KAS session's handle
+        (``session_handle_kas``), as the per-chat client keeps them; else empty.
         """
         handle = self._handle
         states = getattr(self._runtime, "_session_harness_states", None) or {}
-        read = getattr(
-            states.get(handle.session_id) if handle else None, "advertised_commands", None
-        )
+        state = states.get(handle.session_id) if handle else None
+        read = getattr(state if state is not None else handle, "advertised_commands", None)
         value = read() if callable(read) else []
         return list(value) if isinstance(value, list) else []
 

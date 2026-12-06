@@ -3,6 +3,7 @@ history search window, read in bounded pages."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -722,7 +723,9 @@ async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
     _, appended = await _get(app, path)
     generation = log.rotation_generation(key)
     for i in range(100):
-        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        await asyncio.to_thread(
+            log.append, key, "user", f"plum filler {i:03d} with enough text to rotate " * 4
+        )
         if log.rotation_generation(key) != generation:
             break
     assert log.rotation_generation(key) != generation, "fixture must rotate"

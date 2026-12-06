@@ -951,7 +951,12 @@ async def test_http_reports_observed_runtime_without_applying_preview(world):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", sessions=manager, push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        sessions=manager,
+        push_refresh=lambda _: None,
+        _agent_folder_signatures={},
+    )
     app[_SERVICE] = service
     register(app)
     endpoint = "/api/agents/A/capabilities"

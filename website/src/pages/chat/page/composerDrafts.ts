@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, t
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import { clearDictated, isDictated, noteComposerEdit } from '../../../chat-core/composer/dictationProvenance'
 import type { RootState } from '../../../store'
-import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, mergeIntoDraft, typedDuringCreate } from '../../../utils/chatDrafts'
-import { registerMainComposer } from '../../../utils/composerRestore'
+import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, typedDuringCreate } from '../../../utils/chatDrafts'
+import { joinDraft, registerMainComposer } from '../../../utils/composerRestore'
 import { loadFileDrafts, saveFileDrafts as persistFileDrafts, setFileDraft } from '../../../utils/chatFileDrafts'
 import { loadFileTokenDrafts, saveFileTokenDrafts as persistFileTokenDrafts } from '../../../utils/chatFileTokenDrafts'
 import { loadPasteDrafts, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
@@ -409,10 +409,10 @@ export function useComposerDraftLifecycle({
     return () => window.removeEventListener('beforeunload', h)
   }, [flushDrafts, prevSlot, drafts, inputRef, fileDrafts, pendingFilesRef, pasteDrafts, pasteBlocksRef, sessionRefDrafts, pendingSessionsRef])
   // Answers a retired question card hands back land in this composer or in that slot's stored draft.
-  useEffect(() => registerMainComposer((slot, text, showingOnly) => {
-    if (slot === composerSlotRef.current) { setInput(prev => mergeIntoDraft(prev, text)); return true }
+  useEffect(() => registerMainComposer((slot, text, showingOnly, place) => {
+    if (slot === composerSlotRef.current) { setInput(prev => joinDraft(place, prev, text)); return true }
     if (showingOnly) return false
-    setDraft(drafts.current, slot, mergeIntoDraft(drafts.current[slot], text))
+    setDraft(drafts.current, slot, joinDraft(place, drafts.current[slot], text))
     saveDraftsDebounced()
     return true
   }), [composerSlotRef, setInput, drafts, saveDraftsDebounced])

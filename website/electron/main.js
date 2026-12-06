@@ -611,6 +611,7 @@ const gateway = createGatewaySupervisor({
   // every spawn, exit, stop or switch to a remote gateway.
   onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
+  readInternalSecret,
 });
 
 // Shared single-use registry of downloads the renderer explicitly asked for.

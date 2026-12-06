@@ -497,6 +497,7 @@ async def _fetch_git_blob(
     # host the owner configured as a registry); this is rebinding-proof because
     # it gates on the hostname, not its resolvable IP.
     from kiro_crew.apps.registry import is_clone_host_trusted
+    from kiro_crew.apps.registry_pipeline.checkout import _communicate_with_timeout
 
     if not await asyncio.to_thread(is_clone_host_trusted, git_url):
         logger.warning(
@@ -598,16 +599,15 @@ async def _fetch_git_blob(
                 env=await _git_network_step_env(
                     clone_env, git_url, forward_applied=forward_applied
                 ),
+                # Its own group, so a timeout or a cancel ends `git` together with
+                # the transport helper (`git remote-http`, `ssh`) holding its pipes.
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
             try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_BLOB_FETCH_TIMEOUT)
-            except asyncio.CancelledError:
-                # A gateway shutdown must not leave the clone running with no owner.
-                await platform_compat.kill_and_reap(proc)
-                raise
+                # Kills the whole group and reaps under a bound on a timeout or a cancel.
+                _, stderr = await _communicate_with_timeout(proc, timeout=_BLOB_FETCH_TIMEOUT)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.communicate()
                 logger.warning(
                     "git clone timed out for %s/%s",
                     _strip_git_target_userinfo(repo),

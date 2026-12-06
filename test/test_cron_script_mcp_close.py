@@ -15,6 +15,8 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -25,7 +27,7 @@ import kiro_crew.cron_script as cron_script
 from kiro_crew import cron_script_mcp, platform_compat
 from kiro_crew.cron_script_mcp import KeptMcpServers, McpToolClient
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 
 def _client(stderr_name=None):
@@ -143,6 +145,184 @@ def test_a_capture_file_that_cannot_be_deleted_is_logged_at_warning(tmp_path, mo
     assert any(
         r.levelno == logging.WARNING and "stderr capture" in r.getMessage() for r in caplog.records
     )
+
+
+class _WatchedLock:
+    """The capture lock, telling the test when a second holder starts waiting for it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.contended = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.contended.set()
+            self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_close_deletes_the_capture_only_after_a_tail_read_of_it_ends(tmp_path, monkeypatch):
+    """A call given up on reads the stderr capture on its own thread once the stop has
+    closed the server's stdout, and Windows refuses to delete a file that is open."""
+    _platform(monkeypatch, windows=True)
+    capture = tmp_path / "mcp-stderr-read.log"
+    # Longer than the tail's read span, so the read scans the head while the file is open.
+    capture.write_text("x" * (cron_script_mcp._STDERR_TAIL_READ_SPAN + 1024), encoding="utf-8")
+    client = _client(stderr_name=capture)
+    client._server_name = "stub"
+    client._proc.stdout.readline.return_value = ""  # the stop closed the server's stdout
+    reading, release = threading.Event(), threading.Event()
+    scan = cron_script_mcp._pem_state_before
+
+    def held_scan(fh, end):
+        reading.set()
+        release.wait(default_timeout())
+        return scan(fh, end)
+
+    class WindowsPath:
+        def __init__(self, name):
+            self._path = Path(name)
+
+        def unlink(self, missing_ok=False):
+            if reading.is_set() and not release.is_set():
+                raise PermissionError(13, "the file is open in another thread")
+            self._path.unlink(missing_ok=missing_ok)
+
+    lock = _WatchedLock()
+    monkeypatch.setattr(cron_script, "_pem_state_before", held_scan)
+    monkeypatch.setattr(cron_script, "Path", WindowsPath)
+    monkeypatch.setattr(McpToolClient, "_capture_lock", lock, raising=False)
+    errors: list[Exception] = []
+
+    def given_up_call():
+        try:
+            client._local_answer("tools/call", 1)
+        except RuntimeError as error:
+            errors.append(error)
+
+    reader = threading.Thread(target=given_up_call, daemon=True)
+    reader.start()
+    assert reading.wait(default_timeout()), "the tail read never opened the capture"
+    closer = threading.Thread(target=client.close, daemon=True)
+    closer.start()
+    wait_until(lambda: lock.contended.is_set() or not closer.is_alive())
+    release.set()
+    closer.join(default_timeout())
+    reader.join(default_timeout())
+    assert not closer.is_alive() and not reader.is_alive()
+    assert errors and "disconnected during 'tools/call'" in str(errors[0])
+    assert not capture.exists(), "close() tried to delete the capture during the tail read"
+
+
+class _ServerTeardown:
+    """A server process as Windows reports it while ``taskkill /F`` stops it.
+
+    ``TerminateProcess`` starts the stop and returns. From then on the kernel refuses
+    another ``TerminateProcess`` (ACCESS_DENIED, a process already in teardown) and
+    the exit code reads back, but the process object is signalled, and the handles the
+    server inherited (its stderr capture among them) are closed, only when the
+    teardown ends, which the test releases.
+    """
+
+    def __init__(self):
+        self.stopping = False
+        self.waited = threading.Event()
+        self.ended = threading.Event()
+
+    def terminate_process(self):
+        if self.stopping:
+            raise PermissionError(13, "Access is denied")
+        self.stopping = True
+
+    def exit_code(self):
+        return 1 if self.stopping else 259  # 259 is STILL_ACTIVE
+
+    def wait(self, timeout):
+        self.waited.set()
+        return self.ended.wait(timeout)
+
+
+class _WindowsPopen:
+    """``subprocess.Popen``'s Windows ``kill``, ``poll`` and ``wait`` (CPython 3.12,
+    ``Lib/subprocess.py``), with :class:`_ServerTeardown` standing in for ``_winapi``."""
+
+    args = ["server"]
+    pid = UNALLOCATABLE_PID
+
+    def __init__(self, server):
+        self._server = server
+        self.returncode = None
+
+    def kill(self):
+        if self.returncode is not None:
+            return
+        try:
+            self._server.terminate_process()
+        except PermissionError:
+            rc = self._server.exit_code()
+            if rc == 259:
+                raise
+            self.returncode = rc
+
+    def poll(self):
+        if self.returncode is None and self._server.ended.is_set():
+            self.returncode = self._server.exit_code()
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            if not self._server.wait(timeout):
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            self.returncode = self._server.exit_code()
+        return self.returncode
+
+
+def test_windows_close_deletes_the_capture_only_once_the_stopped_server_lets_go_of_it(
+    tmp_path, monkeypatch, caplog
+):
+    """``taskkill`` starts the server's teardown; the tree kill's ``Popen.kill()`` that
+    follows is refused and reads the exit code, so ``Popen`` counts the server as
+    finished while it still holds the stderr capture it inherited, and Windows refuses
+    to delete a file that is open."""
+    server = _ServerTeardown()
+    monkeypatch.setattr(
+        cron_script,
+        "platform_compat",
+        SimpleNamespace(IS_WINDOWS=True, kill_popen_tree=platform_compat.kill_popen_tree),
+    )
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(
+        platform_compat, "kill_process_tree", lambda pid: server.terminate_process()
+    )
+
+    class WindowsPath:
+        def __init__(self, name):
+            self._path = Path(name)
+
+        def unlink(self, missing_ok=False):
+            if not server.ended.is_set():
+                raise PermissionError(13, "the server still holds the file open", str(self._path))
+            self._path.unlink(missing_ok=missing_ok)
+
+    monkeypatch.setattr(cron_script, "Path", WindowsPath)
+    capture = tmp_path / "mcp-stderr-held.log"
+    capture.write_text("", encoding="utf-8")
+    client = _client(stderr_name=capture)
+    client._proc = _WindowsPopen(server)
+
+    with caplog.at_level(logging.WARNING, logger=cron_script_mcp.logger.name):
+        closer = threading.Thread(target=client.close, daemon=True)
+        closer.start()
+        try:
+            wait_until(lambda: server.waited.is_set() or not closer.is_alive())
+        finally:
+            server.ended.set()
+            closer.join(default_timeout())
+    assert not closer.is_alive()
+    assert not capture.exists(), "close() deleted the capture before the server let go of it"
+    assert not [r for r in caplog.records if "stderr capture" in r.getMessage()]
 
 
 def test_a_failed_stop_never_replaces_the_calls_own_error(monkeypatch):

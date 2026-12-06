@@ -213,12 +213,16 @@ async def _answer_permission_request(
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
+        from kiro_crew.wrapper_chain import effective_agent
+
         tool_result = await run_in_tool_gate_pool(
             context_builder.hooks.on_tool_call,
             event.title,
             on_queue_timeout=hook_gate_busy,
             session_key=session_key,
             agent=_agent or "",
+            # The agent that serves the thread, so a bound grant's launch is checked.
+            served_agent=effective_agent(client),
             **hook_gate_kwargs(event),
         )
     _deny_reason: str | None = None

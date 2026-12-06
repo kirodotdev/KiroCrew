@@ -32,8 +32,9 @@ this code at all.
   ``state`` item is not written and is audited under
   ``SemanticRejectCode.WORK_STATE``; a ``fact`` and an ``event`` are written as
   facts, as before, and an ``event`` is still counted as one. An item the call
-  leaves unlabelled, or a call that fails, times out or is throttled, writes
-  as ``off`` would.
+  leaves unlabelled writes as ``off`` would. A call that fails, times out, is
+  throttled or answers no usable JSON raises :class:`KindLabelUnavailable`, and
+  the pass writes nothing and is charged like an unusable reply.
   Nothing already stored is changed.
 
 ``shadow`` is not one of these modes, so a stored one reads as the default
@@ -119,6 +120,8 @@ WIDER_STATE_RULES: Final = (
     'kind "state" also covers a next step, a pending action, what something is blocked on, '
     "a count (tests, cycles, budgets), the local path of a worktree or scratch folder, "
     "and a value marked final or latest that will change again. "
+    'A tracked work item that shipped, merged, landed or closed, with its SHA or date, is "state", '
+    'not "event": the system that tracks it already holds that. '
 )
 
 #: One item that mixes a lasting lesson with a work-item status is stored whole, so
@@ -283,6 +286,10 @@ def route_consolidation_by_kind(result: dict, log: logging.Logger) -> KindRoutin
 LabelCall = Callable[[str], Awaitable[object]]
 
 
+class KindLabelUnavailable(Exception):
+    """The label call gave no usable answer for a pass that has routed items."""
+
+
 def _label_value(value: object) -> str:
     """*value* as the label call shows it: at most :data:`SAMPLE_VALUE_CHARS` once JSON-encoded.
 
@@ -367,9 +374,11 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
     *fenced* is ``_withhold_unseen_deletes`` on *result*; it keeps *result*'s own
     item objects, and its routed items are the ones :func:`route_semantic_by_kind`
     decides, in the order the label call numbers them. Each routed item is replaced
-    by a copy carrying the label, or
-    ``fact`` when the call gave it none or failed, so a tag the model added on its
-    own is never what decides. Never raises.
+    by a copy carrying the label, or ``fact`` when the answer gave it none, so a
+    tag the model added on its own is never what decides.
+
+    Raises :class:`KindLabelUnavailable` when routed items exist and the call was
+    not sent, failed, timed out or answered no ``{"kinds": {...}}`` object.
     """
     items = fenced.get("semantic")
     if not isinstance(items, list):
@@ -379,9 +388,10 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
         return result
     decisions = [KindDecision(item["key"], KIND_FACT, item["value"]) for item in routed]
     labels = labels_by_index(await _ask_labels(decisions, ask), len(routed))
+    if labels is None:
+        raise KindLabelUnavailable(f"kind label call gave no usable answer for {len(routed)} items")
     stamped = {
-        id(item): {**item, "kind": (labels[index] if labels else None) or KIND_FACT}
-        for index, item in enumerate(routed)
+        id(item): {**item, "kind": labels[index] or KIND_FACT} for index, item in enumerate(routed)
     }
     return {
         **result,

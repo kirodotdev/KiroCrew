@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -382,6 +382,9 @@ describe('AppDetailPage — source repo and issue links', () => {
     system.mockResolvedValue({ hostname: '' })
     appContributors.mockResolvedValue({ contributors: [] })
   })
+  // The other describes never reset appContributors, so an answer a test here
+  // leaves queued must not outlive it.
+  afterEach(() => appContributors.mockReset())
 
   const INSTALLED = {
     name: 'some-app',
@@ -399,6 +402,11 @@ describe('AppDetailPage — source repo and issue links', () => {
     apps: [{ name: 'some-app', displayName: 'Some App', version: '1.2.0', repo, installed: true, origin: 'registry' }],
     serverPlatform: { os: 'linux', arch: 'x86_64' },
   })
+
+  /** The contributors waits sit behind a CHAINED load: the app, registry and
+   *  system reads commit the app state, which enables the contributors query;
+   *  Retry then starts a refetch. Bounded by this, not RTL's 1000ms default. */
+  const CONTRIBUTORS_CHAIN = { timeout: 5000 }
 
   it('renders a GitHub repo as a source link and a Report an issue tracker link', async () => {
     getApp.mockResolvedValue(INSTALLED)
@@ -435,6 +443,19 @@ describe('AppDetailPage — source repo and issue links', () => {
     await screen.findByTestId('app-icon')
     const report = await screen.findByRole('link', { name: /report an issue/i })
     expect(report.getAttribute('href')).toBe('https://github.com/octocat/some-app/issues')
+  })
+
+  it('offers Retry on a failed contributors read and refetches with refresh', async () => {
+    getApp.mockResolvedValue(INSTALLED)
+    listRegistry.mockResolvedValue(rowWithRepo('https://github.com/octocat/some-app'))
+    appContributors.mockRejectedValueOnce(new Error('Showing contributors needs the GitHub CLI (gh).'))
+    renderDetail('some-app')
+
+    await screen.findByText(/Showing contributors needs the GitHub CLI/, undefined, CONTRIBUTORS_CHAIN)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.appDetailPage.retry') }))
+
+    await waitFor(() => expect(appContributors).toHaveBeenLastCalledWith('https://github.com/octocat/some-app', true), CONTRIBUTORS_CHAIN)
+    await waitFor(() => expect(screen.queryByText(/Showing contributors needs the GitHub CLI/)).toBeNull(), CONTRIBUTORS_CHAIN)
   })
   it('does not crash when the registry repo is an array rather than a string', async () => {
     getApp.mockResolvedValue(INSTALLED)

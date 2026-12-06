@@ -462,11 +462,12 @@ class TestCronServiceCancel:
             "fence down cron:fenced",
         ], "the ending fence lifted before the run's terminal record and audit were written"
         tree_kill.assert_not_awaited()
-        assert mock_sel().log_tool_invocation.call_args.kwargs["outcome"] == "failed"
-        assert (
-            "kill failed: a cold start under the key was past its spawn door when the run was ended"
-            in (job.last_error or "")
-        )
+        # The audit names the start; the user's record does not call the fence's
+        # own refusal a failed kill.
+        audit = mock_sel().log_tool_invocation.call_args.kwargs
+        assert audit["outcome"] == "failed"
+        assert "past its spawn door" in audit["metadata"]["kill_failed"]
+        assert re.fullmatch(r"Cancelled by user after \d+s", job.last_error or ""), job.last_error
 
     @pytest.mark.asyncio
     async def test_cancel_names_a_session_registered_under_the_key_after_the_pop_as_a_failed_kill(

@@ -536,7 +536,7 @@ class TestConflictResolution:
                 EpisodicWriteOutcome.WRITTEN
             )
             assert store.write_episodic_outcome(first, preserve_existing=True) is (
-                EpisodicWriteOutcome.REFUSED
+                EpisodicWriteOutcome.DUPLICATE
             )
             assert store.write_episodic_outcome(
                 "Outcome contract: a second distinct row finds the store full.",

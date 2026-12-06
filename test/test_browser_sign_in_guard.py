@@ -6,7 +6,6 @@ the op runner. No browser, no network, no sleeps.
 
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
@@ -241,7 +240,6 @@ async def test_a_navigate_sent_to_sign_in_is_signed_for_its_own_origin_only(rows
 async def test_a_page_that_bounces_by_itself_is_renewed_and_reopened() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked[0][0].reason == "renew"
     assert relay.methods("Page.navigate") == [{"url": PAGE}]
@@ -249,13 +247,13 @@ async def test_a_page_that_bounces_by_itself_is_renewed_and_reopened() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_origin_the_agent_did_not_open_and_never_signed_is_not_signed() -> None:
+async def test_a_site_the_agent_did_not_open_is_signed_for_itself() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, "https://other.example.com/")
     await guard.on_event(TAB, SID, _redirect())
-    assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert [a[1] for a in provider.asked] == ["https://app.example.com"]
+    assert guard.take(TAB)[-1]["outcome"] == "signed_in"
 
 
 @pytest.mark.asyncio
@@ -294,8 +292,10 @@ async def test_a_second_bounce_right_after_a_sign_is_not_signed_again() -> None:
     guard.begin(TAB, PAGE)
     await guard.on_event(TAB, SID, _redirect())
     await guard.on_event(TAB, SID, _redirect())
+    # The second bounce goes on to the sign-in host: the browser signs in by itself.
     assert len(provider.asked) == 1
-    assert [o["reason"] for o in guard.take(TAB)] == [None, "still_redirected"]
+    assert [o["reason"] for o in guard.take(TAB)] == [None]
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -346,7 +346,9 @@ async def test_a_frame_goes_on_and_a_held_tab_is_not_signed() -> None:
     held = _guard(relay, provider, held=True)
     held.begin(TAB, PAGE)
     await held.on_event(TAB, SID, _redirect())
-    assert provider.asked == [] and held.take(TAB)[-1]["outcome"] == "held"
+    # The person's tab goes on to the sign-in host, unasked.
+    assert provider.asked == [] and held.take(TAB) == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}] * 2
 
 
 @pytest.mark.asyncio
@@ -507,7 +509,6 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
         guard = _guard(relay, SlowProvider(release))
         state = {"held": False}
         guard.held = lambda _t: state["held"]
-        guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
         handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
         await _until(lambda: bool(relay.methods("Storage.getCookies")))
         if change == "held":
@@ -530,7 +531,6 @@ async def test_two_tabs_bouncing_together_share_one_sign_and_both_reopen() -> No
     relay, provider = Relay(), SlowProvider(threading.Event())
     provider.release = release
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(provider.asked or relay.methods("Storage.getCookies")))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
@@ -548,22 +548,10 @@ async def test_a_page_fetch_to_sign_in_goes_on_and_signs_nothing() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.begin(TAB, PAGE)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _request(f"https://{IDP}/me.json", "Fetch"))
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
     assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
     assert guard.take(TAB) == []
-
-
-@pytest.mark.asyncio
-async def test_origin_not_requested_tells_the_agent_to_open_that_site_itself() -> None:
-    relay, provider = Relay(), Provider()
-    guard = _guard(relay, provider)
-    guard.begin(TAB, "https://other.example.com/")
-    await guard.on_event(TAB, SID, _redirect())
-    block = sign_in_guard.told(guard.take(TAB))
-    assert block is not None and block["host"] == "app.example.com"
-    assert "open that site yourself, then this page again" in block["note"]
 
 
 @pytest.mark.asyncio
@@ -619,13 +607,10 @@ async def test_a_switch_turned_off_since_the_last_apply_stops_a_renewal() -> Non
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.settings_of = lambda _p: credentials.CredentialSettings(False, ("example.com",))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Storage.setCookies") == []
-    outcomes = guard.take(TAB)
-    assert outcomes[-1]["reason"] == "origin_not_requested"
-    block = sign_in_guard.told(outcomes)
-    assert block is not None and "open that site yourself" not in block["note"]
+    assert guard.take(TAB) == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -726,7 +711,6 @@ async def test_a_sign_cut_by_a_takeover_never_reopens_the_page_later() -> None:
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     guard.allow(TAB, PAGE)
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
@@ -746,7 +730,6 @@ async def test_a_renewal_under_a_browsing_denial_asks_nothing_and_writes_nothing
         return "dashboard:chat-1" in keys
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Page.navigate") == []
 
@@ -761,7 +744,6 @@ async def test_a_cut_first_tab_leaves_the_shared_sign_to_the_tab_still_waiting(
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     guard.allow(TAB, PAGE)
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
@@ -788,7 +770,6 @@ async def test_a_takeover_during_the_last_settings_read_writes_nothing() -> None
         return credentials.CredentialSettings(True, ("example.com",))
 
     guard.settings_of = settings
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked and relay.methods("Storage.setCookies") == []
     assert guard.take(TAB)[-1]["outcome"] == "held"
@@ -832,15 +813,15 @@ async def test_a_tab_joining_another_tabs_sign_is_judged_by_its_own_caller() -> 
 
     guard.browse_denied = denied
     guard.note_caller("T2", "denied-chat")
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
-    second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
-    await _until(lambda: len(guard._waiters.get(("C1", "app.example.com"), ())) == 2)
+    # The denied chat's tab never joins the sign: its bounce goes on at once.
+    await asyncio.wait_for(guard.on_event("T2", "S2", _redirect(frame="T2")), _HANG)
+    assert [sid for m, _p, sid in relay.sent if m == "Fetch.continueRequest"] == ["S2"]
     release.set()
-    await asyncio.wait_for(asyncio.gather(first, second), _HANG)
+    await asyncio.wait_for(first, _HANG)
     assert [sid for m, _p, sid in relay.sent if m == "Page.navigate"] == [SID]
-    assert guard.take("T2")[-1]["outcome"] == "not_signed"
+    assert guard.take("T2") == [] and guard.take(TAB)[-1]["outcome"] == "signed_in"
 
 
 @pytest.mark.asyncio
@@ -854,14 +835,14 @@ async def test_a_popup_is_judged_by_its_openers_chat_and_an_unknown_tab_by_none(
         return False
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     await guard.on_event("P1", "SP", _redirect(frame="P1"))
     assert ["", "dashboard:chat-1"] in seen
     assert [sid for m, _p, sid in relay.sent if m == "Page.navigate"] == ["SP"]
     await guard.on_adopted("U1", "SU")
     await guard.on_event("U1", "SU", _redirect(frame="U1"))
-    assert len(provider.asked) == 1 and guard.take("U1")[-1]["outcome"] == "not_signed"
+    # No chat is known for that tab: it goes on to the sign-in host, unasked.
+    assert len(provider.asked) == 1 and guard.take("U1") == []
 
 
 @pytest.mark.asyncio
@@ -883,7 +864,6 @@ async def test_a_tab_that_moved_on_during_a_renewal_is_not_sent_back() -> None:
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "dashboard:chat-1")  # a click op started on the tab meanwhile
@@ -898,10 +878,11 @@ async def test_a_renewal_of_a_page_the_callers_gate_refuses_signs_nothing() -> N
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.note_caller(TAB, "app:one", lambda url: url.endswith("/public"))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert provider.asked == [] and relay.methods("Page.navigate") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    # Not the signer's to sign: the bounce goes on to the sign-in host.
+    assert guard.take(TAB) == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -954,7 +935,6 @@ async def test_a_read_only_op_during_a_renewal_does_not_count_as_a_move() -> Non
     release = threading.Event()
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "dashboard:chat-1", moves=False)  # a snapshot meanwhile
@@ -971,7 +951,6 @@ async def test_a_popups_same_origin_login_hop_counts_as_its_openers_page() -> No
     guard.note_caller(TAB, "app:one", allowed)
     guard.begin(TAB, "https://app.example.com/dashboard")
     guard.end(TAB)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     hop = _redirect(frame="P1")
     hop["params"]["request"]["url"] = "https://app.example.com/oauth2/start"
@@ -1034,7 +1013,7 @@ async def test_reconcile_also_answers_sign_in_host_requests_browser_wide() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_failing_domains_lookup_keeps_the_sign_in_hosts_blocked() -> None:
+async def test_a_failing_domains_lookup_keeps_the_guard_on() -> None:
     class Broken(Provider):
         def domains(self) -> tuple[str, ...]:
             raise RuntimeError("source unreadable")
@@ -1045,9 +1024,10 @@ async def test_a_failing_domains_lookup_keeps_the_sign_in_hosts_blocked() -> Non
     guard = await sign_in_guard.reconcile(None, relay, Broken(), on, choice)
     assert guard is not None and relay.on_tab_event == guard.on_event
     assert relay.methods("Fetch.enable")  # still intercepting
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
-    assert relay.methods("Fetch.failRequest") and relay.methods("Storage.setCookies") == []
+    # A tab no chat is known for is never signed: its bounce goes on.
+    assert relay.methods("Fetch.failRequest") == [] and relay.methods("Storage.setCookies") == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -1055,11 +1035,11 @@ async def test_a_popup_of_a_held_tab_is_held_before_the_hub_claims_it() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.held = lambda target: target == TAB  # the person holds the opener only
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_adopted("P1", "SP")
     await guard.on_event("P1", "SP", _redirect(frame="P1"))
     assert provider.asked == [] and relay.methods("Page.navigate") == []
-    assert guard.take("P1")[-1]["outcome"] == "held"
+    assert guard.take("P1") == []
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
@@ -1072,7 +1052,6 @@ async def test_an_op_that_starts_while_the_tab_is_read_still_counts_as_a_move() 
 
     relay, provider = Slow(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert relay.methods("Page.navigate") == []
     assert guard.take(TAB)[-1]["reason"] == "moved_on"
@@ -1089,7 +1068,6 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
 
     relay, provider = Refused(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     last = guard.take(TAB)[-1]
     assert (last["outcome"], last["reason"]) == ("signed_in", "nav_failed")
@@ -1099,13 +1077,28 @@ async def test_a_reopen_that_fails_to_load_reports_nav_failed() -> None:
 async def test_a_bounced_form_post_is_not_reopened_as_a_get() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     post = _redirect()
     post["params"]["request"]["method"] = "POST"
     await guard.on_event(TAB, SID, post)
     assert relay.methods("Storage.setCookies") and relay.methods("Page.navigate") == []
     last = guard.take(TAB)[-1]
     assert (last["outcome"], last["reason"]) == ("signed_in", "resubmit")
+
+
+@pytest.mark.asyncio
+async def test_a_form_the_page_posts_to_the_sign_in_host_goes_on_unsigned() -> None:
+    relay, provider = Relay(), Provider()
+    guard = _guard(relay, provider)
+    guard.begin(TAB, PAGE)
+    post = _request(SIGN_IN_URL, "Document")
+    post["params"]["request"]["method"] = "POST"
+    await guard.on_event(TAB, SID, post)
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R2"}]
+    assert relay.methods("Fetch.failRequest") == [] and provider.asked == []
+    # The same page moving there with a GET is still the signer's: signed, it is
+    # dropped and the page opened again, never blocked.
+    await guard.on_event(TAB, SID, _request(SIGN_IN_URL, "Document"))
+    assert relay.methods("Fetch.failRequest") == [{"requestId": "R2", "errorReason": "Aborted"}]
 
 
 @pytest.mark.asyncio
@@ -1125,13 +1118,12 @@ async def test_a_new_gate_forgets_the_origins_the_old_one_passed() -> None:
     guard.note_caller(TAB, "app:one", lambda url: True)
     guard.begin(TAB, PAGE)
     guard.end(TAB)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     relay.tab_url = "https://other.example.com/"
     guard.note_caller(
         TAB, "app:one", lambda url: urlsplit(url).hostname != "app.example.com"
     )  # revoked
     await guard.on_event(TAB, SID, _redirect())
-    assert provider.asked == [] and guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert provider.asked == [] and guard.take(TAB) == []
 
 
 @pytest.mark.asyncio
@@ -1144,7 +1136,6 @@ async def test_a_takeover_of_one_tab_leaves_the_other_tabs_shared_renewal_alone(
     guard = _guard(relay, SlowProvider(release))
     taken: set[str] = set()
     guard.held = lambda target: target in taken
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
     await _until(lambda: len(relay.methods("Target.getTargetInfo")) >= 2)
@@ -1166,22 +1157,21 @@ async def test_a_gate_withdrawn_while_the_provider_answers_writes_nothing() -> N
     relay = Relay()
     guard = _guard(relay, SlowProvider(release))
     guard.note_caller(TAB, "app:one", lambda url: True)
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     handling = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     await _until(lambda: bool(relay.methods("Storage.getCookies")))
     guard.note_caller(TAB, "app:one", lambda url: False, moves=False)  # site withdrawn
     release.set()
     await asyncio.wait_for(handling, _HANG)
     assert relay.methods("Storage.setCookies") == []
-    assert guard.take(TAB)[-1]["reason"] == "origin_not_requested"
+    assert guard.take(TAB)[-1]["reason"] == "other"
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
 
 
 @pytest.mark.asyncio
-async def test_a_reopened_page_that_lands_off_the_callers_sites_is_blocked() -> None:
+async def test_a_reopened_page_that_lands_off_the_callers_sites_goes_on() -> None:
     relay, provider = Relay(), Provider()
     guard = _guard(relay, provider)
     guard.note_caller(TAB, "app:one", lambda url: urlsplit(url).hostname == "app.example.com")
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     await guard.on_event(TAB, SID, _redirect())
     assert relay.methods("Page.navigate") == [{"url": PAGE}]
     hop = {
@@ -1196,12 +1186,11 @@ async def test_a_reopened_page_that_lands_off_the_callers_sites_is_blocked() -> 
         },
     }
     await guard.on_event(TAB, SID, hop)
-    assert {"requestId": "R5", "errorReason": "BlockedByClient"} in relay.methods(
-        "Fetch.failRequest"
+    # The guard refuses no page: where a page lands is the op route's to judge.
+    assert {"requestId": "R5"} in relay.methods("Fetch.continueRequest")
+    assert all(
+        p.get("errorReason") != "BlockedByClient" for p in relay.methods("Fetch.failRequest")
     )
-    hop["params"]["requestId"] = "R6"  # the re-open is over: later pages are the op route's
-    await guard.on_event(TAB, SID, hop)
-    assert {"requestId": "R6"} in relay.methods("Fetch.continueRequest")
 
 
 @pytest.mark.asyncio
@@ -1218,7 +1207,6 @@ async def test_a_denied_waiter_does_not_stop_an_authorized_one_sharing_its_renew
         return "denied-chat" in keys
 
     guard.browse_denied = denied
-    guard._signed[("C1", "app.example.com")] = time.monotonic() - 3600
     gate = asyncio.Event()
 
     async def slow_settings_reader(keys: list[str]) -> bool:
@@ -1228,12 +1216,13 @@ async def test_a_denied_waiter_does_not_stop_an_authorized_one_sharing_its_renew
     guard.browse_denied = slow_settings_reader
     first = asyncio.ensure_future(guard.on_event(TAB, SID, _redirect()))
     second = asyncio.ensure_future(guard.on_event("T2", "S2", _redirect(frame="T2")))
-    await _until(lambda: len(guard._waiters.get(("C1", "app.example.com"), ())) == 2)
     gate.set()
     release.set()
     await asyncio.wait_for(asyncio.gather(first, second), _HANG)
     assert guard.take("T2")[-1]["outcome"] == "signed_in"
     assert relay.methods("Storage.setCookies")
+    # The denied chat's own bounce went on to the sign-in host.
+    assert [sid for m, _p, sid in relay.sent if m == "Fetch.continueRequest"] == [SID]
 
 
 class _CutOnce(Relay):

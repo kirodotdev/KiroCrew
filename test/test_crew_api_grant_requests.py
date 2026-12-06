@@ -552,6 +552,7 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "bots": {"mode": "selected", "ids": []},
         "memory": None,
         "status": "active",
+        "pause": None,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }

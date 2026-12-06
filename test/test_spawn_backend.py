@@ -145,13 +145,21 @@ class TestToolForwarding:
         assert "backend" in props
         assert "backend" in props["tasks"]["items"]["properties"]
 
-    def test_a_not_installed_refusal_shows_its_install_command(self):
+    @pytest.mark.parametrize(
+        ("field", "install"),
+        [
+            ("install_command", "npm i -g @agentclientprotocol/codex-acp"),
+            # A harness no one command installs sends its steps as text instead.
+            ("install_instructions", "Download agy-acp-server-1.4.4-linux-x86_64.zip"),
+        ],
+    )
+    def test_a_not_installed_refusal_shows_its_install_command(self, field, install):
         from kiro_crew import mcp_core
 
         refusal = {
             "error": "backend 'codex' is not installed on this machine",
             "code": "backend_not_installed",
-            "install_command": "npm i -g @agentclientprotocol/codex-acp",
+            field: install,
         }
         with (
             patch.object(mcp_core, "_post", return_value=refusal),
@@ -159,7 +167,7 @@ class TestToolForwarding:
             patch.object(mcp_core, "sel", MagicMock()),
         ):
             out = _drive(mcp_core._call_tool_inner("spawn_run", {"task": "t1", "backend": "codex"}))
-        assert "npm i -g @agentclientprotocol/codex-acp" in str(out)
+        assert install in str(out)
 
 
 # ── The spawn endpoint ────────────────────────────────────────────────────────
@@ -295,6 +303,7 @@ class TestSpawnEndpoint:
         payload = json.loads(resp.body)
         assert payload["code"] == "backend_not_installed"
         assert payload["install_command"] == "npm i -g pi-acp"
+        assert payload["install_instructions"] == ""
         assert "pi" not in payload["backends"]
 
     @pytest.mark.asyncio

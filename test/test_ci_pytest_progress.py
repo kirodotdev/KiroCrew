@@ -369,6 +369,9 @@ class TestCIProgress(unittest.TestCase):
         self.assertIn('[ "$WORKERS" -ge 1 ] || WORKERS=1', command)
         peak = next(s for s in job["steps"] if s.get("name") == "Report peak memory")
         self.assertEqual(peak["if"], "${{ always() }}")
+        # A job cancel leaves a running always() step alone, so only the step's
+        # own timeout bounds a hang there; it only reports, so it never fails the shard.
+        self.assertEqual((peak["timeout-minutes"], peak["continue-on-error"]), (2, True))
         self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', command)
         self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', peak["run"])
         self.assertIn("-p scripts.ci_pytest_progress", command)

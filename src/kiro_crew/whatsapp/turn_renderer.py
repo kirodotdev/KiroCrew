@@ -230,6 +230,8 @@ class WhatsAppRenderer(Renderer):
         #: under can rejoin anything with it.
         self._sent_tail = ""
         self._flush_task: asyncio.Task[None] | None = None
+        #: True once the flush is past its throttle wait and may be inside a send.
+        self._flush_sending = False
         self._last_edit_at = 0.0
         #: The approval prompt's own message id, kept so a timeout can resolve the
         #: bubble the operator is still looking at instead of leaving it answerable.
@@ -263,12 +265,14 @@ class WhatsAppRenderer(Renderer):
             return
         if self._flush_task is not None and not self._flush_task.done():
             return
+        self._flush_sending = False
         self._flush_task = asyncio.create_task(self._flush_after_throttle())
 
     async def _flush_after_throttle(self) -> None:
         wait = self._last_edit_at + _EDIT_INTERVAL_S - asyncio.get_running_loop().time()
         if wait > 0:
             await asyncio.sleep(wait)
+        self._flush_sending = True
         try:
             await self._render_live()
         except Exception:  # noqa: BLE001: progress rendering must not fail a turn
@@ -594,7 +598,7 @@ class WhatsAppRenderer(Renderer):
             logger.debug("whatsapp: unprompted group turn suppressed")
             return
         if not body:
-            body = "..." if ok else _ERROR_TEXT
+            body = self.empty_turn_notice or ("..." if ok else _ERROR_TEXT)
 
         # Deliver only what streaming has not already shown, counted in the same
         # chunks it delivered. Re-sending the whole body would repeat every word
@@ -724,6 +728,14 @@ class WhatsAppRenderer(Renderer):
         task = self._flush_task
         self._flush_task = None
         if task is None or task.done():
+            return
+        if self._flush_sending:
+            # Past its throttle the flush may be inside a send, and cancelling the
+            # await cannot recall a message the platform already has: the bubble
+            # would stay on screen with its id lost here, and the final pass would
+            # open the reply a second time. Let this frame finish; ``_finalized``
+            # keeps any later one from starting.
+            await asyncio.gather(task, return_exceptions=True)
             return
         task.cancel()
         try:

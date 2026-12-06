@@ -50,6 +50,8 @@ from kiro_crew.dashboard.chat_title import (
     maybe_refresh_title,
 )
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import STEER_STATE_RETRACTED
 
 
 # ── milestone gating: the token budget ───────────────────────────────────────
@@ -61,6 +63,17 @@ class TestRefreshGating:
         await maybe_refresh_title(_fake_state(slot), slot)
         assert calls == []
         assert slot.title == "Initial auto title"
+
+    @pytest.mark.asyncio
+    async def test_a_withdrawn_steer_is_no_user_turn(self, monkeypatch):
+        """A steer the person took back moves no milestone: the turn never read it."""
+        calls = _patch_generator(monkeypatch, "New Title")
+        slot = _titled_slot(_TITLE_REFRESH_MILESTONES[0] - 1)
+        meta = {HUMAN_TURN_META_KEY: True, "steer": True, "steerState": STEER_STATE_RETRACTED}
+        slot.messages.append({"role": "user", "content": "", "meta": meta})
+        await maybe_refresh_title(_fake_state(slot), slot)
+        assert calls == []
+        assert slot._title_refresh_mark == 0
 
     @pytest.mark.asyncio
     async def test_due_at_first_milestone(self, monkeypatch):
@@ -231,7 +244,9 @@ class TestRefreshReplyValidation:
             return "KEEP"
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
         title = await chat_title._generate_refreshed_title(
             SimpleNamespace(sessions=SimpleNamespace()),
             [{"role": "user", "content": "still the same task"}],
@@ -245,7 +260,9 @@ class TestRefreshReplyValidation:
             return "I cannot access external URLs like Quip documents."
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
         title = await chat_title._generate_refreshed_title(
             SimpleNamespace(sessions=SimpleNamespace()),
             [{"role": "user", "content": "look at https://example.com/doc"}],
@@ -259,7 +276,9 @@ class TestRefreshReplyValidation:
             return '"Fix login token refresh"'
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _fake_oneliner)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
         title = await chat_title._generate_refreshed_title(
             SimpleNamespace(sessions=SimpleNamespace()),
             [{"role": "user", "content": "the login token expires too early"}],
@@ -331,7 +350,9 @@ class TestManualRegenerateWindow:
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _capture_oneliner)
         monkeypatch.setattr(chat_title, "_persist_title", _noop)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
 
         slot = _ChatSlot("chat-1-1")
         slot.messages = [{"role": "user", "content": f"topic-{i} discussion"} for i in range(30)]
@@ -383,7 +404,9 @@ class TestManualRegenerateRaceGuard:
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _rename_mid_flight)
         monkeypatch.setattr(chat_title, "_persist_title", _noop)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
 
         state = _fake_state()
         state._slots = {slot.key: slot}
@@ -428,7 +451,9 @@ class TestManualRegenerateRaceGuard:
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _generate)
         monkeypatch.setattr(chat_title, "_persist_title", _rename_during_persist)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
 
         state = _fake_state()
         state._slots = {slot.key: slot}
@@ -462,7 +487,9 @@ class TestManualRegenerateRaceGuard:
 
         monkeypatch.setattr(chat_title, "run_bg_oneliner", _generate)
         monkeypatch.setattr(chat_title, "_persist_title", _noop)
-        monkeypatch.setattr(chat_title, "_ui_language", lambda: "")
+        monkeypatch.setattr(
+            chat_title, "_title_call_settings", lambda: chat_title._UNCONFIGURED_TITLE_CALL
+        )
 
         state = _fake_state()
         state._slots = {slot.key: slot}

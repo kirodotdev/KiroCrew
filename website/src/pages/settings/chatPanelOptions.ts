@@ -102,12 +102,24 @@ export const TITLE_REFRESH_PATH = 'dashboard.title_refresh_every_turns'
 export const TITLE_REFRESH_MIN = 4
 export const TITLE_REFRESH_MAX = 1000
 
+/** `dashboard.title_instructions`: how a dashboard chat's auto-title should read,
+ *  `''` for the built-in instructions. The gateway serves the built-in text and
+ *  the length cap. */
+export const TITLE_INSTRUCTIONS_PATH = 'dashboard.title_instructions'
+
 /** `session.max_per_creator` bounds and default, mirroring
  *  config/sections_limits.py MAX_PER_CREATOR_MIN / _MAX and the field default. */
 export const SESSIONS_PER_CREATOR_PATH = 'session.max_per_creator'
 export const SESSIONS_PER_CREATOR_MIN = 10
 export const SESSIONS_PER_CREATOR_MAX = 450
 export const SESSIONS_PER_CREATOR_DEFAULT = 50
+
+/** `agent.optimizer_instructions`: Optimize prompt's rewrite instructions, `''` for the
+ *  built-in ones. The gateway serves the built-in text and the length cap. */
+export const OPTIMIZER_INSTRUCTIONS_PATH = 'agent.optimizer_instructions'
+
+/** The agent Optimize prompt's session starts on (`dashboard/handlers/optimizer.py`). */
+export const OPTIMIZER_AGENT = 'kirocrew-lite'
 
 /** The loader's own reading of a cadence: zero or below is the built-in schedule,
  *  1-3 rises to the minimum, anything above the ceiling is capped. A save sends
@@ -215,6 +227,7 @@ export type KirocrewConfigShape = {
     model?: string
     role_models?: { background?: string; subagent?: string; optimizer?: string }
     role_efforts?: { background?: string; subagent?: string; optimizer?: string }
+    optimizer_instructions?: string
     reasoning_effort?: string
     soft_stop_budget_secs?: number
     chat_turn_timeout_secs?: number
@@ -223,5 +236,5 @@ export type KirocrewConfigShape = {
     fallback_model?: string
     refusal_fallback_model?: string
   }
-  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_every_turns?: number }
+  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_every_turns?: number; title_instructions?: string }
 }

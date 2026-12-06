@@ -34,7 +34,7 @@ from kiro_crew.dashboard.handlers.hooks import api_kiro_hooks
 
 _CMD = "/usr/local/bin/guard.sh"
 
-#: The nine kiro-agent triggers kiro-cli names no event for.
+#: The ten kiro-agent triggers kiro-cli names no event for.
 _NO_EVENT_TRIGGERS = (
     "SessionEnd",
     "PreTaskExec",
@@ -45,6 +45,7 @@ _NO_EVENT_TRIGGERS = (
     "Manual",
     "PreCompact",
     "PostCompact",
+    "SubagentStop",
 )
 _EVENT_TRIGGERS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart", "Stop")
 

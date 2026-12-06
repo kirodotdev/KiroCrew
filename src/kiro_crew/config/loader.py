@@ -95,6 +95,7 @@ from kiro_crew.config.integration_sections import (  # noqa: F401
     _DEFAULT_TUNNEL_BASE_PORT,
     _DEFAULT_WARM_SET_CAP,
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
 )
 from kiro_crew.config.loader_agents import resolve_agent_identity
@@ -525,16 +526,23 @@ def _agent_tier_model(
 
 
 def resolve_agent_tier_model(
-    config: KiroCrewConfig, agent_name: str | None = None, *, backend: str | None = None
+    config: KiroCrewConfig,
+    agent_name: str | None = None,
+    *,
+    selection_kind: str = "",
+    backend: str | None = None,
 ) -> str:
     """The model *agent_name* itself sets, or ``""`` when it leaves the choice to the tiers below.
 
-    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope, so a
-    non-empty answer is exactly the case where that resolver's answer came from the
-    agent (its crew ``model``, the user's ``templates.<name>.model``, or the template
-    file's own ``model``) rather than from an app setting or the Default Model.
+    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope and
+    *selection_kind*, so a non-empty answer is exactly the case where that resolver's
+    answer came from the agent (its crew ``model``, the user's ``templates.<name>.model``,
+    or the template file's own ``model``) rather than from an app setting or the
+    Default Model.
     """
-    return _agent_tier_model(config, agent_name, _model_scope_filter(config, backend))
+    return _agent_tier_model(
+        config, agent_name, _model_scope_filter(config, backend), selection_kind=selection_kind
+    )
 
 
 def _model_scope_filter(config: KiroCrewConfig, backend: str | None = None) -> Callable[[str], str]:
@@ -804,6 +812,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _stored_agent_dict,
         _strands_str_or_empty,
         _subagent_timeout_from,
+        _title_instructions,
         _title_refresh_every_turns,
         _translucent_panels_from,
         consume_managed_service_launch_environment,
@@ -1000,6 +1009,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         ConfigDocument,
         _drop_unsafe_agent_rows,
         _parse_app_settings,
+        _parse_app_updates,
         _parse_template_settings,
         _recording_config_reader,
         build_config,

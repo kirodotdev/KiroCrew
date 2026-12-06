@@ -280,8 +280,7 @@ def _bare_client(backend: str = ACP_BACKEND_CODEX) -> AcpClient:
     """An AcpClient carrying only the fields the compaction helper touches.
 
     Built without ``__init__`` because the real one spawns a backend process;
-    ``_is_codex`` is a read-only property over ``backend``, so the FIELD it reads
-    is set rather than the property shadowed.
+    the helper reads the backend from the ``_acp_backend`` field, so that field is set.
     """
     client = AcpClient.__new__(AcpClient)
     client._acp_backend = backend

@@ -19,7 +19,7 @@ surfaces exercised here had no test anywhere in the suite before this file:
 * ``_start_embeddings``' custom-model arm, ``_auto_migrate_memory``'s
   reconcile-first / audit-failure / download-error arms and
   ``_set_memory_migrated``.
-* ``_init_crew``'s failure arm, ``_init_mcp_discovery``'s populated arm,
+* ``_init_mcp_discovery``'s populated arm,
   ``_subagent_coalescer``'s broadcast closures, ``_notify_nudge_expired``'s
   runtime-budget wording, ``_persist_slot_title``'s no-log guard,
   ``_remember_options``' best-effort ``except``, ``_deliver_cron_response``'s
@@ -1159,7 +1159,7 @@ class TestNotifyNudgeExpired:
             (MonitorOutcome.BLOCKED, "pull_request_closed", "was closed without merging", "If"),
             (MonitorOutcome.BLOCKED, "provider_authentication", "credentials", "reopen"),
             (MonitorOutcome.BLOCKED, "provider_authorization", "permission", "reopen"),
-            (MonitorOutcome.BLOCKED, "provider_setup", "setup", "reopen"),
+            (MonitorOutcome.BLOCKED, "provider_setup", "`gh auth login`", "reopen"),
             (MonitorOutcome.BLOCKED, "approval_stall", "approval", "reopen"),
             (MonitorOutcome.BLOCKED, "completion_evidence_unavailable", "completion", "reopen"),
             (MonitorOutcome.BLOCKED, "session_unavailable", "conversation", "reopen"),
@@ -1201,6 +1201,56 @@ class TestNotifyNudgeExpired:
         assert meta is None
         # Only a merge needs nothing from the user; every other stop rings.
         assert priority == ("passive" if reason == "pull_request_merged" else None)
+
+    @pytest.mark.parametrize(
+        ("kind", "target", "expected"),
+        [
+            (
+                "github_pull_request",
+                "https://github.com/acme/widgets/pull/7",
+                "Kiro Crew could not find or run the gh command-line tool on this "
+                "computer, or does not trust the copy it found. Install it or check where "
+                "it is installed, sign in with `gh auth login`, then restart the monitor.",
+            ),
+            (
+                "gitlab_merge_request",
+                "https://gitlab.com/acme/widgets/-/merge_requests/7",
+                "could not find or run the glab command-line tool",
+            ),
+            (
+                "azure_devops_pull_request",
+                "https://dev.azure.com/acme/widgets/_git/widgets/pullrequest/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+            (
+                "bitbucket_pull_request",
+                "https://bitbucket.org/acme/widgets/pull-requests/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+        ],
+    )
+    def test_a_setup_stop_names_the_provider_tool_and_its_fix(self, kind, target, expected):
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(id="monitor-1", slot_key="chat-1", message="")
+        loop.active = False
+        loop.monitor = MonitorState(
+            kind=kind,
+            target=target,
+            objective="review_ready",
+            created_ts=1.0,
+            outcome=MonitorOutcome.BLOCKED,
+            stopped_at=2.0,
+            stopped_reason="provider_setup",
+        )
+
+        orch._notify_nudge_expired(loop)
+
+        assert ds.notify.call_args.args[1] == "Pull request monitor stopped on a terminal blocker"
+        body = ds.notify.call_args.args[2]
+        assert expected in body
+        assert target in body
 
     def test_a_stalled_suppressed_red_is_not_described_as_fine(self):
         """The dominant stall is an ALREADY-ALERTED red, so the copy must not deny it.
