@@ -67,6 +67,7 @@ from kiro_crew.acp.client_turn_control import format_command_result, parse_slash
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
+from kiro_crew.acp.failure_text_hold import hold_failure_text
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -123,6 +124,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
+    ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
@@ -987,13 +989,15 @@ async def stream_events(
     _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
     _sent_at = _turn_clock()
     _started = False
+    _turn_events = self._dispatch_prompt_events(req_id, timeout)
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A credential failure's text arrives as a reply just before its error.
+        _turn_events = hold_failure_text(_turn_events)
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
     async with aclosing(
-        turn_anomalies.watched(
-            self, trace_turns.traced(self, self._dispatch_prompt_events(req_id, timeout))
-        )
+        turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
             if not _started and not event.synthetic_completion:

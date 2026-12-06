@@ -535,6 +535,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": "standard ACP: tool_call with no request_permission",
     "ACP_BACKENDS_INLINE_COMPACTION": "standard ACP: session/prompt terminal frame",
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": "standard ACP: agent_message_chunk shape",
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": "standard ACP: a text chunk, then the prompt error",
     "ACP_BACKENDS_PLAN_CHECKLIST": "standard ACP: legacy plan session update entries",
     "ACP_BACKENDS_HARNESS_NOTICES": "standard ACP: session.notices, notice and current_mode_update",
     "ACP_BACKENDS_READ_PATH_ARG": "standard ACP: a read tool_call's kind and rawInput",

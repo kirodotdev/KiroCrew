@@ -1002,7 +1002,8 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # say nothing.
 # kas is not a member: a provider failure ends its prompt with a JSON-RPC error.
 # claude is not a member: claude-agent-acp ends a failed turn with a JSON-RPC
-# error rather than with text.
+# error rather than with text (the text it sends before that error is
+# ``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``'s).
 # opencode, goose and deepseek are not members: none of them was read writing a
 # provider failure as message text.
 # pi is not a member: pi-acp writes nothing of a failed model call and ends it
@@ -1010,6 +1011,34 @@ ACP_BACKENDS_STRUCTURED_REFUSAL = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # envelope instead, which ``AcpClient``'s read loop fails the turn on
 # (``acp.pi_steer_turn.model_error``).
 ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
+
+# Backends that send a turn's provider failure as an ``agent_message_chunk`` and
+# then fail the prompt with a JSON-RPC error, so the failure reaches the client
+# twice: once as reply text, once as the error.
+#
+# claude-agent-acp is the member (0.113.0, live captures
+# ``acp_frames/claude/credential-expired-live.jsonl`` and
+# ``credential-unloadable-live.jsonl``). For a client that did not declare
+# JetBrains AIR's ``sessionFailure`` capability it forwards Claude Code's
+# synthetic API-error assistant message as one chunk under a messageId of its
+# own, and 2 ms later rejects the prompt: a Bedrock token Bedrock calls expired
+# (``errorKind`` ``authentication_failed``) as a bare ``-32000 Authentication
+# required`` with no ``data``, a cloud credential that cannot load as ``-32603``
+# with ``data.errorKind: cloud_credential_error``. Crew cannot take the typed
+# path instead, for the reason ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``
+# gives. Membership lets ``AcpClient.stream_events`` hold the first chunk of each
+# message until the next event and, when a credential error ends the turn right
+# after it, put its text on that error instead of the reply
+# (``acp.failure_text_hold``). It is read only there, so a claude chat on the
+# shared runtime (the ACP runtime sharing preview, off for claude by default)
+# still shows that text as a reply.
+# codex is not a member: its failure text ends the turn on ``end_turn``
+# (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
+# runtime, not on ``AcpClient``.
+# kiro-cli, kas, opencode, goose, deepseek, pi, copilot, strands, mimocode and
+# antigravity are not members: none of them was read sending a provider failure
+# as message text before its error.
+ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR = frozenset({ACP_BACKEND_CLAUDE})
 
 # Each lands its turns' billing or token counts in TurnUsage (agent-host-contract.md §6), so a
 # turn reporting none billed none. §6 establishes no count for pi; deepseek reports occupancy.

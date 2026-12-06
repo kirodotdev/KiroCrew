@@ -292,7 +292,12 @@ Notable terminal (non-retryable) classes:
   egress path that finds link and credential spans on the original text and
   rewrites it once (so neither pass hides a value from the other), because the
   dashboard row and the channel post that show it do not redact on their own,
-  and the frame's trailing `data` repr is dropped from it.
+  and the frame's trailing `data` repr is dropped from it. When the harness sent
+  that message as reply text first (`harness_failure_text`, below), the give-up
+  line quotes that text instead (`credential_give_up_detail`). The dashboard row
+  carries the `credentials_reload_failed` notice token with the quoted text as
+  its `detail`, so the card reads in the dashboard's language and the provider's
+  words stay verbatim; the row's English stays for the log and the channels.
 - **Preserved-thinking binding mismatch**: `AcpConversationBindingMismatch`
   (non-transient) means the stored native conversation carries thinking bound to
   another conversation prefix. A dashboard outer turn with no reply, thought or
@@ -563,6 +568,38 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+
+claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
+round for the same client: it forwards Claude Code's synthetic API-error assistant
+message as one `agent_message_chunk` under a messageId of its own, and 2 ms later
+FAILS the prompt with a JSON-RPC error (0.113.0, live captures
+`acp_frames/claude/credential-expired-live.jsonl` and
+`credential-unloadable-live.jsonl`). A Bedrock token the provider calls expired
+(Claude Code's `authentication_failed`) ends as a bare `-32000 Authentication
+required` with no `data`, which the formatter reads as a sign-out of Claude Code;
+a cloud credential that cannot load ends as `-32603` with
+`data.errorKind: cloud_credential_error`. `AcpClient.stream_events` wraps a
+member's turn in `acp.failure_text_hold.hold_failure_text`:
+
+- The first top-level text chunk of each new messageId is HELD until the next
+  event of the turn, which releases it unchanged; a reply's first chunk is late by
+  one frame, and a turn that ends cleanly delivers everything in order.
+- When the turn's error follows a held chunk and is a credential failure
+  (`_raise_acp_error` tagged it `sign_in_needed` or `credential_reload`), the
+  chunk is not delivered. Its text, redacted and bounded, goes on the error as
+  `harness_failure_text`, and a `sign_in_needed` error's message becomes "The
+  model provider refused the agent's credentials. Refresh them, then send your
+  message again. Details: <text>", because the provider, not Claude Code's own
+  sign-in, refused them. The dashboard's terminal row keeps
+  `kind: sign_in_required` and carries the `credentials_refused` notice token
+  with the text as its `detail`; a `credential_reload` error takes the
+  reset-and-retry-once path above.
+- Claude Code's own sign-in prompt (text matching `run /login`, which the adapter
+  itself reads as a sign-in), any other error and a turn that ends without one
+  deliver the held chunk before the error, as before.
+- The hold is on `AcpClient` only: a claude chat on the shared runtime (the ACP
+  runtime sharing preview, off for claude by default) still shows the text as a
+  reply.
 
 pi-acp writes nothing at all of a failed model call: the run settles and the
 prompt answers `end_turn` with no text, an empty reply. Crew's gate extension

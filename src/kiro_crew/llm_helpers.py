@@ -98,6 +98,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         acp_error_needs_sign_in,
         connection_recovery_open,
         connection_retry_delay,
+        credential_give_up_detail,
         credential_give_up_text,
         is_context_overflow_error,
         is_prompt_busy,
