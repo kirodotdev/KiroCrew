@@ -245,23 +245,29 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  name rides the live camera, so it stays on its cluster in the frame the marks move. */
   const labelViews = useRef(new WeakMap<PlacedLabel, View>())
   const labelEls = useRef(new Map<PlacedLabel, HTMLElement>())
-  const followLabel = useCallback((l: PlacedLabel, el: HTMLElement) => {
+  /** Where a placed name is drawn now, and whether it shows. The name rides its
+   *  point: a title beside its mark keeps its screen gap from it. A name is placed
+   *  under the newest view; each move after that follows the camera the marks were
+   *  drawn with (the newest view before a graph's first draw), so in a frame both
+   *  layers stand on the same camera. A name the move carries past the canvas edge
+   *  fades out instead of showing cut (the settle places it whole again), and a name
+   *  the last placement dropped is hidden too, whether or not its fade-out has run.
+   *  Drawing and a press on a name both read this, so only a shown name takes a press. */
+  const labelDrawn = useCallback((l: PlacedLabel) => {
     const from = labelViews.current.get(l)
-    if (!from) return
-    // The name rides its point: a title beside its mark keeps its screen gap from it.
-    // A name is placed under the newest view; each move after that follows the camera
-    // the marks were drawn with (the newest view before a graph's first draw), so in a
-    // frame both layers stand on the same camera.
+    if (!from) return null
     const size = sizeRef.current
     const d = followOffset(from, drawnViewRef.current ?? viewRef.current, size, l.at)
-    el.style.translate = `${d.x}px ${d.y}px`
-    // A name the move carries past the canvas edge fades out instead of showing
-    // cut; the settle places it whole again. A name the last placement dropped
-    // is hidden too, whether or not its own fade-out has run.
     const x = l.box.x + d.x, y = l.box.y + d.y
     const out = x < 0 || y < 0 || x + l.box.width > size.width || y + l.box.height > size.height
-    el.style.filter = out || !labelsRef.current.includes(l) ? 'opacity(0)' : ''
+    return { d, x, y, shown: !out && labelsRef.current.includes(l) }
   }, [])
+  const followLabel = useCallback((l: PlacedLabel, el: HTMLElement) => {
+    const at = labelDrawn(l)
+    if (!at) return
+    el.style.translate = `${at.d.x}px ${at.d.y}px`
+    el.style.filter = at.shown ? '' : 'opacity(0)'
+  }, [labelDrawn])
   const trackLabel = useCallback((l: PlacedLabel, el: HTMLElement | null) => {
     if (!el) { labelEls.current.delete(l); return }
     labelEls.current.set(l, el); followLabel(l, el)
@@ -292,9 +298,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     for (const l of labelsRef.current) {
       // Topic names are the centred labels; a memory's title is not.
       if (!l.centred) continue
-      const from = labelViews.current.get(l)
-      const d = from ? followOffset(from, viewRef.current, sizeRef.current, l.at) : { x: 0, y: 0 }
-      const bx = l.box.x + d.x, by = l.box.y + d.y
+      // A name clipped by the canvas edge is not drawn, so a press goes to what is under it.
+      const at = labelDrawn(l) ?? { x: l.box.x, y: l.box.y, shown: labelsRef.current.includes(l) }
+      if (!at.shown) continue
+      const bx = at.x, by = at.y
       if (x < bx || y < by || x > bx + l.box.width || y > by + l.box.height) continue
       const c = clustersRef.current.find(t => `c${t.id}` === l.id)
       if (!c) continue
@@ -302,7 +309,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       return true
     }
     return false
-  }, [])
+  }, [labelDrawn])
   const [hover, setHover] = useState<PlacedLabel | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const focusRef = useRef(focusId)
