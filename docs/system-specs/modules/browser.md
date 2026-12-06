@@ -567,7 +567,9 @@ reduced to `{needs_refresh, message}`; `message` is edition-authored text
 nothing below runs there; [platform-context](platform-context.md)):
 `sign_in_hosts()`, the exact hosts of the sign-in service, and `sign_in_for_origin(target, origin, sign_in_url, *, site_cookies)`.
 `browser_harness/sign_in_guard.py` owns it (how it reads URLs and paused requests
-lives in `sign_in_urls.py`; `sign_in_guard` stays the import path). It is an
+lives in `sign_in_urls.py`, and its answers to a step at the sign-in service and to a
+page's own sign-in request in `sign_in_guard_hop.py`; `sign_in_guard` stays the
+import path). It is an
 assist and never a block, under the owner's decision
 `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`:
 no request is refused on account of sign-in, so every site that the browser signs
@@ -601,10 +603,14 @@ seeds. Every other request goes on at once and asks nothing: a frame's, a form t
 page posts to a sign-in host (the signer gets only a URL, so it could never send the
 form's body), the agent's own `navigate` to a sign-in host, a hop from a sign-in
 host's own page, any request while the person holds the tab, a tab no chat is known
-for, and any bounce of a host the signer was asked about in that browser context
-within `sign_in_guard.RETRY_WINDOW_S` (30 s, signed or not; so the request a
-fallen-back redirect leads to goes on, and a site that bounces right after a sign
-goes to the browser's own sign-in rather than a loop). The guard never fails a
+for, and any bounce of a host the signer was asked about by the same tab's same op
+in that browser context within `sign_in_guard.RETRY_WINDOW_S` (30 s, signed or not;
+so the request a fallen-back redirect leads to goes on, and a site that bounces again
+right after a sign, with a second sign-in of its own, goes to the browser's own
+sign-in rather than a second sign whose landing the site no longer takes). The op is
+the one `note_caller` counts, so the agent's next `navigate` of the site, or another
+tab, is asked again, at most `SIGNS_PER_WINDOW` (3) tabs' ops for one host a window.
+The guard never fails a
 request with `BlockedByClient` and never replaces a page.
 
 **Renewing the seeded session.** Before a bounce goes on to the sign-in host, and on
@@ -655,6 +661,44 @@ for it; a sign that lands while the agent's `navigate` runs re-runs that navigat
 (below, bounded), and otherwise the page's own retry carries the new cookie. A sign
 that ran is recorded on the tab and in SEL with `via=page_request`. The public
 Default has no such method, so there it signs nothing.
+
+**A step at the sign-in service.** When the signer cannot sign a site, its bounce
+goes on and the sign-in service often sends the tab, by its own server redirect, to a
+second sign-in host (an identity provider's authorize step) that accepts only a
+session the browser may not hold. A provider with the optional
+`sign_in_hop(hop_url) -> Optional[str]` (`browser_harness/sign_in_hop.py`) is asked
+for that step: a main-frame `GET` to a sign-in host the signer did not sign, whether
+a sign-in host's own 3xx named it (`SignInGuard._followed`) or the site moved the tab
+there itself, by its own 3xx or its page's script (`SignInGuard._hop_hosts`). Never
+a form, a held tab, the agent's own `navigate` to a sign-in host, or the callback a
+step was just answered with, and at most `HOPS_MAX` (6) per tab within the 30 s
+window. The caller's chat, the ceiling and the switch are read before, and again
+with the caller's URL gate and a takeover once it answers. A callback that is
+`https`, printable ASCII with no space, has no user name and is at most 16384
+characters is sent to the tab as a `302` (`Fetch.fulfillRequest`) when it is on one
+of the step's hosts: for a step a sign-in host named, a sign-in host, a host whose
+own redirect this tab's current chain came through (`SignInGuard._callback_hosts`),
+the page it showed before or a host its op asked for; for a move the site made, only
+that site. The browser then
+finishes the service's own answer, the form it posts to the site and the site's
+cookies on whatever domain the site sets them. Any other answer, a raise or a
+timeout lets the step go on as before. It is no sign for the navigate's re-open
+count. The tab and SEL get `signed_in` with `via=hop` and the step's host, never the
+callback.
+
+A page's own `fetch` or XHR `GET` to a sign-in host is the second case. A provider
+with the optional `sign_in_fetch(url, origin) -> Optional[str]` is asked for it, at
+most `FETCHES_MAX` per tab within the window, only when the request's `Origin` is
+the page the tab shows, its URL carries exactly one `https` `redirect_uri` with no
+user name on that page's own host (`sign_in_hop.issued_to`), the caller's URL gate
+allows that page and the person does not hold the tab. The provider answers the body
+the sign-in host would have answered that page with, issued to that host only, or
+`None`. The guard reads the switch, the ceiling, a takeover, the shown page and the
+caller's URL gate again, then answers `200` with that body (printable ASCII, at most
+16384 characters) and `Access-Control-Allow-Origin` set to that origin. Anything else
+lets the request go on. The tab and SEL get `signed_in` with `via=hop_fetch` and the
+page's host, never the body. Decision:
+`docs/decisions/2026-12-05-the-edition-may-answer-the-browsers-own-sign-in-step.md`.
 
 **A landing.** A sign-in whose result is a one-time value in the URL (an `id_token`
 or a `code` the site reads from its own address) sets no cookie, so an `ok` answer
