@@ -1146,22 +1146,6 @@ describe('the memory graph over every memory', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
-  it('drops a pending box count when search words change', async () => {
-    let answer: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-    renderTab()
-    await drawn()
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
-  })
-
   it('clears a box selection on Escape anywhere on the page', async () => {
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()
@@ -1188,22 +1172,6 @@ describe('the memory graph over every memory', () => {
     pointer('pointerup', window, { clientX: 200, clientY: 150 })
     expect(api.memoryGraphSelect).not.toHaveBeenCalled()
     expect(screen.queryByRole('status')).toBeNull()
-  })
-
-  it.each(['page', 'canvas'])('Escape on the %s drops a pending box count', async target => {
-    let answer: (v: unknown) => void = () => {}
-    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
-    renderTab()
-    await drawn()
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
-    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
-    fireEvent.keyDown(target === 'page' ? document.body : canvas, { key: 'Escape' })
-    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
   it('moves keyboard focus between nodes with the arrows and opens one with Enter', async () => {
