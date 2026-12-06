@@ -912,7 +912,7 @@ SHIPPED_PINS = [
         "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
         # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
-        # commit that deleted it, its ``agentTools`` grant entry included.
+        # commit that deleted it, its ``agentTools`` grant entry and agent names included.
         "deletedCopy": {
             "permissions": {
                 "api": [
@@ -951,6 +951,7 @@ SHIPPED_PINS = [
                 "slack": ["configuredChannels"],
                 "agentTools": ["ops_mission_control_api@f9ca1fe71886"],
             },
+            "agentNames": ["ops-mission-control-heartbeat", "ops-mission-control-dispatch"],
             "agentTools": {
                 "route": "agent-tools",
                 "tools": [
