@@ -404,6 +404,23 @@ def _engine_has_no_prompt(client: Any) -> bool:
         return False
 
 
+def _native_turn_running(client: Any) -> bool:
+    """True only when *client* says the engine still owes its prompt an answer.
+
+    The signal a Stop's cancel reads (``AcpSessionProvider.native_turn_running``),
+    so steer and Stop agree on whether a turn runs. A client that cannot answer
+    reads False.
+    """
+    probe = getattr(client, "native_turn_running", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe() is True
+    except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
+        logger.debug("native_turn_running probe failed", exc_info=True)
+        return False
+
+
 def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
     """The keywords that tell a client's ``steer`` who wrote *message*.
 
@@ -635,7 +652,17 @@ async def steer_into_running_turn(
         # returns (queue-cycle bookkeeping). A steer written then reaches no
         # prompt and nothing consumes it; the queue path delivers it as
         # the next turn instead.
-        logger.info("no prompt in flight for slot %s; queueing instead of steering", slot.key)
+        # When the engine still owes the prompt an answer the handle stopped
+        # tracking, the log says the turn runs untracked, not "no prompt in
+        # flight". The steer still queues: a Stop ends that turn, then it runs.
+        if _native_turn_running(client):
+            logger.info(
+                "slot %s: native turn running but untracked by the handle; queueing "
+                "the steer (a Stop ends the untracked turn, then it runs)",
+                slot.key,
+            )
+        else:
+            logger.info("no prompt in flight for slot %s; queueing instead of steering", slot.key)
         return STEER_UNAVAILABLE
     if getattr(slot, "_compact_command_turn", False) is True:
         # The turn IS a manual /compact: no prompt runs that a steer could join.

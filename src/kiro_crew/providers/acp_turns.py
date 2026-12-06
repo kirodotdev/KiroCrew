@@ -504,6 +504,12 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
     """Cancel in-flight operation via ACP session/cancel."""
     if not self._client.has_active_turn():
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+
+        if isinstance(self._client, AcpSessionProvider):
+            # The session can still owe a prompt an answer its handle stopped
+            # tracking; the session provider cancels and waits for that one.
+            return await self._client.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"
     if not self.capabilities.keeps_history_on_cancel:

@@ -9,8 +9,9 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
 ``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
-``_routed_requests``, ``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
-``_session_inits_in_flight``, ``_session_mcp_reports``, ``_session_queues``,
+``_prompt_request_ids``, ``_routed_requests``, ``_session_activity_at``, ``_session_cwds``,
+``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
+``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``.
 
@@ -240,6 +241,34 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     else:
         self._turn_active_sessions.discard(session_id)
     set_parked(self._session_queues.get(session_id), not active)
+
+
+def forget_routed_request(self: AcpRuntime, req_id: int) -> None:
+    """Stop routing *req_id*: the engine ended that request without answering it.
+
+    For a terminal the engine signals in band and never answers (kiro-cli's
+    tool-interrupted marker: it waits for the next prompt). A late answer then
+    falls to "Unmatched response id", and the session reads as owing nothing.
+    """
+    self._routed_requests.pop(req_id, None)
+    self._prompt_request_ids.discard(req_id)
+
+
+def session_prompt_unanswered(self: AcpRuntime, session_id: str) -> bool:
+    """Whether the engine still owes *session_id* the answer to a prompt it was sent.
+
+    The engine's own view of "this session's turn is still running". The reader
+    pops a prompt's routed id when the engine's answer arrives, before the answer
+    reaches the session queue, so this turns False at a real terminal whatever the
+    consumer is still doing. A synthetic terminal (the cancel-unacked recovery, a
+    tool stall, the turn ceiling, an abandoned consumer) gets no answer, so the id
+    stays routed. It is keyed by the session id, so it does not depend on any
+    handle's ``_cancelled`` / ``_turn_done`` flags and survives a handle swap.
+    Death and ``unregister_session`` drop the ids with the session.
+    """
+    return any(
+        self._routed_requests.get(req_id) == session_id for req_id in self._prompt_request_ids
+    )
 
 
 async def terminate_session(

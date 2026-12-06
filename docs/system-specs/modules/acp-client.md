@@ -6209,7 +6209,19 @@ count or the bare fact.
   `STOP_REASON_CANCEL_UNACKED` (not the `end_turn` it maps the other synthesized
   terminals to), which `AcpProvider.cancel` reads as `"timeout"`. The agent did not
   answer the cancel, so a Stop that waited on it escalates (session.md "Stop
-  Orchestration", step 4). A consumer that leaves before the turn's terminal (a caller timeout, a
+  Orchestration", step 4). A LATER Stop finds the handle's `is_turn_active` False,
+  yet the engine may still run that prompt, so `cancel` does not answer `"no_turn"`
+  from the flag alone: `cancel_untracked_turn` (`acp/session_provider_untracked.py`)
+  reads `AcpRuntime.session_prompt_unanswered(sid)`, true while a prompt's routed
+  request id still waits for the engine's answer (`send_request` tags a prompt id in
+  `_prompt_request_ids` under the write lock as its frame is written, and drops the
+  route of a prompt cancelled before that write, which the engine never received;
+  the reader pops the routed id before it queues the answer,
+  and the tool-interrupted marker terminal, which the engine never answers, drops it
+  through `forget_routed_request`).
+  While it is true the session's `session/cancel` goes out and the engine has the
+  Stop budget to answer: `"acked"` when it does, `"timeout"` when it does not, so
+  the Stop ends the backend instead of reporting idle (B063). A consumer that leaves before the turn's terminal (a caller timeout, a
   cancelled task, or a closed stream raises `CancelledError`/`GeneratorExit` before
   any terminal is yielded) synthesizes no terminal: the handle records that prompt's
   request id (`_abandoned_prompt_id`), and the next prompt first calls
