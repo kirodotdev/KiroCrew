@@ -830,6 +830,10 @@ export interface ToolActivity {
   /** True while `output` holds only a MID-STREAM frame (a shell's streamed
    *  stdout): the call is still running. Cleared by its terminal result. */
   output_partial?: boolean
+  /** The call's turn ended with no result for it (the stall watchdog cancelled
+   *  it, its backend died, a Stop left it pending): it reads finished, not
+   *  running, though it never returned (`settleUnreturnedToolCalls`). */
+  turn_ended?: boolean
   ts: number
   created_at?: number  // when the entry was pushed; a refinement never moves it
   execution_started_at?: number // when execution began (after approval); survives remount

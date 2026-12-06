@@ -7,6 +7,7 @@ import type { ApprovalTarget, ChatMessage, ToolActivity } from '../../types'
 import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
 import { SPAWN_LAUNCH_MARKER, TOOL_LOG_CAP } from '../../pages/chat/types'
 import { isAskAnsweredOutput } from '../../utils/askQuestionAnswers'
+import { toolReturned } from '../../utils/toolReturned'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName, MAX_TOOL_RESULT_CHARS } from '../../utils/askQuestionTool'
 import { entryActivityOpen, persistActivityOpen, restoreSavedActivityOpen, type ChatState } from './state'
 import { clampToolOutput, isUnsafeKey, safeKey } from './wire'
@@ -188,6 +189,20 @@ export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: rea
     if (!done) continue
     const own = log.findLast(e => e.type === 'tool' && e.tool_call_id === tid)
     if (own && own.output_partial !== false && (own.created_at ?? own.ts) <= readStartedAt) markEntryReturned(own)
+  }
+}
+
+/** A turn that ended leaves none of its calls running: mark each call of `log`
+ *  that has not returned `turn_ended`. Its result never came (the stall
+ *  watchdog cancelled it, the backend died under it, a Stop left it pending),
+ *  and only a user message clears the log (`applyActiveFrame`), so a turn the
+ *  gateway starts with an `inject`, `subagent` or `nudge` row would read it as
+ *  running again. The entry is not marked returned: the output it streamed
+ *  stays, a Stop still rejects it (`clearPendingPermissions`), and a later
+ *  result or a page marking its row `done` still settles it as a return. */
+export function settleUnreturnedToolCalls(log: ToolActivity[] | undefined): void {
+  for (const e of log ?? []) {
+    if (e.type === 'tool' && (e.output_partial === true || !toolReturned(e))) e.turn_ended = true
   }
 }
 
