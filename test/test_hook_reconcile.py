@@ -399,7 +399,7 @@ async def test_stop_does_not_reawait_a_hung_in_flight_pass(monkeypatch):
 
     monkeypatch.setattr(hr, "POLL_INTERVAL_SECS", 0.01)
     monkeypatch.setattr(hr, "SHUTDOWN_DRAIN_BUDGET_SECS", 0.2)
-    monkeypatch.setattr(hr, "list_apps", lambda: [])
+    monkeypatch.setattr(hr, "list_apps", lambda **_: [])
     monkeypatch.setattr(hr, "reconcile_once", hung_in_flight)
 
     hr.init_hook_reconciler()
@@ -433,7 +433,7 @@ async def test_stop_drains_in_flight_pass_without_cancelling_it(monkeypatch):
         completed.append("done")
 
     monkeypatch.setattr(hr, "POLL_INTERVAL_SECS", 0.01)
-    monkeypatch.setattr(hr, "list_apps", lambda: [])
+    monkeypatch.setattr(hr, "list_apps", lambda **_: [])
     monkeypatch.setattr(hr, "reconcile_once", slow_reconcile_once)
 
     hr.init_hook_reconciler()
