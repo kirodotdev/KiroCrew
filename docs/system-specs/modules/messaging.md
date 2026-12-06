@@ -5749,7 +5749,9 @@ sender admitted ONLY by that opt-in (not the owner, not in `allowed_users`,
 `deny_all_tools`, `minimal_context`, INTERACTIVE with no decider and no YOLO
 grant, and their session key is a per-peer bucket under `TOOLLESS_TURN_AGENT`
 (never the operator's `unified` bucket), with `_seed_gen` the max over both
-buckets, as on WhatsApp. Two further gates run in `receive`, both before a turn
+buckets, as on WhatsApp. `is_guest` reads membership alone, never the open
+toggle, so a reload that closes admission while a guest's message is still
+being ingested cannot hand that message the operator posture. Two further gates run in `receive`, both before a turn
 is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused

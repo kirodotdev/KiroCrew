@@ -114,6 +114,28 @@ def test_weixin_reloaded_allowlist_promotes_the_sender(tmp_path, monkeypatch):
     _assert_operator(second, APPROVAL_AUTO)
 
 
+def test_weixin_policy_closed_mid_ingestion_keeps_the_guest_posture(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    d, seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    monkeypatch.setattr(d.cfg.messaging, "dm_scope", "unified")
+
+    async def ingest_then_close(inbound, _user_id, text):
+        # The owner closes open admission while this message is being ingested.
+        d.transport.reconfigure(
+            SimpleNamespace(allowed_user_ids=["owner-1"], dm_policy="allowlist")
+        )
+        inbound.attachments = []
+        return text, [], []
+
+    monkeypatch.setattr(d, "_ingest_or_refuse", ingest_then_close)
+    msg = _msg("see this", user="stranger-1")
+    msg.attachments = [{"type": 2, "image_item": {"media": {"encrypt_query_param": "p1"}}}]
+    asyncio.run(d.handle_message(msg))
+    [turn] = seen
+    _assert_guest(turn)
+
+
 # ── WeCom ─────────────────────────────────────────────────────────────────────
 
 
@@ -164,6 +186,27 @@ async def test_wecom_allow_all_stranger_never_shares_the_unified_bucket(monkeypa
     guest, owner = seen
     _assert_guest(guest)
     assert owner.session_key.startswith("unified")
+
+
+@pytest.mark.asyncio
+async def test_wecom_allow_all_closed_mid_ingestion_keeps_the_guest_posture(monkeypatch):
+    from types import SimpleNamespace
+
+    d, seen = _wecom(monkeypatch, allow_all=True, allowed=["alice"])
+    d.cfg.messaging.dm_scope = "unified"
+    real_ingest = d._ingest_media
+
+    async def ingest_then_close(inbound, text, userid):
+        # The owner turns allow-all off while this message is being ingested.
+        d.transport.reconfigure(
+            SimpleNamespace(allowed_users=[{"userid": "alice"}], allow_all_users=False)
+        )
+        return await real_ingest(inbound, text, userid)
+
+    monkeypatch.setattr(d, "_ingest_media", ingest_then_close)
+    await d.handle_message(_inbound(userid="mallory"))
+    [turn] = seen
+    _assert_guest(turn)
 
 
 @pytest.mark.asyncio

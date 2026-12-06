@@ -743,13 +743,16 @@ class WeComTransport(MessagingTransport):
         return allowed
 
     def is_guest(self, user_id: str) -> bool:
-        """Whether *user_id* is admitted only by ``allow_all_users``.
+        """Whether *user_id* lacks the operator posture: neither owner nor listed.
 
         Allow-all lets any org member CHAT; it does not make them the operator.
-        The owner and a sender on ``allowed_users`` keep the full posture.
+        Read from membership alone, never from ``allow_all``: a reload that turns
+        allow-all off while an admitted member's message is still being ingested
+        must not hand that message the operator posture. Without allow-all every
+        admitted sender is the owner or listed, so nothing changes there.
         """
         listed = user_id in self._allowed or (bool(self._owner_id) and user_id == self._owner_id)
-        return self._allow_all and not listed
+        return not listed
 
     async def receive(self, raw_envelope: Any) -> None:
         """Normalize -> authorize -> dispatch.
