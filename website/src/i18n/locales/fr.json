@@ -7229,6 +7229,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "Dernière synchronisation",
       "loading": "Chargement…",
+      "load_failed": "Impossible de charger tes registres.",
+      "retry_load": "Réessayer",
       "main": "main",
       "no_external_registries": "Aucun registre externe",
       "open_repository": "Ouvrir le dépôt {{repo}}",

@@ -6905,6 +6905,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "最後に同期",
       "loading": "読み込み中…",
+      "load_failed": "レジストリを読み込めませんでした。",
+      "retry_load": "再試行",
       "main": "main",
       "no_external_registries": "外部レジストリなし",
       "open_repository": "{{repo}} リポジトリを開く",

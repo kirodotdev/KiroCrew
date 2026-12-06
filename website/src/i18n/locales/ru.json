@@ -7391,6 +7391,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "Последняя синхронизация",
       "loading": "Загрузка…",
+      "load_failed": "Не удалось загрузить твои реестры.",
+      "retry_load": "Повторить",
       "main": "main",
       "no_external_registries": "Нет внешних реестров",
       "open_repository": "Открыть репозиторий {{repo}}",

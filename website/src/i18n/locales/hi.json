@@ -7067,6 +7067,8 @@
       "https_github_com_org_app_registry": "https://github.com/org/app-registry",
       "last_synced": "अंतिम सिंक",
       "loading": "लोड हो रहा है…",
+      "load_failed": "तुम्हारी रजिस्ट्रियाँ लोड नहीं हो सकीं।",
+      "retry_load": "फिर कोशिश करो",
       "main": "main",
       "no_external_registries": "कोई बाहरी रजिस्ट्री नहीं",
       "open_repository": "{{repo}} रिपॉज़िटरी खोलें",
