@@ -5,7 +5,7 @@ import { useAppDispatch, useAppSelector } from '../../store'
 import { setActiveId } from '../../store/instancesSlice'
 import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount } from '../../surfaces/registry'
 import { useIsMobile } from '../../hooks/useIsMobile'
-import { Bot, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, ArrowUp, Bot, ShieldAlert } from 'lucide-react'
 import { useMayLeaveForNavigation, useIsCurrentUrl } from '../../components/NavigationLeaveGuard'
 import { motion } from 'framer-motion'
 import { useNavShortcutHint } from '../../hooks/useNavShortcutHint'
@@ -13,6 +13,7 @@ import { i18nT } from '../../i18n/t'
 import { forwardUiLocation } from '../../uiLocations/uiLocation'
 import type { UiLocationId } from '../../uiLocations/descriptors'
 import type { AppRunState } from '../../appRunState'
+import type { AppRailStatus } from './appRailStatus'
 import { useNavTip } from './navTip'
 
 function BadgeIndicator({ count, collapsed, label, name }: { count: number; collapsed: boolean; label: string; name: string }) {
@@ -127,18 +128,74 @@ function RunStateIndicator({ state, collapsed, label }: { state: AppRunState | u
     : <span className={`shrink-0 w-2 h-2 rounded-full ${shape}`} role="status" aria-label={label} title={label} />
 }
 
+/** Accessible name for an installed app's attention mark, one literal key per cause. */
+function attentionLabel(status: AppRailStatus): string {
+  return status.attention === 'migrate'
+    ? i18nT('app.app_rail_needs_migration')
+    : i18nT('app.app_rail_backend_failing')
+}
+
+/**
+ * An installed app's update arrow and attention triangle.
+ *
+ * Shape, not hue, tells them apart from the row's other marks: the arrow is a
+ * filled circle with a glyph and the triangle is a glyph alone, where the
+ * unread count is a number and the run state a plain dot. Expanded, both join
+ * the row's flex line for the reason `RunStateIndicator` gives. Collapsed, they
+ * take the icon's LEFT corners, because the count dot and the run-state dot
+ * hold the right ones. The permissions-waiting dot sits between them, at the
+ * middle of the left edge.
+ */
+function AppStatusMarks({ status, collapsed }: { status: AppRailStatus | undefined; collapsed: boolean }) {
+  if (!status) return null
+  const updateLabel = status.newVersion === undefined
+    ? null
+    : i18nT('app.app_rail_update_available', { version: status.newVersion })
+  const attention = status.attention ? attentionLabel(status) : null
+  return (
+    <>
+      {attention && (
+        <span
+          role="status"
+          aria-label={attention}
+          title={attention}
+          data-testid="app-rail-attention-mark"
+          className={`${collapsed ? 'absolute bottom-0.5 left-0 z-10' : 'shrink-0'} flex items-center text-warn`}
+        >
+          <AlertTriangle size={collapsed ? 10 : 12} strokeWidth={2.5} aria-hidden />
+        </span>
+      )}
+      {updateLabel && (
+        <span
+          role="status"
+          aria-label={updateLabel}
+          title={updateLabel}
+          data-testid="app-rail-update-mark"
+          className={`${collapsed ? 'absolute top-0.5 left-0 z-10 w-[11px] h-[11px]' : 'shrink-0 w-[14px] h-[14px]'} rounded-full bg-accent text-accent-fg flex items-center justify-center`}
+        >
+          <ArrowUp size={collapsed ? 8 : 10} strokeWidth={3} aria-hidden />
+        </span>
+      )}
+    </>
+  )
+}
+
 /**
  * Mark on an enabled app's rail row while permissions wait for the owner's
  * approval. It says so and nothing else: they are approved, or left as they
  * are, on the app's detail page, so it is not a count and stays out of the tab
- * title. Collapsed, a dot in the icon's free top-left corner (the count and the
- * run state hold the right-hand ones); expanded, in flow with them.
+ * title. Collapsed, a dot at the middle of the icon's left edge: the count and
+ * the run state hold the right-hand corners, and `AppStatusMarks` holds the
+ * left ones, so an app with an update waiting and permissions waiting shows
+ * both marks without one covering the other. The dot fits in the row's 10px
+ * left padding, so it does not cover the icon either. Expanded, it is in flow
+ * with the row's other marks.
  */
 function PermissionsWaitingIndicator({ waiting, collapsed }: { waiting: boolean; collapsed: boolean }) {
   if (!waiting) return null
   const label = i18nT('app.app_permissions_waiting')
   return collapsed
-    ? <span className="absolute top-1 left-1 w-2 h-2 rounded-full bg-warn z-10" role="status" aria-label={label} title={label} />
+    ? <span className="absolute top-1/2 -translate-y-1/2 left-px w-2 h-2 rounded-full bg-warn z-10" role="status" aria-label={label} title={label} />
     : <span className="shrink-0 flex items-center text-warn" role="status" aria-label={label} title={label}><ShieldAlert size={11} aria-hidden /></span>
 }
 
@@ -150,7 +207,11 @@ function PermissionsWaitingIndicator({ waiting, collapsed }: { waiting: boolean;
  * prior two-pipeline behavior without leaving per-id branches in the
  * renderer.
  */
-export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWaiting = false }: { navId: string; collapsed: boolean; appBadges: Record<string, number>; runState?: AppRunState; permissionsWaiting?: boolean }) {
+export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWaiting = false, appStatus }: {
+  navId: string; collapsed: boolean; appBadges: Record<string, number>; runState?: AppRunState; permissionsWaiting?: boolean
+  /** An installed app's update and attention marks. Host rows pass none. */
+  appStatus?: AppRailStatus
+}) {
   const surface = getBuiltinSurface(navId)
   // selectSurfaceBadgeCount caches per-navId so this stays referentially
   // stable across renders inside a `.map()`.
@@ -178,6 +239,7 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
     <>
       <ActivityIndicator count={activityCount} collapsed={collapsed} label={activityLabel} name={activityName} />
       <PermissionsWaitingIndicator waiting={permissionsWaiting} collapsed={collapsed} />
+      <AppStatusMarks status={appStatus} collapsed={collapsed} />
       <RunStateIndicator state={runState} collapsed={collapsed} label={runStateLabel(runState)} />
       <BadgeIndicator count={builtinCount} collapsed={collapsed} label={builtinLabel} name={badgeName(builtinCount)} />
       <BadgeIndicator count={dynamicCount} collapsed={collapsed} label={builtinLabel} name={badgeName(dynamicCount)} />
