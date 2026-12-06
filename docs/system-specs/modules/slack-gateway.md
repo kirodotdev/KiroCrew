@@ -1168,7 +1168,13 @@ take the hold in `cli.main` after argument parsing.
   counts as running). The app hosts the gateway then and its own updater owns the
   install, so the arm stays as it is, and `kirocrew update` prints the app's updater
   message and exits 0. The host is asked rather than `KIROCREW_DESKTOP_GATEWAY`,
-  which a terminal's `kirocrew` never carries.
+  which a terminal's `kirocrew` never carries. Each Windows PowerShell child here (the
+  signature read, the running-app probe, the helper) gets its environment without
+  `PSModulePath` (`_powershell_env`): a gateway started from PowerShell 7 carries 7's
+  module path, which makes 5.1 load 7's modules and exit non-zero, so a valid installer
+  read as unreadable. A restarting helper carries the gateway's own value as
+  `KC_GATEWAY_PSMODULEPATH`, and `Restart-Gateway` puts it back (or leaves the
+  variable unset when the gateway had none) before it starts the successor.
   `POST /api/restart` is the user restart that brings an armed update in: the
   boot after its re-exec applies it. It answers `409 work_in_flight` with the counts
   and the named holders for `{"force": false}` and restarts for the default and for `{"force": true}`. The UI asks in ONE place, the client wrapper in

@@ -719,3 +719,130 @@ class TestHandOff:
         monkeypatch.setattr(desktop.subprocess, "Popen", popen)
         assert desktop._spawn_detached(["x"]) == 99
         assert len(calls) == 2
+
+
+# --- the PowerShell children's environment ---------------------------------------------
+
+
+class TestPowerShellEnvironment:
+    """No Windows PowerShell 5.1 child inherits ``PSModulePath``.
+
+    A gateway started from PowerShell 7 carries 7's module path, and 5.1 loading
+    those modules exits non-zero, so a valid installer read as unreadable. Windows
+    upper-cases ``os.environ`` keys, so both spellings are covered.
+    """
+
+    @pytest.fixture(params=["PSModulePath", "PSMODULEPATH"])
+    def ps7_parent(self, request, monkeypatch):
+        monkeypatch.setenv(request.param, r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_TEST_PASSED_THROUGH", "kept")
+        return request.param
+
+    @staticmethod
+    def _parent_without_module_path() -> dict[str, str]:
+        return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+    def _capture_run(self, monkeypatch, stdout: str) -> dict:
+        seen: dict = {}
+
+        def run(argv, **kwargs):
+            seen["env"] = kwargs["env"]
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(desktop.subprocess, "run", run)
+        return seen
+
+    def test_the_signature_read_runs_without_the_module_path(
+        self, ps7_parent, monkeypatch, tmp_path
+    ):
+        seen = self._capture_run(monkeypatch, json.dumps(SIGNATURE))
+        desktop.read_signature(tmp_path / "x.exe")
+        assert seen["env"] == {
+            **self._parent_without_module_path(),
+            "KC_SIG_PATH": str(tmp_path / "x.exe"),
+        }
+
+    def test_the_running_app_probe_runs_without_the_module_path(
+        self, ps7_parent, headless, monkeypatch
+    ):
+        seen = self._capture_run(monkeypatch, "0")
+        desktop.desktop_app_running(headless)
+        assert seen["env"] == {
+            **self._parent_without_module_path(),
+            "KC_APP_PATHS": "\n".join(str(headless / n) for n in desktop.APP_EXECUTABLES),
+        }
+
+    @pytest.mark.parametrize("given", [None, {"_KIROCREW_ENV_OWNED_KEYS": "SLACK_X"}])
+    def test_the_helper_runs_without_the_module_path(self, ps7_parent, monkeypatch, given):
+        seen: dict = {}
+
+        class Proc:
+            pid = 7
+
+        def popen(argv, *, creationflags, **kwargs):
+            seen["env"] = kwargs["env"]
+            return Proc()
+
+        monkeypatch.setattr(desktop.subprocess, "Popen", popen)
+        env = None if given is None else {**os.environ, **given}
+        desktop._spawn_detached(["powershell.exe"], env=env)
+        assert seen["env"] == {**self._parent_without_module_path(), **(given or {})}
+
+    def test_a_restarting_helper_hands_the_module_path_to_the_successor(
+        self, ps7_parent, host, monkeypatch
+    ):
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(desktop, "restart_argv", lambda: ("python.exe", "-m", "kiro_crew"))
+        spawned: list[tuple[list[str], dict]] = []
+        desktop.hand_off(
+            host.prepare(),
+            wait_pids=(11,),
+            restart=True,
+            spawn=lambda argv, env=None: spawned.append((argv, env)) or 1,
+        )
+        argv, env = spawned[0]
+        assert env[desktop.SUCCESSOR_MODULE_PATH_ENV] == os.environ[ps7_parent]
+        script = base64.b64decode(argv[-1]).decode("utf-16-le")
+        restart = script[script.index("function Restart-Gateway") : script.index("Start-Process")]
+        name = desktop.SUCCESSOR_MODULE_PATH_ENV
+        assert f"$env:PSModulePath = $env:{name}" in restart
+        assert f"Remove-Item Env:{name}" in restart
+
+    def test_a_gateway_without_a_module_path_hands_none_on(self, host, monkeypatch):
+        for key in [k for k in os.environ if k.upper() == "PSMODULEPATH"]:
+            monkeypatch.delenv(key)
+        monkeypatch.setenv(desktop.SUCCESSOR_MODULE_PATH_ENV, "stale")
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(desktop, "restart_argv", lambda: ("python.exe", "-m", "kiro_crew"))
+        envs: list[dict] = []
+        desktop.hand_off(
+            host.prepare(),
+            wait_pids=(11,),
+            restart=True,
+            spawn=lambda argv, env=None: envs.append(env) or 1,
+        )
+        assert desktop.SUCCESSOR_MODULE_PATH_ENV not in envs[0]
+
+    @pytest.mark.parametrize(
+        ("reported", "returncode", "code"),
+        [
+            ({**SIGNATURE, "status": "NotSigned", "signer": ""}, 0, "ERR_SIGNATURE"),
+            ({**SIGNATURE, "status": "HashMismatch"}, 0, "ERR_SIGNATURE"),
+            ({**SIGNATURE, "signer": "Someone Else"}, 0, "ERR_SIGNER"),
+            (SIGNATURE, 1, "ERR_SIGNATURE"),
+        ],
+    )
+    def test_an_unsigned_or_tampered_installer_is_still_refused(
+        self, ps7_parent, monkeypatch, tmp_path, reported, returncode, code
+    ):
+        def run(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, returncode, stdout=json.dumps(reported), stderr=""
+            )
+
+        monkeypatch.setattr(desktop, "_powershell", lambda: "powershell.exe")
+        monkeypatch.setattr(desktop.subprocess, "run", run)
+        with pytest.raises(desktop.DesktopUpdateError) as err:
+            desktop.verify_signature(tmp_path / "x.exe", PUBLISHERS)
+        assert err.value.code == getattr(desktop, code)
