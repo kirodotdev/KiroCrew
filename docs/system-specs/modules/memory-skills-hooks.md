@@ -2672,9 +2672,12 @@ a press during a timed read makes it show. While such a read waits for a layout
 build, the build's stages are listed under its bar (the loading card's, or the
 one under Refresh, `GraphBar`), as during any build; while the tiles are read,
 one stage `Reading memories` with the memories read of the overview's total
-(`build_phase_read`, `build_count`). The fresh read after a failed gone check
-shows the same loading card and stage, since nothing of the dropped picture is
-drawn. The bar under Refresh follows the
+(`build_phase_read`, `build_count`). While the fresh read after a failed gone
+check runs, nothing of the dropped picture is drawn or takes input, and nothing
+moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
+fieldset, with the last kind counts), only the canvas is cleared, and the same
+stage shows inside it (`GraphRereading`), entering after 300 ms so a read that
+ends sooner shows only the cleared canvas. The bar under Refresh follows the
 loading card's rules: an empty track before a number, a sweep only after 3 s
 with none, and a sweep fades before a fill. The drawn picture stays usable
 (pan, zoom, tap, search, box select) until the read is done; then the new one is
@@ -2737,8 +2740,25 @@ reply that is not a success), an answer that is not a ready overview with a list
 of ids (a layout being rebuilt, a missing or malformed list), and `gone: null`
 (another build, process or redaction set, a token older than the kept removals)
 all drop the picture, here and in the browser's store, and read it again; only
-when that read fails too does the load error show, with Retry. An answer for a picture since replaced checks the new one
-at once. Every drop, and every swap to a picture of another build, runs the tab's
+when that read fails too, or the check on that fresh read's own picture fails
+too, does the load error show, with Retry, and no further read starts until
+Retry. An answer for a picture since replaced checks the new one at once, and
+every picture a read swaps in is checked at once (`checks`). A picture from the
+browser's store is drawn only until its first check answers: it takes no
+hover, tap or key input (`answering`).
+
+One writer sets what is drawn (`useGraphPicture`'s `commit`), and one drops it
+(`invalidate`). Every writer that waits on the network (a read, the stored copy,
+the topic names, a view's titles) takes the store's generation when it starts;
+a forget, an edit, a check that cannot answer and a refusal move it, and
+`commit` drops an answer begun under an older one. A drop also stops the read
+in flight, and the fresh read carries on as asked (a person's Refresh stays
+theirs, reconciled first). Every id a gone check names, held by the picture or
+not, and every id forgotten here, joins the store's gone list for the page's
+life; `commit` takes those out of every picture it sets, so a read begun before
+the check cannot draw one. The picture, names and titles are never changed in
+place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
+`pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
 one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
 a drop is seen even when the next picture lands before a render without one):
 the box selection and its count, an opened detail, the search hits (asked again),
