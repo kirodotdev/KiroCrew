@@ -751,8 +751,9 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     First what a chat turn runs before it claims its session, so the run starts
     on a session with the chat's current project, agent and Kiro account: a
     session reset the chat owes lands when no turn holds the chat, and a session
-    left on a previous account is retired. A session that still owes either is
-    not used, since the chat's next turn would stop a run started on it; the
+    left on a previous account is retired. A session still marked for retiring,
+    or owing a reset that would tear it down (``_pending_reset_stops_session``),
+    is not used, since the chat's next turn would stop a run started on it; the
     background start stands down for it the same way.
 
     A chat whose turn runs, or whose process is up while it is idle, has one,
@@ -764,6 +765,7 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     """
     from kiro_crew.dashboard.chat_runner import (
         _consume_pending_reset,
+        _pending_reset_stops_session,
         _retire_sessions_on_identity_change,
         schedule_eager_spawn,
     )
@@ -775,7 +777,7 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     if not slot.running:
         await _consume_pending_reset(state, slot)
     await _retire_sessions_on_identity_change(state)
-    if slot._pending_reset_history_key or state.sessions.is_retiring(key) is True:
+    if _pending_reset_stops_session(state, slot) or state.sessions.is_retiring(key) is True:
         return None
     provider = await _inspect_live_provider(state, key)
     if provider is not None:

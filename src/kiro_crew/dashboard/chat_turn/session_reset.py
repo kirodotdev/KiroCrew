@@ -309,6 +309,22 @@ def _session_runs_in_slot_project(state: DashboardState, slot: _ChatSlot, key: s
     return isinstance(cwd, str) and cwd == project
 
 
+def _pending_reset_stops_session(state: DashboardState, slot: _ChatSlot) -> bool:
+    """Whether the session reset *slot* owes would tear its live session down when it lands.
+
+    False with none owed, and for one that only project changes armed while the
+    session under its key already runs in the chat's project, which
+    :func:`_consume_pending_reset` spends with no teardown.
+    """
+    pending_key = slot._pending_reset_history_key
+    if not pending_key:
+        return False
+    return not (
+        getattr(slot, "_pending_reset_project_only", False)
+        and _session_runs_in_slot_project(state, slot, pending_key)
+    )
+
+
 async def _consume_pending_reset(
     state: DashboardState, slot: _ChatSlot, *, allow_discard: bool = False, own_turn: bool = False
 ) -> bool:

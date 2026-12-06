@@ -898,6 +898,30 @@ async def test_a_launch_into_a_chat_owing_a_reset_its_turn_holds_is_refused_unse
     assert rt.calls == [] and chat.rows == []
 
 
+async def test_a_launch_during_a_turn_starts_when_the_owed_reset_stops_nothing(kas, tmp_path):
+    # Given: a chat whose turn runs on a live Kiro Agent session already in the
+    # chat's project, owing a reset only the project pick armed, which its end
+    # spends with no teardown
+    rt, sessions = _kas_session()
+    sessions.provider.cwd = str(tmp_path)
+    chat = _Chat(
+        str(tmp_path),
+        running=True,
+        _pending_reset_history_key="dashboard:chat-1",
+        _pending_reset_project_only=True,
+    )
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        assert resp.status == 200, await resp.text()
+
+    # Then: the run started on that session
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+
+
 async def test_an_idle_chats_owed_reset_lands_before_the_run_starts(kas, tmp_path, monkeypatch):
     from kiro_crew.dashboard import chat_runner
 
