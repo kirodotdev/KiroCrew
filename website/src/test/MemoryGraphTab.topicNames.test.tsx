@@ -465,6 +465,34 @@ describe('topic names in the memories view', () => {
     expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
   })
 
+  it('a name a pan hid past the canvas edge takes no press; the press goes to what is under it', async () => {
+    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    renderTab()
+    const g = await drawn(5)
+    await zoomIn(g, 3)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    const shown = names()
+    finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 300, 200)
+    for (let i = 1; i <= 16; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
+    const hidden = shown.find(el => el.style.filter === 'opacity(0)')!
+    expect(hidden).toBeTruthy()
+    // A point of the hidden name that is still on the canvas.
+    const [dx, dy] = hidden.style.translate.split(' ').map(parseFloat)
+    const x = Math.max(1, parseFloat(hidden.style.left) + dx + 1), y = Math.max(1, parseFloat(hidden.style.top) + dy + 1)
+    // Partly on the canvas: the press point lies inside its box.
+    expect(parseFloat(hidden.style.left) + dx + parseFloat(hidden.style.width)).toBeGreaterThan(x)
+    const canvas = screen.getByTestId('memory-graph-canvas').getBoundingClientRect()
+    const k = g.view.k
+    act(() => (g.config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: canvas.left + x, clientY: canvas.top + y })))
+    for (let i = 0; i < 20; i++) await clock.frame(16)
+    expect(g.view.k).toBe(k)
+    finger('pointerup', window, -150, 200)
+  })
+
   it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
     // Zoomed in, 'topic' is named on 'dd' mid-canvas and 'other' on 'ee' to its right.
     const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
