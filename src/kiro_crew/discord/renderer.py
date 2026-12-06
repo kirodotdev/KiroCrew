@@ -595,10 +595,13 @@ class DiscordRenderer(Renderer):
         A length rotation and a steer boundary both drop the part's text once it is
         sealed and move on, so a part whose every send failed is gone for good while
         the parts after it still go out. Without a mark the reader sees the parts on
-        either side of the gap as one continuous answer. A part with nothing to send
-        attempts nothing and gets no mark; a part whose fallback send landed is
-        delivered and gets none. ``components`` and ``extract_uploads`` pass through
-        to :meth:`_seal_current`; a steer seal is semantic, so it extracts.
+        either side of the gap as one continuous answer. The final seal drops its part
+        too, as the turn ends, and a lost last part leaves the parts above it, or a
+        live bubble stopped mid-sentence, reading as the whole answer. A part with
+        nothing to send attempts nothing and gets no mark; a part whose fallback send
+        landed is delivered and gets none. ``components`` and ``extract_uploads`` pass
+        through to :meth:`_seal_current`; a steer seal and the final seal are
+        semantic, so they extract.
 
         The notice is not counted as a delivery: ``delivery_failed`` stays about
         whether any of the reply reached the reader.
@@ -1491,7 +1494,7 @@ class DiscordRenderer(Renderer):
         # by construction, which is what this snapshot is for; the canonical text
         # history and the transcript read is untouched.
         self._delivery_text = self._with_turn_footer(self._segment_text())
-        await self._seal_current(components=components)
+        await self._seal_rotated_part(components=components, extract_uploads=True)
         await self._maybe_send_redaction_notice()
 
     def bind_context_source(self, provider: "LLMProvider | None") -> None:
