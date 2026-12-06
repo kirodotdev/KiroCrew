@@ -68,7 +68,7 @@ class _Provider:
         self.supports_steer = True
         self.supports_refusal_steer = True
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         return True
 
