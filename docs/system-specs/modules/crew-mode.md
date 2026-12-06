@@ -5411,9 +5411,11 @@ parts:
   session's merged spec's hooks on KAS (`spec_hooks._agent_spec` with the
   session key, via `mate_worker.mate_service_scope_spec`), on a chat turn and on
   a sub-agent or task-runner turn alike (`spec_hooks.provider_session_key` reads
-  the key from a shared client or a dedicated provider's `_client`). **Nothing from the
-  file reaches the conductor:** a Bot's chat runs the stock conductor spec,
-  hooks, permissions and tool settings included. Owner decision:
+  the key from a shared client or a dedicated provider's `_client`). A KAS session
+  that runs the Bot's key as its agent (`agent.default_agent` naming it, say) is
+  handed the file and fires its hooks (`kas_project_hooks.kas_handed_mate_file`).
+  **Nothing from the file reaches the conductor:** a Bot's chat runs the stock
+  conductor spec, hooks, permissions and tool settings included. Owner decision:
   `docs/decisions/2026-11-02-a-crewmates-worker-carries-its-template-policy.md`.
   **Per-tool limits are hidden, never a refusal:** every
   `mcpServers.<name>.disabledTools` entry -- the base's own and the file's,
