@@ -336,6 +336,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         BROADCAST_TIMEOUT_CODE,
         BROADCAST_VIA,
         MAX_SEND_MESSAGE_CHARS,
+        _broadcast_clock,
         _DeliveryProgress,
         _neutralize_send_provenance,
         _retain_orphaned_steer_delivery,
@@ -501,6 +502,8 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.agent_sdk.provider_identity import is_claude_code  # noqa: F401
     from kiro_crew.apps.user_session_reach import app_allows_user_session_reach  # noqa: F401
     from kiro_crew.apps.user_session_reach import prime_user_session_reach  # noqa: F401
+    from kiro_crew.broadcast_budget import BROADCAST_DELIVERY_BUDGET_SECS  # noqa: F401
+    from kiro_crew.broadcast_budget import BROADCAST_NOT_SENT_CODE  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.loader import _workspace_name_for_dir  # noqa: F401
     from kiro_crew.config.loader import default_project_dir  # noqa: F401

@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 from urllib.parse import quote
 
+from kiro_crew.broadcast_budget import BROADCAST_DELIVERY_BUDGET_SECS, BROADCAST_NOT_SENT_CODE
 from kiro_crew.conductor_patrol import reply_line
 from kiro_crew.mcp_dashboard_caller_scope import (
     CREW_MODE_FOLDER_NOTE,
@@ -1025,8 +1026,13 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
             # the deliveries are sequential, then given the shared response margin:
             # the client budget must EXCEED the backend's worst-case delivery time,
             # never merely equal it, or the per-target report can still be lost.
+            # The backend stops starting deliveries at `BROADCAST_DELIVERY_BUDGET_SECS`,
+            # which keeps this budget inside kiro-cli's 120 s ceiling on the whole call.
             timeout=(
-                MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS
+                min(
+                    MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS,
+                    BROADCAST_DELIVERY_BUDGET_SECS,
+                )
                 + BROADCAST_RESPONSE_MARGIN_SECS
             ),
             session_key=ctx.caller_key,
@@ -1081,6 +1087,16 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
             lines.append(
                 f"  \u2705 `{target}` — queued until its turn ends{fell_back}"  # emoji-ok: tool text, the glyph of its sibling rows
             )
+    not_sent = [
+        str(row.get("target", "")) for row in rows if row.get("code") == BROADCAST_NOT_SENT_CODE
+    ]
+    if not_sent:
+        lines.append(
+            "The broadcast ran out of time before "
+            + ", ".join(f"`{name}`" for name in not_sent)
+            + ": nothing was sent to them. Send again with only these targets; "
+            "the other rows were already handled."
+        )
     if delivered < requested:
         lines.append(
             "Some targets were not reached — the rows above say which and why. "

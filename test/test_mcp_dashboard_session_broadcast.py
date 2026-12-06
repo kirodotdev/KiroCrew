@@ -78,10 +78,11 @@ class TestBroadcastForwarding:
         delivered — discarding the per-target report, and inviting a retry that
         delivers the whole message twice.
 
-        Asserted from the named cap, per-target allowance, and response margin so
-        a change to any one moves the expected timeout with it. The strict
-        inequality is the contract: equality leaves no time for the per-target
-        gate and audit work, the broadcast audit write, or the HTTP response.
+        Asserted from the named cap, per-target allowance, delivery budget and
+        response margin so a change to any one moves the expected timeout with it.
+        The strict inequality is the contract: equality leaves no time for the
+        per-target gate and audit work, the broadcast audit write, or the HTTP
+        response.
         """
         _, sent = _bc(
             {"message": "stop", "mode": "steer", "all": True},
@@ -89,10 +90,58 @@ class TestBroadcastForwarding:
         )
         timeout = sent.timeout
         assert timeout is not None
-        worst_case_delivery = md.MAX_BROADCAST_TARGETS * md.BROADCAST_TARGET_ALLOWANCE_SECS
+        worst_case_delivery = min(
+            md.MAX_BROADCAST_TARGETS * md.BROADCAST_TARGET_ALLOWANCE_SECS,
+            md.BROADCAST_DELIVERY_BUDGET_SECS,
+        )
         assert timeout == worst_case_delivery + md.BROADCAST_RESPONSE_MARGIN_SECS
         assert timeout > worst_case_delivery
         assert timeout > 30, "the default would expire mid-fleet"
+
+    def test_the_request_timeout_fits_inside_kiro_clis_mcp_call(self) -> None:
+        """kiro-cli ends a whole MCP call at its own ceiling; a request that outlasts
+        it loses the per-target report while the gateway keeps delivering, and a
+        retry then delivers twice."""
+        from kiro_crew.acp.kas_settings_mcp import KIRO_CLI_MCP_TIMEOUT_MS
+
+        _, sent = _bc(
+            {"message": "stop", "mode": "steer", "all": True},
+            {"ok": True, "mode": "steer", "requested": 0, "delivered": 0, "results": []},
+        )
+        assert sent.timeout is not None
+        assert sent.timeout < KIRO_CLI_MCP_TIMEOUT_MS / 1000
+        assert md.BROADCAST_DELIVERY_BUDGET_SECS >= md.BROADCAST_TARGET_ALLOWANCE_SECS
+
+    def test_targets_not_sent_are_named_for_a_resend(self) -> None:
+        out, _ = _bc(
+            {"message": "stop", "mode": "queue", "all": True},
+            {
+                "ok": True,
+                "mode": "queue",
+                "requested": 3,
+                "delivered": 1,
+                "results": [
+                    _row("chat-2"),
+                    {"target": "chat-3", "ok": False, "code": "delivery_timeout", "error": "x"},
+                    {
+                        "target": "chat-4",
+                        "ok": False,
+                        "code": md.BROADCAST_NOT_SENT_CODE,
+                        "error": "nothing was sent to it",
+                    },
+                ],
+            },
+        )
+        (resend,) = [line for line in out.splitlines() if "ran out of time" in line]
+        assert "`chat-4`" in resend and "Send again with only these targets" in resend
+        assert "chat-3" not in resend and "chat-2" not in resend
+
+    def test_a_report_with_no_skipped_target_has_no_resend_line(self) -> None:
+        out, _ = _bc(
+            {"message": "stop", "mode": "queue", "all": True},
+            {"ok": True, "mode": "queue", "requested": 1, "delivered": 1, "results": [_row("c")]},
+        )
+        assert "ran out of time" not in out
 
     def test_all_true_is_forwarded_and_no_targets_key_is_invented(self) -> None:
         """`all: true` is the opt-in to every created session; it travels as a bare

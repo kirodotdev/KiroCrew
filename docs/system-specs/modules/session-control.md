@@ -193,6 +193,17 @@ with no ceiling beneath it, so a wedged session can outlast any request budget.
 Each delivery therefore runs under `BROADCAST_TARGET_ALLOWANCE_SECS` and is
 cancelled on expiry, yielding a `delivery_timeout` row and continuing.
 
+The whole fan-out also shares one budget, `BROADCAST_DELIVERY_BUDGET_SECS`
+(`kiro_crew/broadcast_budget.py`). kiro-cli ends a whole MCP tool call at 120 s
+(`kas_settings_mcp.KIRO_CLI_MCP_TIMEOUT_MS`), well below
+`MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS`. A call cut off there
+loses the per-target report while the gateway keeps delivering, so a retry sends
+the message again to the targets that already have it. A delivery therefore starts
+only while a full per-target allowance still fits in the budget. Every target after
+that gets a `not_sent` row (`BROADCAST_NOT_SENT_CODE`): nothing was sent to it, so
+re-sending to it alone is safe. The MCP tool names those targets on one line that
+tells the caller to send again with only them.
+
 The bound wraps the whole `send_to_target` call. Cancellation can therefore land
 at `await asyncio.to_thread(sel)` or `await prewarm_enabled_check()` before
 `authorize_target`, as well as at the steer RPC after the text was registered.
@@ -224,7 +235,9 @@ direction for a delivery whose authorization stopped being re-checkable. The
 bound's value tracks the per-target allowance the MCP client spends on the same
 call (`BROADCAST_TARGET_ALLOWANCE_SECS`), since a per-delivery ceiling above the
 client's per-target share would let a full audience expire the one HTTP request
-and discard the per-target report the verb exists to produce.
+and discard the per-target report the verb exists to produce. The client sizes that
+request as the smaller of the cap times the allowance and the delivery budget, plus
+`BROADCAST_RESPONSE_MARGIN_SECS`, which keeps it inside kiro-cli's call ceiling.
 
 `session_status` is read-only and is the roster half of the same picture. It
 answers a question no source can answer alone: live slots know what is RUNNING

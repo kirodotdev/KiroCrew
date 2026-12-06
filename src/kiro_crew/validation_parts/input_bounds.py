@@ -51,7 +51,8 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # names this line; lower this one and it names it too. Note the second consumer of
 # this number: ``mcp_dashboard`` sizes its one HTTP request as
 # ``cap * BROADCAST_TARGET_ALLOWANCE_SECS + BROADCAST_RESPONSE_MARGIN_SECS``, so
-# the worst-case broadcast request budget moves with it (50 -> 260s).
+# the worst-case broadcast request budget moves with it, up to the whole-fan-out
+# ceiling ``broadcast_budget.BROADCAST_DELIVERY_BUDGET_SECS``.
 #
 # It lives HERE, with the other input bounds, because the argument schema and the
 # verb must refuse at the same number: two literals would let one layer enforce a

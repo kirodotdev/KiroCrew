@@ -8,12 +8,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.broadcast_budget import BROADCAST_DELIVERY_BUDGET_SECS, BROADCAST_NOT_SENT_CODE
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
@@ -1028,6 +1030,10 @@ BROADCAST_MODES = ("queue", "steer")
 BROADCAST_TIMEOUT_CODE = "delivery_timeout"
 
 
+#: The clock the broadcast's delivery budget is measured on.
+_broadcast_clock = time.monotonic
+
+
 _TIMEOUT_RETAINED = "retained"
 
 
@@ -1288,7 +1294,32 @@ async def broadcast_to_targets(
     timeout_prompt = _SEND_PROVENANCE.format(
         caller=caller_key or "unknown", via=BROADCAST_VIA
     ) + _neutralize_send_provenance(sanitize_outbound(body))
-    for name in audience:
+    # The whole fan-out shares one budget (`BROADCAST_DELIVERY_BUDGET_SECS`) that
+    # keeps the report inside the caller's MCP call. A delivery starts only while a
+    # full per-target allowance still fits, so the last one cannot overrun it; every
+    # target after that gets a not-sent row the caller may safely send to again.
+    deadline = _broadcast_clock() + BROADCAST_DELIVERY_BUDGET_SECS
+    for index, name in enumerate(audience):
+        if deadline - _broadcast_clock() < BROADCAST_TARGET_ALLOWANCE_SECS:
+            skipped = audience[index:]
+            logger.warning(
+                "session_broadcast: delivery budget of %.3gs spent; %d target(s) not sent",
+                BROADCAST_DELIVERY_BUDGET_SECS,
+                len(skipped),
+            )
+            results.extend(
+                {
+                    "target": skipped_name,
+                    "ok": False,
+                    "code": BROADCAST_NOT_SENT_CODE,
+                    "error": (
+                        "the broadcast ran out of time before this target, so nothing "
+                        "was sent to it. Re-sending the same text to this target is safe"
+                    ),
+                }
+                for skipped_name in skipped
+            )
+            break
         try:
             timeout_slot = _resolve_slot(state, name)
         except SessionControlError:

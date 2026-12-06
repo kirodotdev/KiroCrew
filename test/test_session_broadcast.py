@@ -451,6 +451,49 @@ class TestTheCap:
         assert sc.MAX_BROADCAST_TARGETS >= MAX_SLOTS_PER_CREATOR
 
 
+class TestTheDeliveryBudget:
+    """A full audience of slow targets must still answer inside the caller's MCP call."""
+
+    def test_targets_past_the_budget_are_reported_not_sent_and_never_delivered(
+        self, tmp_path, monkeypatch
+    ):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        names = [f"chat-{i}" for i in range(2, 2 + sc.MAX_BROADCAST_TARGETS)]
+        for name in names:
+            _child(state, name, caller)
+        now = [0.0]
+        monkeypatch.setattr(sc, "_broadcast_clock", lambda: now[0])
+
+        class _SlowSends(_Sends):
+            async def __call__(self, state, **kwargs):
+                # Each target takes its whole allowance on the injected clock.
+                now[0] += sc.BROADCAST_TARGET_ALLOWANCE_SECS
+                return await super().__call__(state, **kwargs)
+
+        sends = _SlowSends()
+        out = _patched(state, caller, sends)
+
+        fit = int(sc.BROADCAST_DELIVERY_BUDGET_SECS // sc.BROADCAST_TARGET_ALLOWANCE_SECS)
+        assert 0 < fit < len(names), "the budget must cut a full slow audience"
+        assert now[0] <= sc.BROADCAST_DELIVERY_BUDGET_SECS
+        ordered = sorted(names)
+        assert sends.targets() == ordered[:fit]
+        assert out["requested"] == len(names) and out["delivered"] == fit
+        skipped = out["results"][fit:]
+        assert [row["target"] for row in skipped] == ordered[fit:]
+        assert all(row["code"] == sc.BROADCAST_NOT_SENT_CODE for row in skipped)
+        assert all(not row["ok"] and "safe" in row["error"] for row in skipped)
+
+    def test_a_fast_audience_spends_no_budget_and_reaches_everyone(self, tmp_path):
+        state = _make_state(tmp_path)
+        caller = _slot(state, "chat-1")
+        names = [f"chat-{i}" for i in range(sc.MAX_BROADCAST_TARGETS)]
+        sends = _Sends()
+        out = _patched(state, caller, sends, targets=names)
+        assert not any(row.get("code") == sc.BROADCAST_NOT_SENT_CODE for row in out["results"])
+
+
 # ── The two modes ────────────────────────────────────────────────────────────
 
 
