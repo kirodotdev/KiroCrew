@@ -2894,7 +2894,8 @@ hook ChatPage uses. The gateway re-checks
 under the slot lock, and a refusal shows above the composer as "Couldn't
 continue" with the gateway's reason; a turn starting retires it. An error card
 with a remedy of its own (a context overflow, a repeated session start, a
-refused feature request, a refused app agent) withholds Resume from the composer
+refused feature request, a refused app agent, a start on an install an update
+removed) withholds Resume from the composer
 too, through the one predicate `newestErrorOwnsRecovery` that ChatPage reads. A
 sign-in error (`auth_required`, or `kiro_cli_sign_in` for kiro-cli's own
 sign-in) is not one of them: the press works once the sign-in lands, so the

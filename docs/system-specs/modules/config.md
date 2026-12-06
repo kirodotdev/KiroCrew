@@ -2715,7 +2715,9 @@ selection write, or admission step spawned no agent and is logged without
 counting. A start Windows policy refused (`AcpSpawnBlocked`, read by its
 `windows_spawn_blocked` tag) goes to the cap at its first failure, logged at ERROR
 and with no stop row of its own: every retry meets the same policy, and the user's next
-message shows the policy card itself. Pinned by
+message shows the policy card itself. A start refused because an update removed the
+install the gateway runs from (`AcpInstallRemoved`, read by its `install_removed` tag)
+goes to the cap the same way. Pinned by
 `test/test_eager_spawn_start_backoff.py`.
 
 `register_app` (`apps/bridges_register.py`) backs the from-source recovery with a **visible

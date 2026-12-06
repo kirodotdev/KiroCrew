@@ -269,7 +269,7 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Eleven structural tags, read here without looking at the prose. Four are set
+    Twelve structural tags, read here without looking at the prose. Four are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``) and a context overflow
@@ -295,9 +295,12 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     dedicated client); its row lets a feature-request chat offer the form. The
     ninth, ``windows_spawn_blocked``, is set where Windows policy refused the
     agent binary at spawn (``AcpSpawnBlocked``); its row carries a notice token
-    naming the file. The tenth, ``mcp_readiness_timeout``, is set where Crew's
-    managed MCP servers missed the KAS readiness deadline; its row carries a
-    notice token so the card reads plainly. The eleventh, ``model_unavailable``,
+    naming the file. The tenth, ``install_removed``, is set where an update removed
+    the folder this gateway runs from (``AcpInstallRemoved``); its row carries a
+    notice token naming the missing interpreter. The eleventh,
+    ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
+    KAS readiness deadline; its row carries a notice token so the card reads
+    plainly. The twelfth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -385,6 +388,17 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return gn.gateway_notice_meta(
             gn.GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED,
             binary=binary if isinstance(binary, str) else "",
+        )
+    if getattr(exc, "install_removed", False) is True:
+        # An update removed the folder this gateway runs from (``AcpInstallRemoved``):
+        # the token words the card, naming the missing interpreter, in the reader's
+        # language.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        path = getattr(exc, "executable", "")
+        return gn.gateway_notice_meta(
+            gn.GATEWAY_NOTICE_INSTALL_REMOVED,
+            path=path if isinstance(path, str) else "",
         )
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
