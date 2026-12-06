@@ -548,6 +548,29 @@ def test_a_permission_for_a_tag_this_computer_lacks_is_not_recorded(tmp_path, mo
     assert "tag-grants: 1 agent permission(s) not restored: no such tag on this computer" in output
 
 
+def test_a_tag_that_already_has_a_grant_row_records_no_pending_grant(tmp_path, monkeypatch, capsys):
+    """A settled tag keeps no pending entry, carried or left over, and none is reported."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    _restored_host(tmp_path, monkeypatch, bundle)
+    # The tag got a row on this computer while its earlier pending entry stayed
+    # (a drop that failed after a decision, for example).
+    chat_tag_grants.mint_grant(ADD_ONLY, policy="none", status=True)
+    assert ADD_ONLY in chat_tag_grants.read_pending_grants()
+    capsys.readouterr()
+
+    assert snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()]) == 0
+
+    assert chat_tag_grants.read_pending_grants() == {ADD_REMOVE: ("add-remove", False)}
+    chat_tag_grants.refresh_cache()
+    assert chat_tag_grants.resolve_grant(ADD_ONLY) == ("none", True)
+    output = capsys.readouterr().out
+    assert (
+        "tag-grants: 1 agent permission(s) not restored: "
+        "the tag already has a permission on this computer"
+    ) in output
+    assert "tag-grants: 1 agent permission(s) carried as pending" in output
+
+
 def test_a_move_to_a_new_computer_keeps_the_carried_grants_pending(tmp_path, monkeypatch):
     """A move to a new computer: the bundle brings the tag list, so the restore offers its grants."""
     src = _host(tmp_path, monkeypatch, "source")

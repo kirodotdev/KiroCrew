@@ -106,10 +106,22 @@ def restore_pending_grants(snap: Path) -> None:
             "no such tag on this computer"
         )
         carried = {tag_id: row for tag_id, row in carried.items() if tag_id in known}
+    # A tag this computer already settled has a grant row: the tag manager never
+    # offers a pending entry for it, so one would only linger, unconfirmable.
+    chat_tag_grants.refresh_cache()
+    with_row = {tag_id for tag_id in known if chat_tag_grants.has_grant_row(tag_id)}
+    settled = carried.keys() & with_row
+    if settled:
+        print(
+            f"  ↩  tag-grants: {len(settled)} agent permission(s) not restored: "
+            "the tag already has a permission on this computer"
+        )
+        carried = {tag_id: row for tag_id, row in carried.items() if tag_id not in settled}
     try:
         # Always, even with nothing left to add: this is what prunes pending
-        # entries for tags that left the list without the delete route.
-        chat_tag_grants.add_pending_grants(carried, keep=known)
+        # entries for tags that left the list without the delete route, or
+        # that this computer settled since.
+        chat_tag_grants.add_pending_grants(carried, keep=known - with_row)
     except (OSError, RuntimeError) as exc:
         print(f"  ↩️  tag-grants: could not record the carried grants ({exc})")
         return
