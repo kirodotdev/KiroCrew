@@ -26,7 +26,7 @@ from kiro_crew import snapshot as snap
 from kiro_crew.dashboard import chat_tag_grants, chat_tags, token_secret
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 ADD_REMOVE = "0a1b2c3d4e5f"
 ADD_ONLY = "abcdef012345"
@@ -647,13 +647,30 @@ async def _let_the_cancel_unwind() -> None:
 async def _settle_paused_delete(
     task: asyncio.Future, release: threading.Event, finished: threading.Event
 ) -> BaseException | object:
-    """Release the paused worker, wait until it has returned, then settle the handler.
+    """Release the paused worker and settle the handler, within the shared timeout.
 
     Runs on every exit, a failed assertion included, so neither the worker thread nor
-    the handler can write after the fixture resets the environment.
+    the handler can write after the fixture resets the environment. It never raises:
+    a cleanup problem comes back as the outcome, so a failed assertion in the test is
+    the error the run reports, not a cleanup timeout that replaced it.
     """
     release.set()
-    await async_wait_until(finished.is_set, describe=lambda: "paused worker still running")
+    worker_lost: BaseException | None = None
+    try:
+        await async_wait_until(
+            finished.is_set,
+            timeout=default_timeout(),
+            describe=lambda: "paused worker still running",
+        )
+    except Exception as exc:  # reported below; the handler is settled either way
+        worker_lost = exc
+    # The handler may still owe the pending restore after the worker returned, so it
+    # gets its own bound rather than relying on the worker's signal.
+    done, _pending = await asyncio.wait({task}, timeout=default_timeout())
+    if not done:
+        return AssertionError("delete handler still running after the shared timeout (lost run)")
+    if worker_lost is not None:
+        return worker_lost
     (outcome,) = await asyncio.gather(task, return_exceptions=True)
     return outcome
 
