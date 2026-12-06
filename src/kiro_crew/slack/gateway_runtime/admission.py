@@ -150,9 +150,12 @@ def _start_adaptive_controller(
 
     async def _gate_stats() -> dict:
         # The controller reads only ``admission`` (spawn_gate, host_budget), so it
-        # skips the daemon's stub fallback log read it never uses.
+        # skips the daemon's stub fallback log read and the per-backend /proc RSS
+        # walk, neither of which it uses.
         mgr = self._mcp_gateway_manager
-        return {} if mgr is None else await mgr.stats(include_fallbacks=False)
+        return (
+            {} if mgr is None else await mgr.stats(include_fallbacks=False, include_backends=False)
+        )
 
     def _runner_lane_stats() -> dict | None:
         # The runner admission is wired, re-wired and torn down over the

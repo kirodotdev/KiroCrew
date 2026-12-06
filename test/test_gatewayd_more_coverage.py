@@ -371,6 +371,39 @@ class TestControlFrames:
         assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
 
     @pytest.mark.asyncio
+    async def test_stats_skips_the_backend_rss_walk_when_the_caller_opts_out(self, peer_ok):
+        """A ``backends: false`` stats request skips the per-backend /proc RSS walk.
+
+        ``metrics_snapshot_async`` walks ``/proc`` for each pooled backend's RSS off
+        the loop. The adaptive controller samples this frame every few seconds and
+        reads only ``admission``, so it opts out of that walk (and the fallback read)."""
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(
+            _ScriptedReader({"type": "stats", "backends": False, "fallbacks": False}), writer, pool
+        )
+
+        pool.metrics_snapshot_async.assert_not_awaited()
+        assert writer.frames()[0] == {"type": "stats"}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_backend_snapshot_for_a_default_caller(
+        self, peer_ok, monkeypatch
+    ):
+        """Absent the ``backends`` key the reply still carries the backend snapshot, so
+        every caller but the controller is unchanged."""
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+        monkeypatch.setattr(gw, "stub_fallback_counts", lambda: _fb)
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, pool)
+
+        pool.metrics_snapshot_async.assert_awaited()
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
+
+    @pytest.mark.asyncio
     async def test_abort_frame_cancels_in_flight_work_for_the_named_runtime(self, peer_ok):
         conn = gw._StubConn("stub-abort", [7777], "demo-mcp", None)
         gw._conn_index_add(conn)
