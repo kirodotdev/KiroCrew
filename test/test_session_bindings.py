@@ -370,7 +370,6 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "stop_turn": ("function", True, "67ebfe2370a5", "teardown"),
     "suppress_replay_persistently": ("function", False, "958babeb61c8", "turn_context"),
     "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
-    "take_first_turn": ("function", False, "cd35fa013b35", "claims"),
     "teardown_scope": ("function", False, "30ab529c41c2", "teardown"),
     "tearing_down": ("function", False, "cc5b7dd151c6", "teardown"),
     "touch": ("function", False, "1eda252b53bd", "claims"),
