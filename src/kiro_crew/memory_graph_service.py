@@ -90,8 +90,8 @@ BACKGROUND_BUILD_MAX_BYTES = 1 << 30
 #: its drift waits, so the layout is rebuilt once when embedding stops, not on
 #: every fifth of it.
 EMBEDDING_QUIET_SECS = 120.0
-#: Fewest seconds between two reconciles a request forces (Refresh, and the
-#: graph tab's periodic full re-read); one asked for sooner gets the usual check.
+#: Fewest seconds between two reconciles a request forces (the graph tab's
+#: Refresh); one asked for sooner gets the usual check.
 FORCED_RECONCILE_SECS = 5.0
 #: Longest wait of :meth:`StoreGraph.stop` for a pass to end at its next batch.
 STOP_JOIN_SECS = 60.0
@@ -550,7 +550,7 @@ class StoreGraph:
         # (the stamp can hold still across a commit in the same mtime tick
         # with a WAL of the same size). A write that moves neither, made
         # around this build's memory writers, is seen only by a forced
-        # reconcile: Refresh and the tab's periodic full re-read ask for one.
+        # reconcile: the graph tab's Refresh asks for one.
         clock = _embedding_clock()
         forced = force and (
             self._forced_at is None or clock - self._forced_at >= FORCED_RECONCILE_SECS
@@ -934,7 +934,7 @@ class StoreGraph:
         # memory_revisions table could not be made) has every reconcile counted
         # as a change, so the tab reads it again after each reconcile. A
         # reconcile runs when the store's files changed, on a forced one
-        # (Refresh, the tab's periodic full re-read) or before a finished build
+        # (Refresh) or before a finished build
         # is adopted, never on a timer.
         layout.note_content(None if seq is None else str(seq), built_at=planned, forget_marks=marks)
         self._seq = seq

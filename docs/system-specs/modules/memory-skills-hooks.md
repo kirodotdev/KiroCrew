@@ -2800,16 +2800,18 @@ builds, the tiles read whole of the tiles to read the rest (all of it with no bu
 never backwards and never full before the picture shows. Until the canvas draws
 its first frame of dots the age, Refresh and the controls hold their place unseen
 and the wait shows over the canvas (entering after 300 ms). The picture is read
-again in the background every 10 minutes after it was read, after the last read
-ended (a read that stopped waiting for the catch-up keeps the drawn picture's age, not the
-timer's), or after the last read failed (`REFRESH_EVERY_MS`), at once on a stored one older than that, and on
-Refresh; both ask the server to reconcile first (`reconcile=1`) and take the
-layout once the server's catch-up is done, so the picture is swapped once; a
-first read takes the file as it is and never waits for the catch-up. A Refresh that stopped waiting (`REFRESH_WAIT_MS`) swaps the picture
+again once, in the background and unseen, when the tab is entered with a stored
+one this page has not read yet or with one older than 10 minutes
+(`REFRESH_EVERY_MS`; that read reconciles first, as Refresh does), and on
+Refresh, never on a timer: while the tab stays open it changes only on Refresh. Refresh
+asks the server to reconcile first (`reconcile=1`) and takes the layout once the
+server's catch-up is done, so the picture is swapped once; a first read, and the
+one over a stored picture, take the file as it is and never wait for the
+catch-up. A Refresh that stopped waiting (`REFRESH_WAIT_MS`) swaps the picture
 it read but keeps the drawn picture's age. One read at a
 time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
-a press during a timed read makes it show. While such a read waits for a layout
+a press during the unseen read makes it show. While such a read waits for a layout
 build, the build's stages are listed under its bar (the loading card's, or the
 one under Refresh, `GraphBar`), as during any build; while it waits for the
 catch-up, one stage `Laying out N memories` (N, the rows the server places) with
@@ -2825,7 +2827,7 @@ An opened detail stays mounted through it, with its edit box and typed text; whe
 the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
 closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
-on it (after a first read, under a timed read) takes the age's place in the title
+on it (after a first read, under the unseen read) takes the age's place in the title
 row, with no bar and no row of its own: its stage and counts (`Laying out N
 memories`, `done of total`, tabular figures), and below the phone breakpoint
 (`md`, CSS) the count alone with no word (`done / total`, the locale's digits) and
@@ -2854,9 +2856,8 @@ with none, and a sweep fades before a fill. The drawn picture stays usable
 swapped in whole, in one step: the drawn marks hold until the view is read from
 it and each moves from where it was drawn to its new place over 900 ms
 (`MORPH_MS`, `morphStart`; at once under reduced motion). A failed background
-read (timed, Refresh or Retry) keeps the drawn picture and says so above it
-until a read lands, through Retry too; a timed read that failed shows no bar,
-and the timer still runs. The tiles of the drawn picture are read from it in
+read (the unseen one, Refresh or Retry) keeps the drawn picture and says so above it
+until a read lands, through Retry too; the unseen read that failed shows no bar. The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a

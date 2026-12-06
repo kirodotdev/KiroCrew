@@ -219,7 +219,7 @@ async def _ready_graph(
 
 
 async def api_memory_graph_overview(request: web.Request) -> web.Response:
-    # ``reconcile=1`` (Refresh, and the tab's periodic full re-read) reconciles
+    # ``reconcile=1`` (the graph tab's Refresh) reconciles
     # the layout whatever the store's stamps say, rate-limited per store; any
     # other value is the plain poll.
     force = request.query.get("reconcile") == "1"
