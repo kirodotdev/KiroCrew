@@ -2231,7 +2231,8 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    update (`git stash`, the same `kirocrew update` command with its `--release`
    and `--force`, `git stash pop`,
    run in the checkout, whose folder it prints on a line of its own);
-   only an explicit `y` resets them away — and because that prompt makes the gap to the reset unbounded,
+   only an explicit `y` resets them away (with no terminal to answer on, stdin at EOF,
+   the prompt counts as N: it prints the Aborted line and exits 0, changing nothing) — and because that prompt makes the gap to the reset unbounded,
    the divergence count is re-taken immediately before the reset and refuses
    commits that appeared while the update was waiting (committing the listed
    edits in another terminal to rescue them is the natural response to the
@@ -2301,7 +2302,10 @@ One flag is a MODE rather than a check and short-circuits before the list above 
    on the relay), so a Claude or Codex install does not wait up to 120 s on a
    self-update with the gateway down; an unreadable config keeps the
    step. The relay route and a selection that runs kiro-cli keep the step as it
-   was.
+   was. A kiro-cli that cannot be started (`OSError`: a truncated or
+   wrong-architecture binary, a script whose interpreter is gone) prints one warning
+   naming `kiro-cli update`, like the timeout, and the update goes on: the checkout
+   has already moved.
 3. Installs the release through `platform/release_apply.apply_release`: the
    backend via `pip install -e .` (`dep_sync.sync_or_reinstall`), then the KAS
    engine the new revision pins (see [The release is the unit of
