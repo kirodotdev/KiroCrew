@@ -147,6 +147,7 @@ async def test_status_unauthenticated(tmp_path, monkeypatch):
         "refresh_rejected": False,
         "usable": False,
         "profile": None,
+        "can_change_profile": False,
     }
 
 

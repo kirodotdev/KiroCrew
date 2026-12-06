@@ -17,6 +17,7 @@ from kiro_crew.auth.service import (
     KasLoginService,
     LoopbackUnavailableError,
     MissingStartUrlError,
+    ProfileChoiceUnavailable,
     SignedOutDuringLoginError,
     UnknownIdentityError,
     UnknownLoginError,
@@ -25,7 +26,10 @@ from kiro_crew.auth.service import (
 from kiro_crew.auth.store import TokenStore, TokenStoreError
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -74,6 +78,17 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
     # ``stale_session_reauth`` for a session signed before the owner was
     # configured, 403 ``owner_only`` for everyone else.
     return _owner_denial_response(request, "Only the dashboard owner can manage Kiro sign-in.")
+
+
+async def _refuse_profile_change(request: web.Request, operation: str) -> web.Response:
+    """The audited refusal of a profile change by anyone but the machine owner.
+
+    A Shared Crew teammate passes :func:`_require_owner`. Moving the owner's sign-in
+    to another credit pool or Region stays the machine owner's, so the listing and
+    the stored pick ask ``is_host_owner_dashboard_request`` as well.
+    """
+    await _audit(request, operation, "denied", error="not the machine owner")
+    return _owner_denial_response(request, "Only the machine owner can change the Kiro profile.")
 
 
 def _caller(request: web.Request) -> str:
@@ -178,6 +193,9 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
         return _unavailable()
     try:
         body = await service.status()
+        # The profile change is the machine owner's: a teammate's card offers none.
+        if not is_host_owner_dashboard_request(request):
+            body["can_change_profile"] = False
         body["company_sign_in"] = await asyncio.to_thread(_company_sign_in)
         body["local_agent_off_start_urls"] = await asyncio.to_thread(_local_agent_off_start_urls)
         body["organisation_only"] = _sign_in_policy().require_profile
@@ -285,6 +303,49 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+async def api_kas_login_begin_profile_choice(request: web.Request) -> web.Response:
+    """POST /api/kas-login/profiles — offer the stored company sign-in its Kiro profiles again.
+
+    Answers the poll's ``choose_profile`` body plus the ``login_id`` whose poll takes
+    the pick (``profile_arn``) and whose cancel drops it. No device code is issued
+    and nothing is stored here. A coded 409 says why no choice is offered.
+    """
+    denied = await _require_owner(request, "kas_login_begin_profile_choice")
+    if denied is not None:
+        return denied
+    if not is_host_owner_dashboard_request(request):
+        return await _refuse_profile_change(request, "kas_login_begin_profile_choice")
+    service = _service(request)
+    if service is None:
+        return _unavailable()
+    try:
+        result = await service.begin_profile_choice()
+    except ProfileChoiceUnavailable as err:
+        return web.json_response({"error": str(err), "code": err.code}, status=409)
+    except SignedOutDuringLoginError:
+        return web.json_response(
+            {
+                "error": "Signed out while the profiles were being listed.",
+                "code": "signed_out_during_login",
+            },
+            status=409,
+        )
+    except TokenStoreError as err:
+        await _audit(request, "kas_login_begin_profile_choice", "failed", error=str(err))
+        return web.json_response(
+            {"error": "Could not read the stored sign-in.", "code": "token_store_failed"},
+            status=500,
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        await _audit(request, "kas_login_begin_profile_choice", "failed", error=str(err))
+        return web.json_response(
+            {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
+            status=502,
+        )
+    await _audit(request, "kas_login_begin_profile_choice", "success")
+    return web.json_response(result)
+
+
 async def api_kas_login_poll(request: web.Request) -> web.Response:
     """POST /api/kas-login/poll {login_id, profile_arn?} — one non-blocking poll of a pending login.
 
@@ -303,6 +364,10 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             {"error": "Missing 'login_id'.", "code": "missing_login_id"}, status=400
         )
     profile_arn = (body or {}).get("profile_arn")
+    # A profile change of the stored sign-in is saved by this poll, so it asks for
+    # the machine owner as its listing does. A sign-in's own poll is not narrowed.
+    if not is_host_owner_dashboard_request(request) and service.is_profile_change(login_id):
+        return await _refuse_profile_change(request, "kas_login_poll")
     try:
         result = await service.poll_device(
             login_id, profile_arn if isinstance(profile_arn, str) else None
