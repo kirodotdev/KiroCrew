@@ -1230,9 +1230,18 @@ class TestOptimizerWrapperHandling:
         assert data["optimized"] == prompt
 
     @pytest.mark.asyncio
-    async def test_wrapped_unchanged_sentinel_still_recognized(self):
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param("<answer>UNCHANGED</answer>", id="unchanged_sentinel_still_recognized"),
+            pytest.param(
+                "<optimized_prompt></optimized_prompt>", id="empty_reply_returns_original"
+            ),
+        ],
+    )
+    async def test_wrapped_reply_keeps_the_original(self, reply):
         captured: list = []
-        mock_state = _paste_mock_state(captured, "<answer>UNCHANGED</answer>")
+        mock_state = _paste_mock_state(captured, reply)
         request = MagicMock()
         request.json = AsyncMock(
             return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
@@ -1259,21 +1268,6 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == reply
-
-    @pytest.mark.asyncio
-    async def test_wrapped_empty_reply_returns_original(self):
-        captured: list = []
-        mock_state = _paste_mock_state(captured, "<optimized_prompt></optimized_prompt>")
-        request = MagicMock()
-        request.json = AsyncMock(
-            return_value={"prompt": "refactor the auth module to be cleaner", "context": ""}
-        )
-        request.app = _ready_app(mock_state)
-
-        resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module to be cleaner"
 
     @pytest.mark.asyncio
     async def test_xml_draft_echoed_back_stays_unchanged(self):

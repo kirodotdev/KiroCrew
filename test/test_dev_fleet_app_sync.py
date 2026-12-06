@@ -448,30 +448,19 @@ def test_pythonioencoding_saves_a_step_child_that_prints_a_non_ascii_path():
 
 # --- repo owner/name parsing ---
 @pytest.mark.asyncio
-async def test_repo_owner_name_ssh():
+@pytest.mark.parametrize(
+    "remote_url",
+    [
+        pytest.param("git@github.com:kirodotdev/KiroCrew.git\n", id="ssh"),
+        pytest.param("https://github.com/kirodotdev/KiroCrew.git\n", id="https"),
+    ],
+)
+async def test_repo_owner_name(remote_url):
     import kiro_crew.apps.builtins.dev_fleet.server as mod
 
     fleet_state_mod._OWNER_REPO = None
     with patch.object(
-        runtime_mod,
-        "_run_cmd",
-        new_callable=AsyncMock,
-        return_value=(0, "git@github.com:kirodotdev/KiroCrew.git\n", ""),
-    ):
-        result = await mod._repo_owner_name()
-    assert result == "kirodotdev/KiroCrew"
-
-
-@pytest.mark.asyncio
-async def test_repo_owner_name_https():
-    import kiro_crew.apps.builtins.dev_fleet.server as mod
-
-    fleet_state_mod._OWNER_REPO = None
-    with patch.object(
-        runtime_mod,
-        "_run_cmd",
-        new_callable=AsyncMock,
-        return_value=(0, "https://github.com/kirodotdev/KiroCrew.git\n", ""),
+        runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, remote_url, "")
     ):
         result = await mod._repo_owner_name()
     assert result == "kirodotdev/KiroCrew"
