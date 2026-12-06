@@ -44,6 +44,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
 )
+from kiro_crew.acp_failover_chain import runtime_verdict
 from kiro_crew.llm_helpers import acp_error_is_transient
 
 _REQ_ID = 11
@@ -238,6 +239,28 @@ class TestTerminalErrorIsAFailure:
 
         assert exc is not None
         assert _texts(events) == [], "the quota text was delivered beside its own error"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "You've hit your usage limit.",
+            "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage "
+            "to purchase more credits or try again later.",
+        ],
+        ids=["captured", "codex-text"],
+    )
+    async def test_a_quota_error_is_a_usage_limit_the_failover_reads(self, text):
+        """A spent codex allowance is the ``usage_limit`` trigger of ``agent.acp_failover``."""
+        rpc = JsonRpcMessage(
+            id=_REQ_ID,
+            error={"code": -32603, "message": "Internal error", "data": {"message": text}},
+        )
+        _events, exc = await _run(_handle([_chunk(f"{text}\n\n"), rpc]))
+
+        assert isinstance(exc, AcpError)
+        assert acp_error_is_transient(exc) is False
+        assert (exc.usage_limit, runtime_verdict(exc)) == (True, "usage_limit")
 
     @pytest.mark.asyncio
     async def test_a_steer_the_failed_turn_reported_consumed_is_withheld(self):

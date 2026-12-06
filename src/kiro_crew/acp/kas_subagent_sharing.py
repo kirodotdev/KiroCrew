@@ -42,38 +42,56 @@ def runtime_hosts_subagents(runtime: Any, *, chat_shared: bool = False) -> bool:
     """Whether *runtime*, a KAS chat's own process, may host its sub-agents' sessions.
 
     *chat_shared* is True when the parent's provider holds a lease on a process
-    that serves several chats. Never raises; see the module docstring for the terms.
+    that serves several chats. Never raises; :func:`subagent_host_refusal` says
+    why not.
+    """
+    return subagent_host_refusal(runtime, chat_shared=chat_shared, log=True) == ""
+
+
+def subagent_host_refusal(runtime: Any, *, chat_shared: bool = False, log: bool = False) -> str:
+    """Why *runtime* may not host its sub-agents' sessions, or ``""`` when it may.
+
+    The phrase names the first check that fails, for a sub-agent's placement log
+    line. Only the yes/no answer (*log* True) logs. Never raises.
     """
     try:
         from kiro_crew.acp.chat_runtime_sharing import engine_shares_chats
         from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
         is_kas = runtime is not None and getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
-        if not is_kas or chat_shared or runtime.can_release() is not True:
-            return False
+        if not is_kas:
+            return "the parent runs no KAS process"
+        if chat_shared:
+            return "the parent's KAS process serves other chats"
+        if runtime.can_release() is not True:
+            return "the parent's KAS engine cannot close a session"
         from kiro_crew.kas_registry_loopback import host_is_registry_governed
 
         if host_is_registry_governed():
-            return False
+            return "this gateway serves the MCP registry loopback site"
         harness = runtime._harness
         if getattr(harness, "spawn_machine_auth", None) is not None:
-            return False
+            return "the parent's KAS process runs in machine mode"
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 
         if sandbox_tier_tightened(runtime.sandbox_mode, KiroCrewConfig.load().agent.sandbox):
-            return False
+            return "agent.sandbox is tighter than the parent's KAS process"
         engine = getattr(harness, "bundle_engine_version", "") or getattr(
             harness, "relay_engine_version", ""
         )
         if not engine_shares_chats(engine if isinstance(engine, str) else None):
-            logger.info(
-                "kas-subagent-sharing: parent engine %s is below the sharing floor; "
-                "sub-agents keep their own process",
-                engine or "unknown",
-            )
-            return False
-        return True
+            if log:
+                logger.info(
+                    "kas-subagent-sharing: parent engine %s is below the sharing floor; "
+                    "sub-agents keep their own process",
+                    engine or "unknown",
+                )
+            if not engine:
+                return "the parent's KAS engine version is unknown"
+            return "the parent's KAS engine is below the sharing floor"
+        return ""
     except Exception:  # noqa: BLE001 - any doubt keeps the dedicated process
-        logger.debug("kas-subagent-sharing: host check failed", exc_info=True)
-        return False
+        if log:
+            logger.debug("kas-subagent-sharing: host check failed", exc_info=True)
+        return "the parent's KAS process could not be checked"

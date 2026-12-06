@@ -553,6 +553,7 @@ async def wait_mcp_ready(
                 raise AcpRuntimeError(
                     f"KAS managed MCP initialization failed: {readiness.failure}"
                     + _missing_cwd_hint(self, readiness.failure)
+                    + _spawn_ebadf_hint(readiness.failure)
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
@@ -689,6 +690,19 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
         f" (the session cwd {cwd} does not exist; a spawn reports a missing cwd"
         " as ENOENT on the command, so the named binary may be present)"
     )
+
+
+def _spawn_ebadf_hint(failure: str) -> str:
+    """Give the way forward for a ``spawn EBADF`` readiness failure, or nothing.
+
+    On a host where kiro-cli kept a numbered copy of Crew's agent files on every
+    rewrite, the engine holds one handle per file in the agents directory and then
+    starts no process at all. A restart ends that engine, and the boot sweep of
+    :mod:`kiro_crew.agents_janitor` removes the copies.
+    """
+    if "spawn EBADF" not in failure:
+        return ""
+    return ". Restart Kiro Crew, then try again."
 
 
 def _record_dropped(
@@ -1579,6 +1593,8 @@ def _apply_init_notification(self: AcpSessionHandle, msg: JsonRpcMessage, action
     self._note_mcp_sign_in_status(msg, offer=False)
     params = msg.params if isinstance(msg.params, dict) else {}
     if action == "update":
+        # KAS advertises its commands here, after the session/new answer.
+        self._note_kas_advertised_commands(msg)
         update = params.get("update") or {}
         if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
             cfg = update.get("configOptions")

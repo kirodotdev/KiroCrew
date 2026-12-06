@@ -101,6 +101,63 @@ def _reset_kas_skill_facts():
         clear()
 
 
+_ACP = "kiro_crew.acp."
+
+#: Module -> the dicts production code only fills in place (other modules import them by name,
+#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+_CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
+    _ACP + "launch": ("_self_served_bin_caches",),
+    _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
+    _ACP + "skill_projection_parts.view_ownership": ("_PROVED_CURRENT",),
+    _ACP + "skill_projection_parts.view_sources": ("_VIEW_SOURCES",),
+}
+
+#: Module -> the single values production code rebinds to what it just resolved or noted.
+_CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.antigravity": ("_cache",),
+    _ACP + "harness.kas": ("_DRIFT_WARNED_VERSION",),
+    _ACP + "kas_extract_repair": ("_BLOCKED",),
+    _ACP + "runtime_process_tree": ("_CHILDREN_INTERFACE", "_ps_table_cache"),
+}
+
+
+@per_test_guard
+def _forget_acp_plain_caches():
+    """Start and end each test with these ACP memos empty.
+
+    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
+    proof of a published view or a name map, keyed by a backend, a directory or a view name
+    that tests reuse under a fresh home, so a value one test filled would be answered to the
+    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    stand-down latch (the module's own ``_reset_for_tests`` stops and clears them together),
+    the resolution generation that fences resolutions still in flight, and the futures a
+    running close awaits.
+    Cleared without each module's lock, since a test may hold a replacement lock that refuses
+    entry when this guard tears down. Read from ``sys.modules`` so a test that never imports a
+    module pays nothing.
+    """
+
+    def clear():
+        for name, attrs in _CLEARED_IN_PLACE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                cache = getattr(module, attr)
+                # A test may stand a non-mapping in (a fail-safe case); only a dict is emptied.
+                if isinstance(cache, dict):
+                    cache.clear()
+        for name, attrs in _CLEARED_TO_NONE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                setattr(module, attr, None)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
 @per_test_guard
 def _isolate_kas_approve_for_me():
     """Drop the approve-for-me owner check and engine answer a test left behind.

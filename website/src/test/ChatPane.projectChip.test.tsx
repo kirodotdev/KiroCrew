@@ -1,4 +1,5 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { useLayoutEffect, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -123,6 +124,11 @@ function renderPane(paneKey: string, slots: ReturnType<typeof row>[], props: Par
   return store
 }
 
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults({ ...api, projectGit, chatSlotProject, chatSlotAgent })
+beforeEach(restoreApiDefaults)
+
 describe('ChatPane composer chips in Split View', () => {
   afterEach(() => {
     resetCrewModeCatalog()
@@ -140,7 +146,7 @@ describe('ChatPane composer chips in Split View', () => {
       const chip = await screen.findByTestId('composer-project-chip')
       expect(chip).toHaveTextContent(/^demo$/)
       // The pane's own folder's branch: the main chat holds '/work/main'.
-      const copy = await screen.findByRole('button', { name: 'Copy branch name feat/pane-chips' })
+      const copy = await screen.findByRole('button', { name: 'Copy Git branch feat/pane-chips' })
       expect(projectGit.mock.calls).toEqual([['/work/demo']])
       expect(chip.getAttribute('aria-label')).toMatch(/feat\/pane-chips/)
       fireEvent.click(copy)

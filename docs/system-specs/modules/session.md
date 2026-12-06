@@ -82,14 +82,22 @@ projects from `turn_running`, and treats the first row reporting false as the
 end of that slot's turn. `settleEndedActiveTurn` in
 `website/src/store/chat/runState.ts` settles the active mirror; background rows
 apply the same `_done`-equivalent settlement to the keyed run and cached
-transcript before recording the turn as ended. The slots row and terminal
+transcript before recording the turn as ended. That settlement, and the
+stand-ins for a `_done` that never came (`settleStopNotRunning` and the
+background idle branch of `syncSlotRunningFromServer`), also mark each tool
+call the turn left unreturned `turn_ended`, which reads finished but not
+returned, so the call keeps the output it streamed and a Stop still rejects
+it: only a user row clears the tool log, so a turn the gateway starts with an
+`inject`, `subagent` or `nudge` row would otherwise show that call running
+again. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
 (`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
 `chat_done` measures `run_seconds` from) that the chat's running-turn clock
-(`TurnClock.tsx`) counts up from; it is null while no turn is in flight or the
-run has no stamp. A slot-detail history
+(`TurnClock.tsx`) counts up from, once the turn has run past
+`chatCompleteOfferSeconds()` (a shorter turn shows no clock); it is null while
+no turn is in flight or the run has no stamp. A slot-detail history
 reply carries the pair when its `running` value describes a numbered turn or an
 ended turn. During the send handler's admission-only reservation, `running` is
 true before a numbered turn exists, so slot detail omits both fields and the
@@ -160,10 +168,10 @@ an owner (`website/src/store/chatSlice.ownership.test.ts`).
 | `website/src/store/chat/wire.ts` | the trust boundary: the `__proto__` / `constructor` / `prototype` key guards and the slot-detail read with its normalization |
 | `website/src/store/chat/runState.ts` | the active-slot handover, running / stopping state, the turn-start epoch, and the navigation MRU. A reconnect warm promotes a background pane to streaming only when the server reports it running and no ordered per-slot frame raced the warm (the receipt tick, `runWarmSeq`, and the `enterActiveSlot` hand-back) |
 | `website/src/store/chat/slotSwitch.ts` | `switchSlot`: the bounded slot-detail read, the atomic handover, the unwind when the target is gone, and the pane notice a failed gesture raises |
-| `website/src/store/chat/slotRefresh.ts` | `refreshSlot` and `warmSlotCache`, the re-reads that do not switch |
+| `website/src/store/chat/slotRefresh.ts` | `refreshSlot` and `warmSlotCache`, the re-reads that do not switch. `warmSlotCache` and `hydrateSlotMessages` (a pane's first page and a wider page over a held window) drop the page's trailing `streaming` fold when the first row the pane holds past the page is a finalized segment that carries that text, so a reply segment read before its finalize is not shown beside its own segment |
 | `website/src/store/chat/lifecycle.ts` | `createSlot`, `forkSlot`, `resumeFromHistory`, `fetchHistory` and `deleteHistorySession`, with the notices a failed attempt leaves |
 | `website/src/store/chat/slotResidue.ts` | teardown of slots that left the authoritative list, and the one list of per-slot maps every teardown clears |
-| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, and the tool-call / approval / tool-result frames that fill the log |
+| `website/src/store/chat/activity.ts` | the activity panel and live tool log: the slot's tab and persisted open state, the inline tool-focus signal, the tool-call / approval / tool-result frames that fill the log, and `settleToolLogFromRows`, which `refreshSlot`, `switchSlot` and `warmSlotCache` run on each page they apply so a call whose newest row the page marks `done` reads returned (a `tool_result` frame is not replayed to a socket that missed it); an entry made after the read started is left to its own frames; and `settleUnreturnedToolCalls`, which every turn-end settlement in `runState.ts` runs so no call of an ended turn reads as running (`turn_ended`, read by the pill, the footer's stall notice and the status line) |
 | `website/src/store/chat/composerCards.ts` | the cards above the composer, one per slot: the question card, follow-up suggestions and the folder suggestion |
 | `website/src/store/chat/automations.ts` | monitor and goal-loop automations per slot, reconciled from the REST snapshots and upserted from live frames |
 | `website/src/store/chat/workflows.ts` | live dynamic-workflow runs, their reconcile against the authoritative run list, and the sidebar's per-session activity selectors |
@@ -207,7 +215,7 @@ anchor is cached in memory, compared against the away time in force on each
 frame, so repeated focus frames stay cheap. A return while the thread runs a turn
 waits for the turn to end, up to 30 minutes, while the owner keeps the thread
 on screen. Each skip logs one debug line with the thread key and a fixed reason.
-`dashboard.warm_task_brief` (default on) turns the brief off: off, a return that
+`dashboard.warm_task_brief` (default off) turns the brief on or off: off, a return that
 would qualify schedules nothing (skip reason
 `turned_off`), while the on-screen stamps and the leave rule still run. Each
 such return reads it from the live config watcher's in-memory snapshot, never
@@ -671,7 +679,11 @@ advances only when every live root is on the target. A configured name that is n
 `template` namespace (a typo, or a name that is only a Bot's; a Bot sharing an
 installed template's name does not make the template unusable) moves nothing: it is logged as an error, named in one notice, and
 `crew_mode.crew_mode_agent()` keeps answering the conductor last applied, so new
-conductor mode chats still turn on. A migration move counts no `turned_on`. The start pass
+conductor mode chats still turn on. The error, its `crew_mode.migrate` audit line and
+the notice go out once while the same name stays unusable, not on each idle-loop re-check
+(`crew_mode_migration._reported_unusable`), the shipped default included: with no
+conductor applied yet it is its own fallback, so `crew_mode.set_unusable` records
+nothing for it. A migration move counts no `turned_on`. The start pass
 learns closed roots from saved metadata (`crew_mode_migration.learn_closed_roots`,
 `crew_mode.note_roots`), off the boot path, and pushes a slot frame when a newly
 learned root holds a live slot, so a worker whose root's tab was closed before this
@@ -683,7 +695,9 @@ restart; the migration's own move keeps an empty stamp empty for the same reason
 root it moved onto a conductor the config later stops naming is an ordinary chat again
 (nothing hidden, nothing lost: the person can switch it). History and the session
 search still list a conductor mode root's dispatched sessions. A remote peer's `crew_root` and `crew_mode_root` stamps survive the peer
-row allowlist (`crew_mode_root` only as a real `true`). Once the root has a user message (in its window, or rows trimmed to disk), switching it to any other agent is refused `409
+row allowlist (`crew_mode_root` only as a real `true`). Once the root has a user message (in its window, in rows trimmed to disk, or in its
+transcript, size-rotated archive included, which the switch reads off the loop when the window shows none: a tab can
+hold none of its rows, like a closed chat's workflow result tab), switching it to any other agent is refused `409
 crew_mode_locked` (`agent_switch._crew_mode_lock_refusal`, read before agent resolution
 and again in the no-await window that commits the switch, so a first message that lands
 while resolution awaits still locks it), and a provider-side switch
@@ -2771,6 +2785,17 @@ against sweep completeness, and are torn down at `close_all`.
   runtime found already over it is held, see "footprint" below). Skips
   persistent (`_PERSISTENT_KEYS`) and `channel:`-prefixed keys — the same
   protected set as the idle sweep — and any session whose turn is in flight.
+  A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
+  turn released a session on that runtime (the newest `last_used` among its idle
+  sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
+  co-tenants wait together) is left for the next tick unless it is past
+  `RSS_SETTLE_HARD_FACTOR` (2) times the ceiling
+  (`session_rss_rebound.reading_settling`): the harness still holds that turn's
+  memory until it next collects, so the reading is the turn's size, not the
+  session's, and nothing is recorded for it. `last_used` is also stamped when a
+  session is looked up or created, which can defer one crossing by a tick. A
+  runtime whose turns keep ending inside that window before every tick is
+  bounded by twice the ceiling, not by the ceiling.
   A parent with attached sub-agent work — running or queued children, or a
   completion delivery still landing — is never recycled by the ceiling: with
   session sharing on those children run on the parent's runtime after its own
@@ -3002,7 +3027,7 @@ against sweep completeness, and are torn down at `close_all`.
 | Method | Purpose |
 |--------|---------|
 | `start_pool(blocking=True)` | Pre-spawn warm sessions, and the background session on backends without a shared runtime; on a shared-runtime backend (`kiro`) the background session is created by `get_or_create` on its first turn. It is always created as the background agent (`kirocrew-lite`), whatever agent the first caller names, and concurrent first users share one cold start. `blocking=False` for non-blocking mode. |
-| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. That FOREGROUND wait is bounded by `agent.session_start_timeout_secs` (`session_allocation_parts.joined_start`), because the prefetch's own spawn and `session/new` queue waits are outside its start budget: when it passes, the claim logs a WARNING naming the key and the wait, records the prefetch's token in `superseded_speculative_starts` (so no later claim joins it), cancels the task the announcement names (its start guard ends the provider it started; its `finally` clears the announcement, the reservation and the spawn-door mark), waits up to `PREFETCH_UNWIND_WAIT_SECS` for that unwind, and cold-starts at its own priority. A Stop of the waiting turn cancels only the wait, and the prefetch keeps starting. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
+| `get_or_create(key, agent=None, channel_id=None, approval_policy="", model=None, cwd=None, extra_env=None, speculative=False, speculative_resume=False, wait_if_busy=True, start_priority=BACKGROUND, identity_checked=False, focus_resume=False, **extra_factory_kwargs)` | Returns `(LLMProvider, is_new, resumed)`. `start_priority` orders a cold start in the start queues; only a caller a person is waiting on passes FOREGROUND ([acp-client](acp-client.md) § Session-start gate). `focus_resume` marks the dashboard owner's return to a saved chat (set only by `ws._handle_slot_focused`): it changes no queue and is copied to `provider.focus_resume` beside `start_priority`, where the re-open reads it as a start a person is about to wait on ([acp-client](acp-client.md) § Which servers the first prompt waits for). Uses warm pool for new sessions (default agent only). Sessions with a resume mapping skip warm pool (cold start needed for `session/load`). A `reasoning_effort_override` is applied post-claim via `provider.change_effort` (updating `_effort_per_model` and the `cli.json` overlay write) rather than bypassing the warm pool, recovering pool-hit startup latency. Every decision is counted via `_record_pool_decision` (`kirocrew.session.pool.decision`) with the single disqualifying reason, so the pool's hit rate and the frequency of the `bypass_resume` case are observable. Before that decision, a `cwd` inside a directory bound in `aws.project_profiles` sets `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` in `extra_env` unless the caller already set `AWS_PROFILE` / `AWS_DEFAULT_PROFILE`, so such a session takes `bypass_env`; an empty map or an unbound `cwd` hands the caller's `extra_env` through unchanged ([config](config.md) § Project AWS profiles). A caller that names no `model` gets the session layer's own default-model ladder, `session._session_model`, which answers through `config.loader.resolve_effective_model` (the resolver the model chip reads) from the manager's watcher-refreshed `_cfg`, never a fresh load: the crew's pin, then its template's pin (the named template when there is no crew; `kirocrew` tracks the global), then `apps.<name>.model` for an `app_name=` the caller passes (taken out of the factory kwargs), then `agent.model`, then the installed agent file; `""` and `"auto"` inherit at every tier. Each tier is scoped to the backend the factory will select for this key (`members.select_provider_backend`: a `backend_override`, the member-DM route, else the configured one). It runs off the event loop; every tier deferring, or a resolver error (logged), passes `model=None` and leaves the factory's own fallback to choose, so the ladder never fails a cold start. The value is the allocation's `requested_model` stamp. `approval_policy` is persisted on the new `_Session` — callers (e.g. subagent) pass parent policy so the session inherits it. `speculative=True` (eager spawn) pre-creates ahead of a real first turn: the one-shot `_Session.first_turn` observation — a single three-member `FirstTurnState` enum (`NOTHING_ARMED` / `FRESH` / `RESUMED`), so a resume marker on an already-claimed session is unrepresentable rather than forbidden by convention — is registered ARMED (`FRESH`) and never consumed by speculative callers, and a resumable key raises `SpeculativeResumeRefused` — unless `speculative_resume=True` (resume prefetch) opts in, in which case the speculative creator performs the `session/load` and registers the observation as `RESUMED` when the load restored the transcript. A load the provider would replace with a fresh session plus replay (Tool Search on, kiro backend, direct dashboard key — `resume_takes_tool_search_replay`, providers.md → Native-resume compatibility) never reaches this call speculatively: `chat_turn.eager_spawn._eager_spawn` reads that predicate first and leaves the slot to its first turn, because such a load can only come back `resumed=False` and be refused after a full spawn. The observation is consumed in one read-then-clear by the first real claimant under the per-session semaphore (fast path and won-race path alike), with the returned booleans derived from it at the return boundary — so that turn observes `(is_new=True, resumed=True)` exactly as if it had resumed itself, preserving its history-injection decision. While a speculative allocation for the key is still starting (`SessionRegistryState.speculative_starts`), a real claim that finds no live session waits for it and claims what it registered instead of cold-starting a second process, and cold-starts as it would have when that start registered nothing. A new speculative allocation that finds the key's announcement held by a start whose task was cancelled or has ended (a newer slot signal, such as an agent switch, cancels the eager start it replaces) takes the announcement over: it sets the old event, so claims waiting on that start come back through the front door, and announces itself, so a message sent while the old start is still unwinding joins the new start instead of cold-starting another process for the key (`_start_is_ending`, `test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`). A FOREGROUND claim does not wait on a BACKGROUND start, which waits in every start queue at its own priority. A BACKGROUND resume prefetch (`speculative_resume=True`) past its spawn door (its reservation token, the announcement's last field, is in `spawning_reservations`) is joined all the same: it holds its cold-start permit and is starting the process that takes the saved session's per-session lock, so a second start could only wait that lock out and fall back to a fresh session plus history replay. That FOREGROUND wait is bounded by `agent.session_start_timeout_secs` (`session_allocation_parts.joined_start`), because the prefetch's own spawn and `session/new` queue waits are outside its start budget: when it passes, the claim logs a WARNING naming the key and the wait, records the prefetch's token in `superseded_speculative_starts` (so no later claim joins it), cancels the task the announcement names (its start guard ends the provider it started; its `finally` clears the announcement, the reservation and the spawn-door mark), waits up to `PREFETCH_UNWIND_WAIT_SECS` for that unwind, and cold-starts at its own priority. A Stop of the waiting turn cancels only the wait, and the prefetch keeps starting. One still short of the door (queued for its permit behind background starts, say) has no process and no lock yet, so the claim does not wait for it: it records the prefetch's token in `superseded_speculative_starts` and cold-starts at its own priority, and the prefetch stands down at its spawn door with `SpeculativeResumeRefused` instead of starting a second process for the saved session (`test_session_get_or_create.py::TestRealClaimJoinsAnInFlightEagerStart`, `test_session_resume_prefetch_join.py`). A resume prefetch left with nothing to restore is refused the same way before it spends a start, because its fresh start would be refused once it ended and a claim joined to it would wait that out: when the `SessionMap.get` lookup pruned the entry its hint named, before it claims a warm-pool process; when the memory mode or a provider switch cleared the saved session, or its harness takes no fork, at its spawn door. A cold start that names an agent records it for the time it is in flight (`SessionRegistryState.starting_agents`: the key, the start's reservation token and the agent the session will register as), written only by that start once its agent is fixed and removed when the session is registered and at every exit of the start, a failure and a cancellation included. `SessionManager.starting_agent(key)` answers it only while the start still holds that reservation, and `""` otherwise. Its one reader is the tool-listing request a starting session's own MCP servers make before the session is registered ([mcp](../../architecture/mcp.md), "A session that is still starting"); `get_agent` and every other reader of a session's agent are unchanged (`test_session_starting_agent.py`). |
 | `check_context_usage(key, provider)` | Returns %. Triggers compaction at configured threshold (default 70%), warns one `CONTEXT_WARN_MARGIN_PCT` below it. |
 | `compact_if_needed(key)` | Awaitable twin of the `check_context_usage` trigger for callers that must not start their next turn while a compaction is pending (the task runner's between-steps check). Same gates in the same order — both entry points consume the shared `_compaction_gate_decision` ladder, the single owner of the gate order (its docstring documents each rung) — then AWAITS `_compact_session`. Returns the outcome: `"absent"`, `"reset"` (the settled verdict on the prior attempt was ineffective-and-still-critical and the promoted escalation reset the session here, awaited), `"cc_managed"` (checked before the threshold, mirroring `check_context_usage`), `"below_threshold"`, `"compact_unsupported"` (the provider names a backend outside `ACP_BACKENDS_COMPACT`, so no `/compact` is dispatched and no semaphore is taken — checked AFTER the threshold so a declined backend keeps its per-turn usage log), `"unconfirmed"`, `"in_progress"`, `"cooldown"`, `"ok"`, `"busy"`, `"recycled"`, `"failed"`. A `"busy"` decline means a turn holds the semaphore — the caller leaves the session alone and retries later, never falls back to a direct `provider.compact()`. |
 | `record_success(key)` / `record_failure(key)` | Circuit breaker tracking. |
@@ -3037,6 +3062,16 @@ test or a provider reload discards drops out of the registry on its own). Every
 writer — the dashboard, `kirocrew config set`, `$EDITOR` — lands in the same
 applier, so none of the behaviour below depends on which one wrote. No gateway
 restart is needed for any of it.
+
+The explicit relaunch, `POST /api/sessions/restart` (Apply & Restart), is a
+separate path. It syncs MCP servers, restarts the MCP broker (a running one,
+or one that failed to start;
+[mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#recycling-one-server)),
+and then calls `reset_sessions(state, wait=True)`. With `wait=True` the route
+awaits the shielded background relaunch before it answers, so the page's
+"restarted" holds when it is shown. A dropped request does not cancel the
+relaunch. Every other caller of `reset_sessions` keeps the default `wait=False`
+and returns once the relaunch is scheduled.
 
 `_on_config_change` first fails closed like the owned appliers: while any of its
 six sections is degraded (a section the loader discarded holds DEFAULTS for it;
@@ -3242,7 +3277,10 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
 3. If `force=True`: skip cancel, go straight to hard kill (step 5).
 4. Send `session/cancel` via `provider.cancel(wait_ack_timeout=budget)`:
    - `"acked"` → set `session.prev_turn_cancelled = True`, call `on_soft` callback, return `"soft"`.
-   - `"no_turn"` → return `"idle"`.
+   - `"no_turn"` → return `"idle"`. A shared-runtime session answers `"no_turn"`
+     only when the engine owes it no prompt answer; a turn its handle stopped
+     tracking while the engine still runs it is cancelled by session id and answers
+     `"acked"` or `"timeout"` (acp-client.md, the cancel-unacked paragraph).
    - `"timeout"` or `"error"` → fall through to hard kill. A shared-runtime turn
      that ended on the session handle's own synthesized unacked-cancel terminal
      (`STOP_REASON_CANCEL_UNACKED`, `cancel_went_unacked`) is a `"timeout"`, not
@@ -4572,8 +4610,8 @@ When `acp.kas_memory.memory_plan` returns a plan with `MemoryPlan.rotate` set,
 `provider_switch_replay` — the five steps above, for the same reason: the
 conversation has to move to a session the current answer applies to. A
 successful load retains and re-saves the mapped SID's actual mode; a fallback
-`session/new` uses the current requested mode. With the setting off, no
-request states a mode, so a resume re-saves none. Turning
+`session/new` uses the current requested mode. With the setting off, every
+local KAS request states `disabled`, so a resume re-saves `disabled`. Turning
 the setting ON rotates nothing, so an existing chat keeps the engine session it
 has. Contract:
 [memory-skills-hooks](memory-skills-hooks.md#the-engines-own-memory-store-agentorchestrator_memory).
@@ -4874,6 +4912,20 @@ compatibility.
 
 **API:**
 - `SessionManager.set_slack_link(key, thread_ts, channel_id)` — persists to session map
+- `SessionManager.stage_slack_link(key, thread_ts, channel_id) -> nonce` — a link staged
+  outside the entry and the reverse index, in `SessionMap._staged_slack_links`, so neither
+  the inbound router nor `get_slack_link` sees it; only the file write does
+  (`_persisted_entries`, the payload `_serialize` writes). `""`, staging nothing, when
+  another entry holds or stages the thread, the index routes it elsewhere, or the key is
+  linked or has a claim staged. An app's `ctx.slack.link_thread` makes its link this way
+  (`DashboardState.alink_slack`, App Kit §57); the staged fields are a person's link's own,
+  and which app made a link is kept outside the map (`apps.app_slack_posts.record_link`),
+  since sandboxed code can rewrite this file
+- `SessionManager.commit_slack_link(key, nonce) -> bool` — after `aflush` landed the claim,
+  moves it into the entry and the index in one guarded step and announces it; `False` when
+  the thread or the key was linked meanwhile. `drop_slack_link_claim(key, nonce)` forgets a
+  claim whose write failed; neither has anything to roll back, and both owe the file a
+  write without a claim they did not commit
 - `SessionManager.get_slack_link(key) -> (thread_ts | None, channel_id | None)`
 - `SessionManager.get_session_for_thread(thread_ts) -> key | None` — reverse lookup,
   keyed by the **bare** Slack `thread_ts`; returns the linked session key
@@ -5359,7 +5411,10 @@ so absence clears it.
 - **Restored entries are handed back as queue CARDS, not dispatched.** Nothing
   drains an idle slot on boot, so the user sends, edits or deletes them. This is
   the same rule `sendTurn.ts` follows for an indeterminate send: a prompt whose
-  turn may have run un-persisted must never be auto-resent. Resume on an
+  turn may have run un-persisted must never be auto-resent. A History resume
+  answers with the cards in `queue` (the slot-detail field), and
+  `resumeFromHistory.fulfilled` draws them below the rows it opens, as it does
+  the live cards of a chat resumed while it is on screen. Resume on an
   interrupted slot runs only that turn and leaves the cards waiting, so while the
   main chat or a split pane offers Resume over restored cards, the composer
   placeholder says how many wait to be sent (`turn_interrupted_restored_queue`,
@@ -5377,8 +5432,22 @@ so absence clears it.
   that drain's attempt lasts; once it ends every card still queued is held, a
   later accepted card it starts by id after the running turn included), the
   sidebar row, board lane and command center count only
-  `queue_depth - queue_held_depth` (`readyQueueDepth`), and a restored card's
-  hourglass stands still, chosen or not.
+  `queue_depth - queue_held_depth` (`readyQueueDepth`).
+- **A held card says it waits.** `queue_entry_view` sets `meta.held` from
+  `is_held_queue_entry`, the same verdict `queue_held_depth` counts, beside the
+  `meta.restored` provenance, and the slot-detail queue snapshot copies the
+  restore marks that verdict reads. Provenance is not state: a restored card
+  chosen with Send now, or one the startup drain accepted, is not held, so its
+  hourglass turns like a live card's, and only a held card's hourglass stands
+  still (`QueueStack`). A held card shows "Restored after a restart. Won't send
+  on its own." (`components.queueStack.restored_held`) on its own wrapping row
+  under the message, and the card grows by the row's measured height. The row
+  hides while an action on the card is in flight, while its editor is open,
+  and where the stack does not offer Send now, edit and cancel. The flag rides
+  only the queue a slot read or a History resume returns, so a `slots` frame
+  whose `queue_held_depth` moved for an open pane re-reads it (`slotList.ts`):
+  the active pane through `refreshSlot` unless the turn-end branch already did,
+  other open panes through the warm path, once per frame.
 - **Durability does not depend on the mutation site.** `_queue_persisted_sig`
   records what the last committed save wrote and `slot.queue_persist_pending`
   compares it against the live queue, so an in-place rewrite — a reorder, a
@@ -5897,7 +5966,12 @@ names the session's stored copy
 ([history](history.md#inline-image-attachments-chat_attachmentspy)), so the read
 (`_turn_reply_segments`) takes each row's text as the agent wrote it
 (`message_entries.text_as_written`) and the gates judge those paths: the
-attachments directory is not a root. Each extracted image goes out through the channel's own
+attachments directory is not a root. Each row also loses kiro-cli's steering acks
+and then the control-tag lines that end it (`strip_control_comments`, which
+matches only at the end of the text) before the rows are joined, so a mid-turn
+row's `<!-- keep-visible -->` cannot end up mid-body. A row that held only a tag
+stays as an empty segment, so when it is the last row an earlier row's
+`[OPTIONS:]` ask is not offered as the final one. Each extracted image goes out through the channel's own
 picture send (`send_outbound_image(conversation_id, file, *, thread_id) -> bool`),
 the call its renderer uses. Every reference that is not sent, because a gate did
 not admit it, extraction refused it, or the upload failed, becomes `Image: <name>` in
@@ -6179,12 +6253,14 @@ below); the third field is the
 child's process-start identity (`_pid_start_token`, colon-free, in-process
 and non-blocking on every platform) as the snapshot captured it, never read
 again at write time (`_recorded_start_token`), and omitted when the snapshot
-could not read it.  On Windows only `AcpRuntime` records: its pass walks
+could not read it.  On Windows both transports' passes walk
 `platform_compat.attributed_descendants(<root>, <the root's spawn start id>)`,
 which attributes every parent-child edge by creation order, so a row there is
-`child:root:<creation FILETIME>` for each attributable descendant, however deep;
-`AcpClient`'s record paths are POSIX-only.  `AcpClient` snapshots in
-`ensure_ready()`.  `AcpRuntime` snapshots in
+`child:root:<creation FILETIME>` for each attributable descendant, however deep.
+`AcpClient`'s three record paths (the early record at spawn, the snapshot in
+`ensure_ready()` and the pre-teardown refresh) all run its guarded add-only
+`refresh_process_tree()` pass there, with no settle wait or retry.  `AcpClient`
+snapshots in `ensure_ready()`.  `AcpRuntime` snapshots in
 `_snapshot_descendants()`, called repeatedly for a reason the one-shot client
 scan does not face: the runtime's registered PID is the sandbox launcher, and
 the tree under it is `launcher -> agent -> agent chat process -> MCP servers`,

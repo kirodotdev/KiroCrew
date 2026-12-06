@@ -22,6 +22,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
+from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
@@ -32,6 +33,7 @@ from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
 from kiro_crew.acp import session_provider_permissions as _sp_permissions
 from kiro_crew.acp import session_provider_shared as _sp_shared
+from kiro_crew.acp import session_provider_untracked as _sp_untracked
 from kiro_crew.acp import stale_compaction
 from kiro_crew.acp.client import (
     AcpAuthRequired,
@@ -509,6 +511,7 @@ class AcpSessionProvider(LLMProvider):
     kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
     kas_relay_engine_version = _handle_str("kas_relay_engine_version")
     kas_untested_version_notice = _handle_str("kas_untested_version_notice")
+    kas_client_origin_notice = _handle_str("kas_client_origin_notice")
     kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
@@ -1228,7 +1231,7 @@ class AcpSessionProvider(LLMProvider):
     async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
         """Cancel the current turn."""
         if not self._handle.is_turn_active:
-            return "no_turn"
+            return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         if not capabilities_for(self.backend).keeps_history_on_cancel:
             self.essential_delivery.invalidate()
         try:
@@ -1278,6 +1281,10 @@ class AcpSessionProvider(LLMProvider):
     def session_id(self) -> str:
         """The ACP session ID."""
         return self._handle.session_id
+
+    def kas_mcp_app_channel(self) -> Any:
+        """See LLMProvider. ``kas_mcp_apps.AppChannel`` for this session, or None."""
+        return kas_mcp_apps.app_channel(self._runtime, self._handle.session_id)
 
     @property
     def session_activity_at(self) -> float | None:
@@ -1460,14 +1467,13 @@ class AcpSessionProvider(LLMProvider):
         """The commands this session's ``available_commands_update`` last listed.
 
         Kept on the session's own harness state on a claude session of the shared
-        runtime (``ClaudeHarness.take_session_frame``), as the per-chat client keeps
-        them; empty for a session with no such state.
+        runtime (``ClaudeHarness.take_session_frame``), and on a KAS session's handle
+        (``session_handle_kas``), as the per-chat client keeps them; else empty.
         """
         handle = self._handle
         states = getattr(self._runtime, "_session_harness_states", None) or {}
-        read = getattr(
-            states.get(handle.session_id) if handle else None, "advertised_commands", None
-        )
+        state = states.get(handle.session_id) if handle else None
+        read = getattr(state if state is not None else handle, "advertised_commands", None)
         value = read() if callable(read) else []
         return list(value) if isinstance(value, list) else []
 
@@ -1583,6 +1589,10 @@ class AcpSessionProvider(LLMProvider):
         exclusion that ``is_turn_active`` applies).
         """
         return self._handle.has_unfinished_turn
+
+    # A turn the handle does not track: ``kiro_crew.acp.session_provider_untracked``.
+    native_turn_running = _sp_untracked.native_turn_running
+    cancel_untracked_turn = _sp_untracked.cancel_untracked_turn
 
     async def wait_turn_done(self, timeout: float = 30.0) -> str:
         """Wait for the current turn to finish; return its stop_reason (str) or

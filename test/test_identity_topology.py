@@ -1481,6 +1481,7 @@ def test_session_reads_require_and_reuse_strict_identity(
         history.update_metadata(key, {"workspace": workspace, "title": body})
     history_reader = MagicMock(return_value=history)
     monkeypatch.setattr(sessions, "ConversationLog", history_reader)
+    monkeypatch.setattr(sessions, "_ScanListedLog", history_reader)
     log_reader = MagicMock(return_value="READABLE PROTOCOL")
     monkeypatch.setattr(logs.diagnostics, "read_kiro_cli_logs", log_reader)
 

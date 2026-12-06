@@ -51,7 +51,8 @@ def _slot_app_disabled(slot: Any) -> bool | None:
     if protected_app_state.owner_disabled(owner):
         return True
     try:
-        meta = _read_installed(owner)
+        # Only ``.enabled`` is read, so the consent check's manifest read is skipped.
+        meta = _read_installed(owner, check_consent=False)
     except InstalledRecordShapeError:
         meta = None
     if meta is not None:

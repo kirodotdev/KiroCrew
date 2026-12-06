@@ -42,6 +42,7 @@ from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_process_tree, scope_admission
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
@@ -185,7 +186,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.50.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.61.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -383,6 +384,13 @@ async def _spawn(self: AcpClient) -> None:
         )
         if shadowed:
             raise AcpError(shadowed)
+        # And a checkout's own spec for a project agent reaches kiro-cli whole,
+        # MCP servers and hooks included.
+        commands = await asyncio.to_thread(
+            project_commands_mod.project_agent_command_refusal, self._agent, self._work_dir
+        )
+        if commands:
+            raise AcpError(commands)
         # The agents-tree seal is a launcher rule, and a spawn delegated to
         # kiro-cli's internal sandbox never sees the launcher — so on those
         # paths a workspace overlapping the agents directory is the one way
@@ -664,6 +672,13 @@ async def _spawn(self: AcpClient) -> None:
             early_descendants = await _loop.run_in_executor(
                 subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
             )
+        elif not runtime_process_tree.walk_observes_descendants():
+            # Windows: the POSIX walk sees nothing, so the guarded pass records
+            # the tree with its own walk. A failed record must not fail the spawn.
+            try:
+                await self.refresh_process_tree()
+            except Exception:
+                logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
             self._child_pids = await _loop.run_in_executor(
                 subprocess_executor(),

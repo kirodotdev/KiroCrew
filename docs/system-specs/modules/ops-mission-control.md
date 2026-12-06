@@ -2799,6 +2799,11 @@ There is no module-level gateway-state accessor in Kiro Crew (state is per
 slack_client=...)`. `None` is always a quiet no-op, which is what lets every send
 be tested without a gateway.
 
+The wheel copy's manifest also declares `permissions.slack` (App Kit level 50,
+[app-kit-platform § 57](app-kit-platform.md)). This copy does not use `ctx.slack`; the
+declaration is there so the app's own repository, which posts through that seam, adopts
+with no widening (E9), and so the frozen copy a later deletion records carries it.
+
 ### Invariants
 
 - **Never fatal.** Every send is wrapped; a Slack outage must not fail the dispatch
@@ -3169,8 +3174,8 @@ review time, not to simulate the platform.
   six SOPs (`sops/dispatch|handover|investigate|reconcile|rotation-check|ledger-hygiene.md`).
   **They live here, not under the app**, because `register_builtin_apps` copies only
   `app.json` + `installed.json` into the data home for a builtin — so a
-  `manifest.skills` entry pointing at an app-local dir silently registers nothing
-  (verified: `code_review_sage` has the same latent gap). `builtin_skills/**/*` is
+  `manifest.skills` entry pointing at an app-local dir silently registers nothing.
+  `builtin_skills/**/*` is
   packaged (`setup.cfg`) and `_ensure_builtin_skills` copytrees it into every
   install, which is the only path that reaches end users. The cron prompts
   reference `~/.kiro/crew/skills/ops-mission-control/sops/<name>.md` accordingly.
@@ -3223,8 +3228,8 @@ review time, not to simulate the platform.
   out of the package (removing the special case rather than papering over it) and then dropped
   altogether: they carried provenance narrative that does not belong in a public
   repository. **This system spec is the single source of truth for the app's design.**
-  In-package `tests/` is deliberately NOT pruned or moved — `code_review_sage` and
-  `issue_radar` ship theirs, so that is the convention for a builtin app.
+  In-package `tests/` is deliberately NOT pruned or moved: the other builtin apps ship
+  theirs, so that is the convention for a builtin app.
 
 ## Known debt
 

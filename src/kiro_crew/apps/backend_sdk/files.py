@@ -2,8 +2,9 @@
 
 The gateway's Windows sharing-violation retries for a read, a replace and a rename
 are here too (seam level 21), its owner-only creation helpers (an opener, a
-directory chain, a SQLite database) and its tolerant JSON read (seam level 22), and
-the atomic write through a pinned parent (seam level 27).
+directory chain, a SQLite database) and its tolerant JSON read (seam level 22),
+the atomic write through a pinned parent (seam level 27), and the no-follow read of a
+file's first bytes (seam level 46).
 """
 
 from __future__ import annotations
@@ -64,6 +65,43 @@ def read_bytes_nofollow(
         path,
         within_root,
         max_bytes=max_bytes,
+        within_root_is_canonical=within_root_is_canonical,
+    )
+
+
+def read_prefix_nofollow(
+    path: str,
+    n: int,
+    *,
+    within_root: str | None = None,
+    within_root_is_canonical: bool = False,
+) -> bytes | None:
+    """The first *n* bytes of *path*, or ``None`` when the read gate refuses it (level 46).
+
+    ``kiro_crew.hooks.safe_read_file_bytes_nolink`` with ``max_bytes=n`` and
+    ``allow_truncate=True``, so it refuses everything :func:`read_bytes_nofollow`
+    refuses. The path gate resolves *path* once, every link followed, and judges the
+    real target, which is what is opened: a sensitive target is refused, and so are a
+    link swapped in at the final name after that check, a hardlinked or non-regular
+    file, a descriptor whose real path escapes *within_root* or cannot be determined,
+    and an unreadable file. A longer file is cut at *n* instead of raising
+    :data:`FileTooLargeError`. At most ``n + 1`` bytes are read. A hardlinked
+    file is refused whatever its length, never handed back as a prefix, which is what
+    sets it apart from the private ``safe_read_prefix``. Pass ``cap + 1`` to learn
+    whether a file was cut. *n* must be an ``int`` of at least 0; anything else
+    raises ``TypeError`` or ``ValueError`` before anything is opened. A spawned backend
+    starts with the home overrides the gateway's sensitive-path list anchors on
+    (``apps.backend_settings_env``), so a relocated credential home is refused there too.
+    """
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TypeError("n must be an int")
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    return hooks.safe_read_file_bytes_nolink(
+        path,
+        within_root,
+        max_bytes=n,
+        allow_truncate=True,
         within_root_is_canonical=within_root_is_canonical,
     )
 

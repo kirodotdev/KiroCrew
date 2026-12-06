@@ -27,8 +27,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
-        # carrying nothing (its end-of-file ends the child); stdout and stderr are
-        # DEVNULL. On Windows: the fixed module
+        # carrying nothing (off Windows its end-of-file ends the child); stdout and
+        # stderr are DEVNULL. Untied (a test's choice): the fixed module
         # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
         # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
         # reaches argv, env or cwd.
@@ -38,6 +38,10 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # and paths the runner created; none comes from the agent or the model.
         # The case's `build.sh`, run on a fresh empty directory before any agent.
         "eval/tasks.py::build_repo",
+        # A followup's `prepare` script from the case directory, run as `sh <script>
+        # <stage>` on a fresh directory the runner made, never the agent's repo: its
+        # files are then placed in the repo with no link followed (`_place_file`).
+        "eval/tasks.py::_prepare_round",
         # `git add/commit` in a repo `build_repo` just made, for the
         # no-model `--check` gate only; no agent has touched that repo.
         "eval/tasks.py::apply_reference",
@@ -537,12 +541,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), Code Review Sage (`run_gh_json`,
-        # `current_login`, `pipeline.list_open_prs`), and any future gh caller.
+        # the app registry's private fetch (`gh_credential`), an app's
+        # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
-        # host allowlist by parse_github_repo_url / adapters.parse_repo_ref
-        # before they ever reach the argv; issue numbers are int()-coerced;
+        # host allowlist by parse_github_repo_url before they ever reach the
+        # argv; issue numbers are int()-coerced;
         # write bodies travel as JSON stdin (--input -), never argv; jq filters
         # are hardcoded module constants. NOT sandbox-routed because gh needs
         # the host's OWN authenticated session (~/.config/gh + the keychain),

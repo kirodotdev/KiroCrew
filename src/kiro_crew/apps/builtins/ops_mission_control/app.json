@@ -52,7 +52,8 @@
       "learn_add",
       "ops_mission_control_api"
     ],
-    "webhookSource": true
+    "webhookSource": true,
+    "slack": true
   },
   "notifications": {
     "channels": [

@@ -333,11 +333,11 @@ Branch `feat/mcp-folder-scope`, tested heads `c05422cb6358` and `7624c9298a58`
   kernel-attested session key (`folder_scope.record_session_folder`). It never
   comes from the proxy's register frame, which the peer controls.
 - **Arguments.** In a `tools/call`, a relative folder argument (`repo_path`,
-  `cwd`, `working_dir`, `workdir`, `directory`, `dir`, `project_path`) becomes
-  absolute against the caller's folder, and a missing required one is filled in.
-  Other path arguments are rewritten only for a server whose roots the gateway
-  serves. `repo` and `repository` are left alone, because hosting servers use
-  them as names.
+  `cwd`, `working_dir`, `workdir`, `directory`, `dir`) becomes absolute against
+  the caller's folder, and a missing required one is filled in. Other path
+  arguments are rewritten only for a server whose roots the gateway serves.
+  `repo`, `repository` and `project_path` are left alone, because hosting
+  servers use them as names.
 - **roots/list.** The gateway answers a server's `roots/list` itself and does
   not recycle the backend. The answer lists the folders named in the server's
   own launch arguments first (a roots answer replaces them in server-filesystem),

@@ -325,8 +325,8 @@ custom-rules:
       - `test/conftest.py` adds ~40 MORE autouse fixtures, and it applies ONLY to
         `test/`. Tests under `src/kiro_crew/apps/builtins/**/tests/` see the
         rootdir conftest plus that app's own
-        `tests/conftest.py` where one exists (`auto_improvement` and
-        `code_review_sage` have one; the other apps do not), and
+        `tests/conftest.py` where one exists (`auto_improvement` has one;
+        the other apps do not), and
         `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
@@ -362,8 +362,7 @@ custom-rules:
       ENOSPC to every other process on the machine while 90% of the BYTES are
       still free, so it does not look like a disk problem. Use pytest's
       `tmp_path` (or `tmp_path_factory.mktemp`); in a `unittest.TestCase`, an
-      autouse fixture method that sets `self.root = tmp_path / ...`
-      (`test_issue_radar_deps.py::_per_test_dirs`). A `with
+      autouse fixture method that sets `self.root = tmp_path / ...`. A `with
       tempfile.TemporaryDirectory()` block is fine only when nothing it starts
       (a thread, a child, a store that mkdirs on read) can outlive the block.
       `semgrep/test-determinism.yaml`'s `kirocrew.test-shared-tmp-dir` refuses a

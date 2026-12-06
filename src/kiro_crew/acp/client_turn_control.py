@@ -167,25 +167,24 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.50.1 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.50.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
-#: Steer was also measured on 1.54.0, but the routing contract was not. Lower bound
-#: inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds every goose
-#: capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.50.1"
-GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
+#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
+#: every goose capture to the lane pin.
+GOOSE_TESTED_VERSION = "1.61.1"
+GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.3.0"
+CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.4.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.34"
-PI_ACP_TESTED_RANGE = ((0, 0, 34), (0, 0, 35))
+PI_ACP_TESTED_VERSION = "0.0.35"
+PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
@@ -202,7 +201,7 @@ KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 #: line can break, so the range is 0.2.x. Read from dsh's own npm manifest at spawn
 #: (:data:`TESTED_VERSION_READ_AT_SPAWN`), because dsh-acp's handshake reports
 #: ``agentInfo.version`` 0.0.1 on every release.
-DEEPSEEK_DSH_TESTED_VERSION = "0.2.0-rc.2"
+DEEPSEEK_DSH_TESTED_VERSION = "0.2.2-rc.5"
 DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 
 #: Per backend: the tested range and the command that installs the tested release.
@@ -250,8 +249,8 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
-    """``2.x`` for a whole major, ``0.0.34`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.50.x`` for a minor line."""
+    """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
+    release up to a major's end, else ``1.61.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):

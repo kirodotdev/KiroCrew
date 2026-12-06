@@ -49,6 +49,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.apps import flag_grant
 from kiro_crew.apps.agent_turn_sdk import DEFAULT_CANCEL_ACK_SECS, AgentTurnSDK
 from kiro_crew.loop_lock import LoopBoundLock
 
@@ -58,11 +59,11 @@ logger = logging.getLogger(__name__)
 PERMISSION = "members"
 
 #: The live manifest does not declare ``permissions.members``.
-NOT_DECLARED = "not_declared"
+NOT_DECLARED = flag_grant.NOT_DECLARED
 #: An update or a re-registration added the grant, and the owner has not approved it.
-NOT_APPROVED = "not_approved"
+NOT_APPROVED = flag_grant.NOT_APPROVED
 #: The owner's enable marker is absent, or the grant cannot be read.
-NOT_ENABLED = "not_enabled"
+NOT_ENABLED = flag_grant.NOT_ENABLED
 #: The app's name is a ``source`` core writes on a person's Bot, so no Bot is its own.
 RESERVED_NAME = "reserved_name"
 #: The roster (``config.json``'s Bots or memory stores) could not be read whole.
@@ -159,28 +160,22 @@ def _core_sources() -> frozenset[str]:
 def grant_refusal(app_name: str) -> str:
     """Why *app_name* may not use ``ctx.members`` now, or ``""``. Blocking; fails closed.
 
-    The live manifest first, then the owner's approval of it (``members_grant``: an
-    install approves what its trust prompt listed, an update that adds the grant waits
-    for the owner), then the owner's sealed enable marker. An app named like a core
-    source never holds the grant: every Bot a person makes names that source.
+    An app named like a core source never holds the grant: every Bot a person makes
+    names that source. Otherwise the flag grant's one reading (``members_grant.MEMBERS``,
+    ``flag_grant.FlagGrant.refusal``): the live manifest first, then the owner's
+    approval of it (an install approves what its trust prompt listed, an update that
+    adds the grant waits for the owner), then the owner's sealed enable marker.
     """
     try:
         if app_name in _core_sources():
             return RESERVED_NAME
-        from kiro_crew.apps import host_exec_grants
-        from kiro_crew.apps.manager import get_app_manifest
-        from kiro_crew.apps.members_grant import members_approved
-
-        manifest = get_app_manifest(app_name)
-        if manifest is None or getattr(manifest.permissions, PERMISSION, False) is not True:
-            return NOT_DECLARED
-        if not members_approved(app_name):
-            return NOT_APPROVED
-        return "" if host_exec_grants.host_exec_granted(app_name) else NOT_ENABLED
     except Exception:  # noqa: BLE001 - an unreadable grant is no grant
         # A constant line: the caller's denial row names the app and the refusal.
         logger.warning("an app's members grant could not be read; every call is refused")
         return NOT_ENABLED
+    from kiro_crew.apps.members_grant import MEMBERS
+
+    return MEMBERS.refusal(app_name)
 
 
 def _load_roster() -> Any:

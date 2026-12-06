@@ -91,6 +91,26 @@ class TestChannelAttribution:
         assert by["telegram"]["delta_pct"] == -75.0
         assert by["dashboard"]["delta_pct"] is None
 
+    def test_a_bots_work_sums_under_bot_and_its_worker_still_opens(self, store):
+        """A Bot's chat and its worker sum under ``bot``, in both periods; the
+        worker row keeps its ``dashboard`` transport, which is what links it."""
+        worker = _row(slot="chat-41-1700000000", credits=3.0)
+        worker["agent"] = "kirocrew-mate-worker"
+        store([
+            _row(slot="member-ops.memory-member-ops-1a2b", credits=4.0),
+            _row(slot="member-ops.memory-member-ops-1a2b", credits=2.0, age_days=9.0),
+            worker,
+            _row(slot="chat-7-1700000000", credits=1.0),
+        ])
+        d = usage_mod.cost_breakdown(7)
+        by = {r["name"]: r for r in d["by_channel"]}
+        assert by["bot"]["credits"] == 7.0
+        assert by["bot"]["delta_pct"] == 250.0
+        assert by["dashboard"]["credits"] == 1.0
+        assert "other" not in by
+        rows = {c["slot"]: c for c in d["conversations"]}
+        assert rows["chat-41-1700000000"]["channel"] == "dashboard"
+
 
 class TestModelRanking:
     def test_no_model_is_truncated_away(self, store):

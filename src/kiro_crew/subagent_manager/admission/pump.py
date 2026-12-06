@@ -1876,6 +1876,7 @@ class _PumpMixin(ManagerComponent):
         # for patch compatibility, so a module-level import in this file is not
         # visible from inside this function at all.
         try:
+            from kiro_crew.feature_days import record_feature
             from kiro_crew.metrics.events import SUBAGENTS_SPAWNED, emit_counter
 
             emit_counter(
@@ -1885,6 +1886,7 @@ class _PumpMixin(ManagerComponent):
                     "batched": bool(getattr(info, "batch_id", "")),
                 },
             )
+            record_feature("subagent")
         except Exception:
             logger.debug(
                 "subagent spawned counter failed", exc_info=info.memory_mode == "persistent"

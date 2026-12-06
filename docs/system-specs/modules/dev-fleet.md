@@ -574,7 +574,7 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build}`, as `pod status --json` reports it |
 | GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
 
 Contract:
@@ -922,11 +922,12 @@ UTF-8. Returning `{}` there instead would launch the pod without the operator's
 variables and let `write_env_file` overwrite the file it could not read.
 `write_env_file` writes a UTF-8 mark back when the file had one, so a
 non-ASCII value keeps decoding as UTF-8 after a merge rather than falling to
-the locale decode.
+the locale decode. The mark is read off the bytes of the merge's one base read,
+never from a second open of the name.
 `read_env_file` answers `{}` for a file it cannot read, on purpose, for boot
 and display. `write_env_file` does not merge onto that answer: it reads its
 base strictly (`_read_env_bytes_for_write`). A missing file starts empty; the
-read goes through `atomic_write.read_bytes_with_retry`, which rides out a
+read goes through `atomic_write.retry_read_sharing_window`, which rides out a
 Windows sharing hold, and any read failure left after that raises `PodError`
 before anything is written. Merging onto `{}` would
 publish only the update and drop `CHECKOUT`, `PORT`, `SEED` and `APPROVAL`, and
@@ -934,6 +935,23 @@ a dropped `APPROVAL` boots the pod on auto-approve. `pod up`, `pod restart` and
 the checkout pin stop with that message, and the operator runs them again.
 `_parse_env_text` also drops a leading mark, for `runtime_ports._read_peer_env`,
 which decodes the bytes itself, and Dev Fleet's strict pin reader does the same.
+
+The base read never follows a link at the env file's name. The pods directory
+is writable from inside the agent sandbox, and the writer runs outside it (the
+pod CLI, or a gateway-side caller of `pin_checkout`), so a `<name>.env` swapped
+for a link to a credential file would otherwise be parsed through the link and
+published back as a regular file the agent can read. The open is
+`platform_compat.open_file_no_reparse` with `links_only`: `O_NOFOLLOW` on POSIX,
+the reparse point opened as itself on Windows, where a symlink or junction is
+refused and a file whose reparse tag holds its own data (a cloud-files
+placeholder) still opens. A refused link raises `PodError` saying the file is a
+link and leaves it as it is. After that open, whether it found the file or not,
+the resolved path also goes through the seed reader's `is_sensitive_path` gate,
+and one that resolves into a protected location is refused the same way.
+`read_env_file` keeps its by-name read: its callers read only the fixed keys a
+pod defines (`CHECKOUT`, `PORT`, `PORT_AUTO`, `SEED`, `APPROVAL`, `CRONS`,
+`EMBEDDINGS`, `MEMORY`, `CPU` and the `--env` allowlist) as boot settings, and
+the one value written back from them is a port number the allocator validated.
 
 ### Pod runtime ownership
 

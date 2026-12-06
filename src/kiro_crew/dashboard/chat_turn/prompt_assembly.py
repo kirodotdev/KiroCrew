@@ -47,7 +47,8 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1062,6 +1063,11 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
+        # A Slack Conductor thread's conductor gets that surface's patrol-reply
+        # rule in this turn's guidance. Imported here: slack imports the dashboard.
+        from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
+
+        _conductor_thread = conductor_thread_of(slot) is not None
         # Folder steering directories, resolved LIVE from the committed
         # folder tree rather than from a value cached on the slot, so a
         # folder edit or a re-file reaches the chats already inside it at
@@ -1131,6 +1137,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             quick_prompt=_is_quick_prompt,
             prompt_expanded=prompt_expanded,
         )
+        # A message its producer marked as partly context (an API request's history)
+        # is the person's only in its user segment, if that segment stands where it
+        # was handed over; the sender-tag scrub still starts where that message does.
+        _typed_segments = segments_of(turn.user_typed_message)
+        _own = [i for i, (source, _) in enumerate(_typed_segments) if source == SOURCE_USER]
+        if len(_typed_segments) > 1 and len(_own) == 1:
+            _own_text = _typed_segments[_own[0]].text
+            _own_start = _user_range[0] + sum(len(text) for _, text in _typed_segments[: _own[0]])
+            if message[_own_start : _own_start + len(_own_text)] == _own_text:
+                _user_range = (_own_start, _own_start + len(_own_text))
         if _context_is_new and not _provider_has_history and not is_slash:
             await _prewarm_startup_query(
                 state,
@@ -1213,6 +1229,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
+                **_context_scope_kwargs(slot),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
@@ -1222,7 +1239,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # Passed only when set, so a Crew one person uses builds its
                 # message with exactly the arguments it always did.
                 **({"shared_crew": True} if _shared_crew else {}),
+                **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
+                **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)

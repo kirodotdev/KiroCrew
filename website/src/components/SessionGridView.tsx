@@ -226,6 +226,7 @@ export default function SessionGridView({
           // A memory-mode switch's replacement session takes this pane's place.
           onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
           carryHostDraft={carryHostDraft}
+          onSessionOpen={(slot) => onCollapse(slot, undefined, undefined, true)}
           openSideChat={openSideChat}
           leading={paneLeading}
           onFileOpen={openFileForPane}

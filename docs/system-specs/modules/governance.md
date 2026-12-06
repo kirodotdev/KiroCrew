@@ -656,8 +656,8 @@ in an oss build). One fetch is the Kiro control plane's
   checks every skill a package holds (see "Extensions" below), but a named deny on
   `skill` inside an allowed glob (no one-mode form), or any named deny on `subagent`
   (an agent install id is a package), turns that kind's install off; plugin sync stays off. A row may
-  land in more than one key (`Managed.also`). Not read yet: `embedding_model_use`
-  (D13). `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
+  land in more than one key (`Managed.also`).
+  `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
   named directly or through `all` / `builtin`, is read, into the open ruleset
   `unattended_web_tools` as a deny of that term (`web_ask_ruleset`). `kiro_crew.web_ask_rule`
   reads it, with KAS's own consent block on the request (`matchedRule.effect: ask`,
@@ -1954,7 +1954,7 @@ An LTS build always enters the central tier, and that includes a Kiro Crew MCP s
 | Marker | "Started by the launcher" is `KIROCREW_SANDBOX_ACTIVE`. `cli.main` and `mcp_entry` drop it at start, so they note it first. It picks where the ceiling comes from, never whether one applies: a child that clears it tries to fetch, which the sandbox denies. | `sandbox_launch_mark` |
 | Sandbox | Every sandboxed spawn of an LTS build lifts `policy_cache` the way an app backend's spawn does, and the plan keeps a lifted cache read-only (`sandbox_plan.is_policy_cache_dir`). The vault, `kas` and every other credential path stay hidden. `policy_cache` is pre-created, so its seal has a target before the first fetch. | `sandbox_tiers.enterprise_policy_cache_view`, `sandbox_wrap.wrap_argv` |
 
-The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`). An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
+The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`), and a cache-only app backend on the standalone profile reloads its governance alone the same way, with `load_security_policy()` and none of boot's gates. A backend spawned while the gateway's ceiling came from a local tier is not cache-only and keeps its first ceiling until it restarts. An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
 
 ## Policy authenticity (`identity.signature`)
 
@@ -2592,7 +2592,13 @@ read-your-writes should add it deliberately, with its own tests.
   is deliberately NOT added to the deny-floor targets: that plane matches raw
   text and operator regexes, where `mcp__<server>` is a different string from
   the canonical identity a rule is written against rather than a broader form of
-  it. A server-only identity never satisfies auto-approval. **Several spellings
+  it. A server-only identity never satisfies auto-approval. **Stated name.** A
+  harness that sends no identity and titles an MCP call `<server>: <tool>`
+  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  `tool_call` frame. For a call with no server the gate asks about
+  that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
+  title, so an `mcp` ceiling binds a server Crew did not place; one more title
+  can only refuse. **Several spellings
   of one tool.** A KAS built-in reaches the gate under its raw engine id
   (`str_replace`) while the operator's rule is written under the kiro-cli name
   it governs (`fs_write`); the two are one tool, not two targets, and asking
@@ -2754,7 +2760,8 @@ read-your-writes should add it deliberately, with its own tests.
   name; a spec hook document with a name of its own is also
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
-  or `[`, never shared by two of the spec's documents, see `with_stable_names`).
+  or `[`, never shared by two of the spec's documents other than a `PreCompact`,
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -3093,8 +3100,8 @@ APPROVE/TRUST presses outright, but an explicit REJECT press (Slack transport +
 native `reject_tool`, Discord `a:…:0`, Telegram `a:…:0`) is allowed through to
 RESOLVE the pending approval as refused (`False`). A reject is itself a denial —
 exactly what the policy wants — and silently dropping it would strand the kiro-cli
-approval future until it times out (~300s) with the tool neither run nor cleanly
-refused. So a blocked APPROVE on a governed-off channel also resolves the future
+approval future until it times out (`agent.tool_approval_timeout_secs` on Slack
+and Discord, 300 s on Telegram) with the tool neither run nor cleanly refused. So a blocked APPROVE on a governed-off channel also resolves the future
 as denied (prompt refusal) rather than returning without resolving.
 
 ### Governance policy viewer (`GET /api/governance/policy`)
@@ -4213,17 +4220,11 @@ gateway session whose resolved backend is KAS (`lts_boot.require_kas_harness`,
 `lts_boot.refuse_unstartable_kas`); no session the provider factory builds
 falls back to the Kiro CLI harness. An LTS build has no automatic
 fallback to the Kiro CLI harness anywhere: the Kiro CLI harness runs only as an
-explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. Two
-runtimes outside the provider factory fall back to it in `oss` when their backend
-cannot serve them: the knowledge model pool, which never spawns KAS
-(`knowledge/llm_pool.py`), and Code Review Sage for a backend served neither by
-its shared review runtime nor by a per-task client
-(`code_review_sage/sage_lib/review_pool.py`; a backend `acp_client_spawnable`
-answers for, such as `claude`, runs each task on a client of its own). In an
-LTS build both refuse instead, before any process exists
-(`KnowledgeHarnessUnavailable`, `ReviewHarnessDenied`); Sage with no backend
-configured runs on the governed default, KAS, and refuses a KAS that boot proved
-cannot start. A background runtime whose `agent.acp_backend` cannot be read takes
+explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. One
+runtime outside the provider factory falls back to it in `oss` when its backend
+cannot serve it: the knowledge model pool, which never spawns KAS
+(`knowledge/llm_pool.py`). In an LTS build it refuses instead, before any process
+exists (`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend` cannot be read takes
 the build's floor, and refuses that KAS the same way.
 
 **Enforced by RECOMPUTING the registry, not by a per-decision read.** This is the
@@ -4378,6 +4379,29 @@ govern the sign-in) and identity-scoped calls from those servers are refused
 or one made with the field already on, does not name it, since the field cannot fix
 it there. Because it widens the host it is in the authority-only class: a lower tier
 cannot supply it, and the authority's value stands.
+
+**`mcp_registry_mode` (policy top level, policy-only).** A JSON boolean, `false`
+when absent; any other value fails the load, and a profile carrying it is rejected.
+`true` puts every host that reads the policy in MCP registry mode whatever its own
+`agent.mcp_registry_mode` says, so an admin turns the mode on for a fleet once
+instead of on each machine. It is read through `registry_mode_set_by_policy()`, and
+every reader of the mode takes `agent.mcp_registry_mode is True or
+registry_mode_set_by_policy()`: the agent spec's registry marker and withheld servers
+(`managed_mcp._read_mcp_registry_mode`, both its branches), the session readiness
+wait (`runtime_session_load._declared_governed`), the registry loopback site
+(`registry_loopback_boot.start_if_declared`) and `kirocrew doctor`. A ceiling that
+cannot be read answers `False`, so the local value decides, as before the field
+existed. The local value is never rewritten: `kirocrew config get` (keyed or whole)
+and the `GET /api/config/kirocrew` body show the mode on while the policy sets it, and
+`config get` says on stderr that the policy sets it; `config set
+agent.mcp_registry_mode false` still writes the local value and changes nothing
+while the field is on; taking the field out gives each host its own value back. The
+per-session registry notice on KAS, the KAS start warning and `kirocrew doctor`'s
+remedies name the policy instead of the local command.
+The loopback site binds only when the gateway starts, so the field takes full effect
+at the next start. It is in the authority-only class: registry mode also binds that
+loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
+host's own config can turn it on anyway.
 
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`

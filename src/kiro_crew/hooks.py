@@ -203,6 +203,8 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
 from kiro_crew.hook_runtime.script_hooks import (  # noqa: F401
     ScriptHookResult,
     ScriptHookStore,
+    _apply_scope,
+    _hook_path,
     _hook_subprocess_env,
     _script_hook_enabled_from,
     run_script_hook,
@@ -256,11 +258,13 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     hook_gate_kwargs,
     identity_grant_covers_child,
     is_fetch_url_text,
+    mcp_deny_refs,
     mcp_identity_ref,
     proven_fetch_url,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
+    stated_mcp_name,
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
@@ -1354,6 +1358,11 @@ class ScriptHook:
     last_status: str = ""  # "ok", "error", "timeout", "blocked"
     last_error: str = ""  # human-readable reason for the most recent non-ok status
     run_count: int = 0
+    #: Where the hook fires (:mod:`kiro_crew.hook_scope`): one bot's own
+    #: chat and its tasks (that bot's ``member_id``), chats whose project is under
+    #: one folder (an absolute path), either, or both empty for every chat.
+    scope_bot: str = ""
+    scope_folder: str = ""
     #: Where an agent spec's own hook came from: ``"user"`` (the user-level agents
     #: tree, read-only to every sandboxed process), ``"project"`` (a trusted
     #: checkout's spec), or ``""`` for a Hooks-page hook. Set only in memory by
@@ -1432,6 +1441,8 @@ class ScriptHook:
                 data.get("id", "?"),
             )
             matcher_mode = "glob"
+        from kiro_crew.hook_scope import loaded_scope
+
         return cls(
             id=data.get("id", str(uuid.uuid4())[:8]),
             name=data.get("name", ""),
@@ -1446,6 +1457,8 @@ class ScriptHook:
             last_status=data.get("last_status", ""),
             last_error=last_error,
             run_count=data.get("run_count", 0),
+            scope_bot=loaded_scope(data, "scope_bot"),
+            scope_folder=loaded_scope(data, "scope_folder"),
         )
 
 

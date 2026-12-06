@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { relayPaneOpened } from '../store/instancesSlice'
 import { setGatewayConnected } from '../utils/errorReport'
 import userEvent from '@testing-library/user-event'
@@ -645,14 +646,21 @@ describe('InstanceTabBar', () => {
     expect(screen.queryByTestId('instance-tab-bar-list-error')).toBeNull()
   })
 
-  it('reports an owner-only 403, which is a real authorization failure and not the feature being off', async () => {
-    const denied = Object.assign(new ApiError(403, 'owner only'), {
-      body: JSON.stringify({ error: 'owner only', code: 'owner_only' }),
+  it('stays hidden on an owner-only 403, since the list is not this person\'s to read (a Shared Crew teammate)', async () => {
+    const denied = Object.assign(new ApiError(403, 'owner authorization required'), {
+      body: JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
     })
     vi.mocked(api.listInstances).mockRejectedValue(denied)
-    renderWithProviders(<InstanceTabBar variant="inline" />)
-    const notice = await screen.findByTestId('instance-tab-bar-list-error')
-    expect(within(notice).getByText('owner only')).toBeInTheDocument()
+    // The bar is empty while the list loads too, so a second reader of the key says
+    // when the refusal has landed; both render in the same commit.
+    function ListStatus() {
+      const { status } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
+      return <output data-testid="list-status">{status}</output>
+    }
+    renderWithProviders(<><InstanceTabBar variant="inline" /><ListStatus /></>)
+    await waitFor(() => expect(screen.getByTestId('list-status')).toHaveTextContent('error'))
+    expect(screen.queryByRole('group')).toBeNull()
+    expect(screen.queryByTestId('instance-tab-bar-list-error')).toBeNull()
   })
 
 })

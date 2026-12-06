@@ -93,7 +93,7 @@ from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.sel import sel
 from kiro_crew.subprocess_utf8 import utf8_path_stdout, utf8_stdout
 from kiro_crew.validation import MAX_FOLLOWUP_BRANCH, is_valid_followup_branch
@@ -1115,7 +1115,14 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
     """Blocking half of the endpoint. Returns ``(json_body, http_status)``."""
     parent = os.path.dirname(root)
     dest = os.path.join(parent, f"{os.path.basename(root)}-wt-{_dir_slug(branch)}")
-    if is_sensitive_path(dest):
+    # A `dest` that is its own realpath gives both gates the same spelling to judge, so the
+    # canonical one answers, inline on this worker: a resolver stall cooldown cannot refuse
+    # a healthy repository. A link at the derived name keeps the bounded gate.
+    try:
+        canonical = os.path.realpath(dest) == dest
+    except OSError:
+        canonical = False
+    if is_sensitive_canonical_path(dest) if canonical else is_sensitive_path(dest):
         return ({"error": "Access denied"}, 403)
 
     offending = _checkout_filter(root)
@@ -1387,7 +1394,7 @@ async def api_worktree_create(request: web.Request) -> web.Response:
 
     if not await asyncio.to_thread(os.path.isdir, repo_root):
         return web.json_response({"error": "repo is not a directory"}, status=400)
-    if await asyncio.to_thread(is_sensitive_path, repo_root):
+    if await asyncio.to_thread(is_sensitive_canonical_path, repo_root):
         sel().log_api_access(
             caller=caller,
             operation="worktree_create",
@@ -1455,7 +1462,7 @@ async def api_worktree_create(request: web.Request) -> web.Response:
             {"error": "The repository root is outside this session's project directory."},
             status=403,
         )
-    if await asyncio.to_thread(is_sensitive_path, root):
+    if await asyncio.to_thread(is_sensitive_canonical_path, root):
         sel().log_api_access(
             caller=caller,
             operation="worktree_create",

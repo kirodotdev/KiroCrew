@@ -2,8 +2,8 @@
 
 One module now owns trusted-binary resolution, the minimal child environment,
 and the SEL-audited spawn chokepoint for every ``gh``-spawning surface (the
-dashboard PR sidebar, Issue Radar, Code Review Sage). These tests lock in the
-properties that would otherwise drift between the three callers:
+dashboard PR sidebar, the app registry's fetch, an app's ``ctx.github_cli``). These tests lock in
+the properties that would otherwise drift between the three callers:
 
 * resolver precedence (caller override → ``KIROCREW_GH_BIN`` → candidates),
   including the fail-loud rule for an override that is SET but empty or wrong
@@ -646,8 +646,8 @@ class TestRunGh:
         assert "shell" not in captured["kwargs"]
 
     def test_pin_host_is_forwarded_to_the_child_env(self, monkeypatch):
-        """Issue Radar's bare API paths never pass --hostname, so its run_gh
-        calls pin GH_HOST — an ambient enterprise default must not steer them."""
+        """A caller whose bare API paths never pass --hostname pins GH_HOST, so an
+        ambient enterprise default must not steer its run_gh calls."""
         monkeypatch.setenv("GH_HOST", "ghe.internal.example")
         captured: dict = {}
 
@@ -725,7 +725,7 @@ class TestRunGh:
         )
 
     def test_audit_event_carries_the_caller_namespace(self, monkeypatch):
-        """Issue Radar's historical SEL operation identity survives the shared
+        """A caller's historical SEL operation identity survives the shared
         emission point."""
         events: list[dict] = []
 
@@ -734,12 +734,12 @@ class TestRunGh:
                 events.append(kwargs)
 
         monkeypatch.setattr("kiro_crew.sel.sel", lambda: _FakeSel())
-        runner._audit_run("core:issue-radar", "gh api repos/o/r", "ok")
+        runner._audit_run("core:app-registry", "gh api repos/o/r", "ok")
 
         assert events == [
             {
-                "caller": "core:issue-radar",
-                "operation": "issue_radar.gh_run",
+                "caller": "core:app-registry",
+                "operation": "app_registry.gh_run",
                 "outcome": "ok",
                 "source": "builtin-app",
                 "resources": "gh api repos/o/r",

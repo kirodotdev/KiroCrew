@@ -319,6 +319,13 @@ describe('query-string builders', () => {
     await api.agentResolvedModel('')
     expect(call().url).toBe('/api/agents/resolved-model?agent=')
   })
+
+  it('agentResolvedModel names the namespace a chat was stamped in only when it has one', async () => {
+    await api.agentResolvedModel('worker', undefined, 'template')
+    expect(call().url).toBe('/api/agents/resolved-model?agent=worker&kind=template')
+    await api.agentResolvedModel('worker', 'my-app', '')
+    expect(call(1).url).toBe('/api/agents/resolved-model?agent=worker&app=my-app')
+  })
 })
 
 describe('path encoding', () => {
@@ -381,6 +388,11 @@ describe('path encoding', () => {
     await api.editArtifactComment('s', 'c', { text: 'x' })
     expect(call(5).url).toBe('/api/artifacts/s/comments/c')
     expect(call(5).method).toBe('PATCH')
+  })
+
+  it('asks for the comments an app wrote, which this client labels and never submits', async () => {
+    await api.artifactComments('s')
+    expect(call().url).toBe('/api/artifacts/s/comments?include_app_comments=1')
   })
 
   it('percent-encodes provider-native remote ids, which may contain slashes', async () => {

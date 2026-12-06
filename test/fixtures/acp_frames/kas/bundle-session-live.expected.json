@@ -12,6 +12,7 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
           "executionTargets": [
             "local"
@@ -33,6 +34,7 @@
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
@@ -66,19 +68,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/kiro.log",
+                "filePath": "~/.kiro/logs/20261205T032558598-2894715/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/mcp.log",
+                "filePath": "~/.kiro/logs/20261205T032558598-2894715/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261117T021542088-64730/powers.log",
+                "filePath": "~/.kiro/logs/20261205T032558598-2894715/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261117T021542088-64730"
+            "logDir": "~/.kiro/logs/20261205T032558598-2894715"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -234,23 +236,6 @@
                     "origin": "bundled"
                   }
                 },
-                "source": "bundled",
-                "welcomeMessage": "You are using Default v2, an experimental agent mode."
-              }
-            },
-            "description": "Adaptive agent that plans, delegates, and verifies as the task demands",
-            "name": "Default v2",
-            "value": "default-v2"
-          },
-          {
-            "_meta": {
-              "kiro": {
-                "resource": {
-                  "resourceType": "agent",
-                  "source": {
-                    "origin": "bundled"
-                  }
-                },
                 "source": "bundled"
               }
             },
@@ -344,7 +329,6 @@
         "bug-fix",
         "plan",
         "autonomous",
-        "default-v2",
         "semantic_reviewer"
       ]
     },

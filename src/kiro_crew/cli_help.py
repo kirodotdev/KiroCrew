@@ -110,6 +110,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Move it and back it up",
         (
             ("cloud", "Run Kiro Crew on your own AWS EC2 instance"),
+            ("crew-bundle", "Package a crew into a reviewed bundle for a remote crew image"),
             ("tailnet", "Publish this dashboard on your tailnet (Tailscale)"),
             ("remote-control", "Turn personal Remote Control on or off, or see whether it is on"),
             (

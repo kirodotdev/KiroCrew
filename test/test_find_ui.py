@@ -287,9 +287,13 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 (
                     "bot sessions not showing in the sidebar",
                     "en",
-                    "setting:chat.show-all-bots-in-my-sessions",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
                 ),
-                ("侧边栏看不到 bot 的会话", "zh-CN", "setting:chat.show-all-bots-in-my-sessions"),
+                (
+                    "侧边栏看不到 bot 的会话",
+                    "zh-CN",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
+                ),
                 ("show this bot in my sessions", "en", "members.bot-sessions-switch"),
                 ("where is the split view button", "en", "setting:chat.split-view-session-grid"),
                 ("two chats at once", "en", "setting:chat.split-view-session-grid"),

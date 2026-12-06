@@ -106,6 +106,7 @@ from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identi
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
+from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
 from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
@@ -131,6 +132,7 @@ from kiro_crew.dashboard.chat_api.agent_switch import (  # noqa: F401
     _crew_mode_lock_refusal,
     _has_user_message,
     _MemberMemoryRequiresNewConversation,
+    _transcript_has_user_message,
     agent_switch_outcome,
     api_chat_slot_agent,
     clear_slot_model_binding,
@@ -154,12 +156,8 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _committed_if_accepted,
-    _composer_locked_answer,
     _send_binds_agent,
     _send_harness_command,
-    _send_id_of,
-    _settle_send_race,
     _sweep_stale_permissions,
     api_chat,
 )
@@ -270,6 +268,12 @@ from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
     decided_message_handling,
     steer_is_auto,
+)
+from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
+    _committed_if_accepted,
+    _composer_locked_answer,
+    _send_id_of,
+    _settle_send_race,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -486,6 +490,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
     TURN_ACTOR_META_KEY,
@@ -540,6 +545,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     remember_unknown_row_fields,
     save_slot_off_loop,
 )
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import (  # noqa: F401
     _arm_pending_reset_retry,
     _context_usage_payload,
@@ -887,6 +893,8 @@ _SESSION_RELOAD_NOTICE = (
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
 #: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
+#: ``PERSON_REQUEST_META_KEY`` gives such a row's regenerate the person's authority
+#: over session directives (``chat_regenerate``), so only the API route writes it.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -898,6 +906,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         "decisions_strip",
         HUMAN_TURN_META_KEY,
         TURN_ACTOR_META_KEY,
+        # Server-only sound provenance: a client must not mark its own send quiet.
+        SOUND_AUTOMATION_META_KEY,
         "slack_sender",
         "slack_request",
         CHAT_BANNER_META_KEY,
@@ -908,6 +918,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
+        PERSON_REQUEST_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -1561,6 +1572,7 @@ _facade_compose(
         _owner_app_admission,
         _owner_chat_send,
         _owner_send_decision,
+        _owner_send_gates,
         _owner_conductor_close,
         _owner_continue_turn,
         _owner_crew_steer,

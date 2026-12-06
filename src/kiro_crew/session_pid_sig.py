@@ -178,7 +178,7 @@ def _load_hmac_key() -> bytes | None:
     process resolves independently, so a publisher must not sign with anything
     else while a verifier can still read it. When the file does NOT load, fall
     back to the identical bytes the live ``SecurityEventLog`` validated at init
-    (:func:`kiro_crew.sel.sel_hmac_key_bytes`). Without that fallback this
+    (:func:`kiro_crew.sel._sel_hmac_key_bytes`). Without that fallback this
     protocol dies permanently the moment the resolved path stops resolving.
     :func:`kiro_crew.sel.sel_hmac_key_path` re-resolves per call, so
     a key relocated by a concurrent process (legacy -> ``trust/`` migration) is

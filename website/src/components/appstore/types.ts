@@ -119,7 +119,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -168,6 +168,10 @@ export type StagedGrantRows = {
   workerAutoApproveGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.members`; absent when undeclared. */
   membersGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.unattended`; absent when undeclared. */
+  unattendedGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.slack`; absent when undeclared. */
+  slackGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -321,6 +325,10 @@ export type InstalledApp = StagedGrantRows & {
       workflows?: string[]
       /** Bots of its own it creates, runs and retires (apps/app_members_sdk.py). */
       members?: boolean
+      /** Its own agents' tasks run with nobody watching (apps/agent_turn_unattended.py). */
+      unattended?: boolean
+      /** Its own messages in the Slack channels the owner set up (apps/slack_sdk.py). */
+      slack?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */

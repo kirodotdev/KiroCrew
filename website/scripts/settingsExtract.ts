@@ -37,6 +37,7 @@ import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
+import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -259,6 +260,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // decision model picker. Governed like the card it belongs to.
   'DecisionsHostedKeyField.tsx': DEVELOPER_PREVIEWS,
   'AboutPanel.tsx': 'about',
+  // The Installed app updates group AboutPanel mounts below the gateway's own update rows.
+  'AppUpdatesSection.tsx': 'about',
   // AboutPanel.tsx's owners (the in-app update step-up and request card; a gateway
   // install's Updates card body; the desktop app's Restart gateway row; the two
   // auto-update switches; the upcoming update notice). Mapped
@@ -323,6 +326,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
+  'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
+  // The Title instructions editor ChatPanel's Sessions page mounts.
+  'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
@@ -365,6 +372,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Regex -> URL rule-pair editor (ChatPanel). Same composite contract: `label`
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
+  // Prompt-instructions editor: the same composite contract, a text box with
+  // Save and Reset to default.
+  PromptInstructionsEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)
@@ -737,6 +747,8 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
+  guidable: boolean
 }
 
 /**
@@ -769,6 +781,9 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
+    // runs on its own entries); the gateway pins this against its own rule.
+    guidable: isLinkGuidableSetting(entry),
   }))
 }
 

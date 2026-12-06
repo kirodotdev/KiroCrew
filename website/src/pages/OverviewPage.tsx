@@ -2,13 +2,13 @@ import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
-import { ArrowLeft, ArrowRight, BarChart3, Clock } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BarChart3 } from 'lucide-react'
 import { isOverviewDrillView, type OverviewDrillView } from './overviewDrillViews'
 import { useAppSelector } from '../store'
 import { useUptime } from '../hooks/useUptime'
 import { Uptime } from '../components/Uptime'
 import { api } from '../api/client'
-import type { KasBundleStatus, KasLoginStatus, WakaTimeStats } from '../api/client'
+import type { KasBundleStatus, KasLoginStatus } from '../api/client'
 import { ACP_BACKEND_KAS, configuredAcpBackend, reportsDollars } from '../api/acpBackend'
 import type { AcpBackendConfig } from '../api/acpBackend'
 import { KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
@@ -30,7 +30,7 @@ import { failedWithNoData } from '../api/queryState'
 import { reportForError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
-import { compactPluralCount, fmtCompact, fmtDuration, fmtNumber, fmtPercentFloor } from '../i18n/format'
+import { compactPluralCount, fmtCompact, fmtNumber, fmtPercentFloor } from '../i18n/format'
 import { formatCost } from '../utils/formatCost'
 
 // The record editor and recovery tools are needed only inside this drill-in.
@@ -39,9 +39,9 @@ import { formatCost } from '../utils/formatCost'
  * Settings > Overview — mission control.
  *
  * One scrollable dashboard, no nested tab bar: a health hero, the stat-tile
- * grid, and summary cards that drill into the two deep surfaces (memory
- * browser, usage report) via a URL-backed `?view=` param — the same
- * list-detail pattern as the Channels tab. KiroCrew/agent config viewers and
+ * grid, and a summary card that drills into the usage report via a URL-backed
+ * `?view=` param — the same list-detail pattern as the Channels tab. The
+ * WakaTime report is a second `?view=` drill-in with no card on this page. KiroCrew/agent config viewers and
  * the memory graph live in Settings > Developer; configuration import/export is
  * on the Import tab.
  */
@@ -155,67 +155,22 @@ function UsageSummaryCard({ onOpen }: { onOpen: () => void }) {
   )
 }
 
-/** WakaTime summary card — shares the query cache with the WakaTime drill-in. */
-function WakaTimeSummaryCard({ onOpen }: { onOpen: () => void }) {
-  const { data, isError, error } = useQuery<WakaTimeStats>({
-    queryKey: ['wakatime-stats', 'last_7_days'],
-    queryFn: () => api.wakatimeStats('last_7_days'),
-  })
-  // Prefer the include-other total so this card matches the WakaTime drill-in
-  // it opens; the classified-only total_seconds drops the "Other" bucket and
-  // reads low. Fall back to total_seconds when the include-other field is null
-  // (free accounts, which do not report it).
-  const total = data?.stats?.total_seconds_including_other_language ?? data?.stats?.total_seconds ?? 0
-  const fmtHm = (s: number) => {
-    // Round to whole minutes first, then split, so 7199s -> 2h 0m, not 1h 60m.
-    const totalMin = Math.round(Math.max(0, s) / 60)
-    const h = Math.floor(totalMin / 60)
-    const m = totalMin % 60
-    return fmtDuration([[h, 'hour'], [m, 'minute']], { dropZero: true })
-  }
-  return (
-    <Card>
-      <CardTitle>
-        <Clock className="lucide-inline" /> {i18nT('pages.overviewPage.wakatime')}
-        <Btn onClick={onOpen} className="ml-auto border-none bg-transparent px-0 py-0 text-[12px] font-medium text-accent hover:bg-transparent hover:underline">
-          {i18nT('pages.overviewPage.view_details')} <ArrowRight size={12} />
-        </Btn>
-      </CardTitle>
-      {isError ? (
-        <ErrorNotice message={error?.message} askAgent testId="overview-wakatime-error" />
-      ) : !data ? (
-        <div className="skeleton h-14 rounded" />
-      ) : !data.configured ? (
-        <div className="text-[13px] text-muted">{i18nT('pages.overviewPage.wakatime_not_connected')}</div>
-      ) : (
-        <div className="text-[13px] text-muted">
-          <Trans i18nKey="pages.overviewPage.wakatime_last_7_days_total" values={{ time: fmtHm(total) }} components={[<span key="time" className="text-text font-mono" />]} />
-        </div>
-      )}
-    </Card>
-  )
-}
-
 /** The uptime tile. Its own component so the 1 Hz uptime tick re-renders this
  *  card, not the whole Overview page. */
 function UptimeStatCard(props: { label: string; accent?: boolean; delay?: number }) {
   return <StatCard {...props} value={useUptime()} />
 }
 
-type StatId = 'uptime' | 'sessions' | 'messages' | 'cronJobs' | 'subagents' | 'lessons'
+type StatId = 'uptime' | 'cronJobs'
 /**
  * Catalog key per status tile. A flat `Record` of full literal keys, indexed
  * inline at the `i18nT()` call — the shape `scripts/check-i18n-keys.mjs` can
- * resolve. These six labels were raw English in the tile array, so they rendered
- * `UPTIME` / `SESSIONS` / `MESSAGES` above translated copy in every locale.
+ * resolve. A raw English label here would render `UPTIME` above translated copy
+ * in every locale.
  */
 export const STAT_LABEL_KEY: Record<StatId, string> = {
   uptime: 'pages.overviewPage.stat_uptime',
-  sessions: 'pages.overviewPage.stat_sessions',
-  messages: 'pages.overviewPage.stat_messages',
   cronJobs: 'pages.overviewPage.stat_cron_jobs',
-  subagents: 'pages.overviewPage.stat_subagents',
-  lessons: 'pages.overviewPage.stat_lessons',
 }
 
 /**
@@ -320,11 +275,7 @@ export default function OverviewPage() {
       <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
         {([
           { id: 'uptime', accent: true },
-          { id: 'sessions', value: status?.sessions },
-          { id: 'messages', value: status?.messages },
           { id: 'cronJobs', value: status?.cron_jobs },
-          { id: 'subagents', value: status?.subagents },
-          { id: 'lessons', value: status?.lessons },
         ] as { id: StatId; value?: number | null; accent?: boolean }[]).map((s, i) => (
           // Keyed on the stable id, not the label: a language switch changes the
           // label, which would remount every tile and replay the stagger animation.
@@ -332,7 +283,7 @@ export default function OverviewPage() {
             ? <UptimeStatCard key={s.id} label={i18nT(STAT_LABEL_KEY[s.id])} accent={s.accent} delay={i * 60} />
             : <StatCard key={s.id} label={i18nT(STAT_LABEL_KEY[s.id])} value={s.value == null ? s.value : fmtNumber(s.value)} accent={s.accent} delay={i * 60} />
         ))}
-        <TunnelStatus delay={6 * 60} />
+        <TunnelStatus delay={2 * 60} />
         {/* Extension slot: downstream-registered status cards (e.g. an edition
             credential-TTL card). Empty in the stock build. Each is isolated in
             its own ErrorBoundary so a throwing card disables only itself. */}
@@ -340,7 +291,7 @@ export default function OverviewPage() {
           const CardComp = c.component
           return (
             <ErrorBoundary key={c.id} scope={`overview-stat-card:${c.id}`} fallback={null}>
-              <CardComp delay={(7 + i) * 60} />
+              <CardComp delay={(3 + i) * 60} />
             </ErrorBoundary>
           )
         })}
@@ -365,11 +316,9 @@ export default function OverviewPage() {
         </ErrorBoundary>
       )}
 
-      {/* Deep-surface summary cards */}
-      <div className="grid gap-3.5 grid-cols-2 max-[760px]:grid-cols-1">
-        <UsageSummaryCard onOpen={() => setView('usage')} />
-        <WakaTimeSummaryCard onOpen={() => setView('wakatime')} />
-      </div>
+      {/* Deep-surface summary card. The WakaTime report has no card here: its
+          `?view=wakatime` drill-in is reached from Settings > Secrets. */}
+      <UsageSummaryCard onOpen={() => setView('usage')} />
 
       {/* Extension slot: the single downstream-owned panel for the region below
           the summary cards. One surface, one owner — a second registration

@@ -70,6 +70,7 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _list_tools,
     _tool_definitions,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation_parts.field_engine import validate_tool_args
@@ -223,7 +224,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             session_key=sk,
         )
         refused = _error_for(name, d)
-        return refused or _render(d)
+        return refused or fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)

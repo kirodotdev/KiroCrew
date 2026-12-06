@@ -129,7 +129,7 @@ CAPTURED_HISTORY_REPLAY: dict[str, Any] = {
 }
 
 
-#: codex-acp's ``/compact`` turn on the lane pin (2.3.0; 2.2.2 sent the same),
+#: codex-acp's ``/compact`` turn on the lane pin (2.12.1; 2.2.2 and 2.3.0 sent the same),
 #: captured in the Real Adapter Contract Tests lane: the same pair with NO
 #: ``_meta``, and a terminal with no title.
 FIXTURE_222 = (
@@ -280,8 +280,7 @@ def _bare_client(backend: str = ACP_BACKEND_CODEX) -> AcpClient:
     """An AcpClient carrying only the fields the compaction helper touches.
 
     Built without ``__init__`` because the real one spawns a backend process;
-    ``_is_codex`` is a read-only property over ``backend``, so the FIELD it reads
-    is set rather than the property shadowed.
+    the helper reads the backend from the ``_acp_backend`` field, so that field is set.
     """
     client = AcpClient.__new__(AcpClient)
     client._acp_backend = backend

@@ -79,6 +79,18 @@ class ArtifactReplacedError(ArtifactError):
     """
 
 
+class CommentParentNotFoundError(ArtifactNotFoundError):
+    """Raised when a reply's parent comment is not in the artifact's comments."""
+
+
+class CommentsFullError(ArtifactError):
+    """Raised when an app's comment would push out a comment that is not its own.
+
+    The artifact holds the store's most comments, and none of the app's own can go
+    in its place; nothing was written.
+    """
+
+
 class _ExpectAbsent:
     """Sentinel for ``expect_created_at``: the caller read this slug as holding NOTHING.
 
@@ -228,6 +240,12 @@ class ArtifactComment:
     #: ``sync_state`` value because that field tracks provider push status, and a
     #: ``pending_push`` comment can be orphaned too.
     anchor_orphaned: bool = False
+    #: The grant of the app credential that wrote the comment through the Crew API;
+    #: empty for one a person, an agent or a provider wrote. Only that route sets it,
+    #: from the credential token auth verified. A comment carrying it is the app's
+    #: text, never the user's: it is labelled as from an app and never sent to a
+    #: chat as the user's feedback.
+    created_by_grant: str = ""
     created_at: str = ""
     updated_at: str = ""
     # Transient: set on inbound provider mirrors that came back as tombstones so
@@ -410,6 +428,13 @@ class Artifact:
     #: verified, and kept across every later write. An app lists and reads only the
     #: artifacts that carry its own grant. Records without the field load as ``""``.
     created_by_grant: str = ""
+    #: The installed app whose own app token created this artifact, or ``""`` for every
+    #: other creator (the owner, the dashboard, an agent, the internal transport). Set
+    #: only at create time by ``POST /api/artifacts``, from the app claim token auth
+    #: verified, and kept across every later write. It is what lets that app delete the
+    #: artifact (``DELETE /api/apps/{name}/artifacts/{slug}``). Records without the field
+    #: load as ``""``, so an artifact made before it is no app's.
+    created_by_app: str = ""
 
     def to_dict(self, *, include_content: bool = False, persist: bool = False) -> dict[str, Any]:
         """Render as a JSON-friendly dict, optionally including the content blob.
@@ -430,10 +455,12 @@ class Artifact:
         # the key itself, and serializing it here would leak it into every later
         # GET as though the collision had just happened.
         d.pop("slug_collided_with", None)
-        # Only an artifact an app created carries its grant, so every other record
-        # and answer keeps the shape it had.
+        # Only an artifact an app created carries its grant or its app name, so every
+        # other record and answer keeps the shape it had.
         if not d.get("created_by_grant"):
             d.pop("created_by_grant", None)
+        if not d.get("created_by_app"):
+            d.pop("created_by_app", None)
         if persist:
             # GET-time fields: a stored value goes stale as soon as the live state
             # changes through a path the store did not see (a stale

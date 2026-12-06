@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew import _facade_mirror
+from kiro_crew import wrapper_chain as _wrapper_chain
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.dashboard.handlers.codex_usage import read_codex_rate_limits
 from kiro_crew.dashboard.handlers.usage_history import _parse_token_history
@@ -97,13 +98,9 @@ def read_effective_agent(source: object) -> str:
     same "what actually ran" precedence used for the model. Never raises.
     """
     try:
-        for node in wrapper_chain(source):
-            candidate = getattr(node, "_agent", "")
-            if isinstance(candidate, str) and candidate:
-                return candidate
+        return _wrapper_chain.effective_agent(source)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 def read_effective_model(source: object) -> str:
@@ -821,9 +818,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _COST_CACHE_TS,
         _COST_CACHE_TTL,
         _COST_MIN_GROWTH_TURNS,
+        _COST_SLOT_KEY_MAX_CHARS,
+        _COST_SLOT_SPEND_CAP,
         _COST_TOP_CONVOS,
+        _per_turn,
         _purpose_of,
+        _slot_spend,
         cost_breakdown,
+        rank_spend,
     )
     from kiro_crew.dashboard.handlers.usage_history import (  # noqa: F401
         _TOKEN_CACHE,
@@ -877,7 +879,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SESSIONS_HISTORY_DAYS,
         _SHARD_COUNTED_HARNESSES,
         _SHARD_COUNTED_PROVIDERS,
+        _THREAD_PREFIX,
         _TOKEN_USAGE_DIR,
+        BOT_CHANNEL,
         MAX_WINDOW_DAYS,
         NAVIGABLE_CATEGORY,
         SPEND_WINDOW_DAYS,
@@ -891,6 +895,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_session_slot,
         resolve_window,
         session_category,
+        usage_channel_of,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes

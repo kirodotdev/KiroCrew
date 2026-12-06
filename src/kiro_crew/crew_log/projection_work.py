@@ -515,7 +515,7 @@ def _work_apply_header(state: dict[str, Any], data: Mapping[str, Any]) -> None:
     regressed header is not a transient glitch: it re-derives identically on every later
     rebuild and the wrong goal is what a resume reads.
 
-    Hence ``_from_baseline``: a baseline supplies header fields only while the record holds
+    Hence ``baseline_may_set``: a baseline supplies header fields only while the record holds
     no goal write for this board at all (``goal_version`` still 0). That is what "no newer
     conductor goal has been folded" means here, and it keeps the baseline doing the one job
     it exists for -- describing a board whose header was never recorded -- without letting
@@ -635,9 +635,10 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             item["pending_since"] = None
             item.pop("pending_wake_at", None)
             item["verdict"] = None
-        elif action == "retire":
-            # A retire that left the item unbound logs the pair as "", which the
-            # cache holds as unset.
+        elif action in ("retire", "release"):
+            # A retire that left the item unbound, and every release (a deleted
+            # worker's local item), logs the pair as "", which the cache holds as
+            # unset. So a rebuild's ``_reconcile_bindings`` binds no one to it.
             for name in ("worker_session_key", "worker_instance_id"):
                 item[name] = item.get(name) or None
         if action in ("bind", "retire"):

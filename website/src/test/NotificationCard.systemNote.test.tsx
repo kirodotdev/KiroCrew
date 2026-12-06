@@ -23,8 +23,8 @@ const note = (over: Partial<Notification> = {}): Notification => ({
 describe('a gateway-written note', () => {
   afterEach(async () => { await i18next.changeLanguage('en') })
 
-  // The turn-limit, default-model and folder Default agent notes.
-  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key'] as const)('renders the %s copy in the dashboard language', async (id) => {
+  // The turn-limit, default-model, folder Default agent and Kiro CLI on Kiro Agent notes.
+  it.each(['turn_limit', 'default_model_applied', 'default_model_failed', 'folder_agent_label', 'folder_agent_key', 'kiro_cli_on_kas'] as const)('renders the %s copy in the dashboard language', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ i18n: { id, params: { surface: 'discord', folders: 'Jira Tickets (jira-ticket)' } } })} />)
     const copy = zh.components.notifications.systemNote
@@ -113,6 +113,54 @@ describe('a gateway-written note', () => {
     const copy = zh.components.notifications.systemNote
     expect(screen.getByText(copy.kas_telemetry_unconfirmed_title.replace('{{productName}}', 'Kiro Crew'))).toBeInTheDocument()
     expect(screen.getByText(copy.kas_telemetry_unconfirmed_body.replaceAll('{{productName}}', 'Kiro Crew').slice(0, 140))).toBeInTheDocument()
+  })
+
+  // Bots that left Kiro Agent to follow the Settings harness: the copy names that harness.
+  it('renders the bots_follow_settings_harness copy in the dashboard language', async () => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id: 'bots_follow_settings_harness', params: { harness: 'Claude Code' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    expect(screen.getByText(copy.bots_follow_settings_harness_title.replace('{{harness}}', 'Claude Code'))).toBeInTheDocument()
+    expect(screen.getByText(copy.bots_follow_settings_harness_body.replace('{{harness}}', 'Claude Code').slice(0, 140))).toBeInTheDocument()
+  })
+
+  // A terminal shell that exited non-zero: one shared title, a body per way it ended.
+  it.each([
+    ['terminal_exited_code', { code: 137 }],
+    ['terminal_exited_signal', { signal: 'SIGKILL' }],
+    ['terminal_exited_signal_number', { signal: 250 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'terminal', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const [name, value] = Object.entries(params)[0]
+    expect(screen.getByText(copy.terminal_exited_title)).toBeInTheDocument()
+    expect(screen.getByText(copy[`${id}_body`].replace(`{{${name}}}`, String(value)))).toBeInTheDocument()
+  })
+
+  // A chat's Trust or Read that a restart kept or turned off, named by the chat's title.
+  it.each([
+    'trust_kept_after_restart', 'reads_kept_after_restart', 'trust_turned_off_by_restart', 'reads_turned_off_by_restart',
+  ] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params: { chat: 'Nightly monitor loop' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{chat}}', 'Nightly monitor loop').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
+  it.each([
+    ['auto_approve_kept_until_stop', {}],
+    ['auto_approve_kept_timed', { minutes: 42 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{minutes}}', '42').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy.auto_approve_kept_title)).toBeInTheDocument()
+    expect(screen.getByText(body)).toBeInTheDocument()
   })
 
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {

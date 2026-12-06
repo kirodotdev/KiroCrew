@@ -17,11 +17,18 @@ Four narrowings, all declared on ``OtlpDestination`` and all one-directional:
   ``personal``, in that exact shape, at most ``MAX_PERSONAL_IDS_PER_DAY`` a day;
   the operator's own entries do not keep it.
 
+One rule is not a destination's to declare: a name in
+``product_metrics.HELD_FROM_EXPORT`` reaches no network destination at all.
+:func:`hold_back` wraps every exporter ``provider._build_otlp_reader`` builds, after
+its own narrowing, so neither an ``allow`` of ``None``, a preset, nor a list that
+names a held metric can send it. The local sink is never wrapped and records it.
+
 Three properties this module exists to guarantee, in the order they matter:
 
 1. **Containment.** The wrapper only ever touches batches handed to ITS exporter.
    The local sink and every other destination read their own, and a destination
-   that narrows nothing is not wrapped at all.
+   that narrows nothing is not wrapped by :func:`wrap_if_narrowed` (only by
+   :func:`hold_back`, while a name is held).
 2. **No shared mutation.** A collected batch reaches the wrapper as SDK
    dataclasses whose nested objects a sibling exporter may also hold. So nothing
    is assigned in place: every narrowed level is rebuilt with
@@ -153,10 +160,13 @@ class FilteredMetricExporter:
         named_entity_namespaces: "Optional[frozenset[str]]" = None,
         hide_entity_names: bool = False,
         keep_namespaced_names: bool = False,
+        held: "frozenset[str]" = frozenset(),
     ) -> None:
         self._exporter = exporter
         self._name = name
         self._allow = None if allow is None else frozenset(allow)
+        # Dropped before ``allow`` is read, so no allowlist can let one through.
+        self._held = frozenset(held)
         self._point_attributes = validate_point_attributes(point_attributes)
         self._resource_allow = None if resource_allow is None else frozenset(resource_allow)
         # An app name holds no ``.``, so on an app metric an ``Entity`` with one is
@@ -272,7 +282,9 @@ class FilteredMetricExporter:
         return Resource(kept, getattr(resource, "schema_url", None))
 
     def _narrow_metric(self, metric: Any) -> Any:
-        """Drop *metric* when the allowlist excludes it, else hide and label its points."""
+        """Drop *metric* when held or not allowed, else hide and label its points."""
+        if metric.name in self._held:
+            return None
         if self._allow is not None and metric.name not in self._allow:
             return None
         metric = self._hide_entities(metric)
@@ -435,3 +447,18 @@ def wrap_if_narrowed(
         hide_entity_names=hides_entity_names(dest, operator_owned, personal_ids),
         keep_namespaced_names=operator_owned,
     )
+
+
+def hold_back(exporter: Any, name: str = "") -> Any:
+    """Return *exporter* wrapped to drop every ``HELD_FROM_EXPORT`` name, or itself.
+
+    Applied by ``provider._build_otlp_reader`` to every network destination, last,
+    so it sees the batch first and the destination's own narrowing never sees a
+    held metric. With nothing held it hands *exporter* back untouched.
+    """
+    from kiro_crew.metrics import product_metrics
+
+    held = product_metrics.HELD_FROM_EXPORT
+    if not held:
+        return exporter
+    return FilteredMetricExporter(exporter, name=name, held=held)

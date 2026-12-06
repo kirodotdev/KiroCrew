@@ -28,6 +28,7 @@ import { i18nT } from '../../i18n/t'
 import { modelSupportsEffort } from '../../lib/effort'
 import { useAgents } from '../../hooks/useAgents'
 import { PREVIOUS_PROJECT_UNAVAILABLE, SESSION_FOLDER_UNAVAILABLE_EVENT } from '../../lib/sessionFolderNotice'
+import { DEFAULT_MODE_REFUSED_EVENT } from '../../lib/defaultModeNotice'
 
 const REASONING_EFFORT_LEVELS = ['', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -111,9 +112,10 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
   const { agents: installedAgents, defaultAgent } = useAgents(catalogRefreshTrigger)
   const provider = useProvider()
   // The model a slot runs before it reports: its own pick, else what the composer resolved its crew
-  // to -- the composer's own key (composerChips), app included, so the cache entry it wrote is read.
-  const slotModel = (slot: { model?: string; agent?: string; app?: string | null } | undefined) => slot?.model
-    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '']) || ''
+  // to -- the composer's own key (composerChips), app and stamped kind included, so the cache
+  // entry it wrote is read.
+  const slotModel = (slot: { model?: string; agent?: string; app?: string | null; agent_kind?: string } | undefined) => slot?.model
+    || queryClient.getQueryData<string>(['resolved-model', slot?.agent || defaultAgent || 'default', provider.id, slot?.app || '', slot?.agent_kind || '']) || ''
   const agentSwitchNotice = useAppSelector(s => s.chat.agentSwitchNotice)
   useEffect(() => {
     // A notice that offers a new chat stays until the user dismisses it or uses
@@ -140,6 +142,13 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     }))
     window.addEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
     return () => window.removeEventListener(SESSION_FOLDER_UNAVAILABLE_EVENT, onFolderUnavailable)
+  }, [dispatch])
+  // The owner's stored Reads start mode did not apply to a new chat: the policy
+  // keeps it on Normal (lib/defaultModeNotice). Nothing failed, so it is status.
+  useEffect(() => {
+    const onDefaultModeRefused = () => dispatch(setAgentSwitchNotice({ message: i18nT('store.chatSlice.default_mode_refused') }))
+    window.addEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
+    return () => window.removeEventListener(DEFAULT_MODE_REFUSED_EVENT, onDefaultModeRefused)
   }, [dispatch])
   const switchActiveSlotAgent = useCallback(async (slot: string, agent: string) => {
     dispatch(setAgentSwitchNotice(null))

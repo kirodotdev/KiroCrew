@@ -115,10 +115,8 @@ class ChannelTurnHooks:
 
         if not admits_tools:
             return cls(provider, turn, spec_hooks.TurnSpecHooks([], None, False, False))
-        # The agent the live session runs, when it records one, wins over the one
-        # the channel resolved for this message: a reused session keeps its agent
-        # after a default-agent switch elsewhere, and its guards are the ones that
-        # apply.
+        # A KAS session's recorded agent (a mode switch moves it) wins over the one
+        # the caller names: its guards are the ones that apply.
         agent = spec_hooks.running_agent(provider, agent)
         return cls(
             provider,

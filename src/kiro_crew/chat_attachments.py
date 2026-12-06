@@ -104,6 +104,7 @@ from kiro_crew.messaging.outbound_files import (
     local_destination,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.platform_compat import remove_with_retry
 from kiro_crew.span_rewrite import rewrite_spans
 
 logger = logging.getLogger(__name__)
@@ -469,9 +470,13 @@ def purge_staged_attachments(staged: Path) -> bool:
     Runs AFTER the transcript is gone, so nothing references these bytes any
     more and a leftover is an orphan rather than served content. ``False`` is
     logged at WARNING with the path, so an operator can finish by hand (the
-    Windows case: a file still open in a viewer cannot be unlinked).
+    Windows case: a file still open in a viewer cannot be unlinked). A holder
+    that lets go within the Windows sharing-violation window does not leave one.
     """
-    shutil.rmtree(staged, ignore_errors=True)
+    try:
+        remove_with_retry(staged, retry_hint="Nothing serves these images any more.")
+    except OSError:
+        shutil.rmtree(staged, ignore_errors=True)
     try:
         os.lstat(staged)
     except FileNotFoundError:

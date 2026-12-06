@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -501,7 +502,7 @@ def test_the_step_fails_when_a_fetch_it_needs_is_removed(
     mutated = o.tmp / f"mutated-{o.clones}.sh"
     mutated.write_text(text[:start] + text[end:], encoding="utf-8")
     stale = next(c for c in cases if c["name"] == "stale-base-sha")
-    _, res, sha = _diff_base(o, stale, "pr-hygiene", f"bash {mutated}")
+    _, res, sha = _diff_base(o, stale, "pr-hygiene", f"bash {shlex.quote(str(mutated))}")
     assert res.returncode != 0 and says in res.stdout, res.stdout + res.stderr
     assert sha == ""
 

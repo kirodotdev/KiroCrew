@@ -1,18 +1,22 @@
 """The public backend SDK: the host controls an app's own Python may call.
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
-check, the file path gate, a no-follow read, outbound and local-path redaction, a
+check, the file path gate, a no-follow read of a whole file or its first bytes, outbound
+and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
 a lock-file open, a long-lived sandboxed child it can read and stop, the trusted
-location of a host tool, the argv for a Python child, the
+location of a host tool, the provenance check of an executable it found, where to look
+for a provider CLI and the session-bus pin its environment takes, the argv for
+a Python child, the
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
-raises, the dashboard's UI language, the model picker's id shape, an atomic write through a
-pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
-server) otherwise looks
+raises (its Slack seam's included), the dashboard's UI language, the model picker's id
+shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
+server, the app's own sealed record, the venv checks and edition answer a pull-and-build
+asks) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -29,12 +33,16 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup only stops a ``PATH``-planted binary,
+text the caller already holds, a tool lookup or the executable check only stops a
+``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
+one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
 born, a tier, policy or settings read only answers, an MCP server serves only the
-app's own handlers, and an audit row is attributed to the app the gateway named.
+app's own handlers, the sealed record read answers only for the app the gateway named, a
+venv check only answers about the venv the caller names, and an audit row is attributed
+to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -78,6 +86,9 @@ if TYPE_CHECKING:
         verified_download,
     )
     from kiro_crew.apps.backend_sdk.errors import (  # noqa: F401
+        AppSlackRefused,
+        AppSlackUnavailable,
+        AppSlackUnrecorded,
         CronStoreUnreadable,
         JobError,
         SpawnError,
@@ -95,6 +106,7 @@ if TYPE_CHECKING:
         read_bytes_nofollow,
         read_bytes_with_retry,
         read_json_or,
+        read_prefix_nofollow,
         rename_with_retry,
         replace_with_retry,
         restrict_to_owner,
@@ -161,6 +173,10 @@ if TYPE_CHECKING:
         redact_local_paths,
         scrub_outbound,
     )
+    from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
+        SealedRecordUnreadable,
+        read_sealed_record,
+    )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
         OutputLimitExceeded,
         SandboxUnavailableError,
@@ -171,21 +187,32 @@ if TYPE_CHECKING:
         run_sandboxed_async,
         sandboxed_argv,
         sandboxed_argv_async,
+        stricter_sandbox_mode,
     )
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
+        apply_session_bus_address,
         find_node_tool,
         isolated_python_argv,
         node_bin_dirs,
         nvm_version_bin_dirs,
+        provider_executable_candidates,
         trusted_git_bin,
         trusted_system_bin,
         uv_executable,
+        vetted_executable,
     )
     from kiro_crew.apps.backend_sdk.urls import (  # noqa: F401
         UrlRejectedError,
         address_is_not_public,
         vet_public_url,
+    )
+    from kiro_crew.apps.backend_sdk.venv_sync import (  # noqa: F401
+        dep_sync_module_path,
+        edition_configured,
+        installed_package_origin,
+        locked_console_scripts,
+        venv_not_mapped_to,
     )
 
 #: The App Kit seam level this gateway provides; the package exists from level 7.
@@ -210,6 +237,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sanitize_json_values": "content",
     "VerifiedDownloadError": "download",
     "verified_download": "download",
+    "AppSlackRefused": "errors",
+    "AppSlackUnavailable": "errors",
+    "AppSlackUnrecorded": "errors",
     "CronStoreUnreadable": "errors",
     "JobError": "errors",
     "SpawnError": "errors",
@@ -225,6 +255,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "read_bytes_nofollow": "files",
     "read_bytes_with_retry": "files",
     "read_json_or": "files",
+    "read_prefix_nofollow": "files",
     "rename_with_retry": "files",
     "replace_with_retry": "files",
     "restrict_to_owner": "files",
@@ -282,17 +313,28 @@ _LAZY_EXPORTS: dict[str, str] = {
     "run_sandboxed_async": "spawn",
     "sandboxed_argv": "spawn",
     "sandboxed_argv_async": "spawn",
+    "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
+    "apply_session_bus_address": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
     "node_bin_dirs": "tools",
     "nvm_version_bin_dirs": "tools",
+    "provider_executable_candidates": "tools",
     "trusted_git_bin": "tools",
     "trusted_system_bin": "tools",
     "uv_executable": "tools",
+    "vetted_executable": "tools",
     "UrlRejectedError": "urls",
     "address_is_not_public": "urls",
     "vet_public_url": "urls",
+    "SealedRecordUnreadable": "sealed_record",
+    "read_sealed_record": "sealed_record",
+    "dep_sync_module_path": "venv_sync",
+    "edition_configured": "venv_sync",
+    "installed_package_origin": "venv_sync",
+    "locked_console_scripts": "venv_sync",
+    "venv_not_mapped_to": "venv_sync",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -374,6 +416,21 @@ _EXPORT_LEVELS: dict[str, int] = {
     "SandboxedChild": 29,
     "SandboxedChildRefused": 29,
     "start_sandboxed_child": 29,
+    "read_prefix_nofollow": 46,
+    "vetted_executable": 46,
+    "stricter_sandbox_mode": 48,
+    "AppSlackRefused": 50,
+    "AppSlackUnavailable": 50,
+    "AppSlackUnrecorded": 50,
+    "apply_session_bus_address": 52,
+    "provider_executable_candidates": 52,
+    "SealedRecordUnreadable": 54,
+    "read_sealed_record": 54,
+    "dep_sync_module_path": 55,
+    "edition_configured": 55,
+    "installed_package_origin": 55,
+    "locked_console_scripts": 55,
+    "venv_not_mapped_to": 55,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

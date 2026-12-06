@@ -58,6 +58,25 @@ def parse_command_argument(text: str) -> str:
     return parts[1].strip() if len(parts) == 2 else ""
 
 
+def after_bot_mention(text: str, bot_user_id: str) -> str:
+    """Return *text* without the bot's own leading mention when a command token follows.
+
+    Discord puts a mention in ``content`` as ``<@id>`` (``<@!id>`` for a
+    nickname), and its composer places it first, so ``@Bot !stop`` arrives as
+    ``<@id> !stop``. Only the bot's own id, only as the very first token, and
+    only when a ``!``/``/`` token follows: the result then reads exactly like
+    the bare command. Any other text comes back unchanged.
+    """
+    if not bot_user_id:
+        return text
+    head = text.lstrip()
+    for mention in (f"<@{bot_user_id}>", f"<@!{bot_user_id}>"):
+        if head.startswith(mention):
+            rest = head[len(mention) :].lstrip()
+            return rest if rest.startswith(_PREFIXES) else text
+    return text
+
+
 def parse_command(text: str) -> str | None:
     """Return the command name for *text*, or None when it is not a command.
 

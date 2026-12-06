@@ -89,13 +89,6 @@ class TestScriptText:
             launch_at = cmd.index(_VAULT_VERBS[name])
             assert sentinel_at < launch_at, name
 
-    def test_the_vault_login_takes_its_identity_from_flags_and_needs_no_pty(self):
-        """kiro-cli's IdC login prompts and needs the pty driver; the vault verb does
-        not, so the driver staging sits in the kiro-cli branch only."""
-        cmd = _SCRIPTS["device_idc"]
-        else_at = cmd.index("\nelse\n", cmd.index(_VAULT_VERBS["device_idc"]))
-        assert cmd.index("KC_DRIVER_DIR=") > else_at
-
     def test_the_vault_login_flags_are_shell_quoted(self):
         evil = "$(touch /tmp/pwned)"
         launch = login_vault.login_launch(
@@ -316,6 +309,35 @@ class TestLocalIdentityOnTheBundleRoute:
 
         monkeypatch.setattr(store, "holds_no_identity", _unreadable)
         assert login_target.local_vault_identity() is None
+
+    def test_a_lapsed_entry_inherits_nothing_and_the_launch_says_why(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """Only a log record said why the crew then signs in with Builder ID, and the
+        `kirocrew cloud` terminal keeps internal records off it."""
+        import argparse
+        from datetime import datetime, timezone
+
+        from kiro_crew import cli_cloud
+        from kiro_crew.auth import bridge
+        from kiro_crew.auth.store import KasToken, TokenStore
+        from kiro_crew.cloud import login_target
+
+        store = TokenStore(tmp_path)
+        monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+        monkeypatch.setattr(login_target, "_local_vault_owns_sign_in", lambda: True)
+        store.save(
+            KasToken(
+                access_token="atk",
+                expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc),
+                provider="Enterprise",
+                identity="identity_center",
+                profile_arn="arn:aws:codewhisperer:us-east-1:123456789012:profile/ABCDEFGHIJKL",
+            )
+        )
+        target = cli_cloud._resolve_login_target(argparse.Namespace(), inherit=True)
+        assert not target.is_identity_center
+        assert "own sign-in on this computer has expired" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

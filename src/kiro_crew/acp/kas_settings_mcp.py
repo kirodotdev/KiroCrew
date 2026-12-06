@@ -14,8 +14,9 @@ here closes one of those gaps from the Crew side; KAS is not changed.
   :func:`finish_settings_mcp` applies them when the wire envelope is built: the
   ``mcp.json`` servers the agent does not declare are excluded unless the agent
   opted in, the glob ``disabledTools`` of the ones it reaches are carried as
-  ``@server/<pattern>``, and every declared server without a ``timeout`` gets
-  kiro-cli's 120 s default instead of KAS's 60 s, or 300 s for a remote one.
+  ``@server/<pattern>``, and every declared server without a ``timeout`` of at
+  least a second gets kiro-cli's 120 s default instead of KAS's 60 s, or 300 s
+  for a remote one.
 
 "Opted in" means the spec states the flag ``true``, under either spelling. The
 wire never carries that ``true`` (:func:`kiro_crew.acp.kas_agents.to_client_custom_agent`),
@@ -64,6 +65,12 @@ KAS_MAX_MCP_TIMEOUT_MS = 600_000
 #: (``LAZY_AUTH_TIMEOUT_MS``). KAS closes an OAuth sign-in's callback listener
 #: when the server's ``timeout`` runs out, so this is the user's time to consent.
 KAS_REMOTE_MCP_TIMEOUT_MS = 300_000
+#: The shortest ``timeout`` passed to KAS as it is. KAS waits ``timeout`` ms for a
+#: server to connect, while a kiro-cli V2 session waits ``mcp.initTimeout`` to
+#: start a local server, not its ``timeout``, and other MCP clients write the key in
+#: seconds. So a file that works in kiro-cli can say ``"timeout": 60``, which KAS
+#: reads as 60 ms and no server meets. A smaller value gets the default instead.
+MIN_MCP_TIMEOUT_MS = 1_000
 
 #: KAS's always-started servers (``ASBX_KIRO_MANDATORY_MCPS``). KAS starts them
 #: whatever the agent says, so an exclusion would only hide their tools.
@@ -236,20 +243,54 @@ def _with_timeout(entry: Any, default_ms: int) -> Any:
     """*entry* with ``timeout`` set: its ``timeoutMs`` alias, else *default_ms*.
 
     For a server the engine reaches by url, *default_ms* is at least
-    :data:`KAS_REMOTE_MCP_TIMEOUT_MS`.
+    :data:`KAS_REMOTE_MCP_TIMEOUT_MS`. A ``timeout`` below
+    :data:`MIN_MCP_TIMEOUT_MS` counts as unset, and so does a ``timeoutMs`` below it.
     """
     if not isinstance(entry, dict):
         return entry
     timeout = entry.get("timeout")
-    if isinstance(timeout, int) and not isinstance(timeout, bool):
+    if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout >= MIN_MCP_TIMEOUT_MS:
         return entry
     if entry.get("url") and not entry.get("command"):
         default_ms = max(default_ms, KAS_REMOTE_MCP_TIMEOUT_MS)
     out = {k: v for k, v in entry.items() if k != "timeoutMs"}
     alias = entry.get("timeoutMs")
-    valid_alias = isinstance(alias, int) and not isinstance(alias, bool) and alias >= 0
+    valid_alias = (
+        isinstance(alias, int) and not isinstance(alias, bool) and alias >= MIN_MCP_TIMEOUT_MS
+    )
     out["timeout"] = alias if valid_alias else default_ms
     return out
+
+
+def _is_short_timeout(timeout: Any) -> bool:
+    """Whether *timeout* is a number below :data:`MIN_MCP_TIMEOUT_MS`."""
+    return (
+        isinstance(timeout, (int, float))
+        and not isinstance(timeout, bool)
+        and timeout < MIN_MCP_TIMEOUT_MS
+    )
+
+
+def _without_short_timeouts(agent: dict[str, Any]) -> dict[str, Any]:
+    """*agent*, an entry with no settings stamp, with its short ``timeout`` values replaced.
+
+    Such an entry is a sub-agent target, whose block reaches KAS as written. Only a
+    server with a ``timeout`` below :data:`MIN_MCP_TIMEOUT_MS` changes, as
+    :func:`_with_timeout` changes it, with kiro-cli's 120 s as the default. *agent*
+    itself is returned when no server has one.
+    """
+    block = agent.get("mcpServers")
+    if not isinstance(block, dict):
+        return agent
+    short = {
+        n for n, e in block.items() if isinstance(e, dict) and _is_short_timeout(e.get("timeout"))
+    }
+    if not short:
+        return agent
+    servers = {
+        n: _with_timeout(e, KIRO_CLI_MCP_TIMEOUT_MS) if n in short else e for n, e in block.items()
+    }
+    return {**agent, "mcpServers": servers}
 
 
 def _glob_disabled_tools(entry: Any) -> list[str]:
@@ -372,7 +413,8 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     glob ``disabledTools`` carried as ``@server/<pattern>``, because KAS matches
     those names exactly; a ``{a,b}`` glob is expanded per branch, and a glob
     KAS cannot match is carried as written (the session-start notice names it).
-    An entry without a stamp is returned as is.
+    An entry without a stamp is returned as is, unless a server in its block has
+    a ``timeout`` below a second (:func:`_without_short_timeouts`).
 
     Every user server the block keeps gets the ``timeout`` here. A server the
     hoist moves to the session-level array carries a ``_meta.kiro.timeout``
@@ -381,7 +423,7 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     """
     stamp = agent.get(CREW_SETTINGS_MCP_KEY)
     if not isinstance(stamp, dict):
-        return agent
+        return _without_short_timeouts(agent)
     out = dict(agent)
     block = out.get("mcpServers")
     block = block if isinstance(block, dict) else {}

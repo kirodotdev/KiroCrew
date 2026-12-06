@@ -1281,7 +1281,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
                 item["readings"] = _prune_readings(
                     [*item.get("readings", []), {"value": reading, "at": now}], now
                 )
-                return {"item": dict(item), "record": copy.deepcopy(rec)}
+                return {"item": dict(item)}  # no record copy: the route sends the item alone
         raise GoalError("key_result_not_found", "no key result has that id")
 
     return _mutate(slug, member, fn)

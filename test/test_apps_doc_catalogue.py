@@ -46,6 +46,9 @@ _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 #: Crew accepts no new built-in app), so only the counts it can still reach are listed;
 #: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    5: "Five",
+    6: "Six",
+    7: "Seven",
     8: "Eight",
     9: "Nine",
     10: "Ten",

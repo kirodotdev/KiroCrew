@@ -59,20 +59,20 @@ class LessonWriteOutcome(str, Enum):
 class EpisodicWriteOutcome(str, Enum):
     """What an episodic write DID, for callers that must tell refusals apart.
 
-    ``write_episodic`` returns ``False`` for both refusals. A caller that
+    ``write_episodic`` returns ``False`` for every refusal. A caller that
     records refused rows as handled (the ops-mission-control ledger cursor) must
-    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, so
-    it needs the cause the store decided, not a guess made afterwards.
+    retry an ``AT_CAPACITY`` refusal once space frees, but never a final one, and
+    a copy counts a ``DUPLICATE`` as already there, so each needs the cause the
+    store decided, not a guess made afterwards.
     """
 
     WRITTEN = "written"
-    #: Treated as final: an active row already has this text (prefix/exact dedup)
-    #: or a similar vector (similarity conflict), or the text itself is
-    #: unacceptable (length bounds, injection screen). Only the text refusals are
-    #: final in fact; a dedup or similarity refusal can change once the colliding
-    #: row is tombstoned, and a caller that cursors ``REFUSED`` (the ledger
-    #: indexer) accepts losing that later retry.
+    #: The text itself is unacceptable (length bounds, injection screen): final.
     REFUSED = "refused"
+    #: An active row already has this text (prefix/exact dedup) or a similar
+    #: vector (similarity conflict). Treated as final by the ledger indexer; it
+    #: can change once the colliding row is tombstoned, a retry it accepts losing.
+    DUPLICATE = "duplicate"
     #: A merge-only (``preserve_existing``) write found a full V1 store.
     AT_CAPACITY = "at_capacity"
 

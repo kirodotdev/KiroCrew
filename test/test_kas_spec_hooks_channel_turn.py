@@ -32,7 +32,14 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
 )
 from kiro_crew.agent_sdk import spec_hooks
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.hooks import (
@@ -475,6 +482,39 @@ async def test_a_reused_session_gates_on_the_agent_it_runs_not_the_resolved_one(
     assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
     assert provider.approved == []
     assert provider.rejected == ["r1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "started", "projected", "guarded"),
+    [
+        (ACP_BACKEND_GOOSE, _AGENT, "", True),
+        (ACP_BACKEND_OPENCODE, _AGENT, "", True),
+        (ACP_BACKEND_STRANDS, _AGENT, "", True),
+        (ACP_BACKEND_GOOSE, "", "", False),
+        (ACP_BACKEND_KAS, "unguarded", _AGENT, True),
+    ],
+)
+async def test_a_channel_turn_gates_on_the_agent_its_session_was_started_with(
+    tmp_path, runs, store, wire, backend, started, projected, guarded
+):
+    """A harness that records no running agent: the reused session's own agent gates,
+    not the one the channel resolves now; with none on the session the resolved one
+    does, and a KAS batch's recorded agent still wins."""
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    agents = paths_mod.kiro_agents_dir()
+    (agents / "unguarded.json").write_text(
+        json.dumps({"name": "unguarded", "prompt": "p", "tools": ["*"]}), encoding="utf-8"
+    )
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=backend)
+    provider.kas_projected_agent = projected
+    # Where a real provider keeps it: on the client it wraps.
+    provider._client = SimpleNamespace(_agent=started)
+    await _driver(provider, hook_agent="unguarded").run("run touch")
+    assert runs.commands(spec=True) == ([(HOOK_EVENT_PRE_TOOL_USE, "guard")] if guarded else [])
+    assert provider.rejected == (["r1"] if guarded else [])
+    assert provider.approved == ([] if guarded else ["r1"])
 
 
 @pytest.mark.asyncio

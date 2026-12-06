@@ -63,6 +63,7 @@ from kiro_crew.cron_script_procs import (
     _drain_after_kill,
     _finish_spawn,
     _kill_proc_group,
+    _log_run_timings,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -305,12 +306,18 @@ def run_script_sandboxed(
         "    os.environ.update(_payload['secrets'])\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
+        # Seconds after ``_kc_started`` at each step, sent with the status (see
+        # ``_log_run_timings``).
+        "_kc_marks = {'imports': time.monotonic() - _kc_started}\n"
         "boot_platform(KiroCrewConfig.load())\n"
+        "_kc_marks['boot'] = time.monotonic() - _kc_started\n"
         # Before the script body, so a dead filesystem can never be reported as
         # a successful no-op run.
         "from kiro_crew.cron_script import child_persistence_preflight\n"
         "child_persistence_preflight()\n"
         "from kiro_crew.cron_script import ScriptContext, Skip, Done, Report\n"
+        # Before the script's own directory joins sys.path, which could shadow it.
+        "import inspect\n"
         # Record the granted key NAMES so _clean_cron_env strips them from
         # every descendant env (ctx.call_tool's MCP server subprocess): the
         # grant authorizes THIS approved body, not the binaries it calls.
@@ -344,10 +351,16 @@ def run_script_sandboxed(
         "if fn is None:\n"
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
+        # Called unawaited, an async def only builds a coroutine: nothing in it
+        # would run, and the run would still read as ok.
+        "if inspect.iscoroutinefunction(fn):\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function is async def; use a plain def'})\n"
+        "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
         "ctx = ScriptContext(\n"
         f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
         ")\n"
+        "_kc_marks['ready'] = time.monotonic() - _kc_started\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -366,10 +379,12 @@ def run_script_sandboxed(
         "    )}\n"
         "finally:\n"
         "    ctx.close()\n"
+        "_kc_marks['body'] = time.monotonic() - _kc_started\n"
         # Probe again before any non-error envelope: a sandbox torn down WHILE
         # the body ran passed the preamble probe, and its run persisted nothing.
         "if _envelope['status'] != 'error':\n"
         "    child_persistence_preflight()\n"
+        "_envelope['timings'] = _kc_marks\n"
         "_kc_emit(_envelope)\n"
     )
 
@@ -579,6 +594,7 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        spawned_at = time.monotonic()
         try:
             proc = popen_limited(
                 sandboxed_argv,
@@ -626,6 +642,7 @@ def run_script_sandboxed(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
+                exited_at = time.monotonic()
             except subprocess.TimeoutExpired:
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
@@ -695,6 +712,7 @@ def run_script_sandboxed(
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
             if isinstance(parsed, dict):
+                _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed
         except (json.JSONDecodeError, LookupError):
@@ -1344,6 +1362,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CANCELLED_PROC_JOBS,
         _KILL_ESCALATION_GRACE_SECS,
         _PROCS_LOCK,
+        _RUN_MARKS,
         _RUNNING_PROCS,
         _SPAWNING_JOBS,
         _resolve_safe_pgid,

@@ -92,14 +92,45 @@ run `kirocrew restart` so the spec is written again with the marker.
 
 Verify with `kirocrew doctor`, which grows an `MCP Governance (enterprise)`
 section when the local identity is one an administrator's registry can govern
-(an IAM Identity Center or API-key sign-in), when `agent.mcp_registry_mode` is
-set, or when registry-marked entries are present. The identity comes from the
+(an IAM Identity Center or API-key sign-in), when `agent.mcp_registry_mode` or
+the security policy's `mcp_registry_mode` is set, or when registry-marked entries
+are present. The identity comes from the
 `auth.idc.*` rows in kiro-cli's local store or a `KIRO_API_KEY`. Some kiro-cli
 builds sign an Identity Center user in without writing those rows, so before
 telling you to turn registry mode off, doctor asks `kiro-cli whoami` for the
 account type. If whoami cannot answer either, the section says the identity is
 unknown and asks you to check with `kiro-cli whoami`, rather than assuming a
 personal account.
+
+#### For a whole fleet: the security policy
+
+An administrator can declare registry mode once for every machine that reads the
+same security policy (`~/.kiro/crew/security_policy.json`, or the centrally
+distributed document) instead of on each machine. Set one field at the top level:
+
+```json
+{
+  "version": 1,
+  "boot": { "fail_closed": true },
+  "mcp_registry_mode": true
+}
+```
+
+- The machine's own `agent.mcp_registry_mode` cannot turn it off while the field
+  is `true`. `kirocrew config get agent.mcp_registry_mode` prints `True` and says
+  the security policy sets it; the machine's own value is kept, and taking the
+  field out of the policy gives it back.
+- It takes full effect at the next `kirocrew restart`, like the local setting.
+- Set it only for a fleet whose Kiro accounts are registry-governed. On a Builder
+  ID or social sign-in the filter inverts (see above), so Kiro Crew's marked servers
+  are dropped there, and the person on that machine cannot undo it.
+- It must be a JSON `true` or `false`; any other value fails the policy load, and
+  a per-surface profile that sets it is rejected. Only the top policy tier's value
+  counts: with a central document, a local one cannot supply it.
+- Releases older than the one that added this field (0.15.x and earlier) reject
+  `mcp_registry_mode` as an unknown governed key, and with `boot.fail_closed` set
+  Kiro Crew then does not start. Run `kirocrew policy validate` on each release
+  you run before you roll the field out.
 
 ### 2. Have the administrator allow-list the servers
 
@@ -300,8 +331,10 @@ Set `version` to the Kiro Crew version your fleet runs.
 > `kiro-cli mcp list` shows each entry, and kiro-cli starts it as
 > `uvx kirocrew@<version> <subcommand>`. Kiro Crew is not on PyPI, and a
 > different project named `kirocrew` is, so `uvx` does not get Kiro Crew and the
-> session has none of the Kiro Crew tools those entries serve. Configure the
-> index on every client machine before you publish these entries.
+> session has none of the Kiro Crew tools those entries serve. Worse, a client
+> without the index may download and run that third-party package from public
+> PyPI in place of Kiro Crew, which is why the index must be configured on every
+> client machine before you publish these entries.
 
 Point `uvx` at the index through uv's own configuration on every client
 machine, for example in the user's `uv.toml` (`~/.config/uv/uv.toml` on macOS
@@ -415,7 +448,7 @@ catalog is a session-level element carrying `_meta.kiro.type: "registry"`, and
 for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
-From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
+From engine **0.66.117** Kiro Crew marks its
 own session-level elements that way, and only where registry mode is declared:
 `kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
 flag is read when the gateway starts). A host that does not declare it sends them

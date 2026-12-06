@@ -1,11 +1,11 @@
-"""Every HOST deny on the CLI chat, webhook, review-pool and auto-title surfaces
+"""Every HOST deny on the CLI chat, webhook and auto-title surfaces
 steers the in-band notice before it rejects.
 
 A rejected permission reaches the model as kiro-cli's fixed "User denied tool
 execution". The dashboard chat runner, ``llm_helpers``, the messaging surfaces,
 the task runner, the eval harness, the subagent surface and the dashboard
 handlers already steer the real reason into the running turn first (each pinned
-by its own ``test_*deny_notice`` file). The four surfaces here answer their own
+by its own ``test_*deny_notice`` file). The three surfaces here answer their own
 permission requests and must do the same:
 
 * ``cli_chat.py`` -- ``kirocrew chat``. The person at the terminal reads a
@@ -15,8 +15,6 @@ permission requests and must do the same:
   generic wording is the truth.
 * ``dashboard/handlers/hooks.py`` -- the webhook agent turn. No person is
   attached, so every deny is the host's.
-* ``apps/builtins/code_review_sage/sage_lib/review_pool.py`` -- the reviewer
-  pool's policy deny.
 * ``messaging/auto_title.py`` -- the tool-free title-naming turn.
 
 Two halves:
@@ -28,9 +26,8 @@ Two halves:
   double that records steer/reject ORDER. Order is the mechanism: the steer must
   be written while the permission request is still unanswered, because that is
   what proves the turn is in flight and gets the notice queued instead of
-  dropped. The webhook and review-pool behaviour is pinned beside their own
-  harnesses (``test_webhook_permission_requests.py``, the code-review-sage
-  app's ``test_review_pool.py``).
+  dropped. The webhook behaviour is pinned beside its own harness
+  (``test_webhook_permission_requests.py``).
 """
 
 from __future__ import annotations
@@ -116,8 +113,8 @@ def _steered(stmts: list[ast.stmt], i: int) -> bool:
     """The statement before the reject, in its own suite, is the steer.
 
     Either the await itself, or a capability guard (``if _steer_host_deny is not
-    None:``) whose only statement is that await -- the review pool's shape, where
-    the standalone fallback has no helper to call.
+    None:``) whose only statement is that await, for a caller whose standalone
+    fallback has no helper to call.
     """
     if i == 0:
         return False
@@ -148,7 +145,6 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
         "dashboard/handlers/hooks_scripts.py": 0,
         "dashboard/handlers/hooks_webhook_intake.py": 0,
         "dashboard/handlers/hooks_webhooks.py": 0,
-        "apps/builtins/code_review_sage/sage_lib/review_pool.py": 1,
         "messaging/auto_title.py": 1,
     }
 
@@ -255,7 +251,7 @@ class _SteeringProvider:
     def __init__(self) -> None:
         self.trace: list[tuple[str, object]] = []
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.trace.append(("steer", text))
         return True
 

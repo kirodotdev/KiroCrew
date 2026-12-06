@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -29,11 +30,20 @@ from kiro_crew.mcp_tools.catalog.learn import (  # noqa: F401
 )
 from kiro_crew.validation import MAX_RESPONSE_LEN
 
+_FILTERS_REFUSED = "Error: kind, since, until and as_of apply to mode=auto only"
+
+
+def _filtered(args: dict[str, Any]) -> bool:
+    """Whether *args* carry a recall filter, which only ``mode: auto`` takes."""
+    return any(args.get(name) not in (None, "") for name in ("kind", "since", "until", "as_of"))
+
 
 def memory_recall(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.memory_recall import recall_json
     from kiro_crew.memory_recall_filters import parse_filters
 
+    if args.get("mode") == "open":
+        return _memory_open(args)
     query = args.get("query")
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
@@ -43,14 +53,60 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if not session:
         return refusal
     params = {"q": query.strip()}
+    mode = args.get("mode") or "auto"
+    if mode != "auto":
+        # The other modes answer with one bounded text the route already built.
+        params["mode"] = str(mode)
+        if _filtered(args):
+            return _FILTERS_REFUSED
+        result, seconds = _timed_recall(params, session)
+        took = TOOK.format(seconds)
+        if not isinstance(result, dict) or not isinstance(result.get("context"), str):
+            error = result.get("error") if isinstance(result, dict) else None
+            return f"Error: {error or 'memory recall failed'}\n{took}"
+        return f"{result['context']}\n{took}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
-    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    result, seconds = _timed_recall(params, session)
+    if isinstance(result, dict):
+        # A field of the document, so the reply stays one JSON value and the
+        # field is counted against the reply's size like the rest of it.
+        result["took_seconds"] = round(seconds, 1)
     text = recall_json(
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
     return f"{text}\n{warning}" if warning else text
+
+
+TOOK = "Took {:.1f} s."
+_monotonic = time.monotonic
+
+
+def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
+    """The gateway's answer, and how many seconds the caller waited for it (the
+    time the request spent queued included)."""
+    started = _monotonic()
+    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    return result, _monotonic() - started
+
+
+def _memory_open(args: dict[str, Any]) -> str:
+    """``memory_recall`` ``mode: open``: one memory and the turns it was recorded from."""
+    from kiro_crew.memory_recall_open_render import render_open
+
+    record_id = args.get("id")
+    if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
+        return "Error: open needs the id of one memory, as shown in [memory:<id>]"
+    if _filtered(args):
+        return _FILTERS_REFUSED
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: memory recall requires an established session"
+    )
+    if not session:
+        return refusal
+    result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
+    return f"{render_open(result)}\n{TOOK.format(seconds)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an

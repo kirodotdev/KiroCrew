@@ -130,7 +130,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_lifecycle import (  # noqa: F401
         _apply_knowledge_config,
         _reclaim_interrupted_ingest_jobs,
+        _reclaim_interrupted_source_syncs,
         _run_ingest_job_reclaim,
+        _run_sync_claim_reclaim,
         _shutdown_knowledge_pools,
         _start_artifact_ingest_async,
         _watch_knowledge_config,
@@ -178,6 +180,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _set_ignore_patterns_row,
         _url_allowed_hosts_or_none,
     )
+    from kiro_crew.dashboard.handlers.knowledge_sync import _LIVE_SYNC_CLAIMS  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sync import _LIVE_SYNC_CLAIMS_LOCK  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import DocIngestHostsUnavailable  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _add_source_unique  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _background_url_sync  # noqa: F401
@@ -188,6 +192,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sync import _hand_off_under_gate  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _ingest_local_file_task  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _is_syncable  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sync import _reclaim_interrupted_syncs  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _remove_staged_file  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _resolved_is_sensitive  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sync import _set_sync_status  # noqa: F401

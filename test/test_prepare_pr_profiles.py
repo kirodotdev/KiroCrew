@@ -471,6 +471,13 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # gate; its inputs (a run's token and the published bundle) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
@@ -506,6 +513,11 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # lives under .github/scripts). It judges no code and its input exists
         # only once the review workflows have run on a pushed head.
         "scripts/ai-block-hold.sh",
+        # Decides whether ci.yml's Backend Lint needs to run, from the event name
+        # and the merge commit GitHub checks out for a pull request (it lives
+        # under .github/scripts). It judges no code, and its input, that merge
+        # commit, exists only once the pull_request event fires.
+        "scripts/backend_lint_scope.py",
         # Computes which test_*.py files a non-leaf PR added or modified (via git
         # diff against base.sha from the pull_request event payload). The scope
         # depends on the PR base commit, which only exists once the PR event

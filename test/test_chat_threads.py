@@ -13,7 +13,6 @@ import json
 import os
 import pathlib
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1827,8 +1826,14 @@ async def test_a_cancel_landing_on_the_committed_answer_writes_no_interruption_r
 
     def _cancel_then_commit(*args, **kwargs):
         # From the worker thread: cancel the awaiting task, then commit anyway.
-        loop.call_soon_threadsafe(holder["task"].cancel)
-        time.sleep(0.05)
+        cancelled = threading.Event()
+
+        def _cancel() -> None:
+            holder["task"].cancel()
+            cancelled.set()
+
+        loop.call_soon_threadsafe(_cancel)
+        assert cancelled.wait(30), "the loop never ran the cancel"
         return real_append(*args, **kwargs)
 
     monkeypatch.setattr(log, "append_thread_reply", _cancel_then_commit)

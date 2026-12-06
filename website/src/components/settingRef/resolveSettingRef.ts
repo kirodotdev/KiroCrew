@@ -16,6 +16,8 @@ export interface SchemaEntry {
   help?: string
   tags?: string[]
   enum?: string[]
+  /** The stored id the gateway's Default runs now (`knowledge.extraction_backend`); absent when it names none. */
+  defaultChoice?: string
   default?: unknown
   /**
    * The backend declares this field boot-only: it cannot take effect in a

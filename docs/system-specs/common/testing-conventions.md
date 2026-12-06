@@ -659,7 +659,7 @@ test that removes crew-log segments or a unit folder with a bare `path.unlink()`
 which reads the unit on its own thread after every entry. Retention removes them inside
 `crew_log.eager.paused()`, which holds the folder between batches; a test does the same
 after `eager.drain()`, and asserts the hold was granted rather than proceeding without it
-(`test_issue_radar_crew_store_fold_bounds.py::test_a_unit_recreated_under_its_id_folds_cold_however_far_its_seq_climbed`).
+(`test/crew_log_emit_helpers.py::_remove_as_retention_does`).
 That hold is only waited for off the event-loop thread: an `async def` test that calls
 `store.sweep_expired` or `store.remove_unit` directly proceeds without it, so the fold
 woken by the entry the test just flushed keeps the segment open and Windows reports
@@ -672,8 +672,7 @@ the session slot index on its own thread, and a scan that read the headers befor
 test patched `_read_header_line` can assign `_slot_index` after the test's own read,
 replacing the map the test is about to check with one that proves every unit. A test
 that patches a store read and then inspects the index does it inside
-`_eager_folder_held()` (drain, then `eager.paused()`), the way the two unprovable-header
-tests in `test_issue_radar_crew_store_write_refusal.py` do.
+`_eager_folder_held()` (drain, then `eager.paused()`).
 
 **Probe a crew log's write lease only after the eager folder settles.** The folder
 writes a fold's savepoint under this process's share of the unit's lease, on its own
@@ -1344,6 +1343,28 @@ field that the lookup walks past, so the default answers instead and `.json()`
 accepts a body production refuses. That is the very divergence the borrow removes, so
 `multidict` is a declared direct dependency rather than `aiohttp`'s transitive one.
 
+The same rule covers **any test that hands a fake `aiohttp` session to a vendor SDK**,
+not only channel clients: pass `FakeWireSession` (for example as
+`AsyncWebClient(session=...)`), never a hand-written response class. `setup.cfg`
+allows a range of SDK releases and CI installs the newest, so the SDK is free to
+start calling a response method a hand-written class lacks. slack-sdk 3.49.0 began
+calling `raise_for_status()` on every response; a fake without it raised
+`AttributeError` inside the SDK before the post was made, and the same twelve
+`test_send_message_session_link.py` cases went red on every pull request while
+production, on a real response, was unaffected.
+
+```python
+# WRONG: models the response by hand; breaks when the SDK reads one more method
+class _Resp:
+    status = 429
+    async def json(self): return {"ok": False, "error": "ratelimited"}
+
+# RIGHT: aiohttp's own read side answers, whatever the SDK calls on it
+wire = FakeWireSession()
+wire.route("POST", "chat.postMessage", WireResponse({"ok": False}, status=429))
+client = AsyncWebClient(token="t", session=wire)
+```
+
 #### Third-party HTTP test doubles: declined for this harness
 
 `aioresponses` was evaluated as a replacement and **declined**. Recorded so the
@@ -1430,7 +1451,7 @@ floor is under your file before you decide what to isolate yourself:
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
-| `src/kiro_crew/apps/builtins/**/tests/` (one level down for most apps, deeper for `aws_control/crew/packaging/tests/`) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement` and `code_review_sage`) |
+| `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
 | `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
@@ -2000,13 +2021,11 @@ measures, never above.
      The floor pins neither `Path.home()` nor `$HOME` either, so a path built from
      either without going through a resolver is also yours.
 
-     Two exclusions are excluded for **opposite** reasons, and the distinction
-     matters: the launchd paths are excluded because another fixture already
-     redirects them, while the file browser's allow-list root
-     `file_explorer/server._HOME` must **never** be redirected — it is a
-     security anchor whose whole point is naming the real home. **Stub the reader,
-     never move the anchor.** Redirecting a matcher so a test can pass makes it assert
-     against a pattern that no longer matches the thing it protects.
+     The launchd paths are excluded because another fixture already redirects them.
+     A binding that is a security anchor, whose whole point is naming the real home,
+     must **never** be redirected either. **Stub the reader, never move the anchor.**
+     Redirecting a matcher so a test can pass makes it assert against a pattern that
+     no longer matches the thing it protects.
 
 - **Tests MUST NOT derive an expected value from the repo's declared version.**
   `kiro_crew.__version__` is an input the checkout controls, not a constant: a release
@@ -2337,11 +2356,10 @@ measures, never above.
   fold still running when a test removes its private `KIROCREW_HOME` re-creates that
   home. Use the conftest's per-test `KIROCREW_HOME` pin instead of a private home,
   because the conftest stops that worker before the pin lifts. A store that `mkdir`s
-  its root on READ is another: the Issue Radar store's `data_dir(root)` does, so any
-  reader still running after a `unittest` cleanup re-creates a `TemporaryDirectory`
-  root that cleanup just removed. In a `unittest` class, take that root from
-  `tmp_path` through an autouse fixture method (`test_issue_radar_deps.py`'s
-  `_per_test_dirs`), because pytest owns that directory and this guard does not scan it.
+  its root on READ is another: any reader still running after a `unittest` cleanup
+  re-creates a `TemporaryDirectory` root that cleanup just removed. In a `unittest`
+  class, take that root from `tmp_path` through an autouse fixture method, because
+  pytest owns that directory and this guard does not scan it.
 
   `kirocrew.test-shared-tmp-dir` in `semgrep/test-determinism.yaml` refuses a NEW line
   in any test file (`test/**`, the builtin apps' `tests/` and `*_tests/`, `conftest.py`)
@@ -2647,7 +2665,7 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
   operated on whatever repository contained the process CWD — the real checkout's
   `.git/info`. An empty path is not "no repository"; refuse it (`pr_watchers` now returns
   early when no clone is configured).
-- **Fixed `/tmp/<name>` paths race across files.** `test_review_pool.py` wrote `/tmp/x`
+- **Fixed `/tmp/<name>` paths race across files.** One suite wrote `/tmp/x`
   and `test_deploy_round3_fixes.py` `rmtree`'d it; under xdist whichever ran second
   decided the other's outcome. There is no fixed name that is safe under `-n auto`; use
   `tmp_path`, and monkeypatch the constant at its defining module when production owns
@@ -3636,8 +3654,8 @@ Two things about the HOST decided the outcome of a full run before any test did:
 - **`TMPDIR`/`TEMP` must not sit under `~/.kiro` or inside a checkout.** Every temp root
   in the suite derives from it, so `tmp_path` inherits its ANCESTRY: under
   `~/.kiro/crew/workspace` the isolation floor's own self-tests fail (the pinned home is
-  "a real home path"), the file-explorer and design-tweak suites classify every fixture
-  as sensitive or as inside a project, and a walk that runs to the filesystem root finds
+  "a real home path"), the app suites that fence a data home classify every fixture as
+  sensitive or as inside a project, and a walk that runs to the filesystem root finds
   the checkout's `.venv`. About a hundred false reds, none of them defects. An agent
   shell here pre-seeds exactly that (`TEMP` under `~/.kiro/crew/scratch`); export a
   short neutral root (`C:\kc-tmp`, `/tmp/kc`) before a full run.
@@ -4045,8 +4063,8 @@ each entry. Any crew-log call made straight from an `async def` -- a write
 A refused write raises `CrewLedgerNotRecorded`, a refused read raises `OSError`, and a
 best-effort reader quietly answers the empty record (`assert '' == 'fold me'`). It
 reached unrelated PRs on Windows and Linux shards through sync helpers that cannot see
-their caller is async (`_item`, `_work`, `_seed_item` in the issue-radar tests) and
-through direct reads in `test_discord_mirroring.py`, `test_session_ledger.py` and
+their caller is async (`_item`, `_work`, `_seed_item` in the Issue Radar app's tests, which
+left with its wheel copy) and through direct reads in `test_discord_mirroring.py`, `test_session_ledger.py` and
 `test_work_ledger_projection.py`; 0 in 400 local runs, so only a held-lock probe
 reproduces it. It came back through a read the pin did not list: `_folded()` in
 `test_spawn_approval_crew_log.py` opened the log with `CrewLog.open` and read it with
@@ -4055,9 +4073,7 @@ day it merged. The pin's call list must name every crew-log entry point, not onl
 ones a past failure used. Make the call the way product handlers do, off the loop:
 `off_loop(fn, ...)` from `test/off_loop_helpers.py` inside a helper both kinds of test
 call, or `await asyncio.to_thread(...)`. `test_crew_log_off_loop_pin.py` fails any
-`async def` that makes such a call directly or through a same-module sync helper, and
-`TestSeedingSurvivesABriefLogLock` proves the hop waits out a held lock while the
-on-loop call is refused. Do not fix it by patching `_on_event_loop`: that hides the
+`async def` that makes such a call directly or through a same-module sync helper. Do not fix it by patching `_on_event_loop`: that hides the
 on-loop hazard from the product code under test too.
 
 A **negative control that calls the crew log on the loop on purpose** meets those same
@@ -4066,7 +4082,6 @@ planted: the on-loop write's preparing fold is refused with a bare `OSError` ins
 the `CrewLedgerNotRecorded` the control expects. Settle the setup first --
 `emit.flush()` for the writer, then `eager.drain()` for the folder -- so the planted
 holder is the only one the deliberate on-loop call can meet.
-`TestSeedingSurvivesABriefLogLock.test_the_held_lock_is_real_contention` does this.
 
 Two more shapes, both MEASURED in a 5x full-suite run on Windows:
 
@@ -4437,6 +4452,36 @@ stdlib or test-runner module. By hand,
 The same reach applies, more mildly, to a patch of `asyncio.create_subprocess_exec` or
 `os.getpid` on the stdlib module: every caller in the worker sees it. Prefer an injected
 value; otherwise patch only for the span of the call, through `monkeypatch`.
+
+**A faked platform flag reaches the worker's background threads.**
+`monkeypatch.setattr(platform_compat, "IS_POSIX", True)` holds for every thread of the
+worker while the test runs, and code that reads the flag at call time on another thread
+takes the other platform's branch. The per-worker SEL writer (`sel-writer`, shared by every
+test through `test/conftest_floor_home.py`) releases its chain lock through
+`platform_compat.release_lock`, which reads `IS_POSIX` when it runs: on Windows a flipped
+flag makes that release import `fcntl` and raise `ImportError`. Two rules keep such a
+failure from reaching other tests:
+
+- **A record that owns a descriptor leaves its registry in the same `finally` that closes
+  it.** A record left behind names a descriptor number the process hands out again at
+  once (the lowest free slot, on Windows as on POSIX), and its next release closes that
+  number under whoever owns it by then. `sel_chain_lock._chain_hold_release` deletes the
+  `_CHAIN_HOLDS` record in a `finally`; `test_sel_chain_lock_publish.py` pins it.
+- **An `EBADF` on a close of the test's own descriptor names a victim, not a cause.**
+  The owner's `close()` raising `OSError: [Errno 9] Bad file descriptor` means something
+  else on the worker closed that number first. Find the closer; tolerating the error at the
+  victim hides one victim and leaves the closer running.
+
+MEASURED: on 12-04 eleven backend jobs, on Linux and Windows, failed with an owner's own
+close raising `EBADF`: a `PinnedDirectory` under `deploy/transfer_staging.py`, the log
+file `cli_server_restart` hands to a faked `Popen`, an event loop's self-pipe. The closer
+was a chain-lock release that had raised and left its hold registered (traced in #47194, fixed by #47384). A Windows run of
+shard 6 with every `os.close` wrapped saw the `sel-writer` thread close one number, fd 14,
+28 times from `_chain_hold_release`, during 28 unrelated tests. To find a closer, load a
+throwaway `-p` plugin that wraps `os.open`, `open` and `os.close` (and on Windows
+`msvcrt.open_osfhandle` and the `CloseHandle` entry points), records each descriptor's
+opener, and reports an `os.close` that raises `EBADF` or that closes a descriptor a live,
+still-open file object owns, with both stacks and the running test.
 
 **A counting spy counts only the calls the code under test makes.**
 `monkeypatch.setattr(mod.os, "scandir", counting)` reads like a patch of `mod`, but
@@ -5111,10 +5156,9 @@ as a `set` or `Counter`, or sort it by a total key first.
 
 Two worked examples:
 
-- `test/test_issue_radar_crew_fabric.py::FoldTest::test_items_are_newest_progress_first`
-  separates two crew-log millisecond stamps with `_tick()`, a 4 ms sleep.
-  `crew_store.fold_fabric` sorts on `last_progress_at` alone, so on a tie the order falls
-  back to insertion: the test and the product share the same gap.
+- A test that separates two crew-log millisecond stamps with a few-millisecond sleep, to
+  check a fold that sorts on one stamp alone, shares the product's gap: on a tie the
+  order falls back to insertion, in the test and in the product.
 - `test/test_session_control_revive.py::test_a_revive_in_the_close_clock_reading_keeps_the_marker`
   has the structure to copy: it freezes the clock so the tie happens on every OS, pins
   the documented tie-break (a resume inside the close's clock reading keeps the `closed`
@@ -5809,8 +5853,13 @@ summed test seconds come out even, and a file with no weight keeps its hash
 owner. A pin only changes which shard owns a file, so a new or renamed file is
 still collected, on its hash shard. `scripts/ci_file_shard_pins.py --every-file`
 regenerates the pin file from the `linux-pytest-progress-<N>` artifacts of
-several green `main` runs; regenerate it when the Linux shards' `Run tests` times
-drift apart again. Without `--every-file` the script pins the 800 heaviest files
+several green runs. `shard-pin-refresh.yml` does that every Monday for Linux
+and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
+20 newest green full-suite same-repository pull-request runs on the fleet
+runners, it plans pins from 15 and replays them and the checked-in pins on the 5
+newest, and it rewrites the platform's pin and weights files, on a branch for a
+person to merge, only when the checked-in pins leave the heaviest shard over
+1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
 carried a median 1.07x the mean test seconds with 800 pins and 1.02x with every
@@ -5823,7 +5872,8 @@ runs, the Windows pins by 20%. The Windows file stays at the 800 heaviest
 (1.06x held out, against 1.02x with every file) because the Windows leaf scope
 in `ci.yml` reads that file as its list of heavy files (`WINDOWS_LEAF_MAX_PINNED`);
 listing every file there would send any leaf diff of five or more files to the
-full suite. Regenerate the Windows file when its shards drift apart: on 10 green
+full suite, so the weekly refresh plans the 800 heaviest there too. The Windows
+file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
@@ -5840,7 +5890,8 @@ shard computes the same placement from the list, the shard count and the
 platform's weights file: `scripts/ci_file_shard_weights.txt`, or
 `scripts/ci_file_shard_weights_windows.txt` on Windows. Each holds a file's
 measured test seconds, written by `scripts/ci_file_shard_pins.py` in the same run
-as the pin file (`--weights-out` writes it alone, beside a trial `--out`). A
+as the pin file (`--weights-out` writes it alone, beside a trial `--out`), and by
+the weekly refresh whenever it rewrites the pin file. A
 listed file with no weight gets the file's median, so new files spread too. The
 weights only move a listed file between shards; a stale one costs balance, never
 a test.

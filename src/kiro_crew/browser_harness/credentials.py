@@ -215,13 +215,6 @@ def domain_allowed(domain: str, declared: Sequence[str]) -> bool:
     return any(host == d or host.endswith("." + d) for d in declared)
 
 
-def _covers_any(domain: str, hosts: Sequence[str]) -> bool:
-    """Would a cookie on *domain* be sent to one of *hosts*? A cookie set with an
-    explicit ``domain`` (dot or not) is a domain cookie, sent to every subdomain."""
-    host = cookie_host(domain)
-    return any(h == host or h.endswith("." + host) for h in hosts)
-
-
 def provider_name(provider: Any) -> str | None:
     """The provider's display name, or ``None`` (the Default, or a broken provider)."""
     try:
@@ -415,10 +408,6 @@ async def _provider_cookies(
         return [], "provider_failed"
     if not isinstance(raw, (list, tuple)):
         return [], "provider_bad_shape"
-    from kiro_crew.browser_harness.sign_in_guard import declared_hosts
-
-    # A provider that signs per origin never puts a sign-in host's cookie here.
-    sign_in_hosts = declared_hosts(provider)
     now = time.time()
     kept = [
         (c, _expires(item))
@@ -427,7 +416,6 @@ async def _provider_cookies(
         if c is not None
         and domain_allowed(c["domain"], declared)
         and domain_allowed(c["domain"], settings.domains)
-        and not _covers_any(c["domain"], sign_in_hosts)
     ]
     return kept, ("source_expired" if raw and not kept else None)
 

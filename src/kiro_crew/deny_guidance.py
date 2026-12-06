@@ -120,7 +120,7 @@ DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
 #: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
 #: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
 #: form; it applies the SAME inert-line carve-out as the substring tier
-#: (``deny_gate._file_body_narrows``), so on POSIX an inert search this prose says
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
 #: passes passes both tiers. On Windows that narrower returns False, so the regex
 #: tier stays fail-closed there.
 DENY_CLASS_FILE_BODY_TEXT = "file_body_text"

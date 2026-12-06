@@ -68,6 +68,8 @@ import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
 
 interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   key?: string; title?: string; running?: boolean; interrupted?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
   // The peer's own turn state, drawn by the composer as it draws a local one.
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
@@ -623,7 +625,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </ReadOnlyCodeCtx.Provider>
         {/* The footer reads the peer's turn phase from `state` and its stop
             from `stopState`, the same two fields the local chat passes. */}
-        <ChatFooter running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
+        <ChatFooter admissionQueued={!!slotQ.data?.admission_queued} running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
         <div className="px-4 flex flex-col gap-3">
           {nativeApproval && <div className="text-muted mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-window-approval-hint">{overrideCard ? i18nT('pages.chat.crewWindow.override_hint', { name }) : i18nT('pages.chat.crewWindow.approval_hint')}</div>}
           {approval?.request_id && !nativeApproval && (

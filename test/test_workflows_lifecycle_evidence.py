@@ -572,6 +572,47 @@ def test_mcp_result_leaves_out_a_running_calls_progress(monkeypatch) -> None:
     assert [e["type"] for e in payload["events"]] == ["agent_started", "agent_finished"]
 
 
+def _finished_run_result_reply(monkeypatch, event_result) -> tuple[dict, str]:
+    import json
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import workflows
+    from kiro_crew.workflows.events import EventStream
+
+    stream = EventStream("wf_once")
+    handle = RunHandle(run_id="wf_once", name="example", status=STATUS_FINISHED)
+    handle.result = {"report": ["REPORT-0 " + "x" * 200, "REPORT-1 " + "y" * 200]}
+    handle.events = [stream.run_finished("t", result=event_result(handle.result), duration_s=1.5)]
+    # What GET /api/workflows/runs/{id} hands the tool, as JSON.
+    snapshot = json.loads(json.dumps(handle.snapshot(include_events=True)))
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "wf-worker:wf_once:r")
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *, session_key: snapshot)
+    monkeypatch.setattr(workflows, "_wf_return", lambda tool, text, **kw: text)
+    return snapshot, workflows.workflow_result("workflow_result", {"run_id": "wf_once"})
+
+
+def test_mcp_result_sends_a_finished_runs_result_once(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: result)
+    assert raw.count('"REPORT-0 ') == 1
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["type"] == "run_finished"
+    assert finished["data"] == {"duration_s": 1.5}
+
+
+def test_mcp_result_keeps_a_run_finished_copy_that_differs(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: {"other": True})
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["data"] == {"result": {"other": True}, "duration_s": 1.5}
+
+
 def test_completion_summary_distinguishes_calls_from_verified_artifacts() -> None:
     from kiro_crew.dashboard.workflow_inject import _summarize
 

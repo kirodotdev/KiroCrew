@@ -9,7 +9,6 @@ import type { FileKind } from '../FilePickerMenu'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { ApprovalModeRemote } from '../ApprovalModePicker'
 import type { MemorySource } from '../../lib/agentMemorySource'
-import type { OfferedAction } from '../../app-sdk/protocol/optionActionTag'
 
 /* The composer's public prop contract. `components/ChatInput.tsx` takes it
    and re-exports `ComposerBusyMode`; the owners under this directory take the
@@ -522,13 +521,6 @@ export interface ChatInputProps {
   followUpRefusedOptions?: ReadonlySet<string> | null
   /** Detail of the last failed chip dispatch, or null when none failed. */
   followUpError?: string | null
-  /** The zero-turn action the newest reply offers (`<!-- option-action:… -->`), or null. */
-  followUpAction?: OfferedAction | null
-  /** Runs the action. `armInstead`, passed on a click that did not arm, arms the chip
-   *  instead: call it in place of running when the action would run with nothing asked. */
-  onFollowUpAction?: (action: OfferedAction, armInstead?: () => void) => void
-  /** Asked on the first click: true when that click only arms the chip, so a second click runs it. */
-  followUpActionNeedsSecondClick?: () => boolean
   /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
   followUpNotes?: readonly string[]
   /** Writes a note chip's label into the session as the person's note. Without it no note
@@ -587,6 +579,12 @@ export interface ChatInputProps {
    * switch silently discards the draft it produced.
    */
   promptOptimizer?: boolean
+  /**
+   * Closes the chat side panel. Passed by the main chat only while the panel
+   * is open: a bare Escape no other owner takes then closes it
+   * (optimizeEscape.ts).
+   */
+  onCloseSidePanel?: () => void
   /**
    * One row while the draft fits on one line. The attach button, the text and
    * the mic / send cluster share a single line until the text wraps (or holds

@@ -13,7 +13,7 @@
  *  row shown or answers 404/409, and the reply goes through `sendTurn`, the
  *  composer's own send. There is no approve-all and no standing grant. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { motion } from 'framer-motion'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -190,26 +190,24 @@ export default function NeedsMeHoverLayer({ rootRef }: { rootRef: RefObject<HTML
 
   return (
     <OverlayPortal>
-      {/* `wait`: the exiting card unmounts before the next mounts, so only one holds `cardRef`. */}
-      <AnimatePresence mode="wait">
-        {target && (
-          <NeedsMeCard
-            key={target.key}
-            identity={target.key}
-            drafts={drafts.current}
-            inFlight={inFlight.current}
-            row={target.row}
-            focusReply={target.focusReply}
-            cardRef={cardRef}
-            draftRef={draftRef}
-            // Resting on the card also cancels a swap armed by a row the pointer crossed on the way.
-            onPointerEnter={clearTimers}
-            onPointerLeave={scheduleClose}
-            onPointerDownCapture={e => { pressInCard.current = e.nativeEvent }}
-            onClose={close}
-          />
-        )}
-      </AnimatePresence>
+      {/* The card exists exactly while `target` is set: no exit animation holds it on screen. */}
+      {target && (
+        <NeedsMeCard
+          key={target.key}
+          identity={target.key}
+          drafts={drafts.current}
+          inFlight={inFlight.current}
+          row={target.row}
+          focusReply={target.focusReply}
+          cardRef={cardRef}
+          draftRef={draftRef}
+          // Resting on the card also cancels a swap armed by a row the pointer crossed on the way.
+          onPointerEnter={clearTimers}
+          onPointerLeave={scheduleClose}
+          onPointerDownCapture={e => { pressInCard.current = e.nativeEvent }}
+          onClose={close}
+        />
+      )}
     </OverlayPortal>
   )
 }
@@ -326,7 +324,6 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
       style={{ width: CARD_WIDTH, left: pos?.left ?? -9999, top: pos?.top ?? 0 }}
       initial={{ opacity: 0, x: -4 }}
       animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: -4 }}
       transition={{ duration: 0.12 }}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
@@ -336,8 +333,16 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
       onBlur={e => { const to = e.relatedTarget as Node | null; if (to && !e.currentTarget.contains(to) && to !== row) onClose() }}
     >
       <span aria-hidden className="absolute -left-[6px] w-[10px] h-[10px] rotate-45 bg-card border-l border-b border-border" style={{ top: pos?.nub ?? 22 }} />
-      <div className="px-3.5 pt-3 pb-2.5 border-b border-border shrink-0">
-        <div className="text-[13px] leading-[18px] font-semibold text-text-strong truncate">{title}</div>
+      <div className="px-3.5 pt-3 pb-2.5 border-b border-border shrink-0 flex items-center gap-2">
+        <div className="min-w-0 flex-1 text-[13px] leading-[18px] font-semibold text-text-strong truncate">{title}</div>
+        <button
+          type="button"
+          aria-label={t('pages.chatSidebar.needsMeCard.close')}
+          className="shrink-0 -mr-1 p-1 rounded text-muted hover:text-text hover:bg-bg-hover"
+          onClick={() => onClose(true)}
+        >
+          <X size={14} aria-hidden />
+        </button>
       </div>
 
       <section className="px-3.5 py-2.5 border-b border-border shrink-0" aria-labelledby="needs-me-recap">

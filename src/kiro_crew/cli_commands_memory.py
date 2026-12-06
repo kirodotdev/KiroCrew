@@ -954,6 +954,20 @@ def _memory_verb(args: argparse.Namespace) -> None:
     if action == "show":
         _memory_show(args)
         return
+    # The markdown layer is the DEFAULT store's only (see `_markdown_memory_store`),
+    # so a named store's search reads its own rows and never the default's history.
+    # Only an omitted `--store` or the exact default name reaches that history: an
+    # empty or padded name is not normalised here, so admission still refuses it.
+    if action == "search" and getattr(args, "store", None) not in (None, DEFAULT_MEMORY_STORE):
+        if getattr(args, "layer", "all") == "history":
+            print(
+                f"Error: memory store {args.store!r} has no history layer; the markdown "
+                "history belongs to the default store. Re-run with --layer vector, or "
+                "without --store.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args.layer = "vector"
     # "search --layer history" reads only the markdown FTS index, so don't open
     # (or create) the vector store for it — same reason as "show" above.
     if action == "search" and getattr(args, "layer", "all") == "history":
@@ -999,8 +1013,8 @@ def _memory_verb(args: argparse.Namespace) -> None:
         _memory_shadow(args)
         return
     cfg = KiroCrewConfig.load()
-    # Only `export` and `import` name a store here; every other verb resolves the
-    # DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
+    # `export`, `import`, `list`, `search` and `stats` name a store here; every other
+    # verb resolves the DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
     # derives for itself.
     #
     # Defaulted only when the flag is ABSENT: an `or` would swallow `--store ''`
@@ -1016,7 +1030,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     #
     # `memory_store_namespace_lock` is ordered BEFORE the store's own file locks, so
     # holding it around the open cannot invert. Taken for every verb that names a
-    # store here (`import`, `export --store`): an `import` into a NAMED store removes
+    # store here (`import`, a read's `--store`): an `import` into a NAMED store removes
     # the empty database it created, and a read that checked the file in between and
     # opened it after would recreate it, so the read's check and open are one hold
     # too. A read ends it once `init()` returns: an import that starts later finds a

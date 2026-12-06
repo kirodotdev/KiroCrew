@@ -581,7 +581,7 @@ class TestRepeatedToggleIsIdempotent:
 def test_on_disable_hook_resolves_hyphenated_builtin_names():
     """`on_disable` must be reachable for multi-word builtins.
 
-    The disable route receives the MANIFEST name (`code-review-sage`), while
+    The disable route receives the MANIFEST name (`issue-radar`), while
     `BUILTIN_NAMES` and the package dirs use underscores. Without normalizing,
     the membership test fails and the documented hook silently never fires — for
     every builtin whose name has more than one word, which is nearly all of them.

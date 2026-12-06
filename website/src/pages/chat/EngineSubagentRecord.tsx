@@ -267,6 +267,23 @@ const EngineSubagentRecord = memo(function EngineSubagentRecord({
 export default EngineSubagentRecord
 
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+/** The fields `sseSubagentBatchChunks` writes on every streamed frame. The card draws none. */
+const CHUNK_FIELDS = new Set<string>(['streaming', 'thinking', 'retrying'])
+/** Whether two lists name the same sub-agents in the same order with the same fields,
+ *  apart from the fields a streamed chunk writes. Every streamed chunk replaces the
+ *  slot's map and the streaming agent's entry, so comparing by reference alone
+ *  re-renders the card on every frame while nothing it draws has moved. */
+function sameApartFromChunkFields(a: SubagentActivity[], b: SubagentActivity[]): boolean {
+  return a.length === b.length && a.every((x, i) => {
+    const y = b[i]
+    if (x === y) return true
+    const keys = new Set([...Object.keys(x), ...Object.keys(y)])
+    for (const k of keys) {
+      if (!CHUNK_FIELDS.has(k) && x[k as keyof SubagentActivity] !== y[k as keyof SubagentActivity]) return false
+    }
+    return true
+  })
+}
 function liveEnd(a: SubagentActivity): RowEnd {
   if (isActiveSubagent(a)) return 'running'
   if (a.status === 'done') return 'completed'
@@ -290,8 +307,10 @@ export const EngineSubagentLiveCard = memo(function EngineSubagentLiveCard({ slo
 }) {
   useLanguageGeneration()
   const dispatch = useAppDispatch()
-  const subagents = useAppSelector(s => (slot && slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS))
-  const engine = useMemo(() => Object.values(subagents).filter(a => a.engine), [subagents])
+  const engine = useAppSelector(
+    s => Object.values(slot && slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS).filter(a => a.engine),
+    sameApartFromChunkFields,
+  )
   // The turn this card draws: the gateway's key (`engineTurn`) on an engine card still
   // open, which can only be this turn's, since a turn's end closes every one. Kept
   // once seen, so this turn's cards stay listed after they end; an earlier turn's

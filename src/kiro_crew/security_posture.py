@@ -81,7 +81,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "sdk_extras.py",
         "browser_harness/install.py",  # pip's log text via _redact_pip_output; not agent egress
         # The memory index's usearch install: pip's stderr goes through
-        # `_redact_pip_stderr` before the gateway log and the owner's bell note.
+        # `_redact_pip_stderr` before the gateway log.
         # It is not an agent-output egress path.
         "dashboard/memory_index_install.py",
         # Pure helper: `_run_apply_child` redacts the tail of the boot-time
@@ -529,6 +529,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Same partition: scrubs the skipped built-in's reason that
         # apps/routes_listing.py returns on GET /api/apps.
         "apps/builtin_unavailable.py",
+        # Redacts an automatic update's error text before it becomes a bell note,
+        # the same scrub routes_registry applies to a manual registry install's
+        # error. The note then goes through the notification coordinator, which
+        # is the registered sink and redacts every note again.
+        "apps/auto_update.py",
         # Same shape: hosts _redact_memory_field, the shared recursive scrubber
         # for memory fields. It owns no output of its own — the handler modules
         # that call it (memory.py and the cron.py owners) are the covered surfaces.
@@ -543,6 +548,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # guard protects is served by `dashboard/handlers/memory_edit.py`, the
         # registered sink for the records surface.
         "memory_edit.py",
+        # Builds the text a `memory_recall` mode returns, applying the redactor
+        # the recall route hands it to each row before the row is cut and the
+        # reply bounded. It emits nothing: the reply is served by
+        # `dashboard/handlers/memory_member.py`, listed with the dashboard
+        # handlers below.
+        "memory_recall_tools.py",
         # Redacts cluster labels and node names while it BUILDS the graph layout
         # file, so the stored layout never holds unredacted text. It emits
         # nothing: the layout is served by `dashboard/handlers/memory_graph_layout_api.py`,
@@ -699,6 +710,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # task-end or retry notice carries (``acp/raw_sdk_tasks.py``).
         "acp/raw_sdk_tasks.py",
         "acp/transport_errors.py",
+        # claude's failure text, redacted as it moves off the reply onto the turn's
+        # error; the dashboard row and the channel post of that error are the sinks.
+        "acp/failure_text_hold.py",
         # Split out of transport_errors to keep that file under the line cap; its
         # redact_text call scrubs a compaction-failure reason for the SAME
         # compaction notice, whose display sink is already registered, so it is
@@ -787,18 +801,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/profiles/github_repo/profile.py",
         "apps/builtins/auto_improvement/spine/driver_publish.py",
         "apps/builtins/auto_improvement/spine/gate.py",
-        # Inbound: the crew worker's slot title is derived from an issue title,
-        # which is untrusted text anyone who can open an issue wrote. It is
-        # scrubbed before it becomes a slot title (and fails CLOSED to the slot
-        # key if the redactors are unavailable), so this is inbound sanitisation
-        # rather than an egress boundary — the slot title's user-visible surface
-        # is already covered by the registered dashboard sinks.
-        "apps/builtins/issue_radar/backend/crew_runtime_session.py",
-        # Inbound: the app's agent tools scrub the LLM prose a call carries (findings,
-        # crew notes, the public progress line) before the store persists it; their
-        # answer reaches the agent through ``mcp_tools/app_tools.py``, which redacts
-        # it again, so this is inbound sanitisation rather than an egress boundary.
-        "apps/builtins/issue_radar/backend/agent_tools.py",
         # Log/audit hygiene, not an egress boundary: strips ``user:password@`` from
         # an external registry's clone URL before it reaches the SEL credential-grant
         # record and the warning logs. The URL is index-supplied, so it can carry a
@@ -1056,6 +1058,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/memory_embeddings.py",
         "dashboard/handlers/memory_graph.py",
         "dashboard/handlers/memory_graph_layout_api.py",
+        # ``memory_recall``'s ``open`` answer: redacted here, then returned to and
+        # sent by memory_member.api_memory_recall, the registered recall sink.
+        "dashboard/handlers/memory_recall_open_route.py",
         "dashboard/handlers/optimizer.py",
         "dashboard/handlers/prompts_authoring.py",
         "dashboard/handlers/prompts_reading.py",
@@ -1371,32 +1376,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "deploy/profiles.py",
         "deploy/scan.py",
         # Bundled app backends: each app's own surface, not core egress.
-        "apps/builtins/code_review_sage/sage_lib/learning.py",
-        "apps/builtins/code_review_sage/sage_lib/pipeline.py",
-        "apps/builtins/code_review_sage/sage_lib/report.py",
-        "apps/builtins/code_review_sage/sage_lib/review_driver.py",
-        # Split out of `review_driver` unchanged: it scrubs the worker-written
-        # record's validation and persist errors before the driver surfaces them.
-        # Same classification as `review_driver`.
-        "apps/builtins/code_review_sage/sage_lib/worker_response.py",
-        # `store` DEFINES this app's redactor (`redact_text`) so every reader in the
-        # app can scrub, not just the posting path; `discovery` calls it when reading
-        # the worker-writable pinned-repo file before the sidebar renders it. Both
-        # are the app's own surface, same classification as its siblings above.
-        "apps/builtins/code_review_sage/sage_lib/store.py",
-        "apps/builtins/code_review_sage/sage_lib/discovery.py",
-        # `followup` scrubs every turn of a review's stored question history at
-        # its read boundary: the reviewer can repeat a credential it read in the
-        # diff, a tool title carries the arguments it was called with, and it can
-        # write that file itself. `backend/routes` scrubs the reviewed pull
-        # request's title before it becomes a chat session's name. Same
-        # classification as their siblings — the app's own surface, rendered by
-        # this app's panel, not a core egress path.
-        "apps/builtins/code_review_sage/sage_lib/followup.py",
-        "apps/builtins/code_review_sage/backend/routes.py",
-        # `backend/routes_parts/publishing` scrubs a dismissed finding's reason before
-        # the run record stores it. Same classification as `backend/routes` above.
-        "apps/builtins/code_review_sage/backend/routes_parts/publishing.py",
         # Dev Fleet's redactor wrapper and the cohesive owners that apply it to
         # the app's own API/state/worktree surfaces, all carrying the same
         # non-core-egress classification. `gateway_routes` is the same surface
@@ -1444,12 +1423,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # electron-builder's stderr (a registry URL can carry a token) before
         # the bounded tail is printed. Same classification as the cli_commands_* rows above.
         "cli_setup.py",
-        # Issue Radar's route layer: its AI routes redact the model's own output
-        # (summaries, label reasons, recommendation text) before caching or
-        # returning it. These three modules hold those calls.
-        "apps/builtins/issue_radar/backend/http_routes/ai.py",
-        "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
-        "apps/builtins/issue_radar/backend/http_routes/tagging.py",
         "apps/builtins/workflows/server.py",
         # Bundled dev-skill scripts: print CI/review findings to a developer
         # terminal (pr_status.py also to the PR Readiness job log), not an
@@ -1580,6 +1553,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew import sel as _sel_mod  # noqa: F401
     from kiro_crew.executors import governance_executor  # noqa: F401
     from kiro_crew.security_posture_controls import (  # noqa: F401
+        _AUDIT_CHAIN_CLAIM,
         _AUDIT_SURFACE_DETAIL,
         _CONTROLS,
         _CREDENTIAL_FAMILIES,
@@ -1593,6 +1567,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _credential_family_items,
         _denied_command_items,
         _exfil_heuristic_items,
+        _live_summary,
         _own_namespace_prefixes,
         _redaction_sink_items,
         _sandbox_payload,

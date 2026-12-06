@@ -30,7 +30,7 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
 from kiro_crew import kiro_sandbox_conflict
-from kiro_crew.acp import raw_sdk_tasks, transport_framing
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
 from kiro_crew.acp.client_spawn_env import _exit_origin
@@ -83,8 +83,10 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_HARNESS_NOTICES,
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
+    ADVERTISED_PROMPT_TYPE,
 )
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
@@ -957,7 +959,10 @@ async def _read_message(
                 last_yield = time.monotonic()
             continue
         self._last_activity = time.monotonic()
-        if self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS:
+        if (
+            self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
+            or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+        ):
             self._note_advertised_commands(msg)
         return msg
 
@@ -965,7 +970,8 @@ async def _read_message(
 #: Bounds on a kept command list, every field it retains: the commands kept, each
 #: name and description, and the session id it is kept under. A description is cut
 #: to its bound; a command whose name is over its bound is dropped whole, since a
-#: cut name would send one the backend never advertised.
+#: cut name would send one the backend never advertised. A KAS prompt row's
+#: ``originalName`` takes the name's bound and is left out when over it.
 ADVERTISED_COMMANDS_MAX = 256
 ADVERTISED_COMMAND_NAME_MAX_CHARS = 128
 ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS = 1024
@@ -977,13 +983,27 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     bounds.
 
     Both strings go to the dashboard, so they get the same two scrubs as every other
-    string the harness reports back (``client_permissions._scrub_observed``). What a
-    bound leaves out is counted and logged once per list.
+    string the harness reports back (``client_permissions._scrub_observed``). A row
+    KAS marks ``_meta.kiro.type: "prompt"`` also keeps ``type`` and, when it is a
+    string within the name's bound, its ``originalName`` as ``original_name``, which
+    the slash gate matches a typed ``/<name>`` against. What a bound leaves out is
+    counted and logged once per list.
     """
+    rows = commands if isinstance(commands, list) else []
+    # Read over the whole list, before any bound drops a row: KAS looks a prompt up
+    # by its kebab-cased name, so one a skill, steering file or agent also lists
+    # under that name is not kept as a prompt.
+    shadowed = {
+        command.get("name")
+        for command in rows
+        if isinstance(command, dict)
+        and isinstance(command.get("name"), str)
+        and _kas_row_type(command) != ADVERTISED_PROMPT_TYPE
+    }
     kept: list[dict[str, str]] = []
     omitted = 0
     overlong = 0
-    for command in commands if isinstance(commands, list) else []:
+    for command in rows:
         name = command.get("name") if isinstance(command, dict) else None
         if not isinstance(name, str) or not name:
             continue
@@ -996,15 +1016,16 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
         description = command.get("description")
         text = description if isinstance(description, str) else ""
         # Scrubbed whole, then cut: a credential the cut splits would pass the scrub.
-        kept.append(
-            {
-                "name": _scrubbed(name),
-                "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
-            }
-        )
+        row = {
+            "name": _scrubbed(name),
+            "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
+        }
+        if name not in shadowed:
+            row.update(_prompt_fields(command))
+        kept.append(row)
     if omitted:
         logger.warning(
-            "session %s advertised %d command(s) past the %d kept; the slash menu omits them",
+            "session %s advertised %d command(s) past the %d kept; the kept list omits them",
             session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
             omitted,
             ADVERTISED_COMMANDS_MAX,
@@ -1012,12 +1033,30 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     if overlong:
         logger.warning(
             "session %s advertised %d command(s) with a name over %d characters; the "
-            "slash menu omits them",
+            "kept list omits them",
             session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
             overlong,
             ADVERTISED_COMMAND_NAME_MAX_CHARS,
         )
     return kept
+
+
+def _kas_row_type(command: dict) -> object:
+    """The ``_meta.kiro.type`` of an advertised command row, or None."""
+    kiro = kas_wire.kiro_meta(command)
+    return kiro.get("type") if kiro is not None else None
+
+
+def _prompt_fields(command: dict) -> dict[str, str]:
+    """``type`` and ``original_name`` for a row KAS marks as a prompt; empty otherwise."""
+    kiro = kas_wire.kiro_meta(command)
+    if kiro is None or kiro.get("type") != ADVERTISED_PROMPT_TYPE:
+        return {}
+    fields = {"type": ADVERTISED_PROMPT_TYPE}
+    original = kiro.get("originalName")
+    if isinstance(original, str) and 0 < len(original) <= ADVERTISED_COMMAND_NAME_MAX_CHARS:
+        fields["original_name"] = _scrubbed(original)
+    return fields
 
 
 def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
@@ -1046,7 +1085,8 @@ def _scrubbed(text: str) -> str:
 
 
 def advertised_commands(self: AcpClient) -> list[dict[str, str]]:
-    """The commands this session last advertised: name and description, scrubbed.
+    """The commands this session last advertised: name and description, scrubbed, plus
+    a KAS prompt row's ``type`` and ``original_name`` (:func:`bounded_commands`).
 
     Empty before the first ``available_commands_update``, and when the list names a
     session other than the one this process runs.

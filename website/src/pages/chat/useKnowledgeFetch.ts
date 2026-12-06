@@ -26,13 +26,21 @@ interface SearchResponse {
 
 const PREFIXES = ['@knowledge ', '@kb ', '/kb '] as const
 
+/** Split a message that starts with a knowledge fetch prefix into the query (the
+ *  rest of that first line) and the lines after it, which are the person's own
+ *  draft: a palette knowledge row puts its prefix in front of it. Null without a prefix. */
+export function splitKnowledgeQuery(text: string): { query: string; rest: string } | null {
+  const lower = text.toLowerCase()
+  const p = PREFIXES.find(prefix => lower.startsWith(prefix))
+  if (p === undefined) return null
+  const end = text.indexOf('\n')
+  if (end < 0) return { query: text.slice(p.length).trim(), rest: '' }
+  return { query: text.slice(p.length, end).trim(), rest: text.slice(end + 1).replace(/^\r?\n/, '') }
+}
+
 /** Detect if message starts with a knowledge fetch prefix. Returns stripped query or null. */
 export function extractKnowledgeQuery(text: string): string | null {
-  const lower = text.toLowerCase()
-  for (const p of PREFIXES) {
-    if (lower.startsWith(p)) return text.slice(p.length).trim()
-  }
-  return null
+  return splitKnowledgeQuery(text)?.query ?? null
 }
 
 const KNOWLEDGE_OPEN = '[KNOWLEDGE CONTEXT — injected by user from knowledge library]'

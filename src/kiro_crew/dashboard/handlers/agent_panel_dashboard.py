@@ -340,9 +340,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
 
     Every omission is deliberate and each is ``None`` rather than ``0``:
 
-    * ``radar`` is :data:`~kiro_crew.crew_log.projection.OWNER_SERVED_SLOT_PROJECTION`
-      -- its owner orders the slot's units itself and a generic read would serve part
-      of the record as the whole, so this route does not make one;
     * a caller with no slot, or whose slot has no live unit, has nothing to read the
       session folds against;
     * a fold whose read RAISES is logged and reported unread, because a catalog of
@@ -361,8 +358,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
             logger.warning("dashboard types: session folds for %s are unreadable", unit)
     if slot:
         for name in projection.SLOT_PROJECTION_NAMES:
-            if name == projection.OWNER_SERVED_SLOT_PROJECTION:
-                continue
             try:
                 reached[name] = projection.read_slot_projection(slot, name).seq
             except Exception:

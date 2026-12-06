@@ -19,17 +19,21 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
+from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     search_coverage_note,
     semantic_coverage_note,
     split_title_scope,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
+from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
 from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
     TOOL_CALL_OUTPUT_MAX_CHARS,
     schemas,
@@ -37,7 +41,9 @@ from kiro_crew.mcp_tools.catalog.sessions import (  # noqa: F401
 from kiro_crew.validation import (
     GET_CHAT_SESSION_SCHEMA,
     LIST_SESSIONS_SCHEMA,
+    MAX_RESPONSE_LEN,
     SEARCH_CHAT_HISTORY_SCHEMA,
+    sanitize_string,
     validate_tool_args,
 )
 
@@ -273,6 +279,24 @@ def _owner_history_refusal(session_key: str) -> str:
     return _HISTORY_UNCONFIRMED
 
 
+class _ScanListedLog(ConversationLog):
+    """The log one ``search_chat_history`` call searches through.
+
+    The search takes its window from :meth:`list_sessions_indexed`, which on a log
+    built per call builds the listing index from scratch and opens every
+    transcript. Here it is the scan of the process's kept log (:func:`_listing_log`):
+    the same rows in the same order, and its per-file caches open only the
+    transcripts whose stat moved. Folds and snippets stay on this log, which the
+    call drops, so a search leaves no transcript text on the kept listing log. Only
+    this method answers from the scan: ``list_sessions_status``, ``listing_identities`` and
+    ``indexed_has_messages`` still read this log's own, unbuilt listing index, and
+    nothing on the search path calls them.
+    """
+
+    def list_sessions_indexed(self) -> list[dict]:
+        return _listing_log().list_sessions()
+
+
 def search_chat_history(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SEARCH_CHAT_HISTORY_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
@@ -307,7 +331,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
         if before_epoch is None:
             return "Invalid 'before' date — use a real calendar date (YYYY-MM-DD)."
 
-    cl = ConversationLog()
+    cl = _ScanListedLog()
     # Default scoping: confine to the caller's workspace (fail-closed — unset
     # buckets to "default"). all_workspaces opts out.
     current_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
@@ -516,7 +540,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
             return "Access denied: that conversation belongs to a different workspace."
 
     if tool_call_id:
-        return _get_tool_call_output(cl, key, tool_call_id, session_key)
+        return _get_tool_call_output(_chain_log(), key, tool_call_id, session_key)
 
     # RECALL_ROLES rather than a literal, because this is the one surface whose
     # whole purpose is reading a past session: a breadcrumb appended with
@@ -561,13 +585,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    lines = [f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", ""]
-    for m in messages:
-        role = str(m.get("role", "?")).title()
-        lines.append(f"**{role}:** {m.get('content') or ''}")
-        lines.append("")
-
-    output = mcp_core._redact_history_output("\n".join(lines))
+    output = _transcript_reply(f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
@@ -576,6 +594,64 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         metadata={"message_count": len(messages)},
     )
     return output
+
+
+def _transcript_reply(header: str, messages: list[dict]) -> str:
+    """*messages* under *header*, redacted, fitted to the tool-reply cut.
+
+    The cut keeps the first ``MAX_RESPONSE_LEN`` characters of the sanitized reply,
+    so a long read would stop inside a message, with its only sign at the end. A
+    reply that fits, or holds one message, is the plain rendering. Otherwise the
+    reply keeps the oldest messages, sized by raw length to ``MAX_READ_REPLY_CHARS``
+    (at least one) and checked against the cut by ``fit_page_reply``, and a line under
+    the title names the newer ones left out and the ``max_messages`` that reads them.
+    The oldest are kept because ``max_messages`` counts back from the newest: that
+    call reaches every message left out while the conversation does not grow.
+
+    shortcut: a message added between the two reads moves the window, so the second
+    read skips that many; the note says so, and a race-free resume needs an offset
+    argument the tool does not have.
+    """
+    rows = [f"**{str(m.get('role', '?')).title()}:** {m.get('content') or ''}" for m in messages]
+
+    def note(shown: int) -> str:
+        newer = len(rows) - shown
+        return (
+            f"Only the first {shown} of these {len(rows)} messages are shown, to fit one "
+            f"tool reply. Call get_chat_session again with the same arguments and "
+            f"max_messages={newer} to read the last {newer}; a message added since this "
+            "read moves that window."
+        )
+
+    def render(page: dict[str, Any]) -> str:
+        lines = [header, ""]
+        if page["next_offset"] < len(rows):
+            lines += [note(page["next_offset"]), ""]
+        for row in page["entries"]:
+            lines += [row, ""]
+        return mcp_core._redact_history_output("\n".join(lines))
+
+    text = render({"entries": rows, "next_offset": len(rows)})
+    # One message has no boundary to cut at, so it goes out whole for the tool layer to cut.
+    if len(rows) == 1 or len(text) * 3 <= MAX_RESPONSE_LEN:
+        return text
+    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+        return text
+    # Sized by raw length, so the render below is usually the only one: fit_page_reply
+    # returns it when it fits, and leaves more out when sanitizing lengthens it.
+    # shortcut: text sanitizing shrinks (hidden characters) keeps fewer messages than
+    # would fit; size by the sanitized rows if such chats turn up.
+    room = MAX_READ_REPLY_CHARS - len(render({"entries": [], "next_offset": 0}))
+    shown = 0
+    while shown < len(rows) and room >= len(rows[shown]) + 2:
+        room -= len(rows[shown]) + 2
+        shown += 1
+    if not shown:
+        # The oldest message passes the budget alone: it goes first, under the note,
+        # and the tool layer cuts it.
+        return render({"entries": rows[:1], "next_offset": 1})
+    page = {"entries": rows[:shown], "has_more": True, "next_offset": shown}
+    return fit_page_reply(page, 0, render)
 
 
 def _get_tool_call_output(cl: ConversationLog, key: str, call_id: str, session_key: str) -> str:
@@ -631,6 +707,41 @@ def _utc_minute(stamp: object) -> str:
     return f"{parsed_utc:%Y-%m-%dT%H:%M} UTC"
 
 
+#: Per session directory, the log :func:`list_sessions`, the listing of
+#: :func:`search_chat_history` and a ``tool_call_id`` read of :func:`get_chat_session`
+#: read through, kept for the process. It caches what the disk holds, never anything
+#: about a caller: each call still resolves and filters by its own session. Its per-file
+#: caches are checked against each transcript's stat, so a repeat listing reads only what
+#: changed. A ``tool_call_id`` read leaves that session's parsed rows in the log's
+#: bounded, idle-swept transcript cache.
+#: shortcut: those caches hold ``history_cache._METADATA_CACHE_MAX`` transcripts, so a
+#: larger directory still opens every transcript per listing; answer from a stat-reconciled
+#: listing index when such homes are common.
+_LISTING_LOGS: dict[Path, ConversationLog] = {}
+
+
+def _listing_log() -> ConversationLog:
+    directory = _sessions_dir()
+    log = _LISTING_LOGS.get(directory)
+    if log is None:
+        log = ConversationLog(directory)
+        _LISTING_LOGS[directory] = log
+    return log
+
+
+def _chain_log() -> ConversationLog:
+    """:func:`_listing_log`, with its tab chain index marked stale for one chained read.
+
+    This process writes no transcript, so nothing here marks the index stale when
+    another writer adds a chain member. The rebuild after the mark stats every
+    transcript and re-reads the metadata line only of those whose stamp moved, so
+    the read finds the chain a new log would find without opening every transcript.
+    """
+    log = _listing_log()
+    log.invalidate_tab_id_cache()
+    return log
+
+
 def list_sessions(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LIST_SESSIONS_SCHEMA)
     session_key, refusal = mcp_core.require_strict_session_key(
@@ -653,11 +764,13 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             return refusal
         return _crew_list_sessions(crew, limit, session_key)
 
-    cl = ConversationLog()
+    cl = _listing_log()
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
 
     rows: list[dict] = []
-    for meta in cl.list_sessions_indexed():
+    # The scan, not the listing index: this process writes no transcript, so the
+    # index would see each gateway append only after its background reconcile.
+    for meta in cl.list_sessions():
         key = meta.get("key", "")
         if not key:
             continue

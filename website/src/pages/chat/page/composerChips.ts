@@ -62,11 +62,14 @@ export function useComposerChips({
 }: ComposerChipsOptions) {
   // Resolve model for existing slots that don't have one stored. A slot an app
   // owns also asks for that app's own model setting, which its session starts on.
+  // The name is resolved in the namespace the slot was stamped in, as its turn
+  // does, so a template chat named like a Bot shows the template's model.
   const _slotAgentName = (currentSlot && !currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
   const _slotApp = (_slotAgentName && currentSlot?.app) || ''
+  const _slotKind = (_slotAgentName && currentSlot?.agent_kind) || ''
   const { data: _slotResolvedModel } = useQuery({
-    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp],
-    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined),
+    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp, _slotKind],
+    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined, _slotKind || undefined),
     enabled: !!_slotAgentName,
   })
   // The agent the composer's "set as default" row acts on: the active slot's
@@ -174,7 +177,7 @@ export function useComposerChips({
   )
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.
-  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels)
+  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels, _slotKind)
   const modelMarker = modelChipMarker(
     currentSlot?.model || '',
     shownModel,

@@ -445,8 +445,14 @@ The company SSO form starts filled in from `GET /api/kas-login`'s `company_sign_
 `agent.kas_sso_region` pair first, then the edition's
 `DashboardContributor.company_sign_in_defaults()` (the public default supplies none).
 The pair travels together, and each value is checked the way a submitted one is, so
-a URL sign-in would refuse fills nothing. The form stays editable, and the URL this
-browser last submitted still comes first (`website/src/utils/companySignIn.ts`).
+a URL sign-in would refuse fills nothing. The form stays editable. The browser
+remembers a company sign-in's pair only once that sign-in's own poll answered
+`authorized`, and that confirmed pair (URL and region both) comes first. A
+remembered pair no sign-in confirmed (one the Remote Crew form wrote on launch)
+fills the form only when the gateway supplies no default. A remembered pair AWS
+refuses is forgotten: on `start_url_or_region_rejected` only when the refused
+region matches too, on `invalid_start_url` / `aws_rejected` whatever the region
+(`website/src/utils/companySignIn.ts`).
 
 An approved IdC token carries no profile ARN, so `_poll_oidc` resolves it with the
 control plane's `ListAvailableProfiles` (`auth/login/control_plane.py`). The Identity
@@ -468,6 +474,62 @@ when every host refused or none lists a profile (`no available Kiro profiles`). 
 that accepts the connection and never answers costs up to the 30 s total of
 `HTTP_TIMEOUT` (`auth/refresh.py`).
 
+A page is rate-limited when its status line says 429, which is read before the body
+(the body of a 429 is never read), or when its error body's `__type` is
+`ThrottlingException`, whatever the status: the control plane has answered that type
+with HTTP 400. No page is asked again. Whether a wait of seconds gets past the
+service's limit is not known, and each further try is one more request to a service
+that is already refusing.
+
+`list_available_profiles` is the one place that names a failed listing rate-limited.
+Once a page was refused as rate-limited and no profile was read, it raises
+`ControlPlaneThrottled` whatever else failed, at a host asked before that page or
+after it: another host's refusal, a malformed answer, a timeout or a connection
+error, at a prod host or the relay viewer's. Of several rate-limited pages, the
+first one's refusal is raised. The poll then ends as `error` with code
+`profile_lookup_throttled` instead of `profile_lookup_failed`. The approved token
+is dropped as on any failed lookup, so another try needs a new approval. The card
+shows its own headline for this code, not "Sign-in failed". Both the card and
+`kirocrew kas login` say that this sign-in did not finish. No header of the refusal is read.
+
+A refused page's log line and exception text carry the HTTP status and the error
+type, and never the body. The type is a bare name taken from `__type` by
+`relay_client.lease.error_type`, which also reads the relay lease's refusals.
+
+`ControlPlaneError` holds the same two as `status` and `kind`. An answer that came
+as a 200 and could not be used as a listing (not JSON, not the listing's shape, a
+page token that repeats, more than the page bound) carries the status alone; a
+failure with no answer, such as a relay viewer host that timed out, carries
+neither. The poll passes them on as `refusal`, on both lookup codes:
+
+```json
+{"status": "error", "code": "profile_lookup_failed", "refusal": {"status": 400, "type": "AccessDeniedException"}}
+```
+
+`type` is left out when the answer named none, and `refusal` when there was no
+answer. Nothing else of Kiro's answer leaves the gateway: not the body, not a
+header, not the token. The card picks its headline from the status: a 4xx is a
+refusal, a 5xx an error of Kiro's own, a 2xx an answer that could not be read, and
+the request limit keeps its own ("Kiro answered: too many requests"). The first
+three share one sentence; the request limit says instead that nothing is wrong with
+the account and to try again later, and its button reads Try again (it starts a new
+sign-in, as Start over does). Under the sentence, inside the same notice, the card shows the status and the type as they came
+(`HTTP 400 · AccessDeniedException`), which is the same in every language. The
+poll answered, so no request failed: the notice's hand-off to the agent is given a
+`system` report with the poll's code, the headline and that line.
+`kirocrew kas login` prints one line with the
+same two, on its rate-limited line too when `refusal` is there. A `profile_lookup_failed` with no `refusal`, or with a status outside
+those three classes, keeps the "Sign-in failed" screen and the CLI's plain text.
+
+One poll of an SSO-OIDC login runs at a time (`_PendingOidcLogin.polling`): while one
+is between the token call and its answer, another poll of the same login answers
+`pending` and calls nothing. The first may already have redeemed the device code and
+be waiting on the lookup, and a second token call would present the spent code, be
+refused, and drop the login under it. For the same reason a login with a poll in
+flight is not dropped as expired, by a poll or by the sweep a new login runs
+(`_poll_in_flight`): the code may have been redeemed just before it expired. A cancel
+or a sign-out still wins.
+
 With one profile the poll stores it and answers `authorized`. With several it stores
 nothing yet: it holds the approved token on the pending login (out of its repr) and
 answers `{"status": "choose_profile", "profiles": [{arn, name, region}],
@@ -476,8 +538,12 @@ carries when it is listed (an unreadable store reads as none), else the first. A
 of a waiting login never polls the redeemed device code again: without `profile_arn`
 it repeats the same answer; with a listed one it stores that profile through the same
 `_persist_and_finish` as any poll, so a cancel, a sign-out in this process (404) or in
-another (`signed_out_during_login`, 409) wins exactly as there; an ARN the login did
-not offer answers `400 unknown_profile`, stores nothing and leaves the login waiting.
+another (`signed_out_during_login`, 409) wins exactly as there. A sign-in that finished
+during the wait, in any process, wins too: the poll that redeemed the code read the
+vault's sign-in generation, and the pick compares it in the same locked compare as the
+sign-out generation; a moved one stores and removes nothing and answers
+`signed_in_during_login` (409). An ARN the login did not offer answers
+`400 unknown_profile`, stores nothing and leaves the login waiting.
 `profile_arn` on a login that is not waiting is ignored. The wait lasts
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
@@ -487,6 +553,49 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 `kirocrew kas login` never prompts and polls once more with `selected`, then names the
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
+
+**Changing the profile after sign-in.** `POST /api/kas-login/profiles`
+(`begin_profile_choice`) puts a stored IAM Identity Center sign-in back into that same
+wait, with no device code and no browser approval. It lists the profiles with the
+stored sign-in's own access token (renewed first through `ensure_fresh` when it is
+due), by the same `list_available_profiles` call, and answers the `choose_profile` body
+plus a `login_id` and `current` (the profile in use, `""` when it is not one of those
+listed, so the dialog can mark it **In use** and hold **Change profile** until another one is picked). The existing poll with `profile_arn` stores the pick through
+`_persist_and_finish`, and the existing cancel drops it, so there is no second write
+route: an unlisted ARN is `400 unknown_profile`, and a cancel or a sign-out wins as
+above. The save differs from a sign-in's in one way. It writes only the profile ARN,
+onto the token the slot holds at that moment (`TokenStore.set_profile_arn`, under the
+refresh lock), so a refresh that landed during the choice is kept. A profile-only write
+keeps any refresh-rejected marker, because it does not replace the credentials the
+issuer refused. It still moves the
+sign-in marker first, so the identity fingerprint reads the new profile as an account
+change: a chat that is already running has its agent process retired before its next
+turn and started on the new profile, a process still mid-turn gets the new profile ARN
+on its next token callback, and the credit reading goes to the new profile's Region.
+The pick is refused as `{"status": "error", "code": "sign_in_changed"}`, storing
+nothing, when the sign-in marker moved after the profiles were listed (another sign-in,
+or another profile choice, landed first). No choice is offered, as a coded `409`, when
+the stored sign-in is not an Identity Center one, an edition pins its profile, or the
+build is LTS, where the account lock holds the profile the gateway started with
+(`profile_not_changeable`; `GET /api/kas-login`'s `can_change_profile` says so before
+the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
+when the lookup is refused, or lists fewer than two profiles while a control plane
+failed or stopped early, since that one may hold the other profile
+(`profile_lookup_failed`); and when no control plane failed and fewer than two profiles
+are listed (`no_other_profile`). A control plane that cannot be reached is the `502`
+a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
+The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
+that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
+and then ask for the machine owner (`is_host_owner_dashboard_request`): a Shared Crew
+teammate with owner rights gets an audited `403 owner_only` on both, nothing is listed
+or stored, and `GET /api/kas-login` answers them `can_change_profile: false`, so their
+card offers no control. Sign-in and sign-out keep the owner gate they have. Each
+listing and each stored pick is audited under the caller's own name.
+Settings > Kiro account shows **Change Kiro profile** under the line that names the
+profile's AWS account and Region (`pages/developer/KiroProfileChange.tsx`), with the
+sign-in's own `KasProfileChoice` in a dialog. A stored pick closes open relay Crew
+windows, as Switch account and Sign out do, because the relay viewer calls the control
+plane with the stored profile. `kirocrew kas login` is unchanged.
 
 **Edition sign-in profiles (`crew_client` preview, default off, off on LTS).** While the
 preview is on, `auth/login/endpoints.edition_idc_profiles` asks the edition's
@@ -749,7 +858,9 @@ credential, inside the same flock; a token refresh does not bump it. The fingerp
 folds the marker in when it is set, so both of its readers (the KAS bundle-route model
 catalog and the pre-turn identity sweep) see every completed sign-in as an account
 change; a same-account re-sign-in therefore turns the catalog cold and retires sessions
-once. A vault no sign-in has marked yet keeps the fingerprint it had. The bump is
+once. A vault no sign-in has marked yet keeps the fingerprint it had. A company
+sign-in waiting for a profile pick reads the marker at approval and saves the pick
+only while it is unchanged (above), so the marker is that wait's fence too. The bump is
 not best-effort: a marker that cannot be written fails the login with
 `token_store_failed` before the credential is saved, since a saved sign-in the
 fingerprint cannot see would keep serving the previous account's state; a save that
@@ -862,7 +973,7 @@ engine instead ([aws-control.md](aws-control.md)).
   because that query is otherwise refetched only when a session spawns. The
   authorized sign-in also asks for a fresh credit reading
   (`POST /api/sessions/usage/refresh`) and writes it into the top bar's
-  `['kiro-usage']`, because the GET serves its cached "sign in" marker while it
+  `['kiro-usage']`, because the GET serves only the loading state while it
   refreshes and the bar's next poll is 30 s away; a 409 or refused refresh falls
   back to re-reading the GET. It re-reads the Team Crews list
   (`RELAY_VIEWER_CREWS_KEY`) at once too, which otherwise holds its signed-out
@@ -1147,6 +1258,11 @@ engine instead ([aws-control.md](aws-control.md)).
   cannot be worked out. A relay that kiro-cli's own login starts never
   gets the prompt, also when a sign-in would move new chats to the built-in
   engine (`sign_in_moves_to_engine`): Settings offers that sign-in.
+  When the same reply says `api_key_ignored` (a `KIRO_API_KEY` is set and the
+  engine is started without it), the strip also shows the line Settings shows
+  (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
+  `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
+  enter a key.
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with

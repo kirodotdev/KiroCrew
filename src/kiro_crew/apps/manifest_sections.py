@@ -258,6 +258,24 @@ class CronEntry:
         entry.type_invalid_fields = invalid
         return entry
 
+    def script_spec_error(self) -> str:
+        """Why ``script`` is not a ``"<path>.py:<func>"`` spec, or ``""``.
+
+        Registration runs an app's script cron only from a ``.py`` file in its
+        own bundle, and refuses any other spec with a warning in the gateway log
+        alone, so the shape is checked here too, where install and update report.
+        """
+        if not self.script:
+            return ""
+        path, sep, func = self.script.rpartition(":")
+        if sep and path.lower().endswith(".py") and func.isidentifier():
+            return ""
+        return (
+            f"cron entry {self.name!r}: script {self.script!r} must be 'path.py:func', a "
+            "Python file in the app and the function to call (e.g. 'scripts/tick.py:run'); "
+            "a shell command goes in 'command' instead"
+        )
+
 
 @dataclass
 class UIPage:
@@ -821,6 +839,16 @@ class Permissions:
     #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
     #: adds it, read on every call.
     members: bool = False
+    #: May run a pooled agent task unattended through ``ctx.turns.pool().run(...,
+    #: unattended=True)`` (``apps/agent_turn_unattended.py``). A staged grant family
+    #: (``apps/unattended_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read before every unattended task.
+    unattended: bool = False
+    #: May post and edit its own messages in a Slack channel the owner configured, and
+    #: reply under a thread it started, through ``ctx.slack`` (``apps/slack_sdk.py``).
+    #: A staged grant family (``apps/slack_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    slack: bool = False
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -897,6 +925,10 @@ class Permissions:
             d["workflows"] = list(self.workflows)
         if self.members:
             d["members"] = True
+        if self.unattended:
+            d["unattended"] = True
+        if self.slack:
+            d["slack"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.exposeToApps:
@@ -980,6 +1012,8 @@ class Permissions:
             bad_aws_cli=not aws_ok,
             workflows=declared_workflows(data.get("workflows")),
             members=data.get("members") is True,
+            unattended=data.get("unattended") is True,
+            slack=data.get("slack") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815

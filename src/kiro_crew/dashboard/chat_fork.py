@@ -45,6 +45,10 @@ from kiro_crew.dashboard.slot_buffers import (
     bounded_transcript_created_at,
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
+from kiro_crew.dashboard.slot_persistence.metadata_values import (
+    fork_direction,
+    fork_point_text,
+)
 from kiro_crew.dashboard.state import (
     _MAX_SLOT_MESSAGES,
     _TRANSIENT_ROLES,
@@ -63,6 +67,7 @@ from kiro_crew.dashboard.transcript_snapshot import (
 )
 from kiro_crew.history import carry_provenance
 from kiro_crew.history_projection import drop_persisted_tail_prefix as _drop_persisted_tail_prefix
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -705,6 +710,7 @@ def _shape_fork_child(
     folders: list[dict[str, Any]],
     folder_principal: str,
     promote: bool = False,
+    fork_point_row: dict,
 ) -> None:
     """Copy onto the just-minted *new_slot* what it inherits from its parent *slot*.
 
@@ -716,12 +722,26 @@ def _shape_fork_child(
     push-suspended window that began at the mint, so the child's first
     ``slots`` frame already shows the folder, tags, color and fork title set here.
     ``promote`` titles the child as a kept copy ("Keep this chat") instead
-    of a fork.
+    of a fork, and records no fork point: a kept copy is not a branch.
+    *fork_point_row* is the parent row the cut sits after; its ``meta.mid`` and
+    ``ts`` are what the parent's transcript finds the fork point by.
     """
     forked_from = effective_session_key(slot)
     if len(forked_from) <= MAX_FORK_PARENT_KEY_CHARS:
         new_slot.forked_from = forked_from
         new_slot.forked_from_created_at = bounded_transcript_created_at(slot._disk_meta_created_at)
+        # Recorded only beside a recorded parent link: a fork whose parent key is
+        # over the cap names no parent whose transcript could draw the marker.
+        # Bounded here as well as on read: the parent's rows come from a transcript
+        # agent tools can write, and a value the restore would drop must not be
+        # projected live first.
+        if not promote:
+            meta = fork_point_row.get("meta")
+            new_slot.fork_point_mid = fork_point_text(
+                meta.get("mid") if isinstance(meta, dict) else None
+            )
+            new_slot.fork_point_ts = fork_point_text(fork_point_row.get("ts"))
+            new_slot.fork_direction = fork_direction(direction)
     # Keep the namespace that made the parent's alias-or-template decision. The
     # execution carrier alone cannot preserve it: a template-stamped alias and
     # an alias mistakenly stored as a template id share one carrier shape on
@@ -1306,6 +1326,15 @@ async def fork_slot(
                 status=400,
             )
 
+    # Explicit cuts keep the selected row. A whole-transcript cut takes the
+    # last row the chat draws, while the copy keeps every row, including
+    # replies the chat draws as nothing.
+    fork_point_row = visible[at_index] if at_index is not None else visible[-1]
+    if at_index is None:
+        for row in reversed(visible):
+            if not hidden_invisible_assistant_row(row):
+                fork_point_row = row
+                break
     head_messages: list[dict] = []
     if direction == _FORK_DIRECTION_TAIL:
         if at_index is None:
@@ -1462,6 +1491,7 @@ async def fork_slot(
                 folders=_safe_folder_tree(state._folders),
                 folder_principal=folder_principal,
                 promote=_promote_from_ephemeral,
+                fork_point_row=fork_point_row,
             )
             if to_template:  # The parent's namespace and app binding go with its agent.
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""

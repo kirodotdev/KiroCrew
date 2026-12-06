@@ -154,8 +154,8 @@ ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, A
 # home is a process-wide setting.
 #
 # deepseek: one ``dsh --profile acp`` process keeps a record per session, runs their
-# turns in parallel (dsh 0.2.0-rc.2: a 60 s command in one session, the other
-# answering in 0.02 s) and mounts each session's MCP servers on that session alone;
+# turns in parallel (dsh 0.2.2-rc.5: a 50 s command in one session, the other
+# answering in 0.12 s) and mounts each session's MCP servers on that session alone;
 # ``session/close`` keeps the record, which ``session/resume`` restores on the same
 # process. Like claude and goose it is served by ``AcpRuntime`` only for a chat
 # that shares; Crew's gate is composed into the process once, and
@@ -322,7 +322,7 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
 # (set_mode, then ``_kiro.dev/session/terminate``, then set_mode -> -32603 Session
 # not found); KAS 0.66.70 ``test/fixtures/acp_frames/kas/session-evict-live.jsonl``
 # (set_mode, then ``_kiro/session/delete`` -> success, then set_mode -> -32000 not
-# found); codex-acp 2.3.0 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
+# found); codex-acp 2.12.1 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
 # (set_config_option, then ``session/close`` -> {}, then set_config_option -> Session
 # not found). The real-adapter lane's live test is the anti-drift guard; these
 # captures are the replayed record.
@@ -336,7 +336,7 @@ ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, AC
 # their kill-and-respawn fallback. The method runs claude's own session setup, so a
 # second member brings its harness's setup steps into it with its capture.
 #
-# claude is a member on a live capture: claude-agent-acp 0.107.0
+# claude is a member on a live capture: claude-agent-acp 0.113.0
 # ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl`` answered two
 # ``session/new`` on one process, then ``session/close`` for the first with {}; the
 # first id then answered set_mode with -32002 Resource not found while the second

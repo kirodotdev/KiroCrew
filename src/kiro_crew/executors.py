@@ -672,7 +672,7 @@ def stt_executor() -> ThreadPoolExecutor:
     Here it can only starve other STT work, which is the containment we want.
 
     Callers bound their own wait (``stt.timeout_secs``); that releases the CALLER,
-    never the thread — see :func:`kiro_crew.transcribe._transcribe_faster`.
+    never the thread — see :func:`kiro_crew.transcribe_local._transcribe_local`.
     """
     global _stt_pool
     if _stt_pool is None:
@@ -1283,14 +1283,21 @@ async def run_with_recall_deadline(awaitable: Awaitable[_T]) -> _T:
     """
     import time
 
-    from kiro_crew.embeddings import EmbeddingWork, embedding_work
+    from kiro_crew.embeddings import EmbeddingWork, ScanAbandoned, embedding_work
 
     inherited = embedding_work.get()
     now = time.monotonic()
-    work = inherited or EmbeddingWork(now + RECALL_TIMEOUT_SECS, phases=[("authorize", now)])
+    work = inherited or EmbeddingWork(
+        now + RECALL_TIMEOUT_SECS, phases=[("authorize", now)], stop_scans=True
+    )
     token = embedding_work.set(work)
     try:
-        return await asyncio.wait_for(awaitable, timeout=max(0.0, work.deadline - time.monotonic()))
+        try:
+            timeout = max(0.0, work.deadline - time.monotonic())
+            return await asyncio.wait_for(awaitable, timeout=timeout)
+        except ScanAbandoned as exc:
+            # The scan saw this deadline pass before wait_for did: the same timeout.
+            raise asyncio.TimeoutError(str(exc)) from exc
     except asyncio.TimeoutError:
         if inherited is None:
             logger.warning("Memory recall timed out in %s", work.phase_report())

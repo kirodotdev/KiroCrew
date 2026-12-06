@@ -1387,18 +1387,15 @@ async def test_a_host_with_no_pinned_walk_answers_no_image_and_writes_nothing(
     assert _shots_of(home) == []
 
 
-def test_the_picture_directory_is_readable_by_the_crewmate_and_served_by_nothing(tmp_path):
-    """The crewmate's own file-read tool reaches it; the file explorer, the one route that
-    lists the data home, refuses it."""
-    from kiro_crew.apps.builtins.file_explorer import server as explorer
+def test_the_picture_directory_is_readable_by_the_crewmate(tmp_path):
+    """The crewmate's own file-read tool reaches it. The Files app, the one route that
+    lists the data home, refuses it; that half is pinned in the app's own repository."""
     from kiro_crew.security import is_sensitive_path
 
     crew_home = Path.home() / ".kiro" / "crew"
     picture = crew_home / agent_panel_snapshot.SHOT_ROOT / SLUG / "page-1-abcd.png"
 
     assert not is_sensitive_path(str(picture))
-    assert explorer._is_sensitive(picture)
-    assert agent_panel_snapshot.SHOT_ROOT not in explorer._KIROCREW_SAFE_SUBDIRS
 
 
 # --------------------------------------------------------------------------- #

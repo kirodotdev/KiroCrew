@@ -45,6 +45,7 @@ import { editableEventTarget } from '../../utils/editableTarget'
 import { useRovingTabs } from '../../components/Tablist'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { openModalDialog } from '../../guide/openModalDialog'
+import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 const KnowledgeGraph = lazy(() => import('./KnowledgeGraph'))
 
 const TABS = ['list', 'graph', 'sources', 'settings'] as const
@@ -496,29 +497,12 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       const target = e.target as HTMLElement
       // Composed-path aware: the caret may sit in a shadow-root editor whose
       // events are retargeted to a plain host element by the time they arrive.
-      const editable = editableEventTarget(e)
-      if (editable) {
-        if (e.key === 'Escape') {
-          editable.blur()
-          e.preventDefault()
-        }
-        return
-      }
+      if (editableEventTarget(e)) return
 
       if (e.key === '/') {
         e.preventDefault()
         const input = searchRef.current?.querySelector('input')
         input?.focus()
-      } else if (e.key === 'Escape') {
-        // The help dialog owns Escape while it is open, and it is the shared
-        // Modal that closes it now (bubble-phase window listener, registered
-        // when the dialog opened). This branch only has to keep the PRECEDENCE
-        // the chain below documents: one Escape must not both dismiss the help
-        // and clear the page's selection underneath it. Any other open modal
-        // (such as a delete confirmation) owns Escape the same way.
-        if (showHelp || openModalDialog()) return
-        if (selectedId) { setSelectedId(null); e.preventDefault() }
-        else if (selectedItems.size > 0) { setSelectedItems(new Set()); e.preventDefault() }
       } else if (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey) {
         // Arrow paging drives the flat search pager only; in source-first mode
         // each group owns its own pager and `page` is unread. A focused tab
@@ -539,7 +523,24 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectedId, page, total, limit, tab, selectedItems.size, showHelp, sourceFirst, visibleItems, pressedPrev, pressedNext])
+  }, [selectedId, page, total, limit, tab, sourceFirst, visibleItems, pressedPrev, pressedNext])
+
+  // Escape answers through the Escape stack (#25202), after the key handlers
+  // on the press's way, and only when none of them claimed it: it leaves a
+  // focused field, else closes the open item, else clears the selection. The
+  // help dialog owns Escape while it is open (the shared Modal closes it), and
+  // so does any other open modal (such as a delete confirmation): one Escape
+  // must not both dismiss it and clear the page underneath. With nothing to
+  // leave, close or clear, the press goes on to the layers under the page.
+  useEscapeLayerAfterHandlers(true, e => {
+    if (showHelp || openModalDialog()) return 'yield'
+    return editableEventTarget(e) || selectedId || selectedItems.size > 0 ? 'act' : 'pass'
+  }, e => {
+    const editable = editableEventTarget(e)
+    if (editable) editable.blur()
+    else if (selectedId) setSelectedId(null)
+    else setSelectedItems(new Set())
+  })
 
   useEffect(() => {
     setSelectedItems(new Set())

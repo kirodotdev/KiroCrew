@@ -21,6 +21,9 @@ build resumes nothing; ``kirocrew resume`` (``kiro_crew.cli_resume``) still acts
 on the record either way, and a boot that resumes none of the stop's chats logs
 how many it names and that ``kirocrew resume`` resumes them
 (:func:`log_last_stop`).
+
+:func:`record_running_slots` also records the sub-agent runs it cuts, by the
+same kind and build, for :mod:`kiro_crew.subagent_restart_resume`.
 """
 
 from __future__ import annotations
@@ -155,6 +158,22 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
+    try:
+        # The sub-agent runs it cuts, by the same kind and build, for the next
+        # start's orphan reconciliation (``kiro_crew.subagent_restart_resume``).
+        from kiro_crew import subagent_restart_resume
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+
+        cut_chats = frozenset(effective_session_key(s) for n, s in slots if n in names)
+        run_ids = subagent_restart_resume.running_ids(getattr(state, "subagents", None), cut_chats)
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                subagent_restart_resume.write_record, run_ids, stop=stop, build=running_build()
+            ),
+            5.0,
+        )
+    except Exception:
+        logger.warning("Sub-agent resume record failed", exc_info=True)
     if stop:
         return
     # The other record a planned restart must not cut short: an approval answered
@@ -212,6 +231,21 @@ def _stop_record() -> tuple[float, dict[str, object]] | None:
     return mtime, record
 
 
+def record_resumes(
+    mtime: float, *, stop_build: str | None = None, build: str = "", now: float | None = None
+) -> bool:
+    """Whether a record written at *mtime* is this start's to resume.
+
+    A planned restart's record (*stop_build* None) resumes while it is fresh; a
+    stop's only when this start runs another *build* than *stop_build*. The one
+    rule the chats' records and the sub-agent record are read by.
+    """
+    current = time.time() if now is None else now
+    if current - mtime > _INTENT_MAX_AGE_SECS:
+        return False
+    return stop_build is None or stop_build != build
+
+
 def take_stop_cut_by_update() -> frozenset[str]:
     """The chats the last stop cut when this boot runs another build, once per stop.
 
@@ -233,7 +267,10 @@ def take_stop_cut_by_update() -> frozenset[str]:
     names = _names_of(record)
     if record.get("boot_seen") is True or not names:
         return frozenset()
-    resume = record.get("build") != build and time.time() - mtime <= _INTENT_MAX_AGE_SECS
+    stop_build = record.get("build")
+    resume = record_resumes(
+        mtime, stop_build=stop_build if isinstance(stop_build, str) else "", build=build
+    )
     record["boot_seen"] = True
     try:
         _rewrite_last_stop(record, mtime)
@@ -251,7 +288,7 @@ def take_intent() -> frozenset[str]:
         return frozenset()
     path.unlink(missing_ok=True)
     mtime, raw = record
-    if time.time() - mtime > _INTENT_MAX_AGE_SECS:
+    if not record_resumes(mtime):
         return frozenset()
     return frozenset(_names(raw))
 

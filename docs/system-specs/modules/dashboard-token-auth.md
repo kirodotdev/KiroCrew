@@ -627,10 +627,20 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
+     | The row admits it, the route is in `APP_SERVED_ROUTES`, the grant is paused (`LocalCredential.paused`) and the route is not in `PAUSED_SERVED_ROUTES` | `403 grant_paused` | `grant_paused` |
      | The row admits it and the route is in `APP_SERVED_ROUTES` | The request goes to the handler | none; the row's `outcome` is `allowed` |
 
      Only an `owner_only` answer carries `X-Auth-Required: true`: signing in again
-     cures no missing scope or entitlement.
+     cures no missing scope, entitlement or pause.
+
+     A paused grant's token verifies: `LocalAuthorization.verify` answers it with
+     `paused` set, and its refresh token still rotates. So every check above it runs
+     as for an active grant, the 401s of a forged, expired or revoked token included,
+     and `grant_paused` is the last refusal, before any handler reads the path: the
+     answer is the same whichever resource the request names. A route that joins
+     `APP_SERVED_ROUTES` is covered without a change of its own;
+     `test_crew_api_grant_pause_auth.py` walks the set. `PAUSED_SERVED_ROUTES` holds
+     `GET /v1/crew/grant` alone, so the app can read why it stopped.
 
      `crew_api_auth.APP_SERVED_ROUTES` lists the routes that serve an app credential,
      by their key in the table. It holds `GET /v1/models`, which serves an app
@@ -648,7 +658,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
-     `artifacts:write` or `artifacts:read`. This is the one
+     `artifacts:write` or `artifacts:read`, and `PATCH` and `DELETE` of one
+     artifact and its `/versions` (`crew_api_artifact_changes`) and `GET` and
+     `POST` of its `/comments` (`crew_api_artifact_comments`), on the same
+     terms. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
@@ -1741,6 +1754,12 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
   refused 403 `session_required`. An attested `cron:` caller keeps its own
   `cron_creator` path and is not judged here.
+- `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
+  with an attested session the turn runs with `_directive_user_origin=False` and
+  the `crew` actor; with none it is refused 403 `session_required` in the route's
+  OpenAI error shape, before any slot is created. The aws-control container front
+  posts here with `X-Internal-Secret` and no app token from the host, so it keeps
+  user origin.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
@@ -1760,6 +1779,14 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
   another session while the handler awaits is refused 403 `owner_only`.
+- The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
+  `…/rewind`, `…/continue`, `…/repair-images`, `…/side/turn`,
+  `POST /api/chat/threads/{mid}/reply`, and `PATCH`/`DELETE` on
+  `…/queue/{queue_id}` and `…/side/queue/{queue_id}`) put words into a chat as the
+  person, or change the person's queued words, and have no agent-origin form, so the
+  checkpoint refuses such a caller on any slot: 403 `session_required` with no
+  attested session, else 403 `owner_only`. The one exception is an attested `cron:`
+  script on a slot whose `_created_by` is its own key, which reaches them as on main.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.

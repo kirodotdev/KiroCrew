@@ -506,9 +506,12 @@ credential instead of your Kiro sign-in. Leave it empty.
 
 ### Hosting this Crew on the relay
 
-A personal Crew hosts on the Kiro relay by default: once it starts, people the relay
-lets open it can reach it, with no `remote-control on`. The first time it connects,
-the log and the bell say so once. To keep it off, run this where the Crew runs; a
+A personal Crew hosts on the Kiro relay by default, with no `remote-control on`:
+once it connects, your own Kiro account can reach it from your other devices, and
+nobody else can. The first time it connects, the log and the bell say once who can
+reach it (only your own Kiro account), what that reaches (your chats and settings)
+and both ways to turn it off. To keep it off, choose **Turn off** on the Remote
+Control card in **Settings → Remote Crew**, or run this where the Crew runs; a
 stored off sticks across restarts and upgrades:
 
 ```bash
@@ -531,9 +534,19 @@ checks again every minute. While a personal Crew that is on only by default can'
 host yet, the Overview page shows nothing for it; `/api/tunnel/status` still names
 the reason. That covers a gateway bound to one address other than loopback, which
 the relay can't reach: the Crew stays stopped until it restarts on a loopback or
-wildcard bind. A fault on the way, such as a lease service that times out or
-refuses the connection, still shows on the Tunnel tile, and so does a failure it
-can't recover from by itself, such as a relay that refuses this version. A Crew
+wildcard bind. While such a Crew waits on its sign-in or on its organization, the
+Remote Control card says that Remote Control is waiting for a company SSO
+sign-in that allows remote access, names the **Kiro account** tab in Settings,
+and says that until then nothing can reach this Crew, with **Turn off** beside
+it. `kirocrew remote-control status` says "no hosting sign-in found" in place of
+"on" when this terminal finds no stored sign-in that can host (none, a Builder ID
+or social sign-in, or one that names no Kiro profile), and its `--json` then
+carries `hosting_sign_in_found: false`. It reads only the stored sign-in and does
+not see what a running Kiro Crew is connected to; the Remote Control card shows
+that. So an expired sign-in, an organization's refusal and a bind the relay
+can't reach still read "on" there. A
+fault on the way, such as a lease service that times out or refuses the
+connection, still shows on the Tunnel tile, and so does a failure it can't recover from by itself, such as a relay that refuses this version. A Crew
 you turned on with `remote-control on` shows every reason on the Overview page's
 Tunnel tile.
 
@@ -628,7 +641,7 @@ confused. They are unrelated.
 | **Kiro Crew** | The product. | Everywhere |
 | **Remote Crew** — spelled `instance` in config, routes and code (`instances.json`, `/api/instances`) | Another machine running its own gateway, reached over a tunnel. This page. | Settings → Remote Crew, the header switcher |
 | **Bot** (earlier called Crew Member or mate) | An always-on AI agent with its own workspace, memory, agent template and model, with a standing thread. Not a machine. | The Bots page — see [crew-members.md](crew-members.md) |
-| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar Pipeline tab — see [issue-radar-pipeline.md](issue-radar-pipeline.md) |
+| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar app's Pipeline tab |
 
 The short test: a Remote Crew is a **host**, a Bot is an **assistant**,
 an Issue Radar crew is a **worker on a repo**.

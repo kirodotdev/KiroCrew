@@ -1075,6 +1075,9 @@ records `checking`, `provisioning` (only when compute is created or started),
 memory, bounded, and cleared in the `finally` of
 `AcpProvider._start_kiro_runtime`. `GET /api/chat/slots/{slot}/environment`
 returns it as `starting`; the chip polls once a second only while a turn runs.
+A turn start reads the record once: it joins a read already in flight (enabling
+the query starts one for a stale record) rather than cancelling it and sending
+the same request again.
 The setup card shows every stage before the current one as done, and appears
 only for a first connection or a restart that enters `provisioning`. Coder
 lifecycle calls run under the Coder client's output and timeout bounds, not the
@@ -1887,7 +1890,11 @@ ships (`acp/kas_engine_prompt.py`; the bundle is the same engine package, so it 
 judged by its own release). An unknown release publishes none. The session-start
 `[AGENT SYSTEM PROMPT]` block is left out when it equals that published prompt word
 for word, and a member's essentials keep only the header of a `#prompt` document
-whose body equals it. On the relay at that floor (`KasHarness.session_head_sent`;
+whose body equals it. A session's own custom agent whose prompt carries Crew's
+placeholders is sent that prompt as the block renders it, on live readings
+(`acp/kas_prompt.py`), so the two are equal unless a reading moved before the first
+turn; a session whose record names a Bot keeps the raw text its essentials compare.
+On the relay at that floor (`KasHarness.session_head_sent`;
 never Crew's bundled engine), a dashboard session of the default agent whose spec
 prompt is the managed stub
 gets the session head in the stub's place (`session_head.py`, decision
@@ -1902,7 +1909,7 @@ only when its record equals it byte for byte. A resumed chat that started with a
 (`head_sid` on the session map) and whose resumed session holds none gets
 `[AGENT SYSTEM PROMPT]` back in its resume message, because the engine then rebuilt
 its first message from the stub. Another agent, a prompt a person wrote, a
-non-dashboard key and every other harness keep the message path. Resource
+non-dashboard key and every other harness get no head. Resource
 URIs and their order remain unchanged on the wire, and conditional, skill and knowledge resources keep native selection.
 Exact template and body matches omit initial manual copies. The complete-envelope
 budget is checked BEFORE omission: 65,000 characters including wrappers, with

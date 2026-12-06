@@ -667,7 +667,7 @@ class TestForkSlot:
         slot = state.get_or_create_slot("src")
         slot.append("user", "hi", "msg msg-u")
         slot.drain()
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         long_identity = "t" * (MERGED_FROM_MAX_CREATED_AT_CHARS + 1)
         await asyncio.to_thread(
             state.conversation_log.update_metadata,
@@ -695,7 +695,7 @@ class TestForkSlot:
         slot = state.get_or_create_slot("src")
         slot.append("user", "hi", "msg msg-u")
         slot.drain()
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         slot.linked_session_key = _OVER_LONG_FORK_PARENT
 
         with (
@@ -1120,7 +1120,7 @@ class TestForkSlot:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Simulate restore cap: keep only last 50 in memory.
         # Clear _dirty so the endpoint's flush-if-dirty path doesn't overwrite disk.
         slot.messages = slot.messages[-50:]
@@ -1151,7 +1151,7 @@ class TestForkSlot:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Simulate restore with cap: real path caps messages then sets
         # _resumed_count to the capped length. User then sends new messages.
         slot.messages = slot.messages[-50:]

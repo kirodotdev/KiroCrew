@@ -31,6 +31,7 @@ from .ingestion import (
     rebuild_embeddings,
     start_rebuild_job,
 )
+from .readers import open_shared
 from .store import KnowledgeStore
 
 logger = logging.getLogger(__name__)
@@ -140,18 +141,46 @@ class KnowledgeWatcher:
             )
         sweep_budget = battery_budget
         sweep_chunks_used = 0
+        sweep_started = datetime.now().isoformat()
+
+        def _attempt_order_key(row) -> tuple:
+            # ``sweep_attempted_at`` lives in the properties JSON, which
+            # ``store.import_bundle`` accepts verbatim from external content —
+            # so its type is untrusted. A non-string value degrades to the
+            # ``last_synced`` fallback (a typed TEXT column) rather than
+            # poisoning the mixed-type sort and crashing the whole sweep.
+            stamped = self._parse_props(row["properties"]).get("sweep_attempted_at")
+            if not isinstance(stamped, str):
+                stamped = None
+            key = stamped or row["last_synced"] or ""
+            # A key later than this sweep (an imported bundle's clock, or any
+            # string sorting past a timestamp) counts as never attempted: it
+            # would otherwise sort behind every local stamp, and a row that is
+            # never served is never re-stamped.
+            if not isinstance(key, str) or key > sweep_started:
+                key = ""
+            return (key, row["id"])
 
         async def _scan_folder_sources() -> None:
             nonlocal sweep_chunks_used
 
-            # Folder sources (local_folder, obsidian_vault)
+            # Folder sources (local_folder, obsidian_vault), least-recently-
+            # ATTEMPTED first, by the single-file loop's order key: the loop
+            # stops once the shared budget is spent, so a busy folder served
+            # first on every sweep would starve the folders behind it. A folder
+            # is stamped only when its scan charged chunks, one that then
+            # reported an error included. An idle scan, or one that raised
+            # before charging, starves no one and is not stamped: stamping it
+            # would rewrite its sources row (and move ``updated_at``, which
+            # orders the sources list) on every sweep.
             folder_rows = await self._store_rows(
-                "SELECT id, uri, source_type, properties, sync_status FROM sources "
-                "WHERE source_type IN ({})".format(
+                "SELECT id, uri, source_type, properties, sync_status, last_synced "
+                "FROM sources WHERE source_type IN ({})".format(
                     ",".join("?" for _ in FOLDER_SOURCE_TYPES)
                 ),
                 tuple(FOLDER_SOURCE_TYPES),
             )
+            folder_rows = sorted(folder_rows, key=_attempt_order_key)
             for row in folder_rows:
                 # Global budget exhausted — defer remaining sources to next sweep.
                 if sweep_budget and sweep_chunks_used >= sweep_budget:
@@ -185,13 +214,20 @@ class KnowledgeWatcher:
                         else:
                             budget = min(budget, remaining)
 
-                    stats = await self._folder_watcher.scan_source(
-                        source,
-                        chunk_budget=budget,
-                        embed_priority=PRIORITY_BULK,
-                    )
-                    # Track consumed chunks against global budget.
-                    sweep_chunks_used += stats.get("chunks_ingested", 0)
+                    charged = 0
+                    try:
+                        stats = await self._folder_watcher.scan_source(
+                            source,
+                            chunk_budget=budget,
+                            embed_priority=PRIORITY_BULK,
+                        )
+                        charged = stats.get("chunks_ingested", 0)
+                        # Charged before the stamp, whose write can raise on a
+                        # locked database, so a spent scan is never left uncharged.
+                        sweep_chunks_used += charged
+                    finally:
+                        if charged:
+                            await self._stamp_attempt(source["id"])
                     if stats.get("error"):
                         logger.warning("Folder scan error for %s: %s", source["uri"], stats["error"])
                     elif any(stats.get(k, 0) for k in ("new", "changed", "deleted")):
@@ -223,18 +259,6 @@ class KnowledgeWatcher:
                 "SELECT id, uri, properties, sync_status, last_synced FROM sources "
                 "WHERE source_type = 'local_file'"
             )
-
-            def _attempt_order_key(row) -> tuple:
-                # ``sweep_attempted_at`` lives in the properties JSON, which
-                # ``store.import_bundle`` accepts verbatim from external content —
-                # so its type is untrusted. A non-string value degrades to the
-                # ``last_synced`` fallback (a typed TEXT column) rather than
-                # poisoning the mixed-type sort and crashing the whole sweep.
-                stamped = self._parse_props(row["properties"]).get("sweep_attempted_at")
-                if not isinstance(stamped, str):
-                    stamped = None
-                return (stamped or row["last_synced"] or "", row["id"])
-
             rows = sorted(rows, key=_attempt_order_key)
 
             deferred = 0
@@ -756,7 +780,7 @@ class KnowledgeWatcher:
         if is_sensitive_path(str(path)):
             raise PermissionError(f"Refusing to hash sensitive path: {path}")
         h = hashlib.sha256()
-        with open(path, "rb") as f:
+        with open_shared(path) as f:
             for chunk in iter(lambda: f.read(8192), b""):
                 h.update(chunk)
         return h.hexdigest()

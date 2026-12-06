@@ -23,6 +23,7 @@ import CrewDashboardLoading from './CrewDashboardLoading'
 import CrewDashboardBehindBand from './CrewDashboardBehindBand'
 import CrewDashboardDownload from './CrewDashboardDownload'
 import { applyPushedRead, withIslandRead, type DashboardRead } from './dashboardDownloadFile'
+import { useClearOnLaterRead } from './useClearOnLaterRead'
 import { CREW_DASHBOARD_SANDBOX } from '../../lib/crewDashboardSandbox'
 
 // The grant set lives in lib/crewDashboardSandbox.ts so the artifact viewer can
@@ -336,8 +337,13 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   /** A gap recovery that did not arrive. The page keeps its values; this says they
    *  are older than the record, which nothing else on screen can say: the read
-   *  that would have moved them never came. */
+   *  that would have moved them never came. Cleared by a whole read that arrives,
+   *  or by a page read that started after it was set and succeeded
+   *  (`useClearOnLaterRead`). */
   const [refetchError, setRefetchError] = useState<string | null>(null)
+  /** How many whole-read asks have failed. Each one restarts the later-read check,
+   *  since a read already out when it failed may predate its gap. */
+  const [refetchFailures, setRefetchFailures] = useState(0)
   /** A whole-read request is in flight. The notice's Retry is disabled on it, which is
    *  what acknowledges the press: the notice itself stays up until the read arrives, so
    *  without this nothing on screen changes and the button reads as dead. */
@@ -379,8 +385,9 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const timingRef = useRef<DashboardLoadTiming | null>(null)
   const timingLabel =
     target.kind === 'member' ? `member:${target.slug}` : `session:${target.slot}`
+  const queryKey = [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live']
   const { data, dataUpdatedAt, isLoading, isError, isFetching, error, refetch } = useQuery({
-    queryKey: [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live'],
+    queryKey,
     queryFn: async () => {
       // A live load only; a staged/preview read is a person action, not the
       // every-open path #20952 is about, so it is not timed.
@@ -494,9 +501,11 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
         // never arrived leaves nothing on the page saying so. The notice sits beside
         // the page rather than over it, and a retry that fails again leaves it there.
         setRefetchError(apiErrorCode(err) || 'refetch_failed')
+        setRefetchFailures(n => n + 1)
       })
       .finally(() => setRefetchPending(false))
   }, [memberSlug, memberName])
+  useClearOnLaterRead(refetchError ? refetchFailures : 0, queryKey, setRefetchError)
 
   // The page's options, and its request for a whole read. Only a message from THIS
   // frame's window counts: any other window posting the same shape is ignored.
@@ -1155,6 +1164,12 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   )
   const timer = useRef<number | null>(null)
 
+  // The band is only ever about a page on probation. A read that names the page on
+  // screen again, as a rollback does, leaves none, so the band goes with it.
+  useEffect(() => {
+    if (!probating) setReverted(false)
+  }, [probating])
+
   // Promoted at once, for the reason above. Separate from the probation effect so the
   // two paths cannot both act on one candidate.
   useEffect(() => {
@@ -1579,10 +1594,10 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
           />
           {/* REDOES WHAT FAILED. The notice is raised by one thing -- the whole read
               the page asked for did not arrive -- so this asks for that read again.
-              `refetch()` on the dashboard query would re-read the RECORD, which is not
-              what failed: the page on screen is the right page and only its numbers are
-              behind, so a reader would watch the notice clear with the same stale
-              values under it. */}
+              The page on screen is the right page and only its numbers are behind,
+              so the press asks for those numbers rather than re-reading the record.
+              A record read that lands later clears the notice too, because its
+              values go into the page (`useClearOnLaterRead`). */}
           <Btn
             aria-disabled={refetchPending || undefined}
             onClick={() => { if (!refetchPending) askWholeRead() }}

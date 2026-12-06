@@ -25,7 +25,7 @@ from kiro_crew.config import session_environments as _session_environments
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import DASHBOARD_KEYED_ENV_MAPS, merge_env_patch
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
-from kiro_crew.config.superseded_defaults import ack_explicit_write
+from kiro_crew.config.superseded_defaults import ack_explicit_write_tree
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.config_all_settings import generic_value_error
@@ -606,8 +606,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
 
     # A harness every session start refuses on this host (an enforced harness whose
     # credential mask cannot apply here) is refused with the launch's own sentence,
-    # so a save cannot store a choice that fails only at the next session.
-    if path_key == "agent.acp_backend" and value:
+    # so a save cannot store a choice that fails only at the next session (or, for
+    # the extraction harness, at every extraction worker's start).
+    if path_key in ("agent.acp_backend", "knowledge.extraction_backend") and value:
         refusal = await asyncio.to_thread(_acp_backend_sandbox_refusal, value)
         if refusal:
             _log_sel("denied", f"{path_key}={value}")
@@ -833,8 +834,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
             # (a 7200 turn limit) is an explicit choice. Ack it here, under the
             # config lock and before the write, so the reload this write triggers
             # does not adopt it away. A failed ack raises OSError and aborts the
-            # write, rather than saving a value the next load would delete.
-            ack_explicit_write(path_key, value)
+            # write, rather than saving a value the next load would delete. A whole
+            # section acks each key in it (``memory`` carries ``memory.index.mode``).
+            ack_explicit_write_tree(path_key, value)
             return data
 
         try:

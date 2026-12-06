@@ -360,6 +360,30 @@ def test_computer_forwards_its_remaining_arguments(
 
 
 @pytest.mark.parametrize(
+    "argv",
+    [
+        ("--crew", "frontdesk", "--out", "bundle"),
+        ("plan", "--crew", "frontdesk", "--out", "work", "--allow", "plan.json"),
+        ("--help",),
+        (),
+    ],
+    ids=["default-verb", "plan", "help", "bare"],
+)
+def test_crew_bundle_hands_every_argument_to_the_bundle_builder(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    """The builder's own parser reads the whole line, option-first and ``--help`` included,
+    and its status is the exit status."""
+    calls: list[Call] = []
+    builder = importlib.import_module("kiro_crew.crew_packaging.build")
+    monkeypatch.setattr(builder, "main", _recorder(calls, result=2))
+    with pytest.raises(SystemExit) as exited:
+        _run(monkeypatch, "crew-bundle", *argv)
+    assert exited.value.code == 2
+    assert calls == [((list(argv),), {"prog": "kirocrew crew-bundle"})]
+
+
+@pytest.mark.parametrize(
     ("argv", "attr", "expected"),
     [
         (("update",), "_update", ((), {"force": False, "release": None})),

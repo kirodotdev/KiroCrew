@@ -440,6 +440,12 @@ def build_context(
         target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
         return read(target, host) if isinstance(target, str) and target else None
 
+    url_allowed = (
+        _site_gate(sites, own_origins)
+        if sites
+        else lambda url: committed_url_allowed(url, own_origins)
+    )
+
     return harness_ops.OpContext(
         helper=helper,
         step=_step,
@@ -450,11 +456,7 @@ def build_context(
         upload_dir=config_dir() / IPC_LEAF / "uploads",
         sleep=asyncio.sleep,
         sites=tuple(sites),
-        url_allowed=(
-            _site_gate(sites, own_origins)
-            if sites
-            else lambda url: committed_url_allowed(url, own_origins)
-        ),
+        url_allowed=url_allowed,
         check_host=host_vet.check_url,
         landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,

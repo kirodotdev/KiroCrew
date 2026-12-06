@@ -27,7 +27,8 @@
  *     toggle, and to record the arguments the panel passes it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, within, act, render } from '@testing-library/react'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Routes, Route } from 'react-router-dom'
 import { createRef, type CSSProperties, type Ref } from 'react'
 import ArtifactPanel, { type ArtifactPanelHandle } from '../components/ArtifactPanel'
@@ -135,10 +136,10 @@ interface StubComposer {
 // it is handed as `externalSelection`.
 const toolbarContainers: React.RefObject<HTMLElement>[] = []
 vi.mock('../components/SelectionToolbar', () => ({
-  default: ({ actions, composer, externalSelection, containerRef }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement> }) => {
+  default: ({ actions, composer, externalSelection, containerRef, escapePriority }: { actions: StubAction[]; composer?: StubComposer; externalSelection?: { text: string } | null; containerRef: React.RefObject<HTMLElement>; escapePriority?: number }) => {
     toolbarContainers.push(containerRef)
     return (
-    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)}>
+    <div data-testid="selection-toolbar" data-external-selection={externalSelection?.text ?? ''} data-has-composer={String(!!composer)} data-escape-priority={escapePriority ?? ''}>
       {composer && (
         <button type="button" aria-label="composer submit" onClick={() => composer.onSubmit('a note', SELECTED_TEXT)}>submit</button>
       )}
@@ -540,6 +541,20 @@ describe('ArtifactPanel', () => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
 
+    it('a held Escape that closed the comment box does not close the panel on its auto-repeats', async () => {
+      stubComposerOpen = true
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      // The toolbar closed the box on that first keydown; the key is still held.
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
     it('leaves Escape to an open discard prompt: only the prompt closes', async () => {
       // The panel's document listener runs before Modal's window listener, so
       // without the guard one Escape re-runs requestClose under the prompt.
@@ -562,6 +577,93 @@ describe('ArtifactPanel', () => {
       await screen.findByText(NAME)
       fireEvent.keyDown(document.body, { key: 'a' })
       expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('consumes the Escape it closes on, so no other page-wide listener also acts (#25202)', async () => {
+      // Off the stack, the panel closed from document bubble without consuming
+      // the press, so a card or popover answering on document bubble closed on
+      // the same press.
+      const other = vi.fn()
+      document.addEventListener('keydown', other)
+      try {
+        const { onClose } = renderPanel()
+        await screen.findByText(NAME)
+        fireEvent.keyDown(document.body, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledTimes(1)
+        expect(other).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('keydown', other)
+      }
+    })
+
+    it('lets a layer opened over it close first, then closes on the next Escape', async () => {
+      const log: string[] = []
+      function Flyout() {
+        useEscapeLayer(true, () => { log.push('flyout') }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const flyout = render(<Flyout />)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['flyout'])
+      expect(onClose).not.toHaveBeenCalled()
+      flyout.unmount()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves a press from inside an open menu to the menu, unconsumed', async () => {
+      // A Radix menu answers Escape on document capture and skips a
+      // defaultPrevented press: the panel taking it would close the panel and
+      // leave the menu open.
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const menu = document.createElement('div')
+      menu.setAttribute('role', 'menu')
+      const item = document.createElement('button')
+      menu.appendChild(item)
+      document.body.appendChild(menu)
+      try {
+        expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        menu.remove()
+      }
+    })
+
+    it('exits full screen ahead of a card or popover left open under it', async () => {
+      // A lower-ranked layer that yields a press from inside the full-screen
+      // dialog would otherwise stop the stack before the panel is asked.
+      const log: string[] = []
+      function Card() {
+        useEscapeLayer(true, () => { log.push('card'); return 'yield' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      render(<Card />)
+      const overlay = await enterFullscreen()
+      fireEvent.keyDown(overlay.querySelector('button') ?? overlay, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(log).toEqual([])
+      expect(onClose).not.toHaveBeenCalled()
+    })
+
+    it('leaves a press from inside a dialog in front of it to that dialog', async () => {
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = document.createElement('div')
+      dialog.setAttribute('role', 'dialog')
+      const button = document.createElement('button')
+      dialog.appendChild(button)
+      document.body.appendChild(dialog)
+      try {
+        fireEvent.keyDown(button, { key: 'Escape' })
+        expect(onClose).not.toHaveBeenCalled()
+      } finally {
+        dialog.remove()
+      }
     })
 
     it('leaves Escape to the field while the user is typing', async () => {
@@ -686,6 +788,18 @@ describe('ArtifactPanel', () => {
       expect(onClose).not.toHaveBeenCalled()
     })
 
+    it('a held Escape that closed the comment box does not exit full screen on its auto-repeats', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      stubComposerOpen = false
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+      await act(async () => {})
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+    })
+
     it('exits fullscreen on Escape before closing the panel', async () => {
       const { onClose } = renderPanel()
       await screen.findByText(NAME)
@@ -696,6 +810,30 @@ describe('ArtifactPanel', () => {
 
       fireEvent.keyDown(document.body, { key: 'Escape' })
       expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands an Escape from outside an open annotation box to the full-screen toolbar, ahead of a card left under the overlay', async () => {
+      // The toolbar's layer rides the Escape stack (#25202) under the panel's
+      // full-screen dialog rank: the panel must pass it the press, not end
+      // dispatch with a yield, or the box can no longer be closed by Escape.
+      const log: string[] = []
+      function Probe({ name, priority }: { name: string; priority: number }) {
+        useEscapeLayer(true, () => { log.push(name) }, priority)
+        return null
+      }
+      const { onClose } = renderPanel()
+      await screen.findByText(NAME)
+      const dialog = await enterFullscreen()
+      const fsToolbar = within(dialog).queryByTestId('selection-toolbar') ?? screen.getAllByTestId('selection-toolbar').at(-1)!
+      const toolbarPriority = Number(fsToolbar.getAttribute('data-escape-priority'))
+      expect(toolbarPriority).toBe(ESCAPE_PRIORITY.dialog - 1)
+      render(<Probe name="card" priority={ESCAPE_PRIORITY.flyout} />)
+      render(<Probe name="toolbar" priority={toolbarPriority} />)
+      stubComposerOpen = true
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['toolbar'])
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
     })
 
     it('seeds focus on the first control when the overlay mounts', async () => {
@@ -806,6 +944,24 @@ describe('ArtifactPanel', () => {
       renderPanel({ onSubmitComments: vi.fn() })
       await screen.findByText(NAME)
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+    })
+
+    it('never submits a comment an app wrote, and hides the bar when only those are open', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      const { unmount } = renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+      unmount()
+      stubComments = [mkComment(), mkComment({ id: 'p1', thread_id: 'p1', author: 'app', body: 'from the app', from_app: true })]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      expect(screen.getByText('1 comment to send to this chat')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      const message = onSubmitComments.mock.calls[0][0] as string
+      expect(message).toContain('tighten this heading')
+      expect(message).not.toContain('from the app')
+      expect(onSubmitComments.mock.calls[0][1]).toBe(1)
     })
 
     it('submits only the human comments and clears the pending bar after submit', async () => {

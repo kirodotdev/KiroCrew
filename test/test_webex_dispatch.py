@@ -980,6 +980,8 @@ class TestEnginePromotionFollow:
             return SimpleNamespace(temp_paths=["/nonexistent/attachment"], image_paths=[])
 
         async def _turn(turn, *, sessions, ctx_builder):
+            # The pipeline runs the channel's fetch once it holds the session.
+            await turn.prepare(None, turn.user_text)
             order.append("turn")
 
         monkeypatch.setattr(acp_vocab, "follow_engine_promotion", _follow)

@@ -2,7 +2,9 @@
 
 ``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, and
 the ``revision`` its node pages were read at, or ``{"status": "building"}``
-while the first build runs.
+while the first build runs, with ``progress``, how far that build is from 0
+to below 1, and its ``phase``, ``rows`` and, in a counted phase,
+``done``/``total``, once it wrote its status.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list's default word search finds.
@@ -26,6 +28,7 @@ from aiohttp import web
 
 from kiro_crew import memory_edit
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
@@ -37,7 +40,8 @@ from kiro_crew.dashboard.handlers._shared import (
 # the memory loop's build pass after boot, not with the dashboard
 # (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
-from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
+from kiro_crew.memory_graph_progress import share
+from kiro_crew.memory_record_facets import BOX_IDS, BOX_KINDS, FacetError, parse_box, record_ref
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +81,6 @@ def _nodes_revision(graph: Any) -> str:
 
 #: A graph node kind -> the Memories list's record kind for the same row.
 _RECORD_KIND = {"episode": "episode", "fact": "fact", "lesson": "directive"}
-
-#: Most search matches one reply carries; ``total`` still counts all of them.
-SEARCH_CAP = 50_000
 
 
 def _redacted(text: str, cut: int | None = None) -> str:
@@ -163,7 +164,15 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     if status != STATUS_READY:
-        return web.json_response({"status": status})
+        # How far the running build is, as one share from 0 to below 1
+        # (memory_graph_progress.share), or nothing before the build's first write.
+        # Beside it, what the status file says (a phase id, the row count and a
+        # counted phase's done/total: numbers only), for the tab's stage list.
+        state = await asyncio.to_thread(graph.build_progress)
+        done = share(state)
+        return web.json_response(
+            {"status": status} if done is None else {"status": status, "progress": done, **state}
+        )
 
     def read() -> dict:
         clusters = graph.sidecar.clusters()
@@ -239,15 +248,6 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
     return response
 
 
-def _placed_matches(
-    graph: Any, scores: dict[str, float], kinds: list[str] | None
-) -> tuple[list[str], dict]:
-    """The laid-out matches of *scores*, best first, and where each one sits."""
-    ranked = sorted(scores, key=lambda i: -scores[i])
-    at = graph.sidecar.placed(ranked, kinds)
-    return [i for i in ranked if i in at], at
-
-
 async def api_memory_graph_search(request: web.Request) -> web.Response:
     """The list's word-search matches for ``q``, each with its place and cluster."""
     q = request.query.get("q", "")
@@ -266,18 +266,19 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
 
     def read() -> dict:
-        ranked, at = _placed_matches(graph, scores, kinds)
+        ranked, at = selection.placed_matches(graph, scores, kinds)
         matches = [
             {"id": i, "x": at[i][0], "y": at[i][1], "cluster": at[i][2], "score": scores[i]}
             for i in ranked
         ]
         # Only the id is text; the numbers and the cluster index carry none.
         salt = graph.sidecar.id_salt()
-        for m in matches[:SEARCH_CAP]:
+        # ``total`` still counts every match; one reply carries the first SEARCH_CAP.
+        for m in matches[: selection.SEARCH_CAP]:
             m["id"] = _graph_id(m["id"], salt)
         return {
             "status": STATUS_READY,
-            "matches": matches[:SEARCH_CAP],
+            "matches": matches[: selection.SEARCH_CAP],
             "total": len(matches),
             "meaning": meaning,
         }
@@ -299,12 +300,14 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
         return web.json_response({"status": status, "count": 0})
 
     def read() -> dict:
-        ids = graph.sidecar.ids_in_box(box, kinds)
-        if q:
-            scores = memory_edit.matching_scores(tier, {"q": q})[0]
-            # Only the matches the search reply carries are lit, so only those count.
-            lit = set(_placed_matches(graph, scores, kinds)[0][:SEARCH_CAP])
-            ids = [node_id for node_id in ids if node_id in lit]
+        # The box as every other reader resolves it (``memory_edit._with_box``): the
+        # list it hands off to and a Copy of it take this same set.
+        filters = {
+            "box": list(box),
+            "box_layout": graph.sidecar.revision(),
+            "box_kinds": kinds or [],
+        }
+        ids = memory_edit._with_box(tier, filters, q)[BOX_IDS]
         return {"status": STATUS_READY, "count": len(ids)}
 
     try:

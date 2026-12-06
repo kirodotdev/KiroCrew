@@ -15,7 +15,8 @@ corpus counts patches spelled through the facade's own name only. These tests pi
 particular to this facade: every name the test trees patch through either spelling reaches every
 module holding it; the owners are exactly the modules the facade lists, loaded lowest layer
 first, none importing the facade by any spelling; every member that logs holds the facade's
-logger; and each project name served from outside the family stays visible to type checkers.
+logger; each project name served from outside the family stays visible to type checkers; and
+no module outside the family imports an owner directly.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -401,6 +403,24 @@ def test_the_layer_rule_flags_a_relative_import_of_the_facade() -> None:
     assert _relative_owner_imports(ast.parse("from .exfil_url_rules import x\n")) == {
         f"{PACKAGE}.exfil_url_rules"
     }
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "security/exfil.py" in importers
+    assert importers - family == set()
 
 
 def test_every_member_logs_under_the_facade_name() -> None:

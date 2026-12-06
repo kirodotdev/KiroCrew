@@ -1,7 +1,7 @@
 """opencode takes reasoning effort through its per-model ``effort`` config option.
 
 ``test/fixtures/acp_frames/opencode/effort-live.jsonl`` is one live ``opencode acp``
-1.19.1 session against a local OpenAI-compatible stub: a reasoning model offered
+1.19.6 session against a local OpenAI-compatible stub: a reasoning model offered
 low, medium, high and default, two writes that read back, a refused level the model does not
 offer, and a switch to a model with no variants and back. Every test here reads the
 capture rather than a hand-written option, so the membership rests on the harness's

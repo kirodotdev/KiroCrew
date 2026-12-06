@@ -860,13 +860,23 @@ async def _serve_control_frame(
     # so the dashboard can show a hit rate; absent (hot_keys is None) the keys
     # simply don't appear and the card omits the metric.
     if register.get("type") == "stats":
-        snapshot = await pool.metrics_snapshot_async()
+        # The backend snapshot walks /proc for each pooled backend's RSS off the
+        # event loop. The adaptive controller samples this frame every few seconds
+        # and reads only ``admission``, so it asks for ``backends: false`` and the
+        # daemon skips that walk. Absent the key the snapshot is included, so every
+        # other caller gets it.
+        snapshot = await pool.metrics_snapshot_async() if register.get("backends", True) else {}
         if hot_keys is not None:
             snapshot.update(hot_keys.hit_stats())
         # Plain blocking file I/O (≤ ~2 MiB of JSONL under the rotation cap) —
         # off the event loop, or every concurrent gateway task stalls behind a
-        # stats poll.
-        snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
+        # stats poll. Only when the caller wants the counts: the adaptive
+        # controller samples this frame every few seconds and reads only
+        # ``admission``, so it asks for ``fallbacks: false`` and the daemon skips
+        # reading and parsing the whole stub fallback log it would drop. Absent
+        # the key the counts are included, so every other caller gets them.
+        if register.get("fallbacks", True):
+            snapshot["stub_fallbacks"] = await asyncio.to_thread(facade.stub_fallback_counts)
         if admission is not None:
             snapshot["admission"] = admission.snapshot()
         await _write_json_line(writer, {"type": "stats", **snapshot})

@@ -69,6 +69,7 @@ class _ChatSlot:
         "title",
         "backend",
         "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
         "_model_withheld",
         "_model_withheld_for",
@@ -223,6 +224,7 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
@@ -309,6 +311,9 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "_fork_lock",
         "_model_pick_lock",
         "_tab_id",
@@ -371,6 +376,7 @@ class _ChatSlot:
         "_turn_channel_narrowed",
         "_turn_channel_origin",
         "_turn_user_sent",
+        "_run_automation_started",
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
@@ -440,6 +446,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None
@@ -457,6 +464,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     backend: str
     trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -546,6 +554,9 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_point_mid: str | None
+    fork_point_ts: str | None
+    fork_direction: str | None
     _fork_lock: asyncio.Lock
     _model_pick_lock: asyncio.Lock
     _tab_id: str
@@ -764,6 +775,9 @@ class _ChatSlot:
     _turn_channel_narrowed: bool
     _turn_channel_origin: bool
     _turn_user_sent: bool
+    # True until a turn or steer not positively established as automation runs.
+    # The final ``chat_done`` reports and resets it as ``automation_started``.
+    _run_automation_started: bool
     _turn_owner_sent: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.

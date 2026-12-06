@@ -29,14 +29,21 @@ import { flushSync } from 'react-dom'
 export const DOCK_CLEARANCE_PX = 16
 
 /**
- * A card in the dock that has to stay inside a short pane (one half of a
- * stacked split) marks itself with `DOCK_CARD_ATTR` and takes
+ * A card in the dock that has to leave the conversation in view, and stay
+ * inside a short pane (one half of a stacked split), marks itself with
+ * `DOCK_CARD_ATTR` and takes
  * `DOCK_CARD_MAX_H`. The hook below publishes the two numbers that cap reads,
  * as CSS variables on the dock root: the pane's height, and the height of
- * everything in the dock other than the card. The cap is what the pane has
- * left after the rest of the dock and 4rem kept for the conversation. Where no
- * dock root sets the variables, it falls back to the small viewport height and
- * a composer of 7rem.
+ * everything in the dock other than the card. The cap is the smaller of two
+ * heights: half the window, and what the pane has left after the rest of the
+ * dock and 4rem kept for the conversation. In a pane as tall as the window the
+ * first one binds, so the card leaves the conversation in view; in a short
+ * pane the second does. Where no dock root sets the variables, the second
+ * falls back to the small viewport height and a composer of 7rem.
+ * `DOCK_CARD_CAP_H` is the same length as a height, for an element that
+ * measures the cap (the override card's mirror does: it gives way first, and
+ * a mirror with no room for its title line and one row of details is not
+ * drawn). Both stay literals so Tailwind reads them from source.
  *
  * shortcut: the card never goes under 6rem, the room its buttons and one line
  * need. When the rest of the dock alone leaves less than that, the dock is
@@ -45,7 +52,8 @@ export const DOCK_CLEARANCE_PX = 16
 export const CHAT_PANE_HEIGHT_VAR = '--chat-pane-h'
 export const CHAT_DOCK_REST_VAR = '--chat-dock-rest'
 export const DOCK_CARD_ATTR = 'data-dock-card'
-export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem))]'
+export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
+export const DOCK_CARD_CAP_H = 'h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
 
 /**
  * The dock's measured height and scrollbar gutter, plus the composer box ref

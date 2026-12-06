@@ -80,7 +80,12 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   (`folder_use.SOURCE_LAUNCH`, from `FolderDeclarations.launch_free`): every read
   declaration has a command that is not a path relative to the folder
   (`./scripts/server`), and no arg or env value is `.`, a relative path or a
-  folder placeholder (`change_card_mcp_server.detects_chat_folder`). An answer of
+  folder placeholder (`change_card_mcp_server.detects_chat_folder`). Only a flag
+  whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
+  `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
+  roots and folder placeholders still win. Values with whitespace, positional
+  arguments, other flags' values and all env values keep the usual path rule.
+  An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own
   reading says the server uses the folder.
@@ -437,7 +442,7 @@ An entry that cannot say whether the pre-flight `ran` is dropped on read: treati
 
 **Entry key** is the execution identity, NUL-joined: `server_name`, `command_args_hash`, `env_hash`, `binary_version`, `SCHEMA`. Reusing the hashes `PoolKey` is built from means "the MCP was upgraded" or "its env changed" invalidates the measurement for free, and — because `hash_effective_env` drops secret keys — a credential rotation does NOT look like a different server here either. A name-keyed cache would keep serving a conclusion about a binary that no longer exists. `SCHEMA` is part of the key rather than a file-level version so a smarter pre-flight re-derives instead of inheriting, and a mixed-version rollout degrades to re-evaluation instead of a wipe. A row whose stored identity carries a different `SCHEMA` is DROPPED when the file is read, not merely refused on lookup: the dashboard row builder reads rows by name without checking either validity input, so a surviving row would render as a verdict, its server would count as measured, and the action offering to measure it would be disabled -- on exactly the installs a schema bump exists to re-derive. Dropping is unconditional here because `SCHEMA` is this build's own constant and cannot differ for a transient reason, unlike a binary fingerprint.
 
-`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and file hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
+`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. The token covers the command and the content of each argument that names a script file (`stub_register._pool_binary_identity`, a suffix in `_SCRIPT_SUFFIXES` such as `.py`, `.js` or `.jar`, with a relative argument read in the backend's `work_dir`), so an edited `server.py` is a different key and a new chat starts a process on the new code instead of attaching to one still running the old. That is narrower than `evaluate._launch_fingerprint`, which hashes every file argument: a data file the server writes (`--db-path data.db`) would re-key the pool on every write, split the chats onto new backends and drop the hazard retreat recorded for the old key. A launch naming no script, or a script with another suffix, keeps the command's own token. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and script hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
 
 One row per configured server, keyed by NAME, with the execution identity stored as a field inside the row. Reading compares that field against the server's current identity and treats a mismatch as no measurement, so an upgraded binary or an edited command still forces a re-measurement. Keying by identity instead would make one server add a NEW row on every command edit and every binary upgrade, so the file would grow with config churn and need a size cap, an eviction policy, and a newest-wins rule for readers who only know a name; overwriting one row removes all three, and the row count follows the config rather than the history.
 
@@ -492,11 +497,13 @@ review dialog or folder question for such a server.
   spawned), a never-pooled one (`rewriter_spec.is_unpoolable`), Kiro Crew's own
   `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
   choice), a remote one, a server answered `uses_cwd`, and one with any declaration
-  whose command, args or env name the chat's folder (`detects_chat_folder`; an IANA time
-  zone name such as `America/Chicago` is not read as a relative path), and one
+  whose command, args or env name the chat's folder (`detects_chat_folder`), and one
   with any declaration that opts into the per-session label
   (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
   the literal `true` opts in), since a shared backend could carry no chat's label.
+  An IANA time zone such as `America/Chicago` does not name a folder. The filter-flag
+  rule above also clears `--agent-sop-filter foo/*`, but `-cp lib/*` names a relative
+  classpath and keeps the Java server per chat.
   A server that asks a chat for its roots is kept per chat by the rewriter afterwards
   (`folder_use.roots_keeps_per_chat`).
 - **The label opt-in holds on every start.** The gateway start's rewrite pass adds

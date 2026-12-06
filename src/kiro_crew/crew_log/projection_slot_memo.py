@@ -8,8 +8,8 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from kiro_crew.config.paths import data_home
@@ -19,7 +19,7 @@ from kiro_crew.crew_log.projection_budget import (
     slot_fold_cell_bytes,
 )
 from kiro_crew.crew_log.projection_catalogue import KNOWN_TYPES, _Fold, logger
-from kiro_crew.crew_log.projection_kernel import Checkpoint, require_name
+from kiro_crew.crew_log.projection_kernel import Checkpoint, carried_state, require_name
 from kiro_crew.crew_log.projection_registry import _FOLDS
 from kiro_crew.crew_log.projection_session import _HeldCheckpoints
 from kiro_crew.crew_log.projection_session_log import _log_identity, open_session_log
@@ -29,7 +29,13 @@ from kiro_crew.crew_log.projection_unit_mark_cache import (
     _older_unit_mark,
 )
 from kiro_crew.crew_log.schema import Entry
-from kiro_crew.crew_log.store import CrewLog, ReadCursor, ResumePoint, log_exception_text
+from kiro_crew.crew_log.store import (
+    CrewLog,
+    ReadCursor,
+    ResumePoint,
+    log_exception_text,
+    resolved_home_for_pass,
+)
 from kiro_crew.projection import ProjectionRegistry
 
 if TYPE_CHECKING:
@@ -56,11 +62,13 @@ class _Ordinal(NamedTuple):
     a second time.
 
     ``entry`` is the crew log entry untouched, so the fold sees exactly the record the
-    file holds.
+    file holds. ``also`` is the spelling whose own ledger carry the entry's unit may
+    apply, or ``""`` (:func:`_leading_run`).
     """
 
     ordinal: int
     entry: Entry
+    also: str = ""
 
 
 def _ordinal_seq(event: _Ordinal) -> int:
@@ -258,13 +266,15 @@ class _SlotFold:
     so a slot-keyed fold knows which board it answers for before the first entry
     instead of guessing it from whichever entry comes first.
 
-    The same-reference rule is kept the same way: an entry the fold cannot be moved by
-    returns the state untouched, and any other entry is stepped onto a copy.
+    The same-reference rule is kept the same way: an entry the fold cannot move returns
+    the state untouched, a carry REPLACES it (``carried_state``), anything else steps a copy.
+    A carry is the slot's own, or, for the ledger, the one an entry's ``also`` names.
     """
 
     def __init__(self, fold: _Fold, slot: str) -> None:
         self._fold = fold
         self._slot = slot
+        self._also = fold.name == _ledger_fold_name()
         self.key = fold.name
         self.state_version = fold.state_version
         #: The private state :meth:`apply_owned` is stepping, so a savepoint written
@@ -280,10 +290,18 @@ class _SlotFold:
             self._fold.bind_slot(state, self._slot)
         return state
 
+    def _carried(self, event: _Ordinal) -> "dict[str, Any] | None":
+        carried = carried_state(event.entry, self.key, self._slot)
+        if carried is None and event.also and self._also:
+            carried = carried_state(event.entry, self.key, event.also)
+        return carried
+
     def apply(self, state: dict[str, Any], event: _Ordinal) -> dict[str, Any]:
         entry = event.entry
         if not self._fold.touched_by(entry):
             return state
+        if (carried := self._carried(event)) is not None:
+            return carried
         grown = self._fold.copied(state)
         self._fold.step(grown, entry)
         return grown
@@ -297,6 +315,10 @@ class _SlotFold:
         per entry, so a cold fold of N entries was O(N^2); this is O(N).
         """
         entry = event.entry
+        if (carried := self._carried(event)) is not None:
+            # A savepoint written mid-fold serializes ``latest`` at this entry's position.
+            self.latest = carried
+            return carried
         if self._fold.touched_by(entry):
             self._fold.step(state, entry)
         self.latest = state
@@ -349,18 +371,24 @@ class _SlotStream:
     resume point the walk reached, for the next pass to hand back. A unit that
     yielded nothing leaves no entry in it at all, which is how the caller tells
     "nothing arrived, keep the point you have" from "this is the new point".
+
+    *lead* is :func:`_leading_run` of the WHOLE unit list the pass folds, whatever part
+    of it this stream reads: each entry of a unit it names carries that spelling as
+    ``also``.
     """
 
     def __init__(
         self,
         unit_ids: Sequence[str],
         *,
+        lead: "Mapping[str, str]",
         base: int = 0,
         since: int = 0,
         resume: "ResumePoint | None" = None,
         save: "Callable[[str, int, int, ResumePoint | None], None] | None" = None,
     ) -> None:
         self._unit_ids = tuple(unit_ids)
+        self._lead = lead
         self._base = base
         self._since = since
         self._resume = resume if len(self._unit_ids) == 1 else None
@@ -381,6 +409,7 @@ class _SlotStream:
                 continue
             top = base
             reached = self._since
+            also = self._lead.get(unit_id, "")
             # One cursor PER UNIT. A shared one would end the pass holding whichever
             # unit yielded last, and a later unit that yielded nothing would leave an
             # earlier unit's offset standing as this unit's position.
@@ -394,7 +423,7 @@ class _SlotStream:
                 ordinal = base + entry.seq
                 top = max(top, ordinal)
                 reached = max(reached, entry.seq)
-                yield _Ordinal(ordinal, entry)
+                yield _Ordinal(ordinal, entry, also)
                 folded += 1
                 if self._save is not None and folded % SAVE_DURING_FOLD_ENTRIES == 0:
                     self._save(unit_id, base, entry.seq, cursor.at)
@@ -403,6 +432,59 @@ class _SlotStream:
             self.reached = reached
             if cursor.at is not None:
                 self.points[unit_id] = cursor.at
+
+
+def _ledger_fold_name() -> str:
+    """The work ledger fold's name, from its layout owner (off this module's import path)."""
+    from kiro_crew.session_ledger_layout import _FOLD_NAME
+
+    return _FOLD_NAME
+
+
+def _leading_run(names: "Sequence[str]", slot: str, units: "Sequence[str]") -> "dict[str, str]":
+    """The units of *units*' leading run of another spelling, each mapped to that spelling.
+
+    The work ledger's rule, for a pass that folds it (*names*); every other fold gets
+    ``{}``. A ledger read of *slot* joins the units headed with another spelling of it,
+    and that spelling is a conversation of its own whose newest unit may hold ITS carry
+    over units retention has since collected. Inside the leading run of units headed with
+    the first such spelling, the state holds nothing but that spelling's earlier units, so
+    a ledger carry a unit there holds for that spelling replaces the state as the slot's
+    own carry does. The run ends at the first unit headed with any other spelling once it
+    has begun, and a carry of a later spelling is never applied: replacing the state there
+    would drop what the units before it folded. The rule
+    :func:`~kiro_crew.crew_log.projection_readers.fold_joined_checkpoint` applies to the
+    cold fold of a slot carry.
+
+    Computed once from the FULL unit list of a pass and handed to every stream of it, so a
+    stream over part of the list tags its entries as one over all of it does. A unit's
+    header is written once and never rewritten, so the run is a function of the unit list,
+    and a cell or savepoint that matches the list was folded under the same run. A unit
+    with no log is passed over, as a stream passes over it. A unit whose header cannot be
+    proved is passed over before the run begins and ends it once it has begun, as a unit
+    headed with *slot* does, which is where the cold fold ends it too.
+    """
+    if _ledger_fold_name() not in names:
+        return {}
+    from kiro_crew.crew_log.schema import KIND_SESSION
+    from kiro_crew.crew_log.store import session_units_for_slot, unit_header_slot
+
+    own = set(session_units_for_slot(slot))
+    run: dict[str, str] = {}
+    lead = ""
+    for unit_id in units:
+        header = slot if unit_id in own else unit_header_slot(KIND_SESSION, unit_id)
+        if header is None and not CrewLog.exists(KIND_SESSION, unit_id):
+            continue
+        if header is None or header == slot:
+            if lead:
+                break
+            continue
+        if lead and header != lead:
+            break
+        lead = header
+        run[unit_id] = lead
+    return run
 
 
 @dataclass
@@ -466,6 +548,9 @@ class _SlotMemo:
     #: loop sums every held cell, and re-counting there would make one store cost a walk
     #: of every warm cell's items.
     weight: int = 0
+    #: :func:`_leading_run` of ``units``, kept so a continuation over the same list tags
+    #: its tail without asking the store again; the run is a function of the list.
+    lead: "Mapping[str, str]" = field(default_factory=dict)
 
 
 _slot_memos: "dict[tuple[str, str, str], _SlotMemo]" = {}
@@ -618,8 +703,9 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     stating as one. The count ceiling's case was that each cell is a bounded record, so
     the thing needing a limit is how many are retained -- and that holds exactly as long
     as the cells are comparable. They are not. A ``panel`` cell is a few hundred KiB and a
-    ``radar`` cell at its declared caps is 2.4 GiB, so one ceiling of 64 cells priced a
-    resident total across four orders of magnitude with no number in the code moving.
+    ``work`` board holding its full parked set is about 1 GiB, so one ceiling of 64 cells
+    priced a resident total across four orders of magnitude with no number in the code
+    moving.
     Eager folding is what makes the high end reachable rather than theoretical: the worker
     stores a cell for every board this process WRITES, so which 64 cells are held stopped
     being a function of what a reader asked for.
@@ -633,13 +719,14 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     POINT -- one 2 GiB cell should lose to four hundred small ones -- rather than a side
     effect, because what is being bounded is resident bytes and not cell count.
 
-    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. ``radar`` at its caps is
-    charged more than any sane ceiling, and the two alternatives are both worse: parking
-    it would hold 2.4 GiB resident until the next store, and evicting everything else
-    first would empty the table to make room for one cell that still does not fit. So it
-    is refused, the read still answers correctly, and that slot folds cold next time --
-    which costs time and never an answer. The first refusal of a cell is logged at
-    WARNING and later ones at DEBUG; the operator's answer is a higher ceiling.
+    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. A ``work`` board holding its
+    full parked set is charged more than the default ceiling, and the two alternatives are
+    both worse: parking it would hold about 1 GiB resident until the next store, and
+    evicting everything else first would empty the table to make room for one cell that
+    still does not fit. So it is refused, the read still answers correctly, and that slot
+    folds cold next time -- which costs time and never an answer. The first refusal of a
+    cell is logged at WARNING and later ones at DEBUG; the operator's answer is a higher
+    ceiling.
 
     Eviction order is least recently stored or advanced, which is not the same as least
     recently read: a read that finds the cell already at the file's position returns it
@@ -787,6 +874,8 @@ def _continue_into_new_units(
     memo: "_SlotMemo",
     units: "tuple[str, ...]",
     marks: "tuple[_UnitMark, ...]",
+    *,
+    lead: "Mapping[str, str]",
 ) -> "_SlotMemo":
     """*memo* carried over the units :func:`_extended` found appended. Caller holds the lock.
 
@@ -805,10 +894,12 @@ def _continue_into_new_units(
     base = sum(mark.last_seq for mark in memo.marks[:-1])
     before = _digest_to_carry(units, marks)
     before_held = _digest_to_carry(memo.units, marks[:count])
-    tail = _SlotStream((held_newest,), base=base, since=memo.reached, resume=_resume_from(memo))
+    tail = _SlotStream(
+        (held_newest,), lead=lead, base=base, since=memo.reached, resume=_resume_from(memo)
+    )
     _drive_tail(memo, tail)
     _seal_stopped_unit(name, memo, marks[:count], tail, before_held)
-    fresh = _SlotStream(units[count:], base=base + tail.reached)
+    fresh = _SlotStream(units[count:], lead=lead, base=base + tail.reached)
     _drive_tail(memo, fresh)
     folded = (
         memo.marks[: count - 1]
@@ -831,6 +922,7 @@ def _continue_into_new_units(
         resume=fresh.points.get(units[-1]),
         revision=_minted_revision(),
         weight=_cell_weight(name, memo.registry, memo.store),
+        lead=lead,
     )
 
 
@@ -912,7 +1004,10 @@ def _note_slot_fold_idle() -> None:
 def fold_slot_warm(name: str, unit_ids: Sequence[str], *, slot: str) -> Checkpoint:
     """*name* folded over *slot*'s units, CONTINUED from where the last read left it.
 
-    :func:`fold_slot_checkpoint`'s answer, reached incrementally. Folding is O(the
+    :func:`fold_slot_checkpoint`'s answer, reached incrementally, with one difference
+    for the work ledger: a ledger cell also applies the own carry of the spelling its
+    unit list leads with, inside that spelling's units (:func:`_leading_run`), which is
+    :func:`fold_joined_checkpoint`'s answer where that one has one. Folding is O(the
     log), not O(the record): the reader walks every line of every unit to find the few
     that move this fold, and a slot's logs carry its message bodies. The readers that
     pay that are loops that wake on a timer, so the fold is kept in memory per slot and
@@ -1001,8 +1096,10 @@ def fold_slot_warm_revised(
     # shared cell and then pairs that cell's state with this pass's own seq, and it is
     # the PAIRING that a second pass would break -- see ``_slot_fold_locks``.
     entry = _acquire_fold_lock(key)
-    # One pass is one call to the read budget: every record it decodes counts.
-    with read_budget.fold_scope(slot, name):
+    # One pass is one call to the read budget: every record it decodes counts. As in a
+    # session pass, the data home, the kind root's check and each unit directory's check
+    # run once for the pass (``store_paths.resolved_home_for_pass``).
+    with read_budget.fold_scope(slot, name), resolved_home_for_pass():
         try:
             if cold:
                 entry.lock.acquire()
@@ -1090,6 +1187,7 @@ def _fold_slot_warm_locked(
             before = _digest_to_carry(units, marks)
             tail = _SlotStream(
                 units[-1:],
+                lead=memo.lead,
                 base=sum(mark.last_seq for mark in marks[:-1]),
                 since=memo.reached,
                 resume=_resume_from(memo),
@@ -1106,10 +1204,13 @@ def _fold_slot_warm_locked(
                 resume=tail.points.get(units[-1], memo.resume),
                 revision=_minted_revision(),
                 weight=_cell_weight(name, memo.registry, memo.store),
+                lead=memo.lead,
             )
             grown = _persist_slot_fold(name, grown, slot=slot, sampled=marks[-1])
             _remember_slot_fold(key, grown)
             return _slot_checkpoint(name, grown)
+    # Past the two answers a held cell over this same list gives, which keep its run.
+    lead = _leading_run((name,), slot, units)
     if (
         memo is not None
         and _extended(units, marks, memo)
@@ -1117,7 +1218,7 @@ def _fold_slot_warm_locked(
     ):
         _note_slot_fold_origin("warm")
         try:
-            extended = _continue_into_new_units(name, memo, units, marks)
+            extended = _continue_into_new_units(name, memo, units, marks, lead=lead)
             extended = _persist_slot_fold(name, extended, slot=slot, sampled=marks[-1])
         except Exception:
             # The held cell's registry may already hold part or all of the new units, at
@@ -1132,12 +1233,12 @@ def _fold_slot_warm_locked(
     # beside the newest unit's log reaches the same value over the entries appended since
     # it was written, where the cold fold below streams every unit from its first record.
     if known and units:
-        resumed = _resume_slot_fold(name, units, marks, slot=slot)
+        resumed = _resume_slot_fold(name, units, marks, slot=slot, lead=lead)
         if resumed is None:
-            resumed = _resume_older_slot_fold(name, units, marks, slot=slot)
+            resumed = _resume_older_slot_fold(name, units, marks, slot=slot, lead=lead)
         if resumed is None and _admit_backfill(name, units[-1]):
             # A backfill child's savepoint, moved in under the lease: resumed like any other.
-            resumed = _resume_slot_fold(name, units, marks, slot=slot)
+            resumed = _resume_slot_fold(name, units, marks, slot=slot, lead=lead)
         if resumed is not None:
             _note_slot_fold_origin("savepoint")
             resumed = _persist_slot_fold(name, resumed, slot=slot, sampled=marks[-1])
@@ -1154,7 +1255,7 @@ def _fold_slot_warm_locked(
     with _slot_memo_guard:
         _cold_keys.add(key)
     try:
-        return _fold_slot_cold(name, key, units, marks, slot=slot, known=known)
+        return _fold_slot_cold(name, key, units, marks, slot=slot, lead=lead, known=known)
     finally:
         with _slot_memo_guard:
             _cold_keys.discard(key)
@@ -1174,6 +1275,7 @@ def _fold_slot_cold(
     marks: "tuple[_UnitMark, ...]",
     *,
     slot: str,
+    lead: "Mapping[str, str]",
     known: bool,
     primed: "tuple[ProjectionRegistry, _SlotStream, _PrefixSeen | None] | None" = None,
 ) -> "tuple[Checkpoint, int]":
@@ -1182,7 +1284,7 @@ def _fold_slot_cold(
     if primed is None:
         registry, folds = _slot_registry((name,), slot)
         saver = _save_during_fold(name, units, marks, folds[name], slot=slot) if known else None
-        cold = _SlotStream(units, save=saver)
+        cold = _SlotStream(units, lead=lead, save=saver)
         before = _digest_to_carry(units, marks)
         _walk(folds, lambda: registry.prime(slot, cold))
     else:
@@ -1204,6 +1306,7 @@ def _fold_slot_cold(
         # orderable at all.
         revision=_minted_revision(),
         weight=_cell_weight(name, registry, slot),
+        lead=lead,
     )
     if known:
         fresh = _persist_slot_fold(name, fresh, slot=slot, sampled=marks[-1] if units else None)
@@ -1316,6 +1419,7 @@ def _resume_slot_fold(
     marks: "tuple[_UnitMark, ...]",
     *,
     slot: str,
+    lead: "Mapping[str, str]",
     primed: "tuple[_Admitted, ProjectionRegistry, _SlotStream] | None" = None,
 ) -> "_SlotMemo | None":
     """A warm cell for *slot*'s *name*, resumed from the DISK savepoint, or ``None``.
@@ -1333,8 +1437,8 @@ def _resume_slot_fold(
     ``None`` for no savepoint and for every refusal, which is the cold fold.
     """
     if primed is not None:
-        return _finish_slot_resume(name, units, marks, slot, *primed, None)
-    admitted = _admit_slot_resume(name, units, marks, slot=slot)
+        return _finish_slot_resume(name, units, marks, slot, *primed, None, lead=lead)
+    admitted = _admit_slot_resume(name, units, marks, slot=slot, lead=lead)
     if admitted is None:
         return None
     registry, folds = _slot_registry((name,), slot)
@@ -1342,7 +1446,9 @@ def _resume_slot_fold(
     def prime() -> None:
         _walk(folds, lambda: _prime_resumed(registry, slot, {name: admitted}, admitted.tail))
 
-    return _finish_slot_resume(name, units, marks, slot, admitted, registry, admitted.tail, prime)
+    return _finish_slot_resume(
+        name, units, marks, slot, admitted, registry, admitted.tail, prime, lead=lead
+    )
 
 
 class _Admitted(NamedTuple):
@@ -1356,9 +1462,17 @@ class _Admitted(NamedTuple):
 
 
 def _admit_slot_resume(
-    name: str, units: "tuple[str, ...]", marks: "tuple[_UnitMark, ...]", *, slot: str
+    name: str,
+    units: "tuple[str, ...]",
+    marks: "tuple[_UnitMark, ...]",
+    *,
+    slot: str,
+    lead: "Mapping[str, str]",
 ) -> "_Admitted | None":
-    """The admission half of :func:`_resume_slot_fold`: no walk, ``None`` for no savepoint."""
+    """The admission half of :func:`_resume_slot_fold`: no walk, ``None`` for no savepoint.
+
+    *lead* is :func:`_leading_run` of the pass's whole unit list, which *units* may end
+    before."""
     from kiro_crew.crew_log import checkpoint as savepoints
 
     handle = open_session_log(units[-1])
@@ -1405,7 +1519,7 @@ def _admit_slot_resume(
     # one. That record is dropped before the fold (``above``), and the kernel drops it
     # too, since it sits at the cell's watermark.
     since = saved.reached if saved.resume is not None else saved.reached - 1
-    tail = _SlotStream(units[-1:], base=base, since=since, resume=saved.resume)
+    tail = _SlotStream(units[-1:], lead=lead, base=base, since=since, resume=saved.resume)
     return _Admitted(handle, saved, base, before, tail)
 
 
@@ -1459,6 +1573,8 @@ def _finish_slot_resume(
     registry: ProjectionRegistry,
     tail: _SlotStream,
     prime: "Callable[[], None] | None",
+    *,
+    lead: "Mapping[str, str]",
 ) -> "_SlotMemo | None":
     """:func:`_resume_slot_fold` from the tail fold on: *prime* folds it, ``None`` once folded."""
     from kiro_crew.crew_log import checkpoint as savepoints
@@ -1539,11 +1655,17 @@ def _finish_slot_resume(
         resume=tail.points.get(units[-1], saved.resume),
         revision=_minted_revision(),
         weight=_cell_weight(name, registry, slot),
+        lead=lead,
     )
 
 
 def _resume_older_slot_fold(
-    name: str, units: "tuple[str, ...]", marks: "tuple[_UnitMark, ...]", *, slot: str
+    name: str,
+    units: "tuple[str, ...]",
+    marks: "tuple[_UnitMark, ...]",
+    *,
+    slot: str,
+    lead: "Mapping[str, str]",
 ) -> "_SlotMemo | None":
     """A cell resumed from the savepoint beside an OLDER unit, carried over the rest.
 
@@ -1559,7 +1681,7 @@ def _resume_older_slot_fold(
     The newest unit with a savepoint wins; ``None`` when no older unit has one.
     """
     for count in range(len(units) - 1, 0, -1):
-        held = _resume_slot_fold(name, units[:count], marks[:count], slot=slot)
+        held = _resume_slot_fold(name, units[:count], marks[:count], slot=slot, lead=lead)
         if held is None:
             continue
         if not (
@@ -1567,7 +1689,7 @@ def _resume_older_slot_fold(
             and _folded_prefix_holds(held.units[-1], held, marks[count - 1])
         ):
             return None
-        return _continue_into_new_units(name, held, units, marks)
+        return _continue_into_new_units(name, held, units, marks, lead=lead)
     return None
 
 
@@ -1591,7 +1713,7 @@ def seal_slot_fold(slot: str, name: str) -> None:
         return
     entry = _acquire_fold_lock(key)
     try:
-        with entry.lock:
+        with entry.lock, resolved_home_for_pass():
             _fold_slot_warm_locked(name, key, memo.units, slot=slot, allow_cold=False)
             with _slot_memo_guard:
                 held = _slot_memos.get(key)
@@ -1661,11 +1783,11 @@ def _persist_slot_fold(
         # its cap is :data:`~kiro_crew.crew_log.checkpoint.MAX_CHECKPOINT_BYTES`, two
         # orders of magnitude under this ceiling. The refusal is not the reason to skip --
         # the store swallows it and the read is unaffected -- the MEMORY is: the store
-        # decides by serializing first, so attempting a ``radar`` cell at its declared
-        # caps would build a 2.4 GiB string to measure it and throw it away. And such a
-        # cell is not kept warm (:func:`_remember_slot_fold`), so every read of it would
-        # arrive here again. The charge is an upper bound that overestimates by a small
-        # factor, so this cannot skip a cell whose payload would really have fit.
+        # decides by serializing first, so attempting a ``work`` board holding its full
+        # parked set would build a string of about 1 GiB to measure it and throw it away.
+        # And such a cell is not kept warm (:func:`_remember_slot_fold`), so every read of
+        # it would arrive here again. The charge is an upper bound that overestimates by a
+        # small factor, so this cannot skip a cell whose payload would really have fit.
         return memo
     cell = _slot_cell(name, memo)
     if cell is None:

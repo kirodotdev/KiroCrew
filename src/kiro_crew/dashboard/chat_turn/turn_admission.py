@@ -33,7 +33,9 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
+from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -260,6 +262,19 @@ def _refuse_channel_turn(slot, operation: str) -> None:
         "msg msg-info",
         meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CHANNEL_MESSAGE_NOT_RUN),
     )
+
+
+def _retire_discord_option_selects(session_key: str) -> None:
+    """Retire the Discord option menus this session posted, as a new turn does.
+
+    A Discord answer's select menus are tied to the session's latest question,
+    and a dashboard turn on a session bound to Discord moves it on just as a
+    Discord turn does (``DiscordRenderer.__init__``).
+    """
+    from kiro_crew.discord.renderer import retire_option_selects
+    from kiro_crew.messaging.renderer import session_provenance_tag
+
+    retire_option_selects(session_provenance_tag(session_key))
 
 
 def _release_dispatch_lock(turn) -> None:
@@ -1031,6 +1046,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         **_overlay_mark,
         **_app_allocation_kwargs(slot),
         **_slot_backend_allocation_kwargs(slot),
+        **_context_scope_allocation_kwargs(slot),
     )
     if _app_launch_agent:
         # An app-owned kiro-cli turn asks kiro-cli for the app's launch copy;
@@ -1079,10 +1095,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         else not state.sessions.resumable_hint(session_key)
     )
     if _starts_fresh and not is_slash and not _message_rewritten_before_build(message):
+        # The build ranks only the user segment of a message its producer marked as
+        # partly context (``_turn_build_prompt``), so that is the text embedded early.
+        _own = [text for source, text in segments_of(message) if source == SOURCE_USER]
         await _prewarm_startup_query(
             state,
             slot,
-            message,
+            _own[0] if len(_own) == 1 else message,
             memory_store=memory_store,
             execution_context=execution_context,
             prefetch_memory=True,
@@ -1543,6 +1562,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
         await expire_slack_options(state, session_key)
+    # Retired only now that this turn holds the session: a Discord turn that was
+    # still answering while this one waited for the lease can post menus as it
+    # ends, and this turn supersedes them too. Every admitted turn, an expanded
+    # saved prompt's included.
+    _retire_discord_option_selects(session_key)
     # Publish the live inner AcpClient onto the slot so a concurrent request
     # (the dashboard steer handler) can reach the running session's client
     # to inject a mid-turn steer. Cleared in _turn_release_handles (chat_turn/turn_entry.py).
@@ -1685,6 +1709,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # unit for a reader to find.
         previous_sid=_crew_log_edge.sid,
         previous_undecided=_crew_log_edge.undecided,
+        # The key this turn acquired its session under (the slot's effective session
+        # key), which a linked tab's ledger callers are keyed by; the slot carry joins it.
+        session_key=session_key,
     )
     agent_label = kiro_agent or slot.agent or "default"
     # The label states what the session RUNS on, so a withheld pin reports the

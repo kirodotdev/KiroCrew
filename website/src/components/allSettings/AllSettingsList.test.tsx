@@ -466,7 +466,7 @@ describe('valueAt', () => {
 })
 
 describe('AllSettingsList rows with a long current value', () => {
-  const APPS = ['personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'code-review-sage', 'expense-tracker', 'recipe-box', 'spec-builder']
+  const APPS = ['personal-shopper', 'design-critique', 'meeting-notes', 'travel-planner', 'habit-tracker', 'expense-tracker', 'recipe-box', 'spec-builder']
   const LONG_ENTRIES = [
     { path: 'agent.apps_trusted', type: 'array', label: 'Trusted Apps', help: '', defaultValue: [], allSettings: { mode: 'control', page: { tab: 'security' } } },
     { path: 'agent.sandbox_extra_paths', type: 'array', label: 'Sandbox extra paths', help: '', defaultValue: [], allSettings: { mode: 'readonly', reason: 'safety' } },
@@ -528,5 +528,53 @@ describe('AllSettingsList rows with a long current value', () => {
     expect(rowFor('agent.sandbox_extra_paths').querySelector('[data-current-value]')?.parentElement).toHaveClass('@2xl:items-end')
     expect(screen.getByLabelText('Keep-alive servers').parentElement).toHaveClass('w-full', '@2xl:w-64')
     expect(screen.getByLabelText('Idle timeout')).toHaveClass('w-full', '@2xl:w-48')
+  })
+})
+
+// The IME Enter guard on the text field (remedy catalogue: ImeEnterGuardSites.test.tsx).
+// The plain Enter control is 'saves a number as a number…' above: the same DraftInput.
+describe('AllSettingsList text field and IME Enter', () => {
+  const STR_ENTRIES = [{
+    path: 'agent.label', type: 'string', label: 'Agent label', help: '', defaultValue: '',
+    allSettings: { mode: 'edit', control: 'str', resettable: true },
+  }]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ entries: STR_ENTRIES }), { status: 200 })))
+    ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ agent: { label: '' } })
+    ;(api.patchConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ agent: { label: '' } })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  // A save the Enter started is sent before the blur's, so it shows up as an
+  // extra first entry here (or, once the row re-renders busy, as a missing one).
+  const saved = () => (api.patchConfig as ReturnType<typeof vi.fn>).mock.calls.map(c => c[1])
+
+  it('does not save the half-typed reading on an Enter that confirms a candidate; blur saves the result', async () => {
+    renderWithProviders(<AllSettingsList />)
+    const field = await screen.findByLabelText('Agent label')
+    fireEvent.compositionStart(field)
+    fireEvent.change(field, { target: { value: 'にほ' } })
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true })
+    fireEvent.compositionEnd(field, { data: '日本' })
+    fireEvent.change(field, { target: { value: '日本' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(saved()).toContain('日本'))
+    expect(saved()).toEqual(['日本'])
+  })
+
+  it('does not save on the committing Enter in the post-composition window', async () => {
+    renderWithProviders(<AllSettingsList />)
+    const field = await screen.findByLabelText('Agent label')
+    // WebKit shape: compositionend already fired, native isComposing is false.
+    fireEvent.compositionStart(field)
+    fireEvent.change(field, { target: { value: '日本' } })
+    fireEvent.compositionEnd(field, { data: '日本' })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.change(field, { target: { value: '日本語' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(saved()).toContain('日本語'))
+    expect(saved()).toEqual(['日本語'])
   })
 })

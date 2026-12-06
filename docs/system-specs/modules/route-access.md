@@ -114,7 +114,11 @@ for their headers, which `test/test_crew_api_public_approvals.py` checks; and
 their headers, which `test/test_crew_api_bot_goals.py` checks; and the three
 artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
 `GET /v1/crew/artifacts/{artifact_id}`), for their headers, which
-`test/test_crew_api_artifacts.py` checks. Each check
+`test/test_crew_api_artifacts.py` checks; and `PATCH` and `DELETE` of one
+artifact and its `/versions`, for their headers, which
+`test/test_crew_api_artifact_changes.py` checks; and `GET` and `POST` of its
+`/comments`, for their headers, which `test/test_crew_api_artifact_comments.py`
+checks. Each check
 sends the request as the owner; none sends one with an app credential. No test
 compares the other available operations with their handlers field by field.
 

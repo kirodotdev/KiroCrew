@@ -186,20 +186,28 @@ def memory_title(text: str, names: AbstractSet[str] = frozenset()) -> str:
     return "" if " " not in title and title.lower().endswith("ed") else title
 
 
+#: Rows between two calls of :func:`cluster_terms`' *on_rows*.
+ROWS_TOLD = 500
+
+
 def cluster_terms(
     members: Mapping[int, Sequence[str]],
     tokens: Mapping[str, Sequence[str]],
     texts: Mapping[str, str],
     names: AbstractSet[str],
     usable_token: Callable[[str], bool],
+    on_rows: Callable[[int], None] = lambda _n: None,
 ) -> tuple[dict[int, list[tuple[str, float]]], dict[str, dict[str, float]]]:
     """Each cluster's terms best first, with their scores: c-TF-IDF over the
     rows' tags/namespaces (where *usable_token* allows them) and text terms,
     each trimmed of dangling words (:func:`clean_term`). Also each row's terms,
-    for :func:`name_terms` to check which terms share memories."""
+    for :func:`name_terms` to check which terms share memories. *on_rows* hears
+    how many rows' terms are read, every :data:`ROWS_TOLD` rows."""
     row_terms: dict[str, dict[str, float]] = {}
     for rows in members.values():
         for rid in rows:
+            if len(row_terms) % ROWS_TOLD == 0:
+                on_rows(len(row_terms))
             terms: dict[str, float] = {}
             for t in tokens.get(rid, ()):
                 if usable_token(t):

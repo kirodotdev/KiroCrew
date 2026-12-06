@@ -72,6 +72,11 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     state = turn.state
     logger.debug("Main loop: compaction event text=%r", event.text)
+    # A harness that compacts on its own runs the summary inside this prompt; a
+    # responsive send's cancel would abort it, so the send waits until a terminal.
+    harness = getattr(turn.client, "harness_managed_compaction_backend", None)
+    if isinstance(harness, str) and harness:
+        turn._responsive_turn.harness_compacting = event.text == "started"
     if event.text == "started":
         # Show the compacting state (input disabled, hourglass) for
         # an AUTOMATIC mid-turn compaction too, not only from the

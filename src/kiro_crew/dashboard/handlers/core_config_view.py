@@ -559,11 +559,19 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     *kas_in_use* (from :func:`_kas_in_use`) says whether any session here runs on
     KAS, Bots included, so the dashboard shows the Kiro sign-in wherever something
     signs in with it, not only on a KAS main harness. ``None`` leaves it out.
+
+    Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
+    reads ``true`` here, as every reader of the mode takes it; the stored value is
+    left as it is.
     """
     from kiro_crew.edition_locks import feature_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
 
     body = _masked_config_dict(cfg)
+    agent = body.get("agent")
+    if isinstance(agent, dict) and registry_mode_set_by_policy():
+        agent["mcp_registry_mode"] = True
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
     # Whether Settings offers the Kiro Managed Environments preview: only the boolean,

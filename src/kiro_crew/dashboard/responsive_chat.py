@@ -27,6 +27,7 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.dashboard.state import durable_row_count
@@ -96,6 +97,10 @@ class ResponsiveTurn:
     # flight, so a later send cannot write its row above an earlier one's.
     claims_in_flight: int = 0
     row_backlog: list[dict] = field(default_factory=list)
+    # A compaction a harness that compacts on its own started inside this turn,
+    # from its ``started`` status to its terminal (``_on_compaction_status``). A
+    # cancel then aborts the summary. ``is_compacting`` holds only Crew's own.
+    harness_compacting: bool = False
 
     def cancel_grace(self) -> None:
         """Drop a timer still waiting; a claimed cancel finishes under its own bound."""
@@ -126,6 +131,15 @@ def begin_turn(slot: Any, *, protected: bool) -> None:
     turn.protected = protected
     turn.attempted = False
     turn.interrupted = False
+    turn.harness_compacting = False
+
+
+def _compacting(state: Any, turn: ResponsiveTurn, key: str) -> bool:
+    """A compaction holds the session: one Crew started, or the live turn's harness's."""
+    owner = turn.owner
+    return compaction_in_flight(state.sessions, key) or bool(
+        turn.harness_compacting and owner is not None and not owner.done()
+    )
 
 
 def steer_message(slot: Any, message: str) -> str:
@@ -295,8 +309,9 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     they reach the model together and earn one reply instead of one each. The run
     stops at anything that has to run alone: an entry that is not the person's own
     waiting send, one carrying attachments, a steer that may already have reached
-    the model, or a send whose row was never written where it was sent (merging
-    that one would leave it without a bubble).
+    the model, text with a different injected-context mark, or a send whose row was
+    never written where it was sent (merging that one would leave it without a
+    bubble).
     """
     from kiro_crew.dashboard.chat_utils import (
         STEER_POSSIBLY_DELIVERED_META,
@@ -310,6 +325,10 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
             or carries_attachments(item)
             or (item.get("meta") or {}).get(STEER_POSSIBLY_DELIVERED_META)
             or _present_row(slot, item) is None
+        ):
+            break
+        if run and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
+            (run[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
         ):
             break
         run.append(item)
@@ -512,11 +531,15 @@ async def accept(
     meta: dict | None,
     *,
     steer_first: bool = True,
+    text_injected: bool = False,
 ) -> web.Response:
     """Steer a live turn first; otherwise retain the send for one exact-owner cancel.
 
     A steer receipt returns at once. Its grace timer runs in the background and
     cancels only when the steer is still unconsumed and the owner is unchanged.
+
+    *text_injected*: the person did not type the text, so the turn it runs as sends
+    it as injected context (``queue_for_next_turn``, ``steer_into_running_turn``).
     """
     state = request.app["state"]
     turn = turn_state(slot)
@@ -524,7 +547,9 @@ async def accept(
     # read before the idle branch below can start one for it.
     waits = bool(slot.turn_running or slot._turn_admission_reserved)
     if steer_first and _steer_ready(state, slot, turn):
-        steered = await _steer_first(request, state, slot, turn, message, meta)
+        steered = await _steer_first(
+            request, state, slot, turn, message, meta, text_injected=text_injected
+        )
         if steered is not None:
             return web.json_response(steered)
     # Shared Crew: a queued responsive send is admitted and charged to its
@@ -558,6 +583,7 @@ async def accept(
         queued_work=queued_admission,
         knowledge=knowledge_meta(meta),
         pastes=paste_meta(meta, message),
+        text_injected=text_injected,
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
@@ -592,9 +618,7 @@ async def accept(
                     # that started nothing has no task to publish the idle slot.
                     state.push_slots_update()
         receipt["responsive"] = "queued"
-    elif slot._compact_command_turn or compaction_in_flight(
-        state.sessions, effective_session_key(slot)
-    ):
+    elif slot._compact_command_turn or _compacting(state, turn, effective_session_key(slot)):
         # A compaction holds the session: the send waits, nothing is cancelled.
         receipt["responsive"] = "compacting"
     elif turn.protected or turn.attempted or turn.owner is None:
@@ -648,7 +672,7 @@ async def _cancel_owned(
         or slot._stop_state != "idle"
         or pending_interaction(slot)
         or not native_turn_active(slot)
-        or compaction_in_flight(state.sessions, key)
+        or _compacting(state, turn, key)
     ):
         return None
     cut = getattr(slot, "_steer_segment_cut", None)
@@ -712,7 +736,7 @@ def _steer_ready(state: Any, slot: Any, turn: ResponsiveTurn) -> bool:
         and slot._active_turn_session_key == key
         and not pending_interaction(slot)
         and native_turn_active(slot)
-        and not compaction_in_flight(state.sessions, key)
+        and not _compacting(state, turn, key)
     )
 
 
@@ -733,6 +757,8 @@ async def _steer_first(
     turn: ResponsiveTurn,
     message: str,
     meta: dict | None,
+    *,
+    text_injected: bool = False,
 ) -> dict[str, Any] | None:
     from kiro_crew.dashboard.chat_delivery import (
         STEER_REQUEUED,
@@ -761,6 +787,7 @@ async def _steer_first(
         # The sender, as on the queued arm below: the steer row, its frame and a
         # requeued entry name them, or every open window draws it as its own.
         author=author_meta(actor_of(request)),
+        text_injected=text_injected,
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None

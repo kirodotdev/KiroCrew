@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -180,7 +181,7 @@ def _run_install_head(tmp_path, curl_body: str, good: bool = True) -> subprocess
         path.chmod(0o755)
     head = install.install_script("insider").split("printf %s ", 1)[0]
     return subprocess.run(
-        ["/bin/sh", "-c", head.replace(remote.ROOT, str(tmp_path))],
+        ["/bin/sh", "-c", head.replace(remote.ROOT, shlex.quote(str(tmp_path)))],
         env={
             "PATH": str(tools),
             "HOME": str(tmp_path),

@@ -25,7 +25,7 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
-from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE
+from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
@@ -693,70 +693,6 @@ def write_value(
     return None
 
 
-def insert_if_absent(
-    store: VectorMemoryStore,
-    key: str,
-    value: object,
-    confidence: float,
-    source: str,
-    *,
-    facets: "memory_schema.MemoryFacets | None" = None,
-) -> str:
-    """Insert a semantic value without replacing a concurrent native write."""
-    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
-
-    # Raw dump for the same reason as set_semantic: the gate must measure
-    # the persisted bytes, not an ensure_ascii-escaped inflation.
-    value_json = json.dumps(value, ensure_ascii=False)
-    result = store.validate_semantic(key, value, confidence, source, value_json=value_json)
-    if result is not None:
-        code, reason = result
-        store.log_reject_event(code, key, value, source, value_json=value_json)
-        return "rejected"
-    with store._db_lock:
-        existing = store.db.execute(
-            "SELECT 1 FROM semantic_memory WHERE key = ? AND is_deleted = 0",
-            (key,),
-        ).fetchone()
-        if existing is not None:
-            return "existing"
-        now = vm._now_iso()
-        try:
-            store.db.execute(
-                memory_schema.semantic_insert(store._lineage),
-                memory_schema.semantic_insert_params(
-                    store._lineage, key, value_json, confidence, source, now
-                ),
-            )
-            if store._lineage == memory_schema.LINEAGE_CREW and facets is not None:
-                store.db.execute(
-                    memory_schema.FACET_STAMP_SQL,
-                    memory_schema.facet_stamp_params(memory_schema.semantic_item_id(key), facets),
-                )
-            store._record_mutation(
-                "directive" if key.startswith("lesson.") else "fact",
-                key,
-                None,
-                source,
-                metadata=(
-                    {"source_ref": facets.derived_from} if facets and facets.derived_from else None
-                ),
-                operation="create",
-            )
-            store.db.commit()
-            store._invalidate_semantic_scoring(key)
-        except vm.sqlite3.IntegrityError:
-            store.db.rollback()
-            return "existing"
-        except Exception:
-            # Both versions write audit metadata in this transaction. A
-            # failed stamp must not leak an INSERT into the next operation.
-            store.db.rollback()
-            raise
-    store._log_event("create", "semantic", key, None, value_json, source)
-    return "imported"
-
-
 def propose_delete(store: VectorMemoryStore, key: str, source: str) -> bool:
     """An inferred deletion is a review proposal, never owner authorization."""
     with store._db_lock, store.db:
@@ -1415,10 +1351,13 @@ def semantic_candidates_v2(
     found = _index_rows.fact_candidates(store, query_text, query_embedding, instructed=instructed)
     with store._db_lock:
         store._check_recall_query(recall_query)
-        rows = _index_rows.fact_rows(store, found)
+    # Read from a read snapshot, outside the store lock, as the episode scan is.
+    stop_if_abandoned(0)
+    rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for raw in store._eligible_rows(rows, "fact"):
+    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+        stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")
         comparable = query_embedding is not None and blob and len(blob) == len(query_embedding) * 4
@@ -1437,8 +1376,16 @@ def semantic_candidates_v2(
             evidence = {**evidence, "admitted": True, "reason": "member_preference"}
         row.pop("embedding", None)
         row["retrieval"] = evidence
-        row["score"] = max(0.0, cosine or 0.0) + evidence["query_coverage"]
         selected.append(row)
+    weights = memory_v2.term_weights(
+        query_terms, (row["retrieval"]["matched_terms"] for row in selected)
+    )
+    for row in selected:
+        evidence = row["retrieval"]
+        evidence["weighted_coverage"] = memory_v2.weighted_coverage(
+            weights, evidence["matched_terms"]
+        )
+        row["score"] = max(0.0, evidence["cosine"] or 0.0) + evidence["weighted_coverage"]
     selected.sort(key=lambda row: (-row["score"], row["key"]))
     _index_rows.shadow_compare(found, "semantic", selected, "key")
     return selected

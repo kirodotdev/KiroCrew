@@ -7,24 +7,31 @@ already read (a few ``stat`` calls on fixed directories, the caller's own ``PATH
 home directory), so none of them adds reach; they only stop an app from running a
 tool that a planted ``PATH`` entry chose. The Node lookups and the argv for a Python
 child of the gateway's own interpreter are here too (seam level 22); the argv is a list
-the caller runs, and building it starts nothing.
+the caller runs, and building it starts nothing. So is the gateway's provenance check
+of an executable the caller already found (seam level 46), which only refuses, and,
+for an app that runs a provider CLI (``glab``, ``az``) itself, the gateway's list of
+the places to look for one and the session-bus pin it gives such a child's
+environment (seam level 52), neither of which runs anything.
 """
 
 from __future__ import annotations
 
 import os
 
-from kiro_crew import env, platform_compat
+from kiro_crew import constants, env, github_runner, platform_compat, provider_check_settings
 
 __all__ = [
     "agent_template_host_values",
+    "apply_session_bus_address",
     "find_node_tool",
     "isolated_python_argv",
     "node_bin_dirs",
     "nvm_version_bin_dirs",
+    "provider_executable_candidates",
     "trusted_git_bin",
     "trusted_system_bin",
     "uv_executable",
+    "vetted_executable",
 ]
 
 
@@ -98,6 +105,122 @@ def find_node_tool(name: str, base_path: str | None = None) -> str | None:
     """
     found = env.find_node_tool(name, base_path)
     return found if isinstance(found, str) and found else None
+
+
+def vetted_executable(path: str) -> str | None:
+    """``None`` when the gateway would refuse to run the executable at *path* (level 46).
+
+    ``kiro_crew.github_runner.validate_provider_executable``, looked up at call time
+    with the path: the provenance check the gateway's own file search runs on
+    the ``rg`` it found before it starts it. ``None`` for a path that is not absolute,
+    does not exist, is not a regular executable file, sits inside the tree the agent
+    writes (the project checkout or the workspace root), or that is owned by another
+    account or writable by every account, the file or any directory above it (a
+    sticky directory excepted; on Windows, read from the access lists); for a gateway
+    running as root on POSIX; and for every path the operator's strict provider-binary
+    mode refuses. Otherwise the spelling the gateway itself would launch the same file
+    by, usually its resolved path.
+
+    The strict mode and the agent's roots are read from the environment. A spawned
+    backend starts with the gateway's, each path resolved there and sent fully
+    qualified (``apps.backend_settings_env``), so it refuses there what the gateway
+    refuses. Inside the Linux sandbox, which maps only the gateway's own account, a
+    file or folder root owns reads as another account's, so it answers ``None`` for
+    every path there. A process Kiro Crew started (``KIROCREW_SPAWNED``) that carries no
+    strict-mode value, no fully qualified workspace root that is an existing folder, or a
+    project checkout that is not fully qualified was not told what the gateway checks
+    against, so the strict rule applies to it (``require_protected``): an unknown
+    setting never reads as relaxed.
+
+    It only refuses. It looks nothing up on ``PATH``, so the caller names the file it
+    found (``shutil.which``); it starts nothing, and a file it accepts runs only
+    through a spawn the caller makes, under that spawn's own sandbox
+    (``run_sandboxed``). No option relaxes the check. Blocking (it stats every
+    parent): call it off the event loop.
+    """
+    if not isinstance(path, str):
+        return None
+    try:
+        if _check_settings_unknown():
+            vetted = github_runner.validate_provider_executable(path, require_protected=True)
+        else:
+            vetted = github_runner.validate_provider_executable(path)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return vetted if isinstance(vetted, str) and vetted else None
+
+
+def provider_executable_candidates(executable: str) -> tuple[str, ...]:
+    """The absolute paths to try for the provider CLI *executable*, in order (level 52).
+
+    ``kiro_crew.github_runner.provider_executable_candidates``, looked up at call time:
+    the list the gateway walks for its own ``gh``, ``glab`` and ``az``. The well-known
+    install paths come first: on POSIX the name in Kiro Crew's own ``libexec`` folders,
+    Homebrew's and the system ``bin`` folders, listed whether or not a file is there; on
+    Windows each machine-wide install folder under the Program Files roots that holds it.
+    Then each ``PATH`` folder that holds the name, every hit required to lie in the
+    folder it was found in, so a copy in the working directory is never picked on
+    Windows. ``PATH`` is not read when the operator's strict provider-binary mode is on.
+
+    It only lists: nothing on the list has been judged. Hand each path to
+    :func:`vetted_executable` and run the first one it accepts, as the gateway does; a
+    ``PATH`` hit the strict rule refuses is refused there, in a process Kiro Crew
+    started that was not told the strict mode too. It starts nothing. *executable* is a
+    bare name such as ``"glab"``; an empty one, or one holding a ``/`` or ``\\``, lists
+    nothing. It stats folders: call it off the event loop.
+    """
+    if not isinstance(executable, str):
+        raise TypeError("executable must be a str")
+    if not executable or "/" in executable or "\\" in executable:
+        return ()
+    return tuple(str(path) for path in github_runner.provider_executable_candidates(executable))
+
+
+def apply_session_bus_address(env: dict[str, str]) -> dict[str, str]:
+    """Pin ``DBUS_SESSION_BUS_ADDRESS`` on the provider CLI environment *env* (level 52).
+
+    ``kiro_crew.github_runner.apply_session_bus_address``, looked up at call time: what
+    the gateway does to every environment it builds from an allowlist for a provider
+    CLI. ``gh``, ``glab`` and ``az`` ask the desktop keyring for a stored login over the
+    user's D-Bus session bus, and a child handed no bus address goes looking for one
+    and, failing that, starts a private bus and keyring daemon that do not exit with
+    it, one pair per call. So the variable is set to the user's own bus socket when one
+    is there (``$XDG_RUNTIME_DIR/bus``, then ``/run/user/<uid>/bus``) and to the inert
+    ``disabled:`` address otherwise, replacing any value already in *env*, since an
+    allowlist never carries it. On Windows, with no uid to derive a path from, the
+    variable is removed. *env* is changed in place and returned.
+
+    Call it on the environment you built (``minimal_env`` plus the CLI's own variables)
+    right before the spawn. The address comes from this process's ``XDG_RUNTIME_DIR``
+    and uid, never from its own ``DBUS_SESSION_BUS_ADDRESS``; nothing else is copied
+    into *env*, and it starts nothing: a ``stat`` per candidate socket is all it does.
+    """
+    if not isinstance(env, dict):
+        raise TypeError("env must be a dict")
+    return github_runner.apply_session_bus_address(env)
+
+
+def _check_settings_unknown() -> bool:
+    """Whether this process was started by Kiro Crew without the settings the check reads.
+
+    The gateway's own process reads the operator's settings from its environment, where
+    an absent strict mode is the relaxed default. A child is told the mode as ``"1"`` or
+    ``"0"``, the workspace root in use there and the checkout fully qualified; in a child,
+    an absent mode, a workspace root that is absent or is not an existing folder, or a
+    root another directory or drive would read differently says nothing about what the
+    gateway checks against, so it is unknown.
+    """
+    if os.environ.get(constants.KIROCREW_SPAWNED_ENV) != constants.KIROCREW_SPAWNED_VALUE:
+        return False
+    if not os.environ.get(github_runner.STRICT_PROVIDER_BIN_ENV, "").strip():
+        return True
+    workspace = os.environ.get("KIROCREW_WORKSPACE", "")
+    # A root the child cannot use is dropped by the check without a word, so it is as
+    # good as untold.
+    if not provider_check_settings.is_fully_qualified(workspace) or not os.path.isdir(workspace):
+        return True
+    project = os.environ.get("KIROCREW_PROJECT_DIR", "")
+    return bool(project) and not provider_check_settings.is_fully_qualified(project)
 
 
 def isolated_python_argv(

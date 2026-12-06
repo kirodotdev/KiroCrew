@@ -538,7 +538,10 @@ def _now_iso() -> str:
 
 
 def _read_installed(
-    name: str, *, manifest: AppManifest | Callable[[], AppManifest | None] | None = None
+    name: str,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
+    check_consent: bool = True,
 ) -> InstalledApp | None:
     """Read installed.json for an app, or None if not installed.
 
@@ -547,6 +550,13 @@ def _read_installed(
     showed the grant, rather than a second read that could differ. It may
     also be a reader from :func:`_manifest_reader`, which the consent check
     calls only when it needs the manifest and the caller then reuses.
+
+    ``check_consent=False`` skips the consent check, and with it the manifest
+    read that check can make, so ``sessionApprovalConsentPending`` is only the
+    value decoded from the file, not the effective one (a record with no key
+    reads False). Only ``builtin_owns_installed``, the frame-sources scan and the
+    app-loop disabled check pass it; they never read that flag. The owner's
+    disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
@@ -557,7 +567,7 @@ def _read_installed(
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
         return None
-    if _session_approval_consent_unrecorded(name, data, manifest=manifest):
+    if check_consent and _session_approval_consent_unrecorded(name, data, manifest=manifest):
         meta.sessionApprovalConsentPending = True
     if meta.enabled and protected_app_state.owner_disabled(name):
         # The owner's disable stands outside the app's tree; this file can be
@@ -1536,8 +1546,8 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import members_grant, slack_grant, unattended_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
-    from kiro_crew.apps.members_grant import MEMBERS_GRANT_FAMILIES  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
@@ -1546,15 +1556,16 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
         if (
             family not in permissions
             or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
-            or family in MEMBERS_GRANT_FAMILIES
+            or family in members_grant.MEMBERS_GRANT_FAMILIES
+            or family in (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY)
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove`` and ``permissions.members`` are flags,
-            # not entry lists, and ``permissions.hostData`` builds its seams from what
-            # is declared: each stays as declared, because every use re-reads the
-            # owner's approval itself (``worker_auto_approve.app_holds_worker_auto_approve``,
-            # ``app_members_sdk.grant_refusal``, ``host_data_grants.grant_refusal``), so
-            # an entry the owner approves after an update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended`` and ``slack``
+            # are flags, not entry lists, and ``permissions.hostData`` builds its seams from
+            # what is declared: each stays as declared, because every use re-reads the owner's
+            # approval (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

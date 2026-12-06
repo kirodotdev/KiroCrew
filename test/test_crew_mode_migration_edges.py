@@ -375,6 +375,73 @@ async def test_F3_a_template_installed_later_heals_without_a_config_edit(switch,
     assert crew_mode.crew_mode_agent() == "new-conductor"
 
 
+def _reports(monkeypatch, caplog) -> Any:
+    """Count the unusable-name reports: ``(notices, audit rows, error lines)``."""
+    audits: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(_mig, "_audit", lambda *a, **k: audits.append(a))
+    caplog.set_level("ERROR", logger=_mig.__name__)
+
+    def count(state: _State) -> tuple[int, int, int]:
+        errors = [r for r in caplog.records if "cannot run Crew Mode" in r.getMessage()]
+        return len(state.notices), len(audits), len(errors)
+
+    return count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "applied, configured",
+    [(None, crew_mode.DEFAULT_CREW_MODE_AGENT), ("kirocrew-conductor", "typo-conductr")],
+    ids=["the-default-with-nothing-applied", "a-mistyped-name"],
+)
+async def test_E6_an_unusable_name_is_reported_once_across_idle_ticks(
+    switch, monkeypatch, caplog, applied, configured
+):
+    # With nothing applied the shipped default is its own fallback, so
+    # ``crew_mode.set_unusable`` records nothing for it.
+    if applied is not None:
+        switch.mig.write_applied(applied)
+    _target(monkeypatch, configured)
+    monkeypatch.setattr(switch.mig, "_usable", lambda name: "agent_not_found")
+    count = _reports(monkeypatch, caplog)
+    state = _State(_slot("r"))
+    for _ in range(4):
+        assert await switch.mig.reconcile(state, retry_failed=False) is None
+    assert count(state) == (1, 1, 1)
+    assert switch.calls == []
+    assert switch.mig.read_applied() == applied
+    assert crew_mode.crew_mode_agent() == (applied or configured)
+
+
+@pytest.mark.asyncio
+async def test_E6_a_name_that_heals_and_breaks_again_or_another_name_is_reported_again(
+    switch, monkeypatch, caplog
+):
+    switch.mig.write_applied("kirocrew-conductor")
+    _target(monkeypatch, "new-conductor")
+    verdict = {"why": "agent_not_found"}
+    monkeypatch.setattr(switch.mig, "_usable", lambda name: verdict["why"])
+    count = _reports(monkeypatch, caplog)
+    # A busy root keeps the name unapplied after it heals, so it can break again.
+    state = _State(_slot("r", running=True))
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (1, 1, 1)
+    verdict["why"] = ""
+    await switch.mig.reconcile(state, retry_failed=False)
+    assert crew_mode.crew_mode_agent() == "new-conductor"
+    assert switch.mig.read_applied() == "kirocrew-conductor"
+    verdict["why"] = "agent_not_found"
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (2, 2, 2)
+    _target(monkeypatch, "other-conductor")
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (3, 3, 3)
+    assert "other-conductor" in state.notices[-1][2]
+
+
 def test_E6_usable_asks_the_template_namespace_and_refuses_an_unknown_template(monkeypatch):
     """The resolver is asked in the ``template`` namespace, the one the migration's
     switch names: a name that is only a crewmate's does not resolve there, and a

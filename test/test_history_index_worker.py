@@ -438,8 +438,8 @@ def test_a_killed_child_is_replaced(tmp_path):
     supervisor = _supervisor(sessions)
     assert supervisor.start() is True
     try:
-        first_pid = supervisor.pid
-        assert first_pid is not None
+        first_child = supervisor._process
+        assert supervisor.pid is not None
 
         # Kill it the way multiprocessing does, not with a signal number:
         # ``Process.kill`` is SIGKILL on POSIX and TerminateProcess on Windows,
@@ -454,7 +454,8 @@ def test_a_killed_child_is_replaced(tmp_path):
 
         second_pid = _wait_until(lambda: (supervisor.poll(), supervisor.pid)[1])
         assert second_pid is not None
-        assert second_pid != first_pid
+        # A new child, told apart by its object: the OS may hand it the old pid.
+        assert supervisor._process is not first_child
         assert supervisor.gave_up is False
     finally:
         _stop(supervisor)

@@ -87,13 +87,12 @@ class MemoryIndexConfig:
     """The memory index recall reads candidates from (``memory_index/``)."""
 
     mode: str = field(
-        default="off",
+        default="on",
         metadata=_meta(
             "Memory Index Mode",
-            "'off' reads every memory on each recall, as before. 'shadow' builds an "
-            "index beside each store and checks its answers against that full read "
-            "without changing them. 'on' answers recall from the index once it is "
-            "built, and falls back to the full read while it builds.",
+            "'on' answers recall from an index beside each store, and reads every "
+            "memory until the index is ready. 'off' reads every memory. 'shadow' builds "
+            "the index but answers from the full read, to compare the two.",
             enum=list(MEMORY_INDEX_MODES),
         ),
     )
@@ -116,7 +115,7 @@ class MemoryIndexConfig:
 
     @classmethod
     def from_raw(cls, section: object) -> MemoryIndexConfig:
-        """Normalize: anything unreadable is the default (off)."""
+        """Normalize: anything unreadable is the default (on)."""
         if not isinstance(section, dict):
             return cls()
         mode, backend, exact_rows = (
@@ -127,7 +126,7 @@ class MemoryIndexConfig:
         if isinstance(exact_rows, bool) or not isinstance(exact_rows, int) or exact_rows < 0:
             exact_rows = MEMORY_INDEX_EXACT_ROWS_DEFAULT
         return cls(
-            mode=mode if mode in MEMORY_INDEX_MODES else "off",
+            mode=mode if mode in MEMORY_INDEX_MODES else "on",
             backend=backend.strip() if isinstance(backend, str) and backend.strip() else "local",
             exact_rows=exact_rows,
         )
@@ -1163,12 +1162,27 @@ class KnowledgeConfig:
             "0 removes the bound.",
         ),
     )
+    extraction_backend: str = field(
+        default="",
+        metadata=_meta(
+            "Extraction Harness",
+            "Agent harness the document-extraction LLM pool runs on, in "
+            "agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is "
+            "Default: the pool reads agent.acp_backend, except that a stored 'kiro' "
+            "runs Kiro CLI here even where chats run it on KAS. A pick moves only "
+            "this pool, never chats, background turns or Research Lab, and one "
+            "that cannot run a tool-less worker falls back as agent.acp_backend "
+            "does. With a pick, an empty extraction_model runs that harness's own "
+            "default model. A change applies at the next idle boundary.",
+        ),
+    )
     extraction_model: str = field(
         default="",
         metadata=_meta(
             "Extraction Model",
             "LLM model used for document extraction and summarization. Empty "
-            "uses the default model (agent.model). Set to a specific model id "
+            "uses the default model (agent.model; with extraction_backend set, that "
+            "harness's own default). Set to a specific model id "
             "(e.g. 'claude-haiku-4.5') to use a cheaper model for extraction "
             "without changing your chat default.",
         ),

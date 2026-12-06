@@ -500,6 +500,14 @@ async def _create(request: web.Request) -> web.Response:
         agent_kind = body.get("agent_kind", "")
         if not isinstance(agent_kind, str):
             raise sc.SessionControlError("agent_kind must be a string", code="invalid_field_type")
+        # The groups `include_memory` / `include_lessons` leave out of the new
+        # session; only a literal false leaves one out, and a non-boolean is refused.
+        from kiro_crew import session_context_scope
+
+        try:
+            context_withheld = session_context_scope.withheld_from(body)
+        except session_context_scope.ContextScopeRefused as exc:
+            raise sc.SessionControlError(str(exc), code="invalid_field_type") from None
         # Absent means "inherit the dispatching crewmate's"; present must be a
         # string, and the verb judges its value against the five levels.
         effort = body.get("reasoning_effort")
@@ -550,6 +558,7 @@ async def _create(request: web.Request) -> web.Response:
             backend=backend,
             # Typed and checked against the child's scope by `create_session`.
             trigger_skills=body.get("skills"),
+            context_withheld=context_withheld,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

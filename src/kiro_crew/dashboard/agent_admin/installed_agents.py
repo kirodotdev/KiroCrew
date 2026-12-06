@@ -263,6 +263,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
 
             def _write_sync() -> tuple[list[str], list[str], list[str]]:
                 retired_stores: list[str] = []
+                kept_stores: list[str | None] = []
                 # The names _mutate REALLY deleted -- a subset of the snapshot
                 # candidates, because an entry edited between the snapshot and
                 # the lock hold survives (see the comment inside _mutate).
@@ -318,7 +319,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                                 retired_stores.append(store_name)
                                 from kiro_crew.member_memory_adopt import stamp_former_owner
 
-                                stamp_former_owner(doc, snap_entry, aname)
+                                kept_stores.append(stamp_former_owner(doc, snap_entry, aname))
                             del agents[aname]
                             deleted_names.append(aname)
                             changed = True
@@ -331,8 +332,13 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                     # deleted: a snapshot candidate that survived (edited
                     # concurrently) keeps its team. Best-effort: the list route
                     # reconciles against the registry anyway.
+                    from kiro_crew.member_memory_adopt import stop_copies_of_deleted
+
                     for deleted_name in deleted_names:
                         teams_mod.drop_member(deleted_name)
+                    # And the copies into their kept stores, after the commit.
+                    for store in kept_stores:
+                        stop_copies_of_deleted(store)
 
                 with memory_store_namespace_lock():
                     update_config_locked(mutate=_mutate, after_write=_drop_pruned)

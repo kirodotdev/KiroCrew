@@ -611,6 +611,7 @@ const gateway = createGatewaySupervisor({
   // every spawn, exit, stop or switch to a remote gateway.
   onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
+  readInternalSecret,
 });
 
 // Shared single-use registry of downloads the renderer explicitly asked for.
@@ -952,6 +953,8 @@ app.whenReady().then(async () => {
     log: glog,
   });
   if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
+  // After the cache clear, so a restored window does not load from the cache it drops.
+  windows.connectionWindows.restore();
 
   // Each app's shortcut bindings, apart from the shell's own settings. A store that
   // cannot open leaves the host on an in-memory one.
@@ -1040,6 +1043,13 @@ app.on("before-quit", () => {
   }
   try {
     appWindowHost?.stop();
+  } catch {
+    // Best effort during quit.
+  }
+  // Every window is still open here on a relaunch's quit, so the connection
+  // windows are kept for the next launch to reopen; a user's Quit forgets them.
+  try {
+    windows.connectionWindows.rememberOnQuit(isRelaunching());
   } catch {
     // Best effort during quit.
   }

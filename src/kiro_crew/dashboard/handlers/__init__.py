@@ -316,6 +316,12 @@ from kiro_crew.dashboard.handlers.memory_admin import (  # noqa: E402, F401
     api_memory_retired_restore,
     api_memory_stores,
 )
+from kiro_crew.dashboard.handlers.memory_copy_jobs import (  # noqa: E402, F401
+    api_memory_copy_job_start,
+    api_memory_copy_job_undo,
+    api_memory_copy_jobs,
+    api_memory_copy_jobs_outgoing,
+)
 from kiro_crew.dashboard.handlers.memory_edit import (  # noqa: E402, F401
     api_memory_bulk_apply,
     api_memory_bulk_preview,
@@ -1152,6 +1158,7 @@ from kiro_crew.dashboard.handlers.onboarding_import import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.optimizer import (  # noqa: E402, F401
     handle_optimize,
+    handle_optimizer_instructions,
 )
 
 # The per-folder project-hooks choice (see ``kiro_crew.project_hooks_consent``).
