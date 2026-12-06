@@ -288,3 +288,133 @@ describe('the retry beside the stale-values band', () => {
     await waitFor(() => expect(queryByTestId('crew-dashboard-refetch-error-band')).toBeNull())
   })
 })
+
+/**
+ * THE BAND LEAVES WITH A LATER PAGE READ.
+ *
+ * Every page read (the fallback read, a write or fold frame's read, the reconnect
+ * read) brings a whole, current read, which the tab posts into the open document. One
+ * that started after the failed ask and landed is the read the band says never came,
+ * so the band goes with it. A read already out when the ask failed may predate the
+ * gap, and a read that fails brings nothing, so neither clears it.
+ */
+describe('the stale-values band after a later page read', () => {
+  beforeEach(() => {
+    memberDashboard.mockReset()
+    memberDashboardRefetch.mockReset()
+    aliveArmed.length = 0
+  })
+
+  /** A page read whose data island carries `boards`, as the gateway composes it. */
+  const withValues = (boards: number, generation: string) => ({
+    ...answer('page-one'),
+    rendered_html: `<script type="application/json" id="kirocrew-dashboard-data">${JSON.stringify({ fields: { boards }, version: 1, generation })}</script><p>page</p>`,
+  })
+
+  /** Render a page that takes refills, and stub its window. */
+  const pageUp = async () => {
+    memberDashboard.mockResolvedValue(withValues(1, 'gen-a'))
+    const rendered = renderWithProviders(
+      <CrewDynamicDashboard target={{ kind: 'member', slug: 'atlas', member: 'Atlas' }} displayName="Atlas" />,
+    )
+    const frame = await mountedFrame(rendered.container)
+    const posted: Array<{ type?: string; read?: { fields?: { boards?: number } } }> = []
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (message: (typeof posted)[number]) => posted.push(message) },
+    })
+    await act(async () => {
+      const ready = new MessageEvent('message', { data: { type: 'kirocrew-dashboard:ready', refill: true } })
+      Object.defineProperty(ready, 'source', { value: frame.contentWindow })
+      window.dispatchEvent(ready)
+      await drain()
+    })
+    /** The dashboard query has no read out and its last read ended with `status`. */
+    const readEnded = (status: 'success' | 'error') =>
+      waitFor(() => {
+        const [query] = rendered.queryClient.getQueryCache().findAll({ queryKey: ['member-dashboard', 'atlas'] })
+        expect([query?.state.fetchStatus, query?.state.status]).toEqual(['idle', status])
+      })
+    /** Start a page read and hold it open; returns the function that ends it. */
+    const startRead = async () => {
+      const reads = memberDashboard.mock.calls.length
+      let end: (outcome: { value?: unknown; error?: unknown }) => void = () => {}
+      memberDashboard.mockReturnValue(new Promise((resolve, reject) => {
+        end = ({ value, error }) => (error ? reject(error) : resolve(value))
+      }))
+      await act(async () => {
+        void rendered.queryClient.invalidateQueries({ queryKey: ['member-dashboard', 'atlas'] })
+        await drain()
+      })
+      await waitFor(() => expect(memberDashboard.mock.calls.length).toBe(reads + 1))
+      return async (outcome: { value?: unknown; error?: unknown }) => {
+        await act(async () => {
+          end(outcome)
+          await drain()
+        })
+        await readEnded(outcome.error ? 'error' : 'success')
+      }
+    }
+    const ask = async () => {
+      await act(async () => {
+        askForAWholeRead(frame)
+        await drain()
+      })
+    }
+    return { ...rendered, posted, startRead, ask }
+  }
+
+  it('clears once a read that started after the failed ask lands in the page', async () => {
+    const { posted, startRead, ask, getByTestId, queryByTestId } = await pageUp()
+    memberDashboardRefetch.mockRejectedValue(new Error('no_live_page'))
+    await ask()
+    await waitFor(() => getByTestId('crew-dashboard-refetch-error-band'))
+
+    const endRead = await startRead()
+    expect(queryByTestId('crew-dashboard-refetch-error-band')).not.toBeNull()
+    await endRead({ value: withValues(2, 'gen-b') })
+
+    await waitFor(() =>
+      expect(posted.some((m) => m.type === DATA_MESSAGE_TYPE && m.read?.fields?.boards === 2)).toBe(true),
+    )
+    await waitFor(() => expect(queryByTestId('crew-dashboard-refetch-error-band')).toBeNull())
+
+    // With it gone, a read that then fails is reported by the read-error band again.
+    const endFailing = await startRead()
+    await endFailing({ error: new Error('offline') })
+    await waitFor(() => getByTestId('crew-dashboard-read-error-band'))
+  })
+
+  it('stays while the later read fails', async () => {
+    const { startRead, ask, getByTestId, queryByTestId } = await pageUp()
+    memberDashboardRefetch.mockRejectedValue(new Error('no_live_page'))
+    await ask()
+    await waitFor(() => getByTestId('crew-dashboard-refetch-error-band'))
+
+    const endRead = await startRead()
+    await endRead({ error: new Error('offline') })
+
+    expect(queryByTestId('crew-dashboard-refetch-error-band')).not.toBeNull()
+  })
+
+  it('stays for a read that was already out when the ask failed', async () => {
+    const { posted, startRead, getByTestId, queryByTestId, ask } = await pageUp()
+    let failAsk: (reason: unknown) => void = () => {}
+    memberDashboardRefetch.mockReturnValue(new Promise((_resolve, reject) => { failAsk = reject }))
+    await ask()
+    const endRead = await startRead()
+    await act(async () => {
+      failAsk(new Error('no_live_page'))
+      await drain()
+    })
+    await waitFor(() => getByTestId('crew-dashboard-refetch-error-band'))
+
+    await endRead({ value: withValues(2, 'gen-b') })
+
+    // The render that took the read has run: its values were posted into the page.
+    await waitFor(() =>
+      expect(posted.some((m) => m.type === DATA_MESSAGE_TYPE && m.read?.fields?.boards === 2)).toBe(true),
+    )
+    expect(queryByTestId('crew-dashboard-refetch-error-band')).not.toBeNull()
+  })
+})
