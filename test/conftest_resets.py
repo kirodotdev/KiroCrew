@@ -1139,6 +1139,20 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
 
 
 @per_test_guard
+def _isolate_cron_auto_vouch_state(_floor_monkeypatch):
+    """Start each test with the cron approval record's process state cold.
+
+    A load that could not read the record sets ``_auto_withheld`` and remembers
+    the grants it could not check; a later test must not inherit either.
+    """
+    auto_vouch = sys.modules.get("kiro_crew.cron_service.auto_vouch")
+    if auto_vouch is None:
+        return
+    _floor_monkeypatch.setattr(auto_vouch, "_auto_withheld", False)
+    _floor_monkeypatch.setattr(auto_vouch, "_unchecked", {})
+
+
+@per_test_guard
 def _isolate_member_records_seal(_floor_monkeypatch):
     member_records = sys.modules.get("kiro_crew.member_records")
     if member_records is None:

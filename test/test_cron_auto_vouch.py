@@ -393,27 +393,48 @@ def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
-def test_a_failed_narrowing_saves_and_the_next_sync_narrows(tmp_path, _floor_monkeypatch):
-    """The change landed, so the caller is told so (a retried add would duplicate)."""
+def test_a_revocation_is_durable_even_when_the_final_narrowing_fails(tmp_path, _floor_monkeypatch):
+    """The revoked MAC goes before the save returns; only the cleanup pass fails."""
     job_id = _owner_auto_job(tmp_path)
+    old_record = _store(tmp_path)["jobs"][0]
+    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
+    data = json.loads(vouch.read_text())
+    data["macs"].append("0" * 64)  # an older saved form the cleanup pass would drop
+    vouch.write_text(json.dumps(data))
     svc = CronService(base_dir=tmp_path)
     real = auto_vouch._write_vouched
+    calls = []
 
     def flaky(store_dir, macs):
-        if not set(macs):  # turning the only grant off narrows to an empty record
+        calls.append(1)
+        if len(calls) == 2:  # the cleanup pass after the store write
             raise OSError("disk full")
         real(store_dir, macs)
 
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", flaky)
-    assert svc.update_job(job_id, approval_mode="") is not None  # no error
-    assert _store(tmp_path)["jobs"][0].get("approval_mode", "") == ""
+    assert svc.update_job(job_id, approval_mode="") is not None  # no error: it landed
+    assert len(calls) == 2
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
-    with svc._file_lock():
-        svc._sync()  # the next store sync (each scheduler tick) drops the revoked MAC
     data = _store(tmp_path)
-    data["jobs"][0] = {**data["jobs"][0], "approval_mode": "auto"}
+    data["jobs"][0] = old_record  # the earlier granted version put back
     _write_store(tmp_path, data)
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def test_a_failed_first_record_write_saves_nothing(tmp_path, _floor_monkeypatch):
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    job_id = _owner_auto_job(tmp_path)
+    before = (tmp_path / "crons.json").read_bytes()
+    svc = CronService(base_dir=tmp_path)
+
+    def broken(store_dir, macs):
+        raise OSError("disk full")
+
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", broken)
+    with pytest.raises(CronStoreBusy):
+        svc.update_job(job_id, approval_mode="")
+    assert (tmp_path / "crons.json").read_bytes() == before
 
 
 def _needs_chmod():
@@ -496,6 +517,36 @@ def test_a_grant_loaded_while_unchecked_is_not_signed_after_recovery(tmp_path):
     fresh = CronService(base_dir=tmp_path)
     assert _job(fresh, "planted1").approval_mode == ""
     assert _job(fresh, owner_id).approval_mode == "auto"
+
+
+def test_a_failed_update_keeps_an_unchecked_grant_unsigned(tmp_path, _floor_monkeypatch):
+    """A save that fails leaves the unchecked bookkeeping as it was."""
+    import kiro_crew.atomic_write as aw
+
+    _needs_chmod()
+    _owner_auto_job(tmp_path)
+    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
+    vouch.chmod(0)
+    try:
+        data = _store(tmp_path)
+        data["jobs"].append(_planted())
+        _write_store(tmp_path, data)
+        svc = CronService(base_dir=tmp_path)  # loaded while it cannot be checked
+    finally:
+        vouch.chmod(0o600)
+    real = aw.atomic_write
+
+    def store_fails(path, *a, **k):
+        if Path(path).name == "crons.json":
+            raise OSError("disk full")
+        return real(path, *a, **k)
+
+    _floor_monkeypatch.setattr(aw, "atomic_write", store_fails)
+    with pytest.raises(OSError):
+        svc.update_job("planted1", approval_mode="")
+    _floor_monkeypatch.setattr(aw, "atomic_write", real)
+    svc.add_job(name="later", message="hi", every_secs=3600)  # an unrelated save
+    assert _job(CronService(base_dir=tmp_path), "planted1").approval_mode == ""
 
 
 def test_editing_only_last_error_of_an_auto_job_drops_its_auto(tmp_path):

@@ -338,6 +338,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _isolate_advertised_model_cache,
     _isolate_builtin_manifest_listing,
     _isolate_context_store_caches,
+    _isolate_cron_auto_vouch_state,
     _isolate_display_verdicts,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,

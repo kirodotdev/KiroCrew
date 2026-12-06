@@ -794,9 +794,8 @@ def _running_since() -> dict[str, float]:
 
 def _cron_dispatch(args: argparse.Namespace) -> None:
     """Dispatch cron subcommands: list, add, remove, pause, resume."""
-    from kiro_crew.cron_service.auto_vouch import withheld_note
-
     from kiro_crew.cron import job_zone_name
+    from kiro_crew.cron_service.auto_vouch import withheld_note
 
     action = getattr(args, "cron_action", None)
     if action not in (

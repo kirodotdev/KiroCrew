@@ -80,10 +80,6 @@ _auto_withheld = False
 #: checked. A later save does not sign them unless their record was already vouched
 #: or the owner set their approval since, so a grant never checked is never signed.
 _unchecked: dict[str, set[str]] = {}
-
-#: Per store directory, MACs a failed narrowing should have dropped. The next store
-#: sync (under the store lock) drops them, so a revoked grant does not stay vouched.
-_pending_drop: dict[str, set[str]] = {}
 _MAC_LABEL = b"kirocrew-cron-auto-vouch-v1"
 
 #: The note a stripped job carries on the Schedule page until its next run.
@@ -423,16 +419,16 @@ def strip_unvouched_records(store_dir: Path, records: list[Any]) -> list[str]:
 def publish_store(store_dir: Path, path: Path, document: str) -> None:
     """Write *document* to the store at *path*, vouching its granted records.
 
-    The vouch is written BEFORE the store (old and new MACs), so a reader that sees
-    the new store already finds it vouched, then narrowed to the new MACs, so an
-    older version of a record cannot be put back. Caller holds the store lock.
-    Inside a sandbox, or where the vouch is unreadable, only the store is written.
-    A vouch write that fails before the store write raises :class:`VouchWriteFailed`
-    (a retryable ``CronStoreBusy``) and nothing changed. A failed narrowing after it
-    is logged and the save succeeds (a retried add would duplicate the job); the
-    next store sync drops the MACs it left (:func:`retry_pending_drop`). A grant
-    loaded while the record could not be checked is signed only when its record was
-    already vouched or the owner set its approval since (:func:`mark_checked`).
+    Caller holds the store lock. One record write comes BEFORE the store write: it
+    adds the new grants and drops the MACs of the granted records now on disk that
+    *document* replaces or revokes, so a revocation is durable before the save
+    returns and the record never vouches a version that is gone. A best-effort pass
+    after the store write then narrows the record to the new grants exactly, which
+    also drops older saved forms (:func:`vouch_loaded_jobs`). A failed first write
+    raises :class:`VouchWriteFailed` (a retryable ``CronStoreBusy``) and nothing
+    changed. Inside a sandbox, or where the vouch cannot be read, only the store is
+    written. A grant loaded while the record could not be checked is signed only
+    when its record was already vouched, until a save writes that job without one.
     """
     from kiro_crew.atomic_write import atomic_write
 
@@ -440,66 +436,54 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
         atomic_write(path, document, fsync=True)
         return
     unchecked = _unchecked.get(str(store_dir), set())
+    records = _records_of(document)
     try:
         key = _mac_key()
-        macs = {str(r.get("id")): _mac(key, r) for r in _records_of(document) if _granted(r)}
+        macs = {str(r.get("id")): _mac(key, r) for r in records if _granted(r)}
         with _vouch_lock(store_dir):
             old = _read_vouched(store_dir)
+            on_disk: set[str] = set()
+            if old:  # only a vouched grant can need revoking
+                try:
+                    on_disk = _granted_macs(key, _records_of(path.read_bytes()))
+                except OSError:
+                    # The cleanup pass below still narrows; the store write decides.
+                    logger.warning("cron auto vouch: could not read the store to revoke")
             new = {
                 mac
                 for jid, mac in macs.items()
                 if jid not in unchecked or (old is not None and mac in old)
             }
-            union = new | (old or set())
+            staged = new | ((old or set()) - (on_disk - new))
             # Most saves change no grant, so they write nothing here.
-            if old is None or union != old:
-                _write_vouched(store_dir, union)
+            if old is None or staged != old:
+                _write_vouched(store_dir, staged)
     except _CannotJudge:
         logger.info("cron auto vouch: cannot read the vouch here; store saved unvouched")
         atomic_write(path, document, fsync=True)
         return
     except Exception as exc:  # noqa: BLE001 - nothing was written yet
         raise VouchWriteFailed() from exc
-    atomic_write(path, document, fsync=True)
-    if union == new:
-        _pending_drop.pop(str(store_dir), None)
+    try:
+        atomic_write(path, document, fsync=True)
+    except BaseException:
+        if old is not None and staged != old:
+            try:  # the store kept its old records: put their record back
+                with _vouch_lock(store_dir):
+                    _write_vouched(store_dir, old)
+            except Exception:  # noqa: BLE001 - the store error is the one to raise
+                logger.warning("cron auto vouch: could not restore the record", exc_info=True)
+        raise
+    if unchecked:
+        still = {str(r.get("id")) for r in records if _granted(r)}
+        unchecked &= still
+    if staged == new:
         return
     try:
         with _vouch_lock(store_dir):
             _write_vouched(store_dir, new)
-        _pending_drop.pop(str(store_dir), None)
-    except Exception:  # noqa: BLE001 - the save landed; the drop is retried
-        # shortcut: a revoked grant stays vouched until the next store sync drops it
-        # (seconds), or until a later save if this process exits first.
-        _pending_drop.setdefault(str(store_dir), set()).update(union - new)
-        logger.error("cron auto vouch: could not narrow the record; retrying", exc_info=True)
-
-
-def mark_checked(job_id: str) -> None:
-    """The owner set *job_id*'s approval through Kiro Crew: its grant may be signed."""
-    for ids in _unchecked.values():
-        ids.discard(job_id)
-
-
-def retry_pending_drop(store_dir: Path) -> None:
-    """Drop the MACs a failed narrowing left vouched. Never raises.
-
-    Caller holds the store lock, so no save sits between its two record writes;
-    tries the vouch lock once.
-    """
-    drop = _pending_drop.get(str(store_dir))
-    if not drop or _inside_sandbox():
-        return
-    try:
-        with _vouch_lock(store_dir, wait=False) as held:
-            if not held:
-                return
-            vouched = _read_vouched(store_dir)
-            if vouched is not None and vouched & drop:
-                _write_vouched(store_dir, vouched - drop)
-        _pending_drop.pop(str(store_dir), None)
-    except Exception:  # noqa: BLE001 - the next sync tries again
-        logger.error("cron auto vouch: could not narrow the record; retrying", exc_info=True)
+    except Exception:  # noqa: BLE001 - revocations already landed above
+        logger.warning("cron auto vouch: could not narrow the record", exc_info=True)
 
 
 class VouchWriteFailed(CronStoreBusy):
