@@ -117,9 +117,7 @@ def _harness(monkeypatch):
     return calls, (set_current, set_disable_result, set_denied)
 
 
-# ---------------------------------------------------------------------------
 # Transition: newly-enabled hook app -> load
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -163,9 +161,7 @@ async def test_dashboard_enable_already_recorded_leaves_nothing_to_do(_harness):
     assert calls == []
 
 
-# ---------------------------------------------------------------------------
 # Admission re-check under the lock (revive during trust withdrawal)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -642,9 +638,7 @@ async def test_denied_reinstall_retries_when_teardown_unsettled(_harness):
     assert calls == [("disable", "watchtower")], "must retry, not proceed to enable"
 
 
-# ---------------------------------------------------------------------------
 # Transition: loaded app disabled / uninstalled -> teardown
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -813,9 +807,7 @@ async def test_retained_startup_hook_defers_teardown(_harness):
     assert hi.loaded_hook_signature("watchtower") is not None  # kept for retry
 
 
-# ---------------------------------------------------------------------------
 # Transition: reinstall of new code under a still-enabled app -> evict + reimport
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -1119,9 +1111,7 @@ async def test_reload_tears_down_from_retained_not_replacement_manifest(_harness
     )
 
 
-# ---------------------------------------------------------------------------
 # Signature is hook-identity only (no reload on unrelated metadata edit)
-# ---------------------------------------------------------------------------
 
 
 def test_signature_ignores_installed_json_and_matches_on_hook_identity():

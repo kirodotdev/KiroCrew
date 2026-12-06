@@ -40,9 +40,7 @@ def _config(mode: str = "off", **overrides: str) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
 # Config
-# ---------------------------------------------------------------------------
 
 
 class TestConfig:
@@ -107,9 +105,7 @@ class TestEffectiveMode:
         assert auto_update.checks_wanted(_config("on"))
 
 
-# ---------------------------------------------------------------------------
 # Permission widening
-# ---------------------------------------------------------------------------
 
 
 class TestWidenedPermissions:
@@ -270,9 +266,7 @@ class TestUpdateAppRefusal:
         assert "could not be read" in result.error
 
 
-# ---------------------------------------------------------------------------
 # Candidates and the idle check
-# ---------------------------------------------------------------------------
 
 
 def _installed(name: str, version: str, *, source: str = "", lifecycle: str = "gateway") -> dict:
@@ -533,9 +527,7 @@ class TestBusyReason:
         assert seen == ["one of its jobs is running"]
 
 
-# ---------------------------------------------------------------------------
 # Outcomes, notes and the ledger
-# ---------------------------------------------------------------------------
 
 
 class _State:
@@ -955,9 +947,7 @@ class TestRunForever:
         assert set(sleeps[1:]) == {auto_update.POLL_SECS}
 
 
-# ---------------------------------------------------------------------------
 # The listing-driven note
-# ---------------------------------------------------------------------------
 
 
 class TestUpdateNotifyHandOff:
@@ -1008,9 +998,7 @@ class TestUpdateNotifyHandOff:
         assert all("actions" not in n for n in self._notes(_config("off")))
 
 
-# ---------------------------------------------------------------------------
 # Review hardening: failed ledger writes, the locked re-checks
-# ---------------------------------------------------------------------------
 
 
 class TestLedgerWriteFailure:
