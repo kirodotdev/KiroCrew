@@ -910,10 +910,7 @@ step's `actions` list. Stop
 reads "Stop run" (`apps.workflows.kas.stop_run`, the words its confirm's own
 button carries) even where the other controls are icons, as a plain button
 in the widget's text colour with a grey outline that turns red only on hover,
-and it never animates. Stop run, Delete and Run again ask for a confirm first;
-one a run's "..." menu item opens takes focus once the menu has closed and
-hands it back to that "..." when it closes (`useMenuOpensDialog`,
-`ConfirmOptions.returnFocusTo`). A failed control, approval answer,
+and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to, titled with what failed and with the reason as it came as
 its message: "Workflow request failed" for a refused run, step or loop control,

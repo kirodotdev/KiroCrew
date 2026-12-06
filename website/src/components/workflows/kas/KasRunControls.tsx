@@ -9,20 +9,18 @@
  * the group's one place), and can keep some controls in the menu only
  * (`menuOnly`). Stop, Delete and Run again are confirmed first, from a button
  * or a menu item alike, and an open Stop confirm is withdrawn once the run can
- * no longer stop. A confirm a menu item opens takes focus once the menu has
- * closed and hands it back to the menu's trigger (`useMenuOpensDialog`).
+ * no longer stop.
  *
  * The hook hands back the group and the last failed control's message
  * separately, so each surface places the failure where its layout has room.
  */
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 import { Loader2, MessageSquare, MoreHorizontal, Pause, Play, PlugZap, RotateCcw, RotateCw, Square, Trash2, type LucideIcon } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import { Btn, IconButton } from '../../../components/ui'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
-import { useMenuOpensDialog } from '../../../hooks/useMenuOpensDialog'
 import { i18nT } from '../../../i18n/t'
 import { ROW_BUTTONS, canStop, runControlIds, runTitle, type KasRunControlId } from './kasModel'
 import { useWithdrawStaleStop } from './KasRunBits'
@@ -80,7 +78,6 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
   const { control, reconnect } = useKasRunActions()
   const { retry, restart } = useKasParityActions()
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
-  const layer = useMenuOpensDialog()
   const stopAsk = useWithdrawStaleStop(canStop(row), withdraw)
   const title = runTitle(row)
   const workflowId = row.workflowId
@@ -90,9 +87,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     (restart.isPending && restart.variables?.workflowId === workflowId)
   const act = (action: 'pause' | 'resume' | 'cancel' | 'delete') => control.mutate({ workflowId, action })
 
-  // Each confirm takes where focus goes when it closes: a menu item's passes the
-  // menu's opener, a button's nothing (the confirm returns focus to it itself).
-  const stop = async (returnFocusTo?: RefObject<HTMLElement | null>) => {
+  const stop = async () => {
     stopAsk.current = true
     let ok = false
     try {
@@ -105,7 +100,6 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
           </>
         ),
         confirmLabel: i18nT('apps.workflows.kas.stop_run'),
-        returnFocusTo,
       })
     } finally {
       stopAsk.current = false
@@ -114,7 +108,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     // so a yes here was given to a run that could still be stopped.
     if (ok) act('cancel')
   }
-  const remove = async (returnFocusTo?: RefObject<HTMLElement | null>) => {
+  const remove = async () => {
     const ok = await confirm({
       title: i18nT('apps.workflows.kas.delete_title'),
       body: (
@@ -124,11 +118,10 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
         </>
       ),
       confirmLabel: i18nT('apps.workflows.kas.delete_run'),
-      returnFocusTo,
     })
     if (ok) act('delete')
   }
-  const again = async (returnFocusTo?: RefObject<HTMLElement | null>) => {
+  const again = async () => {
     const ok = await confirm({
       title: i18nT('apps.workflows.kas.run_again_title'),
       body: (
@@ -138,15 +131,8 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
         </>
       ),
       confirmLabel: i18nT('apps.workflows.kas.run_again'),
-      returnFocusTo,
     })
     if (ok) restart.mutate({ workflowId })
-  }
-  // The controls whose menu item opens a confirm, given the menu's opener.
-  const confirmFromMenu: Partial<Record<KasRunControlId, () => void>> = {
-    stop: () => void stop(layer.openerRef),
-    delete: () => void remove(layer.openerRef),
-    restart: () => void again(layer.openerRef),
   }
 
   const ids = runControlIds(row, { chatLinks: !!onOpenChat, recovery, remove: withDelete, stopOnly })
@@ -242,22 +228,21 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           {look === 'icon' ? (
-            <IconButton aria-label={moreLabel} data-testid="kas-run-more" onPointerDown={layer.rememberOpener} onKeyDown={layer.rememberOpener} onClick={layer.rememberOpener}>
+            <IconButton aria-label={moreLabel} data-testid="kas-run-more">
               <MoreHorizontal size={13} aria-hidden="true" />
             </IconButton>
           ) : (
-            <Btn className="!px-1.5" aria-label={moreLabel} title={moreLabel} data-testid="kas-run-more" onPointerDown={layer.rememberOpener} onKeyDown={layer.rememberOpener} onClick={layer.rememberOpener}>
+            <Btn className="!px-1.5" aria-label={moreLabel} title={moreLabel} data-testid="kas-run-more">
               <MoreHorizontal size={14} aria-hidden="true" />
             </Btn>
           )}
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" onCloseAutoFocus={layer.onCloseAutoFocus}>
+        <DropdownMenuContent align="end">
           {more.map(id => {
             const spec = specs[id]
             if (!spec) return null
-            const opensConfirm = confirmFromMenu[id]
             return (
-              <DropdownMenuItem key={id} onSelect={opensConfirm ? () => layer.openLayer(opensConfirm) : spec.run} disabled={disabledFor(id)} title={spec.title} data-control={id}>
+              <DropdownMenuItem key={id} onSelect={spec.run} disabled={disabledFor(id)} title={spec.title} data-control={id}>
                 <spec.Icon size={13} className={`shrink-0 ${spec.danger ? 'text-danger' : 'text-muted'}`} aria-hidden="true" />
                 <span>{spec.label}</span>
               </DropdownMenuItem>
