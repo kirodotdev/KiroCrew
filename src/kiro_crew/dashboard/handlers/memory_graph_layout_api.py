@@ -501,6 +501,11 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
             try:
                 ids = memory_edit._with_box(tier, filters, q, meaning=mode == "meaning")
             except memory_edit.MemoryEditError as exc:
+                # More boxes than this build has discs: the box was drawn on another
+                # build. The reply names this one, so the page takes its other-build
+                # path (clear the box, draw anew) instead of a refusal Retry cannot clear.
+                if exc.code == memory_edit.BOX_MORE_THAN_DISCS:
+                    return {"status": STATUS_READY, "count": 0, "layout": filters["box_layout"]}
                 # A batch of the catch-up placed rows between the two reads: the box
                 # is read again at the newer revision.
                 if exc.code != "stale_memory_box" or attempt == _SELECT_TRIES - 1:

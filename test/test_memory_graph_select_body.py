@@ -1,8 +1,9 @@
 """A box select's body (``POST /api/memory/graph/select``) and the Memories
 list's box hand-off (``POST /api/memory/records``): each refuses a malformed
-body, a body past its cap, more discs than the layout has, an undeclared store,
+body, a body past its cap, an undeclared store,
 and a box in a list's query string, at the same owner gate as the other graph
-routes."""
+routes. A select naming more discs than the layout has names the current build;
+the hand-off refuses it."""
 
 from __future__ import annotations
 
@@ -125,9 +126,13 @@ async def test_repeated_kinds_reach_the_layout_file_once_each(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_select_naming_more_discs_than_the_layout_has_is_refused(env):
+async def test_a_select_naming_more_discs_than_the_layout_has_names_the_build(env):
+    """More boxes than the layout has discs is a box drawn on another build (a
+    rebuild with fewer discs): the select names the current build with no count,
+    so the page takes its other-build path instead of a refusal Retry cannot clear.
+    The hand-off, which names the build it was counted at, still refuses."""
     _seed(_tier(env, "member-alice"), 5)
-    await _ready(env, "member-alice")
+    layout = (await _ready(env, "member-alice"))["layout"]
     boxes = await _everywhere(env, "member-alice")
     spare = max(b[0] for b in boxes) + 1
     response = await api.api_memory_graph_select(
@@ -138,10 +143,9 @@ async def test_a_select_naming_more_discs_than_the_layout_has_is_refused(env):
             owner=True,
         )
     )
-    assert response.status == 400, response.text
-    assert json.loads(response.text)["error"] in BASE_TEXTS
+    assert response.status == 200, response.text
+    assert json.loads(response.text) == {"status": "ready", "count": 0, "layout": layout}
     # The hand-off refuses the same boxes before it lists anything.
-    layout = (await _ready(env, "member-alice"))["layout"]
     listed = await _records(
         env, "member-alice", box=[*boxes, [spare, 0, 0, 1, 1]], box_layout=layout
     )

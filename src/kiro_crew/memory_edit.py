@@ -34,6 +34,10 @@ _KINDS = {"all", "fact", "directive", "episode"}
 _PROTECTED_FIELDS = {"repo_scope", "scope", "source", "source_ref", "derived_from", "category"}
 
 
+#: The code of a box refused for naming more discs than the layout file has.
+BOX_MORE_THAN_DISCS = "memory_box_more_than_discs"
+
+
 class MemoryEditError(ValueError):
     def __init__(self, message: str, code: str = "invalid_memory_edit", status: int = 400):
         super().__init__(message)
@@ -156,7 +160,7 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
         return filters
     from kiro_crew import memory_graph_forgotten, memory_graph_selection
     from kiro_crew.memory_graph_service import graph_for
-    from kiro_crew.memory_graph_sidecar import TooManyDiscs
+    from kiro_crew.memory_graph_sidecar import MoreBoxesThanDiscs, TooManyDiscs
 
     graph = graph_for(Path(store._db_path))
     kinds = filters.get("box_kinds") or None
@@ -181,6 +185,8 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
             found = graph.sidecar.ids_at_revision(
                 str(filters.get("box_layout")), [tuple(b) for b in boxes], kinds or None
             )
+        except MoreBoxesThanDiscs:
+            raise MemoryEditError("Invalid memory filter.", BOX_MORE_THAN_DISCS) from None
         except TooManyDiscs:
             raise MemoryEditError("Invalid memory filter.") from None
         if found is None:
