@@ -91,9 +91,40 @@ class Held:
         monkeypatch.setattr(memory_graph_service.StoreGraph, "_reconcile", held)
 
 
-def _passes(monkeypatch) -> list[int]:
+class Counted(list):
+    """A list a test can wait on: each append wakes a waiter (``wait_len``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._grew = threading.Condition()
+
+    def append(self, item) -> None:  # type: ignore[override]
+        with self._grew:
+            super().append(item)
+            self._grew.notify_all()
+
+    def wait_len(self, n: int, timeout: float = WAIT) -> bool:
+        with self._grew:
+            return self._grew.wait_for(lambda: len(self) >= n, timeout)
+
+
+class Stopping(threading.Condition):
+    """The graph's wake condition: ``stop()`` notifies it right after it sets its
+    flag, so ``stopped`` is set at that exact point (install it once the work
+    the test waits on is in hand, so no earlier notify counts)."""
+
+    def __init__(self, lock) -> None:
+        super().__init__(lock)
+        self.stopped = threading.Event()
+
+    def notify_all(self) -> None:
+        super().notify_all()
+        self.stopped.set()
+
+
+def _passes(monkeypatch) -> Counted:
     """Count every upkeep pass that runs."""
-    calls: list[int] = []
+    calls = Counted()
     real = memory_graph_service.StoreGraph._pass
 
     def counted(graph, *args):
@@ -133,13 +164,6 @@ def _in_topics(tier, keys: list[str]) -> None:
                 f"UPDATE {table} SET embedding = ? WHERE key = ?", (struct.pack("4f", *v), key)
             )
         tier.db.commit()
-
-
-def _until(check, what: str) -> None:
-    deadline = time.monotonic() + WAIT
-    while not check():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.01)
 
 
 @pytest.mark.asyncio
@@ -258,12 +282,29 @@ async def test_a_read_during_the_pass_waits_for_one_batch_at_most(env, monkeypat
     graph.serve(tier)
     assert entered.wait(WAIT)
     assert graph._upkeep.locked()
+    held = graph.sidecar._lock
+    assert held.locked(), "the pass holds the file's lock inside its write"
+    reached = threading.Event()
+
+    class Spy:
+        # The pass leaves through the lock it entered; the reader comes through here.
+        def __enter__(self):
+            reached.set()
+            return held.__enter__()
+
+        def __exit__(self, *exc):
+            return held.__exit__(*exc)
+
+    monkeypatch.setattr(graph.sidecar, "_lock", Spy())
     answered = threading.Event()
     reader = threading.Thread(target=lambda: (graph.sidecar.clusters(), answered.set()))
     gates.threads.append(reader)
     reader.start()
-    # It waits for the one write in hand, and only as long as that write.
-    assert not answered.wait(0.3)
+    # It waits for the one write in hand, and only as long as that write: it has
+    # reached the lock, which the pass still holds, and has not answered.
+    assert reached.wait(WAIT)
+    assert held.locked()
+    assert not answered.is_set()
     release.set()
     assert answered.wait(10)
     assert graph._worker is not None or len(graph.sidecar.ids_in_box(BOX)) == 35
@@ -298,11 +339,12 @@ async def test_a_stop_ends_the_catch_up_at_its_next_batch(env, monkeypatch, gate
     graph.serve(tier)
     assert entered.wait(WAIT)
     worker = graph._worker
+    graph._wake = Stopping(graph._lock)
     stopper = threading.Thread(target=graph.stop)
     gates.threads.append(stopper)
     stopper.start()
     # Released only once stop() has set its flag, so the batch in hand is the last.
-    _until(lambda: graph._closed, "stop() to set its flag")
+    assert graph._wake.stopped.wait(WAIT) and graph._closed
     release.set()
     stopper.join(WAIT)
 
@@ -341,7 +383,7 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
     db.commit()
     db.close()
     dot = f"{x - 0.5},{y - 0.5},{x + 0.5},{y + 0.5}"
-    frames: list[str] = []
+    frames = Counted()
 
     class Socket:
         closed = False
@@ -372,10 +414,8 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
         )
         assert recall.status == 200
         out.append(recall.text)
-        for _ in range(300):
-            if len(frames) > sent:
-                break
-            await asyncio.sleep(0.01)
+        # The frame is sent off the request's own path: wait for it, bounded.
+        await asyncio.to_thread(frames.wait_len, sent + 1)
         out.extend(frames[sent:])
         return out
 
@@ -490,14 +530,11 @@ async def test_a_store_written_all_the_time_keeps_its_names_and_refresh_ends(
     asked = body["pass_asked"]
     assert asked > body["pass_done"]
     held.release.set()
-    for _ in range(50):
-        if body["pass_done"] >= asked:
-            break
-        written()
-        await asyncio.sleep(0.1)
-        body = json.loads(await _send(env, api.api_memory_graph_overview, poll="1"))
-    assert body["pass_done"] >= asked, "Refresh's wait ends"
+    # A write while the pass runs; the page then polls once that pass has ended.
+    written()
     await settle(tier._db_path)
+    body = json.loads(await _send(env, api.api_memory_graph_overview, poll="1"))
+    assert body["pass_done"] >= asked, "Refresh's wait ends"
     assert len(passes) == opened + 1
     # After the pass that removed it, the other topics are named again, and the
     # forgotten memory's words are still in no reply.
@@ -576,7 +613,7 @@ async def test_an_ask_as_the_worker_ends_starts_a_new_worker(env, monkeypatch):
     monkeypatch.setattr(memory_graph_service.StoreGraph, "_take_work", take_work)
     graph.serve(tier)
     # The second pass is the event: wait for it (bounded), then for its worker to end.
-    _until(lambda: len(passes) == 2, "the pass the late ask starts")
+    assert passes.wait_len(2), "the pass the late ask starts"
     await settle(tier._db_path)
     assert len(passes) == 2
 
@@ -590,10 +627,11 @@ async def test_forget_graphs_stops_a_graph_before_a_lookup_can_make_another(
     held = Held(monkeypatch, gates)
     graph.serve(tier)
     assert held.entered.wait(WAIT)
+    graph._wake = Stopping(graph._lock)
     forgetter = threading.Thread(target=memory_graph_service.forget_graphs)
     gates.threads.append(forgetter)
     forgetter.start()
-    _until(lambda: graph._closed, "the stop")
+    assert graph._wake.stopped.wait(WAIT) and graph._closed
     # While the stop waits for the pass, the store still has its one graph.
     assert memory_graph_service.graph_for(Path(tier._db_path)) is graph
     held.release.set()

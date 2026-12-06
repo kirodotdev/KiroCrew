@@ -151,7 +151,8 @@ async def test_the_overview_unnames_the_topic_of_a_memory_forgotten_while_names_
 @pytest.mark.asyncio
 async def test_every_route_that_answers_with_memories_passes_the_exit(env, monkeypatch):
     """With the exit answering that nothing is live, no route returns a memory:
-    a route that skips it fails here."""
+    a route that skips it fails here. The overview's topic names are the one
+    exception, named here with the mechanism they pass instead."""
     await _ready(env)
     monkeypatch.setattr(forgotten, "only_live", lambda graph, ids: set())
     dots = await _get(env, api.api_memory_graph_nodes, bbox=EVERYWHERE, fields="dots")
@@ -160,3 +161,19 @@ async def test_every_route_that_answers_with_memories_passes_the_exit(env, monke
     box = await _get(env, api.api_memory_graph_select, bbox=EVERYWHERE)
     returned = (dots["nodes"], full["nodes"], hits["matches"], hits["total"], box["count"])
     assert returned == ([], [], [], 0, 0)
+    # The one exception, the overview: its topic names hold no memory ids to filter,
+    # so they pass the forgotten rows instead (read before and after the names). With
+    # every topic holding a forgotten row, no topic is named.
+    first = await _get(env, api.api_memory_graph_overview)
+    assert any(
+        c["label"] for c in first["clusters"] if c["id"] >= 0
+    ), "the exit does not touch the names"
+    monkeypatch.setattr(
+        forgotten,
+        "forgotten_in",
+        lambda graph: {f"row{c['id']}": c["id"] for c in graph.sidecar.clusters()},
+    )
+    body = await _get(env, api.api_memory_graph_overview)
+    assert [c["label"] for c in body["clusters"] if c["id"] >= 0] == [None] * sum(
+        1 for c in body["clusters"] if c["id"] >= 0
+    )
