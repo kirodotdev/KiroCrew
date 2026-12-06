@@ -14853,9 +14853,15 @@ name the manual stop command. A gateway that does not answer is stopped as befor
 The gateway's own foreground restart spawns `kirocrew restart --port N` under
 `_MAKE_LIVE_LOCK` and releases the lock as soon as the spawn returns, long before that
 command reaches its stop, so the stop finds nothing named. Not
-held: the `/api/shutdown` route itself (the desktop app's quit), the desktop app's
-pinned stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's
-stop or restart.
+held: the `/api/shutdown` route itself, for every caller. A person's Quit in the desktop
+app, the same quit when it is for an update, a relaunch or the operating system ending
+the session, the desktop app's Restart and its switch to a remote crew all go on: each
+ends the gateway with a signal when the route does not accept, on Windows a forced tree
+kill that skips the shutdown's flush, so a refusal there would save nothing. A caller
+that must not cut the work asks `held_off` first, as the commands above and the desktop
+app's own restart from its fallback page do. Not held either: the desktop app's pinned
+stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's stop or
+restart.
 
 **Dev Fleet on the routes** (owner ruling D9 = A, row F8b-2). Its page calls Make live,
 its staged cancel and Switch back on `POST /api/gateway/live-target/cutover` and
