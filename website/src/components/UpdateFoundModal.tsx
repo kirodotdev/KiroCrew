@@ -27,6 +27,7 @@ import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
+import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -625,7 +626,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           )}
         </div>
 
-        <div className="px-4 py-3 text-sm text-text">
+        <div className="px-4 py-3 text-sm text-text min-h-0 overflow-y-auto" data-testid="update-found-body">
           {/* No body sentence where the one button names the version (the in-app
               Update): the title and that button say it all. */}
           {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
@@ -661,9 +662,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             // gateway notes come straight from CHANGELOG.md — headers, bold,
             // nested lists — and a real release runs dozens of lines, so a
             // plain pre-wrap paragraph would print raw markdown syntax.
-            <div className="mt-2 p-3 bg-bg rounded-lg border border-border max-h-56 overflow-y-auto text-[13px] text-muted">
+            <ReleaseNotesBox testId="update-found-notes" className="mt-2 max-h-[60vh] text-[13px] text-muted">
               <MarkdownRenderer content={notes} />
-            </div>
+            </ReleaseNotesBox>
           )}
           {candidate.source === 'desktop' && (preferenceUnread ? (
             <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.aboutPanel.auto_download_unreadable')}
@@ -856,7 +857,7 @@ function UpdateFoundDialog({ dialogRef, label, children }: { dialogRef: RefObjec
     <div
       ref={dialogRef}
       tabIndex={-1}
-      className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
+      className={`${RELEASE_DIALOG_FRAME} overflow-hidden outline-hidden`}
       role="dialog"
       aria-modal="true"
       aria-label={label}
