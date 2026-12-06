@@ -1351,6 +1351,11 @@ def _arm_card_undo_cron_guard(
         )
         return
     if op != catalog.OP_UNDO:
+        if kind == catalog.KIND_HOOK_CREATE:
+            # Only this card's admitted apply may create a hook as the card's.
+            from kiro_crew.dashboard.handlers.request_hook import REQ_CARD_HOOK_CREATE
+
+            request[REQ_CARD_HOOK_CREATE] = True
         if kind == catalog.KIND_CREWMATE_KEY_RESULTS:
             # The user just confirmed the crewmate's milestones: the route
             # tells the crewmate so (:func:`goal_setup.schedule_milestones_nudge`).
@@ -1910,6 +1915,9 @@ def register_change_card_routes(app: web.Application) -> None:
     from kiro_crew.dashboard.handlers.template_server_request import api_cards_agent_request_server
 
     app.router.add_post("/api/cards/agent/request-server", api_cards_agent_request_server)
+    from kiro_crew.dashboard.handlers.request_hook import api_cards_agent_request_hook
+
+    app.router.add_post("/api/cards/agent/request-hook", api_cards_agent_request_hook)
     app.router.add_get("/api/cards/pending", api_cards_pending)
     app.router.add_post("/api/cards/{card_id}/preview", api_cards_preview)
     app.router.add_post("/api/cards/{card_id}/cancel", api_cards_cancel)

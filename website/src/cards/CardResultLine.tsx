@@ -9,6 +9,7 @@
  * it is the conversation's record of the change, where the agent proposed it.
  */
 import { forwardRef, useId, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { CheckCircle2, AlertTriangle, RotateCcw, X, ChevronDown, LoaderCircle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
@@ -89,6 +90,12 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
           {resultSummary(card)}
         </span>
         <span className="ml-auto inline-flex flex-wrap items-center gap-1">
+          {/* Where the change is managed from now on (a hook is turned off in Hooks). */}
+          {spec?.resultLink && (card.status === 'applied' || card.status === 'partial') && (
+            <Link to={spec.resultLink.to} className="inline-flex min-h-11 items-center px-2 text-[13px] text-accent hover:underline" data-testid="change-card-result-link">
+              {spec.resultLink.label()}
+            </Link>
+          )}
           <Btn
             className="min-h-11 border-transparent hover:border-transparent"
             aria-expanded={open}

@@ -545,7 +545,7 @@ class TestStoreFailuresDoNotCrashMutations:
         """
 
         class _RefusingStore:
-            def create(self, _validated):
+            def create(self, _validated, **_kw):
                 raise webhooks.WebhookStoreUnreadable("hooks.json is unreadable")
 
         monkeypatch.setattr(H, "_get_hook_store", lambda _state: _RefusingStore())

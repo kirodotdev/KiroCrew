@@ -486,6 +486,11 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/cards/agent/request-server", "api_cards_agent_request_server"),
     ):
         app.router.add_route(_method, _path, _deferred("template_server_request", _name))
+    # ``propose_hook`` (kirocrew-core): any chat or bot asks for a hook, same prefix.
+    for _method, _path, _name in (
+        ("POST", "/api/cards/agent/request-hook", "api_cards_agent_request_hook"),
+    ):
+        app.router.add_route(_method, _path, _deferred("request_hook", _name))
     # Its ``template.mcp_server`` card's step and Undo: owner-only cookie auth
     # (deliberately off the strict prefix), card-hooked.
     app.router.add_post(

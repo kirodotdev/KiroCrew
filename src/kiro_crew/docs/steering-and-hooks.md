@@ -479,6 +479,29 @@ test the path in its command. The sandbox stays the boundary.
 
 **Test** runs a scoped hook too, outside any chat.
 
+### A hook an agent proposes
+
+An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
+proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
+a **Does** line first (one plain sentence the agent wrote about what the hook stops,
+shown above the warning and not saved with the hook), then the hook's matcher, its
+whole command, a **Why** line (the agent's own account of its mistake, in the first
+person), and tick boxes for where it runs: the bot
+and its tasks when the chat is a bot's, the folder of the chat's project when it has
+one, or all chats. **Create hook** stores what the card shows at that moment; the
+answer the agent gets names the scope that was created, the Hooks tab shows it in
+the row's Runs in column. The card has no Undo: the Hooks tab edits, switches off
+and deletes the hook.
+
+A hook made from a card is a hook like any other: it is listed on the Hooks tab with
+your own hooks, and you edit, switch off or delete it there.
+
+Only a message you sent in the dashboard can raise the card. A bot's task, a
+schedule, a sub-agent or a channel turn gets a refusal saying so; a task tells its
+bot, which asks you. A hook from a card runs where the gateway approves a call: on
+kiro-cli, a call kiro-cli already approved does not wait for it. The command runs
+through `sh -c`, or `cmd /c` on Windows.
+
 ### Creating, testing, enabling and deleting one
 
 On the Hooks tab:

@@ -55,16 +55,21 @@ if TYPE_CHECKING:
     )
 
 
-def _apply_scope(hook: Any, data: dict) -> None:
+def _apply_scope(hook: Any, data: dict, *, confirmed_folder: bool = False) -> None:
     """Set *hook*'s scope from the scope fields *data* names, validated and normalized.
 
     A field *data* leaves out keeps its value, so an edit that does not touch the
     scope keeps it. The folder is stored resolved, so the runner compares one
     spelling of the tree.
+
+    With *confirmed_folder* the folder is one a person saw already resolved (a
+    ``hook.create`` card). It is resolved once, here, and the value that passed the
+    check is the value saved; a folder that now resolves elsewhere raises
+    :class:`~kiro_crew.hook_scope.FolderMoved` and nothing is set.
     """
     # The facade rebinds this function onto its own globals, so the helpers are
     # read from their module at call time.
-    from kiro_crew.hook_scope import normalize_folder, validate_scope
+    from kiro_crew.hook_scope import FolderMoved, normalize_folder, validate_scope
 
     if "scope_bot" in data:
         bot = "" if data["scope_bot"] is None else data["scope_bot"]
@@ -73,7 +78,10 @@ def _apply_scope(hook: Any, data: dict) -> None:
     if "scope_folder" in data:
         folder = "" if data["scope_folder"] is None else data["scope_folder"]
         validate_scope("", folder)
-        hook.scope_folder = normalize_folder(folder)
+        resolved = normalize_folder(folder)
+        if confirmed_folder and resolved != folder:
+            raise FolderMoved("the folder on the card now resolves to another path")
+        hook.scope_folder = resolved
 
 
 def _script_hook_enabled_from(data: dict) -> bool:
@@ -855,7 +863,7 @@ class ScriptHookStore:
             self._hooks = snapshot
             raise
 
-    def create(self, data: dict) -> ScriptHook:
+    def create(self, data: dict, *, confirmed_folder: bool = False) -> ScriptHook:
         hook = ScriptHook.from_dict(data)
         if not hook.id:
             hook.id = str(uuid.uuid4())[:8]
@@ -896,7 +904,7 @@ class ScriptHookStore:
             matcher=str(data.get("matcher", hook.matcher) or ""),
             matcher_mode=data.get("matcher_mode", hook.matcher_mode),
         )
-        _apply_scope(hook, data)
+        _apply_scope(hook, data, confirmed_folder=confirmed_folder)
         with self._mutex, self._atomic_mutation():
             self._hooks[hook.id] = hook
             self._save()
