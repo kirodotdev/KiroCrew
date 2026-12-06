@@ -393,9 +393,8 @@ def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
-def test_a_failed_narrowing_reports_a_retryable_error(tmp_path, _floor_monkeypatch):
-    from kiro_crew.cron_service.store import CronStoreBusy
-
+def test_a_failed_narrowing_saves_and_a_later_save_narrows(tmp_path, _floor_monkeypatch):
+    """The change landed, so the caller is told so (a retried add would duplicate)."""
     job_id = _owner_auto_job(tmp_path)
     svc = CronService(base_dir=tmp_path)
     real = auto_vouch._write_vouched
@@ -406,16 +405,52 @@ def test_a_failed_narrowing_reports_a_retryable_error(tmp_path, _floor_monkeypat
         real(store_dir, macs)
 
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", flaky)
-    with pytest.raises(CronStoreBusy):
-        svc.update_job(job_id, approval_mode="")
+    assert svc.update_job(job_id, approval_mode="") is not None  # no error
+    assert _store(tmp_path)["jobs"][0].get("approval_mode", "") == ""
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", real)
-    # The retry the error asks for lands the change and the narrowing.
-    svc.update_job(job_id, approval_mode="")
-    old = {**_store(tmp_path)["jobs"][0], "approval_mode": "auto"}
+    svc.add_job(name="later", message="hi", every_secs=3600)  # any later save narrows
     data = _store(tmp_path)
-    data["jobs"][0] = old
+    data["jobs"][0] = {**data["jobs"][0], "approval_mode": "auto"}
     _write_store(tmp_path, data)
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def _needs_chmod():
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        pytest.skip("needs a refusing chmod")
+
+
+def test_a_lock_the_host_cannot_open_still_keeps_owner_auto(tmp_path):
+    """A lock left by a root-run command does not stop the owner's edits from sticking."""
+    _needs_chmod()
+    job_id = _owner_auto_job(tmp_path)
+    lock = tmp_path / auto_vouch.VOUCH_LEAF / ".lock"
+    lock.touch()
+    lock.chmod(0)
+    try:
+        svc = CronService(base_dir=tmp_path)
+        svc.update_job(job_id, message="edited")  # an edit through Kiro Crew
+        assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+        svc.update_job(job_id, approval_mode="")
+        svc.update_job(job_id, approval_mode="auto")  # the re-enable sticks
+        assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == "auto"
+    finally:
+        lock.chmod(0o600)
+
+
+def test_an_unreadable_record_shows_a_note_that_clears_when_fixed(tmp_path):
+    _needs_chmod()
+    job_id = _owner_auto_job(tmp_path)
+    vouch = tmp_path / auto_vouch.VOUCH_LEAF / "auto.json"
+    vouch.chmod(0)
+    try:
+        job = _job(CronService(base_dir=tmp_path), job_id)
+        assert job.last_error == auto_vouch.WITHHELD_NOTE
+        assert "cron-vouch/auto.json" in auto_vouch.WITHHELD_NOTE
+    finally:
+        vouch.chmod(0o600)
+    job = _job(CronService(base_dir=tmp_path), job_id)
+    assert (job.approval_mode, job.last_error) == ("auto", None)
 
 
 def test_the_stripped_note_names_the_one_step_re_enable():

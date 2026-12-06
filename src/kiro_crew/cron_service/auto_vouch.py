@@ -86,6 +86,15 @@ STRIPPED_NOTE = (
 )
 
 
+#: The note an auto job carries while the host cannot read its approval record.
+WITHHELD_NOTE = (
+    "Auto approval is paused: Kiro Crew cannot read its approval record "
+    "(cron-vouch/auto.json in the data home). Make that file readable by the user "
+    "Kiro Crew runs as, then restart. Changes to auto jobs made while it is paused "
+    "need auto approval turned on again afterwards."
+)
+
+
 class _CannotJudge(Exception):
     """This process cannot read the vouch file, so it may neither strip nor vouch."""
 
@@ -118,8 +127,14 @@ def _granted(record: Any) -> bool:
     )
 
 
+#: Display-only fields left out of a record's MAC, so a note shown while the record
+#: is unreadable (:data:`WITHHELD_NOTE`) does not cost the job its grant.
+_UNSIGNED_FIELDS = frozenset({"last_error"})
+
+
 def _mac(key: bytes | None, record: dict[str, Any]) -> str:
-    text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    signed = {k: v for k, v in record.items() if k not in _UNSIGNED_FIELDS}
+    text = json.dumps(signed, sort_keys=True, separators=(",", ":")).encode("utf-8")
     # shortcut: with no persisted signing key the digest is unkeyed. The file is
     # still masked from every sandbox; only a file planted before the mask existed
     # could then vouch. Upgrade if hosts without a persisted key become common.
@@ -163,8 +178,13 @@ def _vouch_lock(store_dir: Path, *, wait: bool = True) -> Iterator[bool]:
         )
     except OSError as exc:
         stack.close()
-        # A leaf this process may not open is one it cannot judge, as a read is.
-        raise _CannotJudge(f"cannot open the vouch lock: {exc}") from exc
+        # A lock this process may not open (one a root-run command left behind) does
+        # not stop a host that can read the record: go on unlocked, once warned. A
+        # record it cannot read either is one it cannot judge (raised by the read).
+        _read_vouched(store_dir)
+        logger.warning("cron auto vouch: cannot open %s (%s); writing unlocked", _LOCK_FILE, exc)
+        yield True
+        return
     deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
     with stack:
         while not platform_compat.try_acquire_lock(fd, exclusive=True):
@@ -221,8 +241,9 @@ def ensure_baseline(store_dir: Path) -> None:
     if _inside_sandbox():
         return
     try:
-        with _vouch_lock(store_dir):
-            if _read_vouched(store_dir) is None:
+        # Tried once: a constructor never waits here, and the next load tries again.
+        with _vouch_lock(store_dir, wait=False) as held:
+            if held and _read_vouched(store_dir) is None:
                 _write_vouched(store_dir, ())
     except Exception:  # noqa: BLE001 - the next load or save tries again
         logger.warning("cron auto vouch: could not record the empty baseline", exc_info=True)
@@ -304,7 +325,13 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
     """Drop the grant of each loaded job whose record in *raw* is unvouched."""
     ids = unvouched_ids(store_dir, _records_of(raw))
     stripped = []
+    withheld = auto_withheld()
     for job in jobs:
+        granted = bool(job.approval_mode == "auto" or job.owner_member_id)
+        if withheld and granted and job.id not in ids:
+            job.last_error = WITHHELD_NOTE
+        elif not withheld and job.last_error == WITHHELD_NOTE:
+            job.last_error = None
         if job.id in ids:
             job.approval_mode = ""
             job.owner_member_id = ""
@@ -385,10 +412,10 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
     the new store already finds it vouched, then narrowed to the new MACs, so an
     older version of a record cannot be put back. Caller holds the store lock.
     Inside a sandbox, or where the vouch is unreadable, only the store is written.
-    A vouch write that fails raises :class:`VouchWriteFailed` (a retryable
-    ``CronStoreBusy``): before the store write nothing changed; after it (the
-    narrowing) the store holds the new jobs and :attr:`VouchWriteFailed.published`
-    is True, so the caller reloads rather than trusting memory.
+    A vouch write that fails before the store write raises :class:`VouchWriteFailed`
+    (a retryable ``CronStoreBusy``) and nothing changed. A failed narrowing after it
+    is logged and the save succeeds: the store and the wider record agree, and the
+    next save that changes a grant narrows it.
     """
     from kiro_crew.atomic_write import atomic_write
 
@@ -408,20 +435,20 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
         atomic_write(path, document, fsync=True)
         return
     except Exception as exc:  # noqa: BLE001 - nothing was written yet
-        raise VouchWriteFailed(published=False) from exc
+        raise VouchWriteFailed() from exc
     atomic_write(path, document, fsync=True)
     if union == new:
         return
     try:
         with _vouch_lock(store_dir):
             _write_vouched(store_dir, new)
-    except Exception as exc:  # noqa: BLE001 - the owner's change must not half-land
-        raise VouchWriteFailed(published=True) from exc
+    except Exception:  # noqa: BLE001 - the save landed; the record is only wider
+        # shortcut: an older record stays vouched until a later save narrows it.
+        logger.warning("cron auto vouch: could not narrow the record", exc_info=True)
 
 
 class VouchWriteFailed(CronStoreBusy):
-    """The approval record could not be written; the caller may retry."""
+    """The approval record could not be written and nothing was saved; retry."""
 
-    def __init__(self, *, published: bool) -> None:
-        super().__init__("could not record cron approval settings; try again")
-        self.published = published
+    def __init__(self) -> None:
+        super().__init__("could not record cron approval settings; nothing was saved, try again")

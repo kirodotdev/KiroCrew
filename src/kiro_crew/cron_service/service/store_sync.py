@@ -29,7 +29,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
 from kiro_crew.cron_service.auto_vouch import (
-    VouchWriteFailed,
     ensure_baseline,
     publish_store,
     strip_unvouched_jobs,
@@ -570,13 +569,7 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # Deferred import to avoid a circular dependency.
     from kiro_crew.atomic_write import fsync_dir
 
-    try:
-        publish_store(self._dir, self._path, document)
-    except VouchWriteFailed as exc:
-        if exc.published:
-            # The store holds the new jobs; reload it rather than trust memory.
-            self._reset_fingerprint()
-        raise
+    publish_store(self._dir, self._path, document)
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.
