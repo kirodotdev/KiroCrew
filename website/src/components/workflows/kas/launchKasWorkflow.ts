@@ -2,15 +2,19 @@
  * Launch a KAS workflow into a VISIBLE dashboard chat.
  *
  * A KAS run's parent is a chat the user can read: KAS posts the run's summary
- * there when it ends. So a launch is four steps, in this order:
+ * there when it ends. The launch route starts the run on that chat's own Kiro
+ * Agent session (`POST /api/workflows/kas/runs`), so a launch takes one of two
+ * paths:
  *
- *   1. find or create the "Workflows" chat folder (`/api/chat/folders`);
- *   2. create the chat, filed into it and titled "Workflow: <recipe>"
- *      (`POST /api/chat/slots`);
- *   3. set the chat's project to the run's project (the chat's project IS the
- *      run's project on the backend) — the same `POST …/project` the chat page
- *      uses, applied by the `createSlot` thunk before the slot is published;
- *   4. ask the backend to launch the run in that chat (`POST /api/workflows/kas/runs`).
+ *   - given a chat (`/workflow-run`, typed in the chat the person is in), it
+ *     asks the route to start the run in that chat and creates nothing;
+ *   - given none (the two Overview launch forms), it first finds or creates the
+ *     "Workflows" chat folder (`/api/chat/folders`), creates a chat filed into it
+ *     and titled "Workflow: <recipe>" (`POST /api/chat/slots`) with its project
+ *     set to the run's project (the chat's project IS the run's project on the
+ *     backend; the `createSlot` thunk applies it before the slot is published),
+ *     then starts the run in that chat, and removes the chat again when the
+ *     launch is refused.
  *
  * The orchestration is a plain function over injected steps so its order and
  * its rollback are tested without a store (`launchKasWorkflow.test.ts`).
@@ -18,7 +22,7 @@
 import { useCallback } from 'react'
 
 import { AcceptedBodyUnreadable } from '../../../api/apiError'
-import { api, type KasRecipe } from '../../../api/client'
+import { api, type KasRecipe, type KasRunRow } from '../../../api/client'
 import { useAppDispatch } from '../../../store'
 import { createSlot, deleteSlot } from '../../../store/chatSlice'
 import { i18nT } from '../../../i18n/t'
@@ -45,7 +49,7 @@ export interface KasLaunchSteps {
     runLabel?: string
     model?: string
     effort?: string
-  }) => Promise<{ slot: string; queued: boolean }>
+  }) => Promise<KasLaunchResult>
   /** Remove the new chat while it is still empty. The server refuses once a turn
    *  runs, waits or was written in it, which is how a launch it accepted keeps its chat. */
   discardChat: (slot: string) => Promise<unknown>
@@ -55,6 +59,8 @@ export interface KasLaunchArgs {
   recipe: Pick<KasRecipe, 'name' | 'source'>
   project: string
   inputs?: Record<string, string>
+  /** The chat the run starts in; absent, a Workflows chat is created for it. */
+  slot?: string
   /** Launch options: the run's display name (default: the recipe's), and the
    *  model / effort its steps run on (absent: each step's own). */
   name?: string
@@ -62,9 +68,12 @@ export interface KasLaunchArgs {
   effort?: string
 }
 
+/** The started run: the chat it runs in, its id, and the router's row for it
+ *  when the route sent one. */
 export interface KasLaunchResult {
   slot: string
-  queued: boolean
+  workflowId: string
+  run?: KasRunRow
 }
 
 /** Drop blank inputs so an untouched field is "not given" rather than "". */
@@ -88,11 +97,9 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
   const name = typedName || args.recipe.name
   const model = args.model?.trim()
   const effort = args.effort?.trim()
-  const folderId = await steps.ensureFolder()
-  const slot = await steps.createChat({ title: kasChatTitle(name), folderId, project })
-  try {
-    const inputs = cleanInputs(args.inputs)
-    return await steps.launch({
+  const inputs = cleanInputs(args.inputs)
+  const launchIn = (slot: string) =>
+    steps.launch({
       slot,
       source,
       ...(inputs ? { inputs } : {}),
@@ -103,6 +110,12 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
     })
+  // The chat is the person's own, so a refusal leaves it as it was.
+  if (args.slot) return launchIn(args.slot)
+  const folderId = await steps.ensureFolder()
+  const slot = await steps.createChat({ title: kasChatTitle(name), folderId, project })
+  try {
+    return await launchIn(slot)
   } catch (err) {
     // A 2xx whose body could not be read: the server ACCEPTED the run, which
     // lives in this chat. Discarding it would close the chat and cancel that

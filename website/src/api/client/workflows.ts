@@ -519,9 +519,11 @@ export function createWorkflowsEndpoints({ get, post, patch, del, j, jAccepted }
           '/transcript' +
           (path ? '?path=' + encodeURIComponent(path) : ''),
       ).then(j) as Promise<KasStepTranscript>,
-    /** Launch a run in an existing chat whose project is set. 202: the chat's turn starts it. */
+    /** Launch a run in an existing chat whose project is set. 200: the run
+     *  started on the chat's own Kiro Agent session; 409 `crew_paused` while
+     *  Pause all holds the chat. */
     kasLaunchRun: (body: KasLaunchBody) =>
-      post('/api/workflows/kas/runs', body).then(jAccepted) as Promise<{ slot: string; queued: boolean }>,
+      post('/api/workflows/kas/runs', body).then(jAccepted) as Promise<{ slot: string; workflowId: string; run?: KasRunRow }>,
     kasRunControl: (workflowId: string, action: KasRunAction, reason?: string) =>
       post(
         '/api/workflows/kas/runs/' + encodeURIComponent(workflowId) + '/' + action,

@@ -648,15 +648,19 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
 over the API methods in `website/src/api/client/workflows.ts`: the run model that
 maps a run row's server-decided controls, waits and steps onto what a surface draws
 (`kasModel.ts`), the query and recipe hooks (`useKasWorkflows.ts`,
-`useKasRecipes.ts`), the launch helper that files a new chat under the Workflows
-folder, sets its project and starts the run in it (`launchKasWorkflow.ts`), the
+`useKasRecipes.ts`), the launch helper (`launchKasWorkflow.ts`), the
 rewind guard that disables an edit past a live run before the gateway's 409
 (`kasRewindGuard.ts`), and the folder name and chat title prefix a launch uses,
-which are lookup keys and never translated (`wireNames.ts`). A launch that fails
-removes the chat it created through the empty-only discard
+which are lookup keys and never translated (`wireNames.ts`). The launch helper
+starts the run in the chat it is given and creates nothing; given no chat, which
+is the two Overview launch forms' case, it files a new chat under the Workflows
+folder, sets its project and starts the run in it, and the form then opens that
+chat. It answers the chat, the run id and the run's row the route sent. A launch
+into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
 runs, waits or was written in the chat, so a launch the gateway accepted whose
-reply was lost keeps its chat and its run. A run's time counts
+reply was lost keeps its chat and its run; a refused launch into a given chat
+leaves that chat as it was. A run's time counts
 from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
 each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
