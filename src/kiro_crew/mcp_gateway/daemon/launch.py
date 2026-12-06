@@ -37,6 +37,7 @@ from kiro_crew.mcp_gateway.admission import (
     OnQueued,
     QueuePosition,
 )
+from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS
 from kiro_crew.mcp_gateway.hashing import (
@@ -817,15 +818,34 @@ def _target_unknown_reason(pool_key: PoolKey) -> str:
     return f"{prefix}; set KIROCREW_MCP_TARGET_<SERVER> env var or pass a target_resolver"
 
 
+#: The variables that name ONE chat, which a backend gatewayd spawns must not inherit.
+#:
+#: Each is set on a chat's own process tree: the session key and the stub token by
+#: the ACP launch (``acp.client_spawn_env``), the channel by ``acp.client_start``,
+#: the host pid by the sandbox launcher, the label on an opted-in server
+#: (``acp.session_label.SESSION_LABEL_ENV``). A gateway started from such a tree (an
+#: agent shell, see :func:`bind_control_plane_to_owner`) hands them to this daemon,
+#: and a backend here serves every chat routed to it, so the values name a chat that
+#: is not the caller. The caller arrives per call in ``_meta.kirocrew.caller`` and
+#: the token per frame (``control_plane._caller_for_backend``), so no backend needs
+#: them from its environment. The daemon's own routing reads none of them.
+CHAT_IDENTITY_ENV: tuple[str, ...] = (
+    "KIROCREW_SESSION_KEY",
+    "KIROCREW_CHANNEL_ID",
+    "KIROCREW_HOST_PID",
+    "KIROCREW_SESSION_LABEL",
+    STUB_SESSION_TOKEN_ENV,
+)
+
+
 def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
     spawn tuple, or ``None`` if no mapping is set or its launch is not approved.
 
     Wire format: ``KIROCREW_MCP_TARGET_SLACK_MCP="slack-mcp --stdio"``.
     The server name is upper-cased with ``-`` replaced by ``_``. Env is
-    inherited from the gateway process with ``KIROCREW_CHANNEL_ID``
-    overlaid when the pool key carries one — this keeps cron / send_message
-    fallbacks pointed at the correct channel on a per-pool-key basis.
+    inherited from the gateway process without :data:`CHAT_IDENTITY_ENV`: a
+    backend learns its caller, channel included, per call.
 
     Defense-in-depth: env is scrubbed through
     :func:`kiro_crew.mcp_gateway.manager._scrub_sensitive_env` so even if
@@ -871,6 +891,10 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
     env = _scrub_sensitive_env(dict(os.environ))
     # The daemon's own setting; the backend gets the directory as its cwd instead.
     env.pop(BACKEND_WORK_DIR_ENV, None)
+    # One chat's identity, if the gateway's own shell carried one: see
+    # :data:`CHAT_IDENTITY_ENV`.
+    for key in CHAT_IDENTITY_ENV:
+        env.pop(key, None)
     # A reserved control plane receives the session token only after every
     # launcher-injection namespace is gone. Third-party backends never receive
     # that token and keep settings outside the four Python interpreter roots
