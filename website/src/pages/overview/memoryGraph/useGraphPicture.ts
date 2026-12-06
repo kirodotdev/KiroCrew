@@ -14,7 +14,7 @@ import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import {
-  applyDetails, barValue, namesFor, pictureOverview, readPicture, withoutDot,
+  applyDetails, barValue, namesFor, pictureOverview, readPicture, withoutDots,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { fmtNumber } from '../../../i18n/format'
@@ -40,6 +40,9 @@ type Job = {
   progress: ReadProgress | null; bar: number | null; asked: boolean; reconcile: boolean; stop: AbortController
   /** The store's generation when it started (`generationOf`). */
   gen: number
+  /** Its place among the reads started on this page (`readsStarted`): a gone mark
+   *  made before it began is settled by its answer (`settleGone`). */
+  seq: number
   /** The fresh read a drop started (`untrusted`): a failed check on its picture ends with the load error. */
   afterDrop?: boolean
 }
@@ -54,11 +57,19 @@ const pictures = new Map<string, Entry>()
 const generations = new Map<string, number>()
 const generationOf = (key: string) => generations.get(key) ?? 0
 const bumpGeneration = (key: string) => { generations.set(key, generationOf(key) + 1) }
+/** How many reads were started on this page: a read's `seq`, and the mark a gone id carries. */
+let readsStarted = 0
 /** Per key, every memory known gone on this page (forgotten here, or named by a
- *  gone check, held by the picture or not): no committed picture holds one.
- *  shortcut: kept for the page's life; bounded by the server's kept removals (20,000). */
-const goneIds = new Map<string, Set<string>>()
-const goneOf = (key: string) => { let g = goneIds.get(key); if (!g) { g = new Set(); goneIds.set(key, g) } return g }
+ *  gone check, held by the picture or not), with how many reads had started when
+ *  it was marked: no committed picture holds one. A read started after the mark
+ *  settles it (`settleGone`): the server forgot the memory before that read began
+ *  and answers only live memories, so an id it still returns was written again
+ *  under the same key, and is drawn. */
+const goneIds = new Map<string, Map<string, number>>()
+const goneOf = (key: string) => { let g = goneIds.get(key); if (!g) { g = new Map(); goneIds.set(key, g) } return g }
+const markGone = (key: string, ids: Iterable<string>) => { const g = goneOf(key); for (const id of ids) g.set(id, readsStarted) }
+/** A read's answer settles every mark made before it began. */
+const settleGone = (key: string, seq: number) => { const g = goneIds.get(key); if (g) for (const [id, at] of g) if (at < seq) g.delete(id) }
 /** Keys whose picture came from the browser's store and has no answered check yet:
  *  drawn only, it answers no input (`answers`). */
 const unchecked = new Set<string>()
@@ -76,7 +87,7 @@ function commit(key: string, gen: number, next: Entry): boolean {
   if (gone.size) {
     const held = picture.ids.filter(id => gone.has(id))
     if (held.length) {
-      for (const id of held) picture = withoutDot(picture, id)
+      picture = withoutDots(picture, new Set(held))
       const kept = new Map(details)
       for (const id of held) kept.delete(id)
       details = kept
@@ -186,7 +197,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     running.stop.abort()
     jobs.delete(key)
   }
-  const job: Job = { progress: null, bar: null, asked, reconcile, stop: new AbortController(), gen: generationOf(key), afterDrop: fresh }
+  const job: Job = { progress: null, bar: null, asked, reconcile, stop: new AbortController(), gen: generationOf(key), seq: ++readsStarted, afterDrop: fresh }
   jobs.set(key, job)
   // A failure stays until a read succeeds: the failed card keeps its Retry while it reads again.
   notify()
@@ -211,6 +222,7 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     const same = old && !job.asked && layoutBuild(old.picture.layout) === layoutBuild(picture.layout) && old.picture.revision === picture.revision
     const kept = new Map<string, GraphNodeRow>(same ? old.details : [])
     for (const row of details) kept.set(row.id, row)
+    if (job.gen === generationOf(key)) settleGone(key, job.seq)
     commit(key, job.gen, { picture, names: namesFor(picture, overview), details: kept, token: picture.goneAt })
     const took = pictures.get(key)!
     applyDetails(took.picture as Picture, took.details.values())
@@ -271,28 +283,33 @@ function askNames(store: string, now: () => number): void {
   })
 }
 
-/** A memory gone (forgotten here or anywhere): out of the picture at once, and
- *  every answer started before now is dropped whole and asked again. */
-function forgetIn(store: string, id: string): void {
+/** Memories gone (forgotten here or anywhere): out of the picture at once, in one
+ *  pass however many, and every answer started before now is dropped whole and asked again. */
+function forgetIn(store: string, ids: readonly string[]): void {
+  if (!ids.length) return
   const key = store
-  // What the browser kept for this store may hold the memory: it goes.
+  // What the browser kept for this store may hold them: it goes.
   forgets.set(key, forgetCount(key) + 1)
   bumpGeneration(key)
-  goneOf(key).add(id)
+  markGone(key, ids)
   notify()
   void dropPicture(store)
   const e = pictures.get(key)
   if (!e) return
-  const at = e.picture.ids.indexOf(id)
-  const picture = withoutDot(e.picture as Picture, id)
+  const out = new Set(ids)
+  const picture = withoutDots(e.picture as Picture, out)
   if (picture === e.picture) return
   const details = new Map(e.details)
-  details.delete(id)
+  for (const id of out) details.delete(id)
   applyDetails(picture, details.values())
-  // Its topic's name may carry its words: the topic goes unnamed until the next read,
-  // as the server clears that name on a forget.
+  // A topic's name may carry their words: each topic that held one goes unnamed
+  // until the next read, as the server clears that name on a forget.
   let names = e.names
-  if (names && names.has(e.picture.clusters[at])) { const n = new Map(names); n.delete(e.picture.clusters[at]); names = n }
+  if (names) {
+    const topics = new Set<number>()
+    e.picture.ids.forEach((id, i) => { if (out.has(id)) topics.add(e.picture.clusters[i]) })
+    if ([...topics].some(t => names!.has(t))) { const n = new Map(names); for (const t of topics) n.delete(t); names = n }
+  }
   commit(key, generationOf(key), { ...e, picture, names, details })
   notify()
 }
@@ -349,7 +366,7 @@ async function checkGone(store: string, now: () => number): Promise<string[] | n
   // check that one from its own token.
   if (e.picture !== asked) return checkGone(store, now)
   if (o?.status !== 'ready' || !Array.isArray(o.gone) || !o.gone.every(id => typeof id === 'string')) return untrusted(store, now, new Error(''))
-  for (const id of o.gone) forgetIn(store, id)
+  forgetIn(store, o.gone)
   const cur = pictures.get(key)
   if (cur && typeof o.gone_at === 'string' && o.gone_at) commit(key, generationOf(key), { ...cur, token: o.gone_at })
   // Answered: a stored copy now takes input, and a later failed check reads again.
@@ -465,7 +482,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     bumpGeneration(key)
     notify()
   }, [key])
-  const forget = useCallback((id: string) => { forgetIn(store, id) }, [store])
+  const forget = useCallback((id: string) => { forgetIn(store, [id]) }, [store])
   const gone = useCallback(() => checkGone(store, now), [store, now])
   const addDetails = useCallback((rows: GraphNodeRow[], stamp: number, swap: number): boolean | null => {
     if (startedBeforeForget(key, stamp)) return null

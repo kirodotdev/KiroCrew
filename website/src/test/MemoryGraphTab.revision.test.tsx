@@ -999,6 +999,10 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     // The card the graph is drawn in: the same element through the re-read, so it does not mount (and rise) again.
     const card = controls.closest('.animate-rise')
     expect(card).toBeTruthy()
+    // The title row: one element, the card's first child, before and through the re-read.
+    const titleRow = screen.getByTestId('memory-graph-age').closest('h3')!
+    const refreshBefore = screen.getByTestId('memory-graph-refresh')
+    expect(titleRow.parentElement!.firstElementChild).toBe(titleRow)
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
     await PATHS['a gone check that failed']()
     await waitFor(() => expect(screen.queryByTestId('memory-graph-canvas')).toBeNull(), LAZY_INIT)
@@ -1009,8 +1013,13 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     expect((screen.getByRole('searchbox') as HTMLInputElement).disabled).toBe(true)
     expect(screen.getByTestId('memory-graph-canvas-cleared')).toBeTruthy()
     expect(kept.closest('.animate-rise')).toBe(card)
-    // Refresh keeps its place in the title row, off while the read runs.
+    // Refresh keeps its place in the title row, off while the read runs: the same row and
+    // button, with the dropped picture's age held unseen in its place.
     expect((screen.getByTestId('memory-graph-refresh') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('memory-graph-refresh')).toBe(refreshBefore)
+    expect(screen.getByTestId('memory-graph-age').closest('h3')).toBe(titleRow)
+    expect(titleRow.parentElement!.firstElementChild).toBe(titleRow)
+    expect(screen.getByTestId('memory-graph-age').querySelector('.invisible')?.textContent).toBeTruthy()
     // The step shows inside the cleared canvas once the tiles are read (it enters after 300 ms, in CSS).
     const step = await within(screen.getByTestId('memory-graph-rereading')).findByTestId('memory-graph-build', {}, LAZY_INIT)
     expect(step.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read')
