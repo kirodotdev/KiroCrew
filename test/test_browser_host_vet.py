@@ -479,6 +479,9 @@ def hanging(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(socket, "getaddrinfo", resolver)
     monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)  # the real lookup path
     monkeypatch.setattr(host_vet, "_cache", {})
+    # Built before the short deadline starts: a cold pool's first build runs off the
+    # loop and could outlast the deadline before any lookup reaches the resolver.
+    host_vet._resolver_executor()
     monkeypatch.setattr(host_vet, "RESOLVE_TIMEOUT_S", 0.05)  # flake-ok: the budget under test
     try:
         yield resolver
@@ -521,7 +524,10 @@ def test_a_hanging_resolver_does_not_stall_unrelated_default_pool_work(
 
 def test_parallel_checks_of_one_host_share_one_lookup(hanging: _HangingResolver) -> None:
     async def scenario() -> list[Any]:
-        results = await asyncio.gather(*(host_vet._lookup("one.hang.example") for _ in range(6)))
+        entered = hanging.arm()
+        checks = asyncio.gather(*(host_vet._lookup("one.hang.example") for _ in range(6)))
+        await asyncio.wait_for(entered.wait(), 30)  # the one lookup is in the resolver
+        results = await checks
         running = list(vars(host_vet).get("_inflight", {}).values())
         hanging.release.set()
         await _drain(running)
