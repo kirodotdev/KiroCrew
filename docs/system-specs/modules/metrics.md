@@ -674,9 +674,10 @@ out.
 <a id="held-from-export"></a>**Held from export.** `product_metrics.HELD_FROM_EXPORT`
 names the metrics no network destination may receive until a privacy sign-off:
 a maintainer's decision, recorded on the pull request that lifts the hold by
-taking the name out of the set. `provider._build_otlp_reader` builds the reader of every destination (the
-built-in Kiro destination, each `telemetry.otlp_endpoint*` entry, each
-destination an edition supplies) and wraps its exporter last in
+taking the name out of the set. `provider._build_otlp_reader` builds the reader
+of every destination (the built-in Kiro destination, each
+`telemetry.otlp_endpoint*` entry, each destination an edition supplies, the
+collector an LTS build's policy names) and wraps its exporter last in
 `destination_filter.hold_back`, which drops a held name before the
 destination's own narrowing runs, so an `allow` of `None`, a preset and a list
 that names it all send nothing of it. The local sink is not wrapped. The set is
@@ -3385,8 +3386,10 @@ thousand uses on one install read like one use on a thousand installs.
 
 **Exported.** The name is in `PRODUCT_METRICS`, so the built-in Kiro destination
 sends it, a destination with no `allow` sends it, and one with its own `allow`
-(a list or the preset) sends it only when that list admits it. It is not in
-`BEHAVIORAL_METRICS`, so it keeps the four attribute names below and the
+(a list or the preset) sends it only when that list admits it. The collector an
+LTS build's policy names (`capabilities.telemetry.otlp_endpoint`,
+`otlp_governance.policy_destination`) has no `allow`, so it receives it. It is
+not in `BEHAVIORAL_METRICS`, so it keeps the four attribute names below and the
 `kiro_crew` scope. The local sink records it. Points carry the four closed
 attributes only, plus what a destination adds to every point (the Kiro
 destination's `ClientType` and `machineId`).
@@ -3490,11 +3493,12 @@ after the deletion; a process still running that had read the home as new sets
 the start again and sends a second `install`. A clock moved back reads
 `age=unknown` while it is before the start, and a clock moved forward and back
 can count a later date twice. A time-zone change can skip a local day. With
-recording on and no product destination (an LTS build, a CI runner), or on a
-build that held the counter from every destination, the state is written and
-nothing is sent, so a later export sees only `again` for features already
-counted, and no `install`. A process with no installed platform context (the
-CLI) counts nothing. A fresh home whose every process that read it as new ends
+recording on and no product destination (a CI runner, or an LTS build whose
+policy names no collector), or on a build that held the counter from every
+destination, the state is written and nothing is sent, so a later export sees
+only `again` for features already counted, and no `install`. An LTS build whose
+policy names a collector sends the counter there. A process with no installed
+platform context (the CLI) counts nothing. A fresh home whose every process that read it as new ends
 before counting anything (a first boot stopped before the first use, then a
 restart) sends no `install`: the next process finds the install id, reads the
 home as not new, and the start stays undecided. A home used only by processes

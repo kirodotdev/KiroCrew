@@ -24,9 +24,11 @@ in ``milestones.json``.
 
 **Exported.** The name is in ``product_metrics.PRODUCT_METRICS``, so the build's
 Kiro destination sends it, and a destination with its own ``allow`` sends it only
-when that list admits it. It is not in ``BEHAVIORAL_METRICS``: it keeps its own
-attribute names and the ``kiro_crew`` scope. Like every metric, it is recorded
-and sent only while usage data is on.
+when that list admits it. A destination with no ``allow`` sends it too: an
+operator's entry, or the collector an LTS build's policy names
+(``otlp_governance.policy_destination``). It is not in ``BEHAVIORAL_METRICS``:
+it keeps its own attribute names and the ``kiro_crew`` scope. Like every
+metric, it is recorded and sent only while usage data is on.
 
 **State.** Three keys in the owner-only ``milestones.json``, written in the
 milestones transaction (one cross-process lock, one read-modify-write):
@@ -112,10 +114,11 @@ older home: it would tell a collector an install date it does not otherwise see.
 * The local day follows the configured ``timezone`` (``milestones.local_today``).
   A date one day ahead is kept, so a change to the west never counts a date
   twice; a change can still skip a day.
-* With recording on and no product destination (an LTS build, a CI runner), or
-  on a build that held this counter from every destination, the state is
-  written and nothing is sent, so a later export sees only ``again`` for
-  features already counted, and no ``install``.
+* With recording on and no product destination (a CI runner, or an LTS build
+  whose policy names no collector), or on a build that held this counter from
+  every destination, the state is written and nothing is sent, so a later
+  export sees only ``again`` for features already counted, and no ``install``.
+  An LTS build whose policy names a collector sends it there.
 * A process with no installed platform context counts nothing (the milestones
   policy gate), which leaves out a CLI process.
 * A fresh home whose every process that read it as new ends before counting
