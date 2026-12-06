@@ -46,6 +46,7 @@ const VALID_TABS = new Set([
   'overview', 'imports', 'chat', 'voice', 'display', 'browser', 'skills', 'computer-use',
   'instances', 'security', 'secrets', 'notifications', 'channels', 'developer', 'about',
   'privacy', 'shortcuts', 'connections', 'session-environments', 'agent', 'advanced', 'kiro-account',
+  'memory',
 ])
 
 describe('settingsRegistry.gen.ts — anti-stale guard', () => {

@@ -145,7 +145,8 @@ export const MEMORY_FOCUS_FAILURES = 'failures'
 /** `?focus=` value that opens the memory page on its Graph tab. */
 export const MEMORY_FOCUS_GRAPH = 'graph'
 /** `?focus=` value that opens the global Memory view on its Settings tab: the
- *  link Settings > All settings gives the memory keys that tab saves. */
+ *  link Settings > All settings gives the memory keys that tab saves, and the
+ *  link of the Pinned memory switch's settings search entry. */
 export const MEMORY_FOCUS_SETTINGS = 'settings'
 /** The Lessons card, the landing spot for that focus when vector memory is off. */
 export const LESSONS_CARD_ID = 'memory-lessons-card'
@@ -991,7 +992,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                 "it", since the line sits under the whole row. */}
             <p className="basis-full m-0 text-[12px] text-muted" data-testid="summarize-now-help">{i18nT('pages.overview.memoryTab.summarize_now_help')}</p>
             {pinnedMemory !== null && (
-              <div className="basis-full flex items-start gap-3 mt-2">
+              <div className="basis-full flex items-start gap-3 mt-2" data-setting-label={i18nT('pages.overview.memoryTab.pinned_memory')} data-setting-key="memory.pinned_memory">
                 <Toggle
                   id="memory-pinned-memory"
                   checked={pinnedMemory}
