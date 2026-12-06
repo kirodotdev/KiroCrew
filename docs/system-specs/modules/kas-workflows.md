@@ -827,7 +827,10 @@ Stop only.
   Workflows panel; once the history has answered without the run, as for a
   deleted run, the call draws as the plain tool line, as it does with Kiro
   Workflows off), several live
-  runs gather in the dock above the composer (`KasChatDock.tsx`), a
+  runs gather in the dock above the composer (`KasChatDock.tsx`), and so does a
+  single live run whose card the transcript does not draw (one `/workflow-run`
+  or a launch form started, which writes only its Started row), as one card with
+  its line and controls, a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch, reconnect and observe rows and KAS's other workflow tools draw as
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
@@ -866,8 +869,8 @@ Stop only.
   goes to the model as it does without the feature. `/workflow-run <name>
   key=value…` starts the one workflow of the chat's project whose name or
   source is `<name>` in the chat it is typed in, on that chat's own session,
-  and makes no new chat; the chat then shows the run's card and the
-  "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
+  and makes no new chat; the chat then shows the run's card in the dock above
+  the composer and the "Started workflow <name>" row. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`);

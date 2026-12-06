@@ -15,11 +15,14 @@
  * that clicked it, and no row's Stop takes its place. Under
  * `prefers-reduced-motion` the dock lands on the same end state with no motion.
  *
- * A single live run draws nothing here: its own card in the transcript is
- * already compact. Each expanded row opens that run in the side panel, where
- * its approvals, questions and step chats are answered.
+ * A single live run draws here only when the transcript holds no card for it:
+ * a run the chat's model started has its own compact card there, while one
+ * `/workflow-run` or a launch form started has only its Started row, so the
+ * dock shows it as one card with its line and controls. Each row opens that
+ * run in the side panel, where its approvals, questions and step chats are
+ * answered.
  */
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, type Transition } from 'framer-motion'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
@@ -27,12 +30,13 @@ import type { KasRunRow } from '../../../api/client'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { COMPOSER_ROW_SPRING } from '../../../components/chat-input/ComposerSizer'
 import { useReducedMotion } from '../../../hooks/useReducedMotion'
-import { useAppDispatch } from '../../../store'
+import { useAppDispatch, useAppSelector } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runStartedAt, runTitle } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
+import { extractKasWorkflowId } from './KasInlineRunCard'
 import { KasEngineGate } from './KasEngineGate'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -138,22 +142,39 @@ export function dockHeadline(count: number, needsYou: number): string {
   return needsYou > 0 ? `${head} · ${i18nT('apps.workflows.kas.dock_needs_you', { count: needsYou })}` : head
 }
 
+/**
+ * The dock for `runs`. `carded` names the runs whose card the transcript
+ * already draws (`run_workflow` rows); a single live run among them draws
+ * nothing here.
+ */
 export function KasChatDockView({
   runs,
   slotKey,
   mode,
+  carded = new Set<string>(),
   defaultExpanded = false,
 }: {
   runs: readonly KasRunRow[]
   slotKey: string
   mode: KasDockMode
+  carded?: ReadonlySet<string>
   defaultExpanded?: boolean
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded)
   const reduced = useReducedMotion()
   const live = dockRuns(runs)
+  const single = live.length === 1 && !carded.has(live[0].workflowId)
   // The clock ticks only while the dock is drawn.
-  const now = useNow(live.length >= 2)
+  const now = useNow(live.length >= 2 || single)
+  if (single) {
+    return (
+      <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="single">
+        <div className="rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" data-testid="kas-dock-holder">
+          <DockRow row={live[0]} slotKey={slotKey} now={now} />
+        </div>
+      </section>
+    )
+  }
   if (live.length < 2) return null
   const summary = dockSummary(live)
   const headline = dockHeadline(summary.count, summary.needsYou)
@@ -309,16 +330,33 @@ export function KasChatDockView({
     </section>
   )
 }
+/**
+ * The ids of the runs whose card `slotKey`'s transcript draws (its
+ * `run_workflow` rows, as `transcriptRenderers` reads them), from the
+ * transcript the page holds for that chat; none for a chat it does not hold.
+ */
+export function useTranscriptRunCards(slotKey: string): ReadonlySet<string> {
+  const messages = useAppSelector(s => (s.chat.activeSlot === slotKey ? s.chat.messages : null))
+  return useMemo(
+    () => new Set((messages ?? []).map(m => extractKasWorkflowId(m)).filter((id): id is string => id !== null)),
+    [messages],
+  )
+}
+
 function KasChatDockInner({ slotKey }: { slotKey: string }) {
   const state = useKasState(true)
   const listed = useKasChatRuns(slotKey, true)
   const [mode] = useKasDockMode()
   const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], listed.data?.runs), slotKey)
+  const carded = useTranscriptRunCards(slotKey)
   // Keyed by chat: switching chats starts collapsed again.
-  return <KasChatDockView key={slotKey} runs={runs} slotKey={slotKey} mode={mode} />
+  return <KasChatDockView key={slotKey} runs={runs} slotKey={slotKey} mode={mode} carded={carded} />
 }
 
-/** Above the composer of `slotKey`'s chat; draws nothing off KAS or with <2 live runs. */
+/**
+ * Above the composer of `slotKey`'s chat; draws nothing off KAS, with no live
+ * run, or with one live run whose card the transcript draws.
+ */
 export function KasChatDock({ slotKey }: { slotKey: string | null | undefined }) {
   if (!slotKey) return null
   return (
