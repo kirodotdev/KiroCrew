@@ -142,14 +142,27 @@ describe('ArtifactsPage filter toolbar at phone width', () => {
   it('keeps the view switcher in the header row on desktop', async () => {
     mobile = false
     renderWithProviders(<ArtifactsPage />)
-    await waitFor(() => expect(screen.getByRole('button', { name: /gallery/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('radio', { name: /gallery/i })).toBeTruthy())
     // A desktop's heading names the side-list selection, Home on arrival.
     const title = screen.getByRole('heading', { name: /^home$/i })
     // Desktop shape is unchanged: the switcher rides with the create actions,
-    // not with the filters. Queried through the container rather than held as a
-    // node — the switcher re-renders once it has measured its parent, and a node
-    // captured before that is detached from the tree.
-    expect(within(title.parentElement as HTMLElement).getByRole('button', { name: /gallery/i })).toBeTruthy()
-    expect(within(toolbar()).queryByRole('button', { name: /gallery/i })).toBeNull()
+    // not with the filters.
+    const header = title.parentElement as HTMLElement
+    expect(within(header).getByRole('radio', { name: /gallery/i })).toBeTruthy()
+    expect(within(toolbar()).queryByRole('radio', { name: /gallery/i })).toBeNull()
+  })
+
+  it('never collapses the desktop view switcher to its dropdown', async () => {
+    mobile = false
+    renderWithProviders(<ArtifactsPage />)
+    // The switcher's parent hugs its content, so a measured collapse reads the
+    // switcher's own width and lands on the dropdown, or alternates between
+    // compact and dropdown. jsdom reports that parent at 0px, which a measured
+    // collapse answers with the dropdown; with no measurement both segments
+    // stay radios.
+    await waitFor(() => expect(screen.getByRole('radio', { name: /gallery/i })).toBeTruthy())
+    const header = screen.getByRole('heading', { name: /^home$/i }).parentElement as HTMLElement
+    expect(within(header).getByRole('radio', { name: /table/i })).toBeTruthy()
+    expect(within(header).queryByRole('button', { name: /gallery/i })).toBeNull()
   })
 })
