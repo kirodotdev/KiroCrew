@@ -573,7 +573,8 @@ What the embed does not do, one line each:
   When the host passes `slotPush` (below), a change to the slot triggers the
   read at once; otherwise the embed polls every 1 s while a turn runs and every
   5 s when idle. After 10 s of failed reads it backs off, up to 30 s between
-  attempts.
+  attempts; after 10 s of reads answering 404 in a row it stops polling
+  instead.
 - No reasoning display. Model thinking is sent only as the `chat_thinking`
   WebSocket event, which the poll never sees.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
@@ -708,7 +709,13 @@ lost), the transcript stays on its last update, the header stops showing the
 session as running and its dot turns muted, a half-written reply loses its live
 caret, and a notice with a Reconnect button appears above the composer. The poll
 then backs off, waiting as long as the outage has lasted, up to 30 seconds
-between reads. Reconnect reads the session at once: the button is disabled and
+between reads. Once reads have answered 404 for 10 seconds in a row (the gateway
+no longer lists the session) the poll stops instead; another failure or a
+success in between starts that count again. With a page shown and every failed
+read a 404, that is the moment `onStatus` reports `gone`. A push signal, a reconnect of the
+channel, Reconnect or a send still
+reads, and the first one that succeeds starts the poll again. Reconnect reads
+the session at once: the button is disabled and
 marked busy while that read is in flight, and a read that fails announces the
 notice again. The first successful read clears the notice. Sending stays
 available during the outage, since the gateway may be back before the next
