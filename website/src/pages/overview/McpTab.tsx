@@ -15,7 +15,7 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import McpSwitchAllMenu from './McpSwitchAllMenu'
-import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory } from '../../hooks/useMcpStagedChangesMemory'
+import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
 import { useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
@@ -699,7 +699,6 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // Toggle a tool override.  If the new value matches the server's current
   // on-disk state (i.e. this is a revert), drop the override.  If all
   // overrides on a server are reverts, drop the server key.
-  const inflight = () => (apply.isPending ? submittedDraft(apply.context) : null)
   const toggleToolPending = (serverName: string, tool: string, enabled: boolean) => {
     const server = servers.find(s => s.name === serverName)
     if (!server) return
@@ -707,7 +706,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     const currentlyEnabled = !currentlyDisabled
     setPendingTools(prev => {
       const overrides = { ...(prev[serverName] || {}) }
-      if (enabled === currentlyEnabled && inflight()?.pendingTools[serverName]?.[tool] === undefined) {
+      if (enabled === currentlyEnabled && submittedDraft(apply.isPending ? apply.context : undefined)?.pendingTools[serverName]?.[tool] === undefined) {
         // Matches on-disk and no running Apply writes the other value: remove override
         delete overrides[tool]
       } else {
@@ -728,7 +727,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       if (current.uninstall) return prev
       const scopes = { ...(current.scopes || {}) }
       // Back to the server's ORIGINAL presence is a revert, unless a running Apply writes the other value.
-      if (newValue === serverPresence[scope] && inflight()?.pending[name]?.scopes?.[scope] === undefined) {
+      if (newValue === serverPresence[scope] && submittedDraft(apply.isPending ? apply.context : undefined)?.pending[name]?.scopes?.[scope] === undefined) {
         delete scopes[scope]
       } else {
         scopes[scope] = newValue
@@ -802,9 +801,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // would read as the opposite verdict.
       setApplyMsg(notRewritten ? '' : i18nT('pages.overview.mcpTab.applied_change', { count: r.applied ?? 0 }))
       setSpecNotRewritten(notRewritten)
-      // Clear only the draft this Apply submitted: a change staged while it ran stays.
+      // Keep what was staged while this Apply ran, and build the next Apply on what it wrote.
       setPending(prev => dropSubmittedScopes(prev, submitted))
       setPendingTools(prev => dropSubmittedTools(prev, submitted))
+      queryClient.setQueryData<McpServer[]>(['mcp-servers'], list => list && withSubmittedDraft(list, submitted))
       clearStagedChanges(submitted)
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
       // MCP Management shares this panel (#24920) and reads ['mcpGatewayServers']

@@ -136,6 +136,21 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
     ])
   })
 
+  it('builds an Apply pressed before the list reloads on what the first Apply wrote', async () => {
+    renderTab()
+    const finish = await startHeldApply()
+    fireEvent.click(await kirocrewSwitch('alpha'))
+
+    let reload: (list: ReturnType<typeof listAfterFirstApply>) => void = () => {}
+    mockApi.mcpServers.mockImplementation(() => new Promise(resolve => { reload = resolve }))
+    finish({ applied: 1 })
+
+    expect(await applyAgain()).toEqual([
+      expect.objectContaining({ name: 'alpha', kirocrew: false, kiroGlobal: true }),
+    ])
+    reload(listAfterFirstApply())
+  })
+
   it('keeps a switch turned back while the Apply runs, so the next Apply undoes what it wrote', async () => {
     renderTab()
     const finish = await startHeldApply()
@@ -156,16 +171,20 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
     fireEvent.click(within(await waitFor(() => row('beta'))).getByRole('button', { name: /1 tool/ }))
     const send = () => within(row('beta').nextElementSibling as HTMLElement).findByRole('button', { name: 'send' })
     fireEvent.click(await send())
+    // A scope in the same Apply, so the list it folds into really changes.
+    fireEvent.click(await kiroSwitch('alpha'))
     fireEvent.click(await screen.findByRole('button', { name: /^Apply/ }))
     await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
     fireEvent.click(await send())
 
-    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('beta'), disabledTools: ['send'] }])
+    let reload: (list: unknown[]) => void = () => {}
+    mockApi.mcpServers.mockImplementation(() => new Promise(resolve => { reload = resolve }))
     finish({ applied: 1 })
 
     expect(await applyAgain()).toEqual([
       expect.objectContaining({ name: 'beta', toolOverrides: { send: true } }),
     ])
+    reload([server('alpha', { kirocrew: true, kiroGlobal: true }), { ...server('beta'), disabledTools: ['send'] }])
   })
 
   it('keeps a tool toggled on another server, and sends it on the next Apply', async () => {

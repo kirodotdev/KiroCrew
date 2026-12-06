@@ -102,6 +102,25 @@ export function dropSubmittedScopes(pending: StagedChanges['pending'], submitted
   return next
 }
 
+/**
+ * `servers` with what an Apply wrote (`submitted`, its snapshot) folded in: each
+ * scope into the row's `presence`, each tool switch into its `disabledTools`. An
+ * Apply pressed before the list reloads, and the prune of the draft kept for it,
+ * read these, so they must not still hold the values from before the write.
+ */
+export function withSubmittedDraft<S extends { name: string; presence?: object; disabledTools?: string[] }>(servers: S[], submitted: string): S[] {
+  const sent = submittedDraft(submitted)!
+  return servers.map(s => {
+    const scopes = sent.pending[s.name]?.scopes
+    const tools = sent.pendingTools[s.name]
+    return {
+      ...s,
+      ...(scopes && s.presence ? { presence: { ...s.presence, ...scopes } } : {}),
+      ...(tools ? { disabledTools: [...(s.disabledTools ?? []).filter(t => !(t in tools)), ...Object.keys(tools).filter(t => !tools[t])] } : {}),
+    }
+  })
+}
+
 /** `dropSubmittedScopes` for the staged tool switches. */
 export function dropSubmittedTools(pendingTools: StagedChanges['pendingTools'], submitted: string): StagedChanges['pendingTools'] {
   const sent = submittedDraft(submitted)!.pendingTools
