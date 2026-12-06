@@ -31,3 +31,24 @@ def _forget_discord_intent_answers():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_discord_option_selects():
+    """Start and end each test with no Discord select prompt still open.
+
+    ``renderer_components._OPTION_SELECTS`` keeps every posted ``[OPTIONS:]`` select
+    for the process lifetime, so a test that reads the map's entries would otherwise
+    also see the prompts an earlier test in the same worker posted.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.discord.renderer_components")
+        if module is not None:
+            module._OPTION_SELECTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

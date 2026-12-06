@@ -22,11 +22,6 @@ from kiro_crew.discord.renderer import DiscordRenderer, session_provenance_tag
 from kiro_crew.discord.transport import DISCORD_CAPABILITIES
 
 
-@pytest.fixture(autouse=True)
-def _fresh_select_registry(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(rc, "_OPTION_SELECTS", OrderedDict())
-
-
 def _choices(n: int) -> list[str]:
     return [f"Choice {i}" for i in range(n)]
 

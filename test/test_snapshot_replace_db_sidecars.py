@@ -147,17 +147,19 @@ def test_a_failed_replace_puts_the_live_database_back_with_its_wal(
     home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
     md = home / "workspace" / "memory"
-    real_rmtree = snap.shutil.rmtree
+    # The replace clears a tree through `_rmtree_or_raise`, which calls `shutil.rmtree`
+    # only on POSIX, so the fault goes in there to fire on every platform.
+    real_rmtree = snap_restore._rmtree_or_raise
 
-    def boom(path, *a, **k):
+    def boom(path: Path) -> None:
         if Path(path) == md:
             raise OSError("disk full partway through the replace")
-        return real_rmtree(path, *a, **k)
+        real_rmtree(path)
 
-    monkeypatch.setattr(snap.shutil, "rmtree", boom)
+    monkeypatch.setattr(snap_restore, "_rmtree_or_raise", boom)
     # The payload carries no workspace/memory, but replace clears memory's trees anyway.
     rc = _restore(bundle)
-    monkeypatch.setattr(snap.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(snap_restore, "_rmtree_or_raise", real_rmtree)
 
     assert rc != 0
     assert _rows(home / "memory.db").count("live") == _LIVE_ROWS
@@ -192,13 +194,15 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
     home = _home_with_uncheckpointed_wal(tmp_path, monkeypatch, wal_template)
     bundle = _bundle(tmp_path)
     md = home / "workspace" / "memory"
-    real_rmtree = snap.shutil.rmtree
+    # The replace clears a tree through `_rmtree_or_raise`, which calls `shutil.rmtree`
+    # only on POSIX, so the fault goes in there to fire on every platform.
+    real_rmtree = snap_restore._rmtree_or_raise
     real_copy = snap_restore.pinned_fs.copy_file_pinned
 
-    def boom(path, *a, **k):
+    def boom(path: Path) -> None:
         if Path(path) == md:
             raise OSError("disk full partway through the replace")
-        return real_rmtree(path, *a, **k)
+        real_rmtree(path)
 
     def full_disk_on_rollback(src, *a, **k):
         if "pre-restore-" in str(src) and str(src).endswith("memory.db"):
@@ -206,7 +210,7 @@ def test_a_rollback_that_cannot_reinstall_the_database_keeps_its_saved_log(
         return real_copy(src, *a, **k)
 
     with monkeypatch.context() as mp:
-        mp.setattr(snap.shutil, "rmtree", boom)
+        mp.setattr(snap_restore, "_rmtree_or_raise", boom)
         mp.setattr(snap_restore.pinned_fs, "copy_file_pinned", full_disk_on_rollback)
         rc = _restore(bundle)
 

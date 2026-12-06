@@ -161,8 +161,6 @@ class _OptionSelect:
 #: start of the session's next turn (:func:`retire_option_selects`): a select from
 #: an older prompt, or one Discord replays after a restart (when this map is
 #: empty), names no entry and answers nothing. Bounded like ``_STOP_TURNS``.
-#: process-cache-ok: keyed by a random per-prompt nonce, so no later test can read
-#: an entry an earlier one left; the cap only ever evicts the oldest.
 _OPTION_SELECTS: OrderedDict[str, _OptionSelect] = OrderedDict()
 _OPTION_SELECTS_MAX = 256
 _OPTION_SELECTS_LOCK = threading.Lock()
