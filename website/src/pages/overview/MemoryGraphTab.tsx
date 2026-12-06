@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw } from 'lucide-react'
+import { Network as NetworkIcon, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
-import { Card, CardTitle, Btn, IconButton, IconButtonGroup } from '../../components/ui'
+import { Btn, Card, CardTitle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
@@ -15,16 +15,17 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
-import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
+import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { GraphControls } from './memoryGraph/GraphControls'
+import { noticeText } from './memoryGraph/noticeText'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
-import { NodeCache, sameBuild } from './memoryGraph/nodeCache'
+import { NodeCache, neededTiles, sameBuild, type Tile } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
@@ -37,7 +38,8 @@ import { useGoneCheck } from './memoryGraph/useGoneCheck'
 import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
-import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
+import { GraphBoxStatus, GraphZoomControls } from './memoryGraph/GraphOverlay'
+import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -59,24 +61,11 @@ const topicPx = (width: number) => (width < 600 ? 13 : 15)
 /** The memories handed to the canvas, in the order cosmos.gl indexes them. */
 type Shown = { items: GraphNodeRow[] }
 
-type Tile = { key: string; box: GraphBbox }
 /** cosmos.gl with this repo's patch (scripts/cosmos-graph-activity.mjs). */
 type PatchedGraph = CosmosGraph & { setLinkColorsNow: (colors: Float32Array) => boolean }
 
 /** A memory's dot size for the view: smallest with the whole store in view. */
 const dotPx = (view: View, size: Size, bounds: GraphBbox | undefined) => dotPxAt(zoomFromFit(view, size, bounds))
-
-/**
- * The one "tile" the cache holds per kind filter: the whole stored picture. The
- * picture is in this page already (useGraphPicture), so it is taken whole, in the
- * server's order; the canvas still gets only the memories around the view
- * (drawnInBox). The other parameters stay for the callers' shape.
- */
-function neededTiles(_view: View, _size: Size, kinds: string[] | undefined, bounds: GraphBbox | undefined, _total: number, _inView: boolean) {
-  const kindKey = kinds?.join(',') || 'all'
-  if (!bounds) return { kindKey, tiles: [] as Tile[] }
-  return { kindKey, tiles: [{ key: 'whole', box: bounds }] }
-}
 
 /** Forget every picture this page holds: each test starts from an empty tab. */
 export const dropKeptTiles = () => { __resetGraphPicturesForTests() }
@@ -199,15 +188,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const gen = ++selectGen.current
     const recount = () => {
       const stamp = picRef.current.forgetStamp()
+      setSelectPending(true)
       void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
-        // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
-        if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
+        if (gen !== selectGen.current) return
+        // Counted before a forget: the count may hold the memory; count again.
+        if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
+        setSelectPending(false)
         // The same rule as a fresh box: any placement of this build is the same box.
-        const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
-        if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
-        if (!same) clearSelection()
-        // A failed recount keeps the kept box shown, with its notice.
-      }, error => { if (countIsCurrent(gen)) setLiveError({ error, retry: () => recountRef.current(kept) }) })
+        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
+        takeSelection(gen, r.count ? { ...kept, layout: r.layout, count: r.count } : null)
+      }, error => { if (gen === selectGen.current) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, countIsCurrent, store, takeSelection])
@@ -215,6 +205,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
+  // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
+  useEffect(() => {
+    if (!selectPending) return
+    const timer = window.setTimeout(() => setSelectPending(false), SELECT_GIVE_UP_MS)
+    return () => window.clearTimeout(timer)
+  }, [selectPending])
   // Escape closes an opened memory first; the graph behind it keeps its view.
   useEscapeLayer(opened !== null, () => setOpened(null))
   /** The names on the canvas live in their own layer (GraphLabels): placing them
@@ -986,8 +982,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // No canvas (an empty picture took it away): nothing to draw now, but what was
     // read for the old picture goes, so a canvas made for a later one reads afresh.
     if (!cosmosRef.current) { fetchGen.current++; cacheRef.current.clear(); return }
-    // A box over a swap of the same build is counted again at the new layout (the
-    // hand-off names it); another build's picture has cleared it (useNewPicture).
+    // A box over a swap of the same build is counted again at the new layout, and one
+    // still being counted keeps its count (it names its layout); another build's
+    // picture has cleared it (useNewPicture).
     const kept = boxPickRef.current
     if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
     // One step: the drawn marks hold until the view's tiles are read from the new
@@ -1532,8 +1529,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
-    title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
-    actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
+    {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)}
+    actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself; on a narrow screen the age and Refresh
   // wrap below it as one group, and the bar sits under them.
   const name = <span className="inline-flex items-center gap-2 whitespace-nowrap"><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
@@ -1562,8 +1559,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
   if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
-      : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
-    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
+      : <ErrorNotice askAgent testId="memory-graph-load-error" {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)} messagePlacement="below" className="w-full" />}
+    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
@@ -1586,7 +1583,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
-      title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
+      {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), liveError.error)}
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
@@ -1602,7 +1599,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />}
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
-          title={i18nT('pages.overview.memoryGraphTab.canvas_unavailable')} message={errMessage(canvasError) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} />
+          {...noticeText(i18nT('pages.overview.memoryGraphTab.canvas_unavailable'), canvasError)} />
       </div>}
       <p id="memory-graph-keys" className="sr-only">{i18nT('pages.overview.memoryGraphTab.keyboard_hint')}</p>
       <p className="sr-only" aria-live="polite">{focusedText}</p>
@@ -1615,32 +1612,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && !touch && <p data-testid="memory-graph-pan-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.hold_space_to_pan')}</p>}
-      {drawn && canvasError == null && <div className="absolute bottom-3 right-3 flex flex-col items-center gap-2">
-        <IconButtonGroup>
-          <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.fit_view')} aria-keyshortcuts="0" onClick={fitAll}><Maximize2 size={16} aria-hidden="true" /></IconButton>
-        </IconButtonGroup>
-        <IconButtonGroup className="flex-col">
-          <IconButton aria-label={i18nT('components.canvas.zoom_in')} aria-keyshortcuts="+" onClick={() => zoomBy(1 / ZOOM_STEP)}><Plus size={16} aria-hidden="true" /></IconButton>
-          <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => zoomBy(ZOOM_STEP)}><Minus size={16} aria-hidden="true" /></IconButton>
-        </IconButtonGroup>
-      </div>}
+      {drawn && canvasError == null && <GraphZoomControls onFit={fitAll} onZoomIn={() => zoomBy(1 / ZOOM_STEP)} onZoomOut={() => zoomBy(ZOOM_STEP)} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
-        {/* How many memories are lit, said once, where the box count is. */}
-        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
-          {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}
-        </div>}
-        {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
-        {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
-          <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
-          {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
-          <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
-            const pick = picked
+        <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending}
+          onShow={jump ? pick => jump([], undefined, pick) : undefined} copying={copy.running} onCopy={(target, pick) => {
             clearSelection()
             void copy.start(target, { selection: boxSelection(pick), count: pick.count })
           }} />
-        </div>}
       </div>
     </div>
   </Card>)
