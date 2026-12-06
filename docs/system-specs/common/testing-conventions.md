@@ -1052,7 +1052,7 @@ def test_the_ssh_floor_refuses_at_its_reading_bound():
 `is_denied` returns a verdict or `None`, so the plain call is the "no exception"
 check: pytest fails the test on anything it raises. Do not wrap it in a
 `try`/`except` that turns an exception into a pass. Review flags this through
-`tests-are-deterministic` item 16 in `AUTOSDE.yaml`.
+`tests-are-deterministic` item 17 in `AUTOSDE.yaml`.
 
 ### No change-detector tests
 
@@ -1205,6 +1205,26 @@ over budget.
   regenerate the snapshot and let CI run again before merging. When that window was
   missed, the late members get the real fix (a label, a rule), not a baseline row
   ([route access § The baseline](../modules/route-access.md#the-baseline)).
+- **A change to what a generator reads regenerates on current `main` right before
+  it merges.** A settings control, a route, a UI location or anything else
+  `website/scripts/gen-settings-registry.mjs` or `website/scripts/gen-ui-index.mjs`
+  reads moves a committed file (`src/kiro_crew/docs/settings-registry.generated.json`,
+  `src/kiro_crew/docs/ui-index.generated.json`, `website/src/**/*.gen.ts`). The same
+  holds for a reader an inventory test counts (`test/test_typed_words_readers.py`).
+  `main` has no merge queue and does not require a branch to be up to date, so a
+  `--check` that passed on a base from days ago still merges. Before merging, rebase
+  onto the latest `main`, run `npm run gen:settings` then `npm run gen:ui` in
+  `website/`, commit what changed, and let CI run again. In the week of 2026-11-30
+  this broke `main` three times:
+  [#42608](https://github.com/kirodotdev/KiroCrew/pull/42608) and
+  [#37658](https://github.com/kirodotdev/KiroCrew/pull/37658) were cut before
+  [#47580](https://github.com/kirodotdev/KiroCrew/pull/47580) added a field to every
+  setting, and each left the settings registry stale (fixed in
+  [#47844](https://github.com/kirodotdev/KiroCrew/pull/47844) and
+  [#48059](https://github.com/kirodotdev/KiroCrew/pull/48059)); the typed-words
+  inventory landed while a change adding three readers was open (fixed in
+  [cf5a3845d5](https://github.com/kirodotdev/KiroCrew/commit/cf5a3845d5036b6d7a932dc58dccfac63622afc1)).
+  Review notes it through AutoSDE `a-cross-file-check-reruns-on-latest-main`.
 - **Prove it with a two-branch merge.** In a scratch clone, cut two branches from one
   base, make one change of the counted class on each (different files) and update the
   record exactly as the failure message says, then merge both and run the test. It is
