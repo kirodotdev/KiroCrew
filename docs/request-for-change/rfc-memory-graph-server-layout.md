@@ -296,6 +296,27 @@ graph adds (`GET /api/memory/graph`, §2), or the edges by project name:
 All three stay on the page: preferences and projects on the Profile tab,
 experiences in the Memories list and on the graph.
 
+### 5.8 When the graph is read
+
+The Graph tab draws a picture the browser kept at once, then reads the store
+again once, in the background and with no bar, the first time the page uses that
+picture, and again when the tab is entered with a picture the page read 10
+minutes ago or more. While the tab stays open, nothing reads the graph by
+itself; Refresh does.
+
+What a person notices: an open graph does not move under them. A timed re-read
+swaps the whole picture in and moves every dot to its new place over a second,
+while the person may be reading a title, drawing a box or following a search.
+With no timer, the picture changes only when they enter the tab or press
+Refresh, and the title line says how old it is.
+
+How a change made elsewhere reaches an open tab: a memory forgotten anywhere
+leaves at the next gone check (every 30 s while the page is shown, and at once on
+each new picture), with no read. A memory added elsewhere shows at the next
+Refresh or the next entry to the tab; a reply that names a newer build of the
+layout (a search, a box count, the names) turns Refresh solid, so the person sees
+that a newer picture is there.
+
 ## 6. Migration plan
 
 There is no data migration. After a gateway start, once boot migration and
