@@ -219,6 +219,8 @@ beforeEach(() => {
   mockApi.memoryProjects.mockResolvedValue({ content: '' })
   mockCaps.get.mockResolvedValue(CAPS_VIEW)
   mockCaps.preview.mockResolvedValue({ ...CAPS_VIEW, preview_token: 'tok-1', impact: [] } as CapabilityPreview)
+  // A reset drops a one-shot rejection a save test left queued.
+  mockCaps.save.mockReset()
   mockCaps.save.mockResolvedValue(CAPS_VIEW)
 })
 
