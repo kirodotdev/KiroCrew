@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 
+import { setActiveSlot } from '../../../store/chatSlice'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import type { KasRecipe } from '../../../api/client'
 import { KasLaunchForm } from './KasLaunchForm'
@@ -115,6 +116,45 @@ describe('KasLaunchForm: a launch that starts', () => {
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/chat'))
     expect(dispatch).toHaveBeenCalledWith({ type: 'test/switchSlot', payload: { key: 'chat-new', announceOnMissing: true, gesture: true } })
     expect(screen.queryByText('Started in a new chat.')).toBeNull()
+  })
+
+  it('leaves the person in the chat they opened while the launch ran', async () => {
+    // Given: a form whose launch answers only when the test lets it
+    let answer: (result: KasLaunchResult) => void = () => {}
+    stub.launch = vi.fn(() => new Promise<KasLaunchResult>(resolve => { answer = resolve }))
+    const store = createTestStore()
+    const dispatch = vi.spyOn(store, 'dispatch')
+    renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [] })} project="/p" idPrefix="t" />, { store })
+    await screen.findByTestId('kas-launch-form')
+    // When: the person launches it, opens another chat, and then the launch answers
+    fireEvent.click(launchBtn())
+    await waitFor(() => expect(stub.launch).toHaveBeenCalled())
+    store.dispatch(setActiveSlot('chat-other'))
+    answer({ slot: 'chat-new', workflowId: 'wf_1' })
+    // Then: the new chat does not open over the one they chose
+    await waitFor(() => expect(launchBtn()).not.toBeDisabled())
+    expect(navigate).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'test/switchSlot' }))
+    expect(store.getState().chat.activeSlot).toBe('chat-other')
+  })
+
+  it('leaves the person on the page they went to when the form is gone before the launch answers', async () => {
+    // Given: a form whose launch answers only when the test lets it
+    let answer: (result: KasLaunchResult) => void = () => {}
+    stub.launch = vi.fn(() => new Promise<KasLaunchResult>(resolve => { answer = resolve }))
+    const store = createTestStore()
+    const dispatch = vi.spyOn(store, 'dispatch')
+    const view = renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [] })} project="/p" idPrefix="t" />, { store })
+    await screen.findByTestId('kas-launch-form')
+    // When: the person launches it, leaves the page, and then the launch answers
+    fireEvent.click(launchBtn())
+    await waitFor(() => expect(stub.launch).toHaveBeenCalled())
+    view.unmount()
+    answer({ slot: 'chat-new', workflowId: 'wf_1' })
+    // Then: once the launch has answered, nothing navigates to the chat page or opens the new chat
+    await waitFor(() => expect(view.queryClient.getMutationCache().getAll()[0]?.state.status).toBe('success'))
+    expect(navigate).not.toHaveBeenCalled()
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'test/switchSlot' }))
   })
 
   it('stays on the form with the reason when the launch is refused', async () => {

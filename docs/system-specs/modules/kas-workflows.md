@@ -809,7 +809,10 @@ Stop only.
   Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
   (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). A launch from
   either form creates a chat in the Workflows folder, starts the run in it and
-  opens that chat (`useOpenChat`); a refused launch keeps the form, its inputs and
+  opens that chat (`useOpenChat`) only while the person is still where they
+  launched: a person who opened another chat meanwhile (`forkMayOpen`, the rule a
+  create or a fork follows) or left the form's page stays there, and the chat is
+  listed in its folder; a refused launch keeps the form, its inputs and
   the reason under "Couldn't start the run". Customize also
   holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
