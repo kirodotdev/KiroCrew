@@ -7506,7 +7506,9 @@ only after a send returns, which also covers a send that raised.
 **Phase reactions report the OUTCOME, and that is not the complement of
 `delivered`.** With `max_buttons=0` a reaction on the operator's own inbound
 message is the channel's only at-a-glance progress marker, so the dispatcher
-draws the hourglass before the turn and the tick or the warning sign after it.
+draws the hourglass before the turn and the tick or the warning sign after it,
+from a `finally`, so a turn a cancel cuts (the client disconnecting on a stop or
+a reload) still ends on its outcome mark instead of the hourglass.
 The success test is `delivered and not failed`, never `delivered` alone: a failed
 turn still SENDS something, the apology notice, so `delivered` is True there too
 and reading it by itself stamps a failure with the success tick. Only the renderer
