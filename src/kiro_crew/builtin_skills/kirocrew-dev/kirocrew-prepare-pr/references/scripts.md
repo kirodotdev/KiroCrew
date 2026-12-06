@@ -51,4 +51,6 @@ run's PID, and the next run clears the worktree of a run that was killed. Naming
 needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock
 carries only git's own reason. Clearing asks `kiro_crew.platform_compat` whether the
 PID is gone, so a run under a `python3` that cannot import `kiro_crew` clears nothing.
-A leftover no run clears waits for `git worktree unlock`.
+A leftover no run clears waits for `git worktree unlock`. `push_guard.py --squash` runs
+the message hooks with `git hook run` from git 2.36 and starts them itself below that,
+except on Windows, where it refuses when such a hook exists.
