@@ -757,7 +757,7 @@ async def test_a_launch_where_no_session_comes_up_is_refused(kas, tmp_path, monk
     assert (resp.status, body["code"]) == (409, "kas_workflow_error")
     assert body["error"] == (
         "The workflow could not start: this chat has no running session. Send a message "
-        "first, then run `/workflow-run` again."
+        "first, then start it again."
     )
     assert chat.rows == [] and kas.audits == []
 

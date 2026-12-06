@@ -721,6 +721,14 @@ _NOT_ON_KIRO_AGENT = (
     "Switch the agent to Kiro Agent and launch it again."
 )
 
+#: Why a launch whose chat has no session to start the run on did nothing. It
+#: names no command: the person may have typed `/workflow-run` or pressed Launch
+#: on a form.
+_NO_SESSION_TO_START = (
+    "The workflow could not start: this chat has no running session. "
+    "Send a message first, then start it again."
+)
+
 
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
     """*slot*'s live session provider, brought up by the chat's background start when it has none.
@@ -850,7 +858,6 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         return options
     from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_runner import _kas_step_mode_reader
-    from kiro_crew.dashboard.kas_local_commands import _NO_SESSION
     from kiro_crew.dashboard.state import load_window_off_loop
     from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
@@ -868,9 +875,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     try:
         provider = await _live_chat_provider(request, state, slot)
         if provider is None:
-            raise KasWorkflowError(
-                "The workflow could not start: " + _NO_SESSION.format("/workflow-run")
-            )
+            raise KasWorkflowError(_NO_SESSION_TO_START)
         binding = session_binding(provider)
         if binding is None:
             raise KasWorkflowError(_NOT_ON_KIRO_AGENT)

@@ -530,7 +530,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running
-  session. Send a message first, then run `/workflow-run` again."), the session is
+  session. Send a message first, then start it again.", which names no command
+  because a form's Launch reaches it too), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
   500 `kas_workflow_failed`. Once the run starts, the route takes the session's
   first-turn observation (`SessionManager.take_first_turn`), as the claim of the
