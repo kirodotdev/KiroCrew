@@ -8,7 +8,8 @@ to below 1, and its ``phase``, ``rows`` and, in a counted phase,
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list lists for the same words and ``mode`` (words or meaning).
-``GET /api/memory/graph/select`` -- how many nodes a box holds, loaded or not.
+``POST /api/memory/graph/select`` -- how many nodes a box holds, loaded or not: one
+box per disc it covers, in the layout's build frame, in a JSON body.
 
 Each route resolves its store the way ``GET /api/memory/graph`` does, brings the
 layout up to date in a worker thread (:mod:`kiro_crew.memory_graph_service`),
@@ -33,6 +34,7 @@ from kiro_crew import memory_graph_selection as selection
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
+    read_bounded_json,
     resolve_requested_memory_store,
     vector_memory_for_store,
 )
@@ -42,7 +44,15 @@ from kiro_crew.dashboard.handlers._shared import (
 # (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
 from kiro_crew.memory_graph_progress import share
-from kiro_crew.memory_record_facets import BOX_IDS, BOX_KINDS, FacetError, parse_box, record_ref
+from kiro_crew.memory_record_facets import (
+    BAD_FILTER,
+    BOX_IDS,
+    BOX_KINDS,
+    FacetError,
+    parse_box,
+    parse_disc_boxes,
+    record_ref,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +178,8 @@ def _kinds(request: web.Request) -> list[str] | None:
     kinds = request.query.getall("kind", [])
     if any(k not in BOX_KINDS for k in kinds):
         raise ValueError("kind is episode, fact or lesson")
-    return kinds or None
+    # Each kind once: a repeated one would only add bound variables to the query.
+    return list(dict.fromkeys(kinds)) or None
 
 
 async def _ready_graph(
@@ -431,15 +442,41 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
 
 
+#: Largest select body read: a box per disc of the largest store the graph draws.
+SELECT_BODY_BYTES = 256 * 1024
+
+
 async def api_memory_graph_select(request: web.Request) -> web.Response:
+    # The store is named in the query, as on every graph route; the boxes, one
+    # per disc the person's box covers (``[disc, x0, y0, x1, y1]`` in the
+    # layout's build frame), the kinds, the words and the mode in the body.
+    body, refusal = await read_bounded_json(request, max_bytes=SELECT_BODY_BYTES)
+    if refusal is not None:
+        return refusal
+    assert body is not None
+    # Every refusal below is a text these routes already answered with: the page
+    # shows it as it is.
+    if set(body) - {"boxes", "kinds", "q", "mode"}:
+        return _bad(BAD_FILTER)
     try:
-        box = tuple(parse_box(request.query.get("bbox", "")))
-        kinds = _kinds(request)
-    except (FacetError, ValueError) as exc:
+        boxes = [tuple(b) for b in parse_disc_boxes(body.get("boxes"))]
+    except FacetError as exc:
         return _bad(str(exc))
-    q = request.query.get("q", "").strip()
+    # Absent is every kind; null is not absent, and is refused as any other non-list.
+    kinds = body.get("kinds")
+    if "kinds" in body and (
+        not isinstance(kinds, list)
+        or any(not isinstance(k, str) or k not in BOX_KINDS for k in kinds)
+    ):
+        return _bad("kind is episode, fact or lesson")
+    # Each kind once, none for every kind.
+    kinds = sorted(set(kinds)) if kinds else None
+    q = body.get("q", "")
     # The count is of what the canvas lights, so it reads the search's own mode.
-    mode = request.query.get("mode", "words")
+    mode = body.get("mode", "words")
+    if not isinstance(q, str) or len(q) > 2000:
+        return _bad("Use a valid kind and a query up to 2000 characters.")
+    q = q.strip()
     if mode not in ("words", "meaning"):
         return _bad("mode is words or meaning")
     graph, tier, status, refusal = await _ready_graph(request)
@@ -457,7 +494,7 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
         # list it hands off to and a Copy of it take this same set.
         for attempt in range(_SELECT_TRIES):
             filters = {
-                "box": list(box),
+                "box": [list(b) for b in boxes],
                 "box_layout": graph.sidecar.revision(),
                 "box_kinds": kinds or [],
             }
@@ -479,7 +516,11 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
             }
         raise AssertionError("unreachable")
 
+    from kiro_crew.memory_graph_sidecar import TooManyDiscs
+
     try:
         return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
+    except TooManyDiscs:
+        return _bad(BAD_FILTER)
     except memory_edit.MemoryEditError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)

@@ -86,6 +86,29 @@ describe('the graph while it waits', () => {
     expect(result.current.bar).toBeNull()
   })
 
+  it('a progress poll that names a newer build makes Refresh due', async () => {
+    const catching = { ...OVERVIEW, catchup: { done: 10, total: 40 } }
+    vi.mocked(api.memoryGraphOverview)
+      .mockResolvedValueOnce(catching as never)
+      .mockResolvedValue({ ...OVERVIEW, layout: 'B2.0' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    expect(result.current.due).toBe(false)
+    await waitFor(() => expect(result.current.due).toBe(true), SLOW)
+  })
+
+  it.each([undefined, 'changed', 'B1.7'])('a reply naming %s does not make Refresh due', async layout => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+    act(() => result.current.noteLayout(layout))
+    expect(result.current.due).toBe(false)
+    act(() => result.current.noteLayout('B2.0'))
+    expect(result.current.due).toBe(true)
+  })
+
   it('a failed progress poll is asked again, so the count does not stay after the work ended', async () => {
     const catching = { ...OVERVIEW, catchup: { done: 10, total: 40 } }
     vi.mocked(api.memoryGraphOverview)
@@ -262,7 +285,86 @@ describe('the graph while it waits', () => {
     expect(api.memoryGraphOverview).toHaveBeenCalledTimes(1 + REFRESH_WAIT_MS / 1000)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(read.picture.ids).toEqual([A, B])
+    expect(read.gaveUp).toBe(true)
     warn.mockRestore()
+  })
+
+  it('a Refresh that gave up waiting swaps the picture but keeps its age; one that was covered sets it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let clock = 1000
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+      const { result } = renderHook(() => useGraphPicture('s', { now: () => clock }), { wrapper: wrapper() })
+      for (let i = 0; i < 50 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(result.current.picture?.savedAt).toBe(1000)
+      const swapped = async (from: unknown) => {
+        for (let i = 0; i < 80 && result.current.picture === from; i++) {
+          clock += 1000
+          await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+        }
+      }
+      // The pass that covers it never ends: the read stops at its bound.
+      vi.mocked(api.memoryGraphOverview)
+        .mockResolvedValueOnce({ ...OVERVIEW, pass_asked: 7, pass_done: 6 } as never)
+        .mockResolvedValue({ ...OVERVIEW, pass_done: 6, catchup: { done: 1, total: 4 } } as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0.25), NODE(B, 0.75)]) as never)
+      let drawn = result.current.picture
+      act(() => result.current.refresh({ reconcile: true }))
+      await swapped(drawn)
+      expect(Array.from(result.current.picture!.xs)).toEqual([0.25, 0.75])
+      expect(result.current.picture?.savedAt).toBe(1000)
+      // A Refresh whose pass ended: the age is when it was read.
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, pass_asked: 8, pass_done: 8 } as never)
+      drawn = result.current.picture
+      const at = clock
+      act(() => result.current.refresh({ reconcile: true }))
+      await swapped(drawn)
+      expect(result.current.picture!.savedAt).toBeGreaterThanOrEqual(at)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('after a timed read that gave up waiting, the next 10-minute re-read still comes, timed from when that read ended', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let clock = 1000
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+      // One clock for every render, as the tab has (Date.now).
+      const now = () => clock
+      const { result } = renderHook(() => useGraphPicture('s', { now, every: 600_000 }), { wrapper: wrapper() })
+      for (let i = 0; i < 50 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      // The timed read comes due; the pass that covers it never ends, so it stops at
+      // its bound and keeps the drawn picture's age.
+      vi.mocked(api.memoryGraphOverview)
+        .mockResolvedValueOnce({ ...OVERVIEW, pass_asked: 7, pass_done: 6 } as never)
+        .mockResolvedValue({ ...OVERVIEW, pass_done: 6, catchup: { done: 1, total: 4 } } as never)
+      const drawn = result.current.picture
+      clock = 1000 + 600_001
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_001) })
+      for (let i = 0; i < 80 && result.current.picture === drawn; i++) {
+        clock += 1000
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      }
+      expect(result.current.picture).not.toBe(drawn)
+      expect(result.current.picture?.savedAt).toBe(1000)
+      const ended = clock
+      const reconciles = () => vi.mocked(api.memoryGraphOverview).mock.calls.filter(c => (c[1] as { reconcile?: boolean } | undefined)?.reconcile).length
+      const before = reconciles()
+      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, pass_asked: 9, pass_done: 9 } as never)
+      // Ten minutes after that read ended (not after the age it kept): the timed read starts.
+      clock = ended + 600_001
+      await act(async () => { await vi.advanceTimersByTimeAsync(600_001) })
+      expect(reconciles()).toBe(before + 1)
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('a progress poll answered 503 is not asked again', async () => {

@@ -33,10 +33,8 @@ export function memoryRecordParams(store: string, query: MemoryRecordQuery, offs
   const filters = query.filters || {}
   for (const group of RECORD_FACET_GROUPS) for (const value of filters[group] || []) params.append(group, value)
   for (const ref of filters.ref || []) params.append('ref', ref)
-  if (filters.box) {
-    params.set('box', filters.box)
-    if (filters.box_layout) params.set('box_layout', filters.box_layout)
-  }
+  // The box itself is a list of disc boxes, too long for a URL: `memoryRecords` sends it in a body.
+  if (filters.box && filters.box_layout) params.set('box_layout', filters.box_layout)
   for (const kind of filters.box ? filters.box_kinds || [] : []) params.append('box_kinds', kind)
   if (filters.conf_min !== undefined) params.set('conf_min', String(filters.conf_min))
   if (filters.conf_max !== undefined) params.set('conf_max', String(filters.conf_max))
@@ -60,6 +58,19 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]
+/** One disc's box in the build's frame, `[disc, x0, y0, x1, y1]`: what a box select sends. */
+export type GraphDiscBox = [number, number, number, number, number]
+
+/** `GET /api/memory/records`'s parameters as `POST /api/memory/records` takes them:
+ *  a repeated parameter as a list, the box as its list of disc boxes. */
+function recordBody(params: URLSearchParams, box: GraphDiscBox[]): Record<string, unknown> {
+  const body: Record<string, unknown> = { box }
+  for (const key of new Set(params.keys())) {
+    const all = params.getAll(key)
+    body[key] = all.length === 1 ? all[0] : all
+  }
+  return body
+}
 export type GraphKind = 'episode' | 'fact' | 'lesson'
 export type GraphCluster = { id: number; x: number; y: number; r: number; count: number; label: string | null }
 /** `layout` names the full build a reply was read from; a rebuild changes it and moves positions. */
@@ -285,8 +296,12 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       fetch('/api/memory/carve' + memoryQuery(q)).then(j) as Promise<MemoryCarveResult>,
     memoryRecall: (query: string, store: string) =>
       fetch('/api/memory/recall?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&')).then(j),
-    memoryRecords: (store: string, query: MemoryRecordQuery, offset = 0, limit = 50, view: MemoryRecordView = {}) =>
-      fetch('/api/memory/records?' + memoryRecordParams(store, query, offset, limit, view)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>,
+    /** A graph box select (`filters.box`) goes as a POST: its disc boxes outgrow a URL. */
+    memoryRecords: (store: string, query: MemoryRecordQuery, offset = 0, limit = 50, view: MemoryRecordView = {}) => {
+      const params = memoryRecordParams(store, query, offset, limit, view)
+      const box = query.filters?.box
+      return (box ? post('/api/memory/records', recordBody(params, box)) : fetch('/api/memory/records?' + params)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>
+    },
     memoryEditPreview: (store: string, selection: MemoryRecordSelection, operation: MemoryEditOperation) =>
       post('/api/memory/bulk/preview', { store: store || 'default', selection: sentSelection(selection), operation }).then(j) as Promise<MemoryEditPreview>,
     memoryEditPreviewPage: (store: string, previewId: string, offset: number) =>
@@ -352,7 +367,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** What a session start admits from this store (`session_start`), with `query` as its first message. */
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
     /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
-    /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
+    /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (the graph tab's Refresh). */
     /** `poll`: the progress poll while the server catches up, which asks the server for no catch-up of its own. `goneSince`: an earlier `gone_at`, so the answer names what left since (`gone`). */
     memoryGraphOverview: (store: string, opts: { reconcile?: boolean; poll?: boolean; goneSince?: string } = {}) =>
       fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined, poll: opts.poll ? '1' : undefined, gone_since: opts.goneSince })).then(j) as Promise<GraphOverview>,
@@ -365,8 +380,9 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** What the list lists for `q` in `mode`: a word match scores 1, a meaning match its `match`. */
     memoryGraphSearch: (store: string, q: string, opts: { kinds?: string[]; mode?: 'words' | 'meaning' } = {}) =>
       fetch('/api/memory/graph/search?' + graphParams(store, { q, kind: opts.kinds, mode: opts.mode === 'meaning' ? 'meaning' : undefined })).then(j) as Promise<{ status: string; matches: GraphMatch[]; total: number; meaning?: boolean; layout?: string }>,
-    memoryGraphSelect: (store: string, bbox: GraphBbox, kinds?: string[], q?: string, mode?: 'words' | 'meaning') =>
-      fetch('/api/memory/graph/select?' + graphParams(store, { bbox: String(bbox), kind: kinds, q, mode: q && mode === 'meaning' ? 'meaning' : undefined })).then(j) as Promise<{ status: string; count: number; layout?: string }>,
+    /** How many memories each disc holds inside its own box (in the build's frame). */
+    memoryGraphSelect: (store: string, boxes: GraphDiscBox[], kinds?: string[], q?: string, mode?: 'words' | 'meaning') =>
+      post('/api/memory/graph/select?' + graphParams(store, {}), { boxes, ...(kinds ? { kinds } : {}), ...(q ? { q } : {}), ...(q && mode === 'meaning' ? { mode: 'meaning' } : {}) }).then(j) as Promise<{ status: string; count: number; layout?: string }>,
     consolidateMemory: (key: string, includeHistory: boolean) => post('/api/memory/consolidate', { key, include_history: includeHistory }).then(j),
   }
 

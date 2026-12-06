@@ -613,7 +613,8 @@ async def test_a_graph_box_copies_the_rows_inside_it_and_a_stale_box_is_refused(
         await asyncio.to_thread(built.wait_for_build, 50)
     page = await graph(graph_api.api_memory_graph_nodes, bbox="-1e9,-1e9,1e9,1e9")
     one = page["nodes"][0]
-    box = f"{one['x'] - 1e-6},{one['y'] - 1e-6},{one['x'] + 1e-6},{one['y'] + 1e-6}"
+    # One disc's box, as the page sends a box select: [disc, x0, y0, x1, y1].
+    box = [[one["cluster"], one["x"] - 1e-6, one["y"] - 1e-6, one["x"] + 1e-6, one["y"] + 1e-6]]
 
     def box_query(layout):
         return {"query": {"q": "", "kind": "all", "filters": {"box": box, "box_layout": layout}}}

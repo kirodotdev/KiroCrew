@@ -30,7 +30,7 @@ import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors }
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
-import { dotsInBox, readDetails } from './memoryGraph/graphPicture'
+import { buildPlace, discBoxes, dotsInBox, openedIn, picturedMatches, reach, readDetails, readDrawnDetails, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -164,11 +164,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
-  /** The one check of a count's generation: nothing cleared or replaced the
-   *  selection since the count was asked (`gen` was `selectGen` then). */
-  const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])
-  /** The one writer of a count's answer: a stale answer does nothing and returns
-   *  false; a current one ends the count and writes the selection. */
+  /** The picture a box drag began on (its shifts and drawn layout): its box means that one. */
+  const boxOn = useRef<{ shifts?: Float64Array; layout?: string } | null>(null)
+  /** Marks held or moving between two pictures: a box drawn now would mean neither. */
+  const marksMove = () => !!holdRef.current || motionRef.current.running
+  /** The one writer of a count's answer: taken only when nothing cleared or
+   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
   const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
     if (!countIsCurrent(gen)) return false
     setSelectPending(false)
@@ -189,15 +190,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const recount = () => {
       const stamp = picRef.current.forgetStamp()
       setSelectPending(true)
-      void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
-        // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
-        if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
+      void api.memoryGraphSelect(store, kept.boxes, kept.kinds, kept.q, kept.mode).then(r => {
+        if (gen !== selectGen.current) return
+        // Counted before a forget: the count may hold the memory; count again.
+        if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
+        setSelectPending(false)
         // The same rule as a fresh box: any placement of this build is the same box.
-        const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
-        if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
-        if (!same) clearSelection()
-        // A failed recount keeps the kept box shown, with its notice.
-      }, error => { if (countIsCurrent(gen)) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
+        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); liveFns.current.relayout(r.layout); return }
+        takeSelection(gen, r.count ? { ...kept, layout: r.layout, count: r.count } : null)
+      }, error => { if (gen === selectGen.current) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, countIsCurrent, store, takeSelection])
@@ -265,13 +266,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     for (const l of labelsRef.current) {
       // Topic names are the centred labels; a memory's title is not.
       if (!l.centred) continue
-      const at = drawnAt(l)
-      if (!at?.shown) continue
-      const bx = at.x, by = at.y
+      const drawn = drawnAt(l)
+      if (!drawn?.shown) continue
+      const bx = drawn.x, by = drawn.y
       if (x < bx || y < by || x > bx + l.box.width || y > by + l.box.height) continue
       const c = clustersRef.current.find(t => `c${t.id}` === l.id)
       if (!c) continue
-      liveFns.current.flyTo(fitBox([c.x - c.r, c.y - c.r, c.x + c.r, c.y + c.r], sizeRef.current))
+      // Its disc as drawn: out to its farthest memory, past the server's radius when one lies there.
+      const p = picRef.current.picture, at = p ? p.topics.findIndex(t => t.id === c.id) : -1
+      const r = p && at >= 0 ? reach(p)[at] : c.r
+      liveFns.current.flyTo(fitBox([c.x - r, c.y - r, c.x + r, c.y + r], sizeRef.current))
       return true
     }
     return false
@@ -743,9 +747,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (run.running) { run.again = true; return }
     run.running = true
     const gen = fetchGen.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, layout }) => {
-      if (gen !== fetchGen.current || picRef.current.picture !== picture) return
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+    // By disc: each disc's part of the view, in the build's frame.
+    readDrawnDetails(store, picture, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, stale, other }) => {
+      // A reply of another build says nothing about this picture's dots: none is marked read.
+      if (stale) liveFns.current.relayout(other)
+      if (stale || gen !== fetchGen.current || picRef.current.picture !== picture) return
       // The view's rows have been read: one that did not come back gets none, and is not asked again.
       const got = new Set(rows.map(r => r.id))
       // Names and links change; the points the canvas holds do not.
@@ -765,12 +771,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  when it joined the picture's rows. */
   const naming = useRef(new Set<string>())
   const nameDot = useCallback((node: GraphNodeRow, named: () => void) => {
-    if (node.label || naming.current.has(node.id)) return
+    const p = picRef.current.picture
+    const at = p ? buildPlace(p, node.id) : null
+    if (node.label || naming.current.has(node.id) || !at) return
     naming.current.add(node.id)
-    const e = 0.01, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
+    // Read at its own place, in the build's frame, not where its disc is drawn.
+    const e = 0.01, [x, y] = at, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     let again = false
-    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
+      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
       const fresh = rows.find(r => r.id === node.id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -918,6 +927,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   /** Keep the memories drawn until every tile in view is read again (`HOLD_MAX_MS`). */
   const holdPicture = useCallback(() => {
+    // A box being drawn means the picture it began on: a new one ends it, dots shown or not.
+    cancelGesture.current?.()
     const shown = shownRef.current
     if (!shown.items.length) return
     const hold = { at: performance.now(), from: new Map(shown.items.map(n => [n.id, [n.x, n.y] as const])) }
@@ -927,8 +938,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     window.setTimeout(() => { if (cosmosRef.current && holdRef.current === hold) liveFns.current.refreshShown('tiles') }, HOLD_MAX_MS + 50)
   }, [])
   /** A reply of another build (a search, a box count): the server rebuilt the
-   *  layout, so the picture is read again in the background and swapped in whole. */
-  const relayout = useCallback(() => { picRef.current.refresh() }, [])
+   *  layout. The picture stays until the person presses Refresh, which shows it is due. */
+  const relayout = useCallback((layout?: string) => { picRef.current.noteLayout(layout) }, [])
   /** Light reads only with motion allowed and the tab in view. */
   const syncActivity = useCallback(() => {
     activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
@@ -1195,27 +1206,38 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }, {
       overNode: () => hoveredRef.current !== null,
       onBox: setBox,
+      // A drag begun while the marks move means no picture; one begun at rest means the drawn one.
+      onBoxStart: () => { const p = picRef.current.picture; boxOn.current = { shifts: p?.shifts, layout: drawnLayoutRef.current }; if (marksMove()) cancelGesture.current?.() },
       onClear: clearSelection,
       onSelect: area => {
+        // Marks that moved since the drag began, or another picture drawn: the box means neither.
+        const on = boxOn.current, p0 = picRef.current.picture
+        if (marksMove() || !on || on.shifts !== p0?.shifts || on.layout !== drawnLayoutRef.current) { clearSelection(); return }
         const b = screenRectToBox(viewRef.current, sizeRef.current, area)
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
-        const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current, askMode = modeRef.current
+        const drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current, askMode = modeRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
+        // Asked by disc: each disc the box meets, with the box moved back into the
+        // build's frame by that disc's shift, so the server counts what is drawn in it.
+        const p = picRef.current.picture
+        const boxes = p ? discBoxes(p, b) : []
         const select = () => {
           // A box drawn over another build's held picture means that build's memories.
           if (!sameBuild(layoutRef.current, drawnLayout)) { clearSelection(); return }
+          if (!boxes.length) { clearSelection(); return }
           setSelectPending(true)
           const stamp = picRef.current.forgetStamp()
-          void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined, askMode).then(r => {
-            // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
-            if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) select(); return }
+          void api.memoryGraphSelect(store, boxes, askKinds, askSearch || undefined, askMode).then(r => {
+            if (gen !== selectGen.current) return
+            // Counted before a forget: the count may hold the memory; count again.
+            if (picRef.current.startedBeforeForget(stamp)) { select(); return }
+            setSelectPending(false)
+            // Counted on another build: the box means other memories now; only Refresh brings that build.
+            if (!sameBuild(r.layout, drawnLayout)) { clearSelection(); liveFns.current.relayout(r.layout); return }
             // Under one build every other memory kept its place, so a count from a newer
             // placement (a memory written elsewhere since) is the same box: it is taken at
             // the layout the server counted under, which the hand-off names (`memory_edit` checks it).
-            const same = sameBuild(r.layout, drawnLayout)
-            if (!takeSelection(gen, same && r.count && r.layout ? { bbox, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
-            // Counted on another build: the box means other memories now, and the build is read.
-            if (!same) { clearSelection(); liveFns.current.relayout() }
+            takeSelection(gen, r.count && r.layout ? { boxes, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
           })
             .catch(error => {
               if (!takeSelection(gen, null)) return
@@ -1317,17 +1339,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (!live) return
       // Asked before a forget: its matches and counts may still hold the memory; ask again.
       if (picRef.current.startedBeforeForget(stamp)) { setReloads(n => n + 1); return }
-      if (!sameBuild(r.layout, layoutRef.current)) { liveFns.current.relayout(); return }
-      setLit({ set: litFrom(r.matches), total: r.total, matches: r.matches })
+      // Another build: its places are not the picture's. The lights go and Refresh is due.
+      if (!sameBuild(r.layout, layoutRef.current)) { setLit(null); liveFns.current.relayout(r.layout); return }
+      // Only hits the picture holds light, each where the picture draws it.
+      const p = picRef.current.picture
+      const matches = p ? picturedMatches(p, r.matches) : []
+      setLit({ set: litFrom(matches), total: r.total, matches })
       // The camera fits what lit up, wherever in the store it is: for a new query
       // only. The same query read again over a swap updates the lights and leaves
       // the camera where the person put it.
       const asked = [search, mode, kinds?.join() ?? ''].join('\u0000')
       const fresh = flownFor.current !== asked
       flownFor.current = asked
-      if (fresh && r.matches.length) {
+      if (fresh && matches.length) {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-        for (const m of r.matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
+        for (const m of matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
         flyTo(fitBox([x0, y0, x1, y1], sizeRef.current, 64))
       }
     }).catch(error => {
@@ -1448,15 +1474,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [pic.picture])
   useEffect(() => { if (pic.answering) { const held = heldHoverRef.current; heldHoverRef.current = null; held?.() } }, [pic.answering])
   useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { if (ids.length) { cacheRef.current.forgetAll(ids); if (cosmosRef.current) liveFns.current.refreshShown('tiles') } setOpened(o => (o && ids.includes(o.id) ? null : o)) })
-  /** The opened memory as the drawn picture names it: its id under the build it was
-   *  opened at (`at`); after a rebuild named every memory anew, the row with its record
-   *  (`ref`). Null: the picture holds no row of it with its record read. */
-  const openedNow = (o: { id: string; ref?: string; cluster: number; at?: string }) => {
-    const p = picRef.current
-    if (sameBuild(o.at, layoutRef.current) || p.picture?.ids.includes(o.id)) return { id: o.id, cluster: o.cluster }
-    for (const row of p.details?.values() ?? []) if (o.ref && row.ref === o.ref) return { id: row.id, cluster: row.cluster }
-    return null
-  }
+  const openedNow = (o: OpenedMemory) => openedIn(picRef.current.picture, picRef.current.details, layoutRef.current, o)
   // What the screen worked out from the picture is worked out again on a forget, here only.
   useForgetDerived(pic.forgets, {
     keptBox: () => { const kept = boxPickRef.current; if (kept) recountBox(kept) },
@@ -1481,13 +1499,18 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // exact record again before it shows any text, and one gone since closes and
     // leaves the picture (onForgotten).
     if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster, at: layoutRef.current }); return }
-    const e = 0.01
+    const p = picRef.current.picture
+    const at = p ? buildPlace(p, node.id) : null
+    if (!at) return
+    // Read at its own place, in the build's frame, not where its disc is drawn.
+    const e = 0.01, [x, y] = at
     const drawn = layoutRef.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
+      liveFns.current.relayout(layout)
       if (seq !== tapSeq.current) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+      if (atOtherBuild(layout)) return
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer at the drawn layout that lacks it says it is gone; a build
       // under way or a layout that moved says nothing about it, and it stays.
@@ -1508,7 +1531,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!p || at < 0) return
     const e = 0.01, x = p.xs[at], y = p.ys[at], stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
       const fresh = rows.find(r => r.id === id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -1541,7 +1564,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const title = <CardTitle className="flex-wrap gap-y-1">
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
-    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
+    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} due={pic.due} onRefresh={reload} held={rereading} /></span>}
   </CardTitle>
   // The opened detail, with its edit box and typed text, is mounted by its own state,
   // never by which state the page is in: one portal into one element (`detailHost`),

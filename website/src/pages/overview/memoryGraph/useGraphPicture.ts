@@ -17,7 +17,7 @@ import type { GraphCatchUp } from '../../../api/client/memory'
 import { fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
-  applyDetails, barValue, catchingUp, namesFor, pictureOverview, readPicture, withoutDots,
+  applyDetails, barValue, catchingUp, namesFor, namesOtherBuild, pictureOverview, readPicture, withoutDots,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
@@ -183,8 +183,22 @@ function readingSteps(p: ReadProgress | null): GraphLoadSteps | null {
 const failures = new Map<string, unknown>()
 /** When a key's last read failed, on the hook's clock: the timer counts from it too. */
 const failedAt = new Map<string, number>()
+/** When a key's last read ended, on the hook's clock: the timer counts from it,
+ *  so a Refresh that stopped waiting (and kept the drawn picture's age) still
+ *  moves the next timed read. */
+const readAt = new Map<string, number>()
 /** Keys whose browser store was looked at in this page. */
 const looked = new Set<string>()
+/** Keys whose drawn picture is of an older build than a reply named: Refresh is
+ *  shown as the primary action until a read lands. Kept per store, so a forget or
+ *  a return to the tab keeps it. */
+const due = new Set<string>()
+/** A reply of `key`'s store named `layout`: when that is another build than the
+ *  drawn picture's, Refresh is due. The one way every reply marks it. */
+function noteLayout(key: string, layout: string | undefined): void {
+  const e = pictures.get(key)
+  if (e && !due.has(key) && namesOtherBuild(e.picture, layout)) { due.add(key); notify() }
+}
 /** Keys whose topic names are being asked for: one overview at a time. */
 const naming = new Set<string>()
 /** One overview object per entry, so the tab's effects see a change only on a swap or new names. */
@@ -209,7 +223,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
+  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); readAt.clear(); looked.clear(); due.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
 }
 
 /** The server refused this store's graph (its owner gate answered 403; not a lapsed
@@ -260,12 +274,15 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
       job.bar = v === null ? job.bar : Math.max(job.bar ?? 0, v)
       notify()
     },
-  }).then(({ picture: read, overview, details }) => {
+  }).then(({ picture: read, overview, details, gaveUp }) => {
     if (jobs.get(key) !== job) return
     // A memory was forgotten while it ran: the whole answer goes, and the read starts again.
     if (job.gen !== generationOf(key)) { jobs.delete(key); start(store, now, job.asked, job.reconcile, job.afterDrop); return }
-    const picture = read
+    let picture = read
     const old = pictures.get(key)
+    // A Refresh that stopped waiting for the server's catch-up read a layout that may
+    // still lack what it asked for: the age stays the drawn picture's.
+    if (gaveUp && old) picture = { ...picture, savedAt: old.picture.savedAt }
     // Titles and links read for views stay only while nothing a node page shows
     // could differ (same build and revision) and nobody asked for a fresh read:
     // after a Refresh or a moved revision only the current view is read again.
@@ -284,6 +301,8 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     failures.delete(key)
     namesFailures.delete(key)
     failedAt.delete(key)
+    readAt.set(key, now())
+    due.delete(key)
     looked.add(key)
     // A read that did not wait for the catch-up (a first open) shows it beside the age.
     noteCatchUp(key, overview)
@@ -323,7 +342,8 @@ function askNames(store: string, now: () => number): void {
       if (namesFailures.has(key) && failures.get(key) === namesFailures.get(key)) failures.delete(key)
       namesFailures.delete(key)
       commit(key, gen, { ...e, names }); notify()
-    } else if (o.status === 'ready') start(store, now, false)
+    // A picture of an older build has none to take: it shows no names, and Refresh is due.
+    } else if (o.status === 'ready') noteLayout(key, o.layout)
   }, (error: unknown) => {
     if (refused(error)) { dropRefused(store, error); return }
     // Asked before a forget: dropped whole, as an answer would be; asked again.
@@ -496,6 +516,10 @@ export type GraphPicture = {
   forgets: number
   /** Whether an answer started at `stamp` is from before a forget since (then it is dropped whole). */
   startedBeforeForget: (stamp: number) => boolean
+  /** A reply named a newer build than the drawn picture: Refresh is due until a read lands. */
+  due: boolean
+  /** A reply named `layout`: Refresh is due when that is another build than the drawn one. */
+  noteLayout: (layout: string | undefined) => void
 }
 
 export function useGraphPicture(store: string, opts: { now?: () => number; every?: number } = {}): GraphPicture {
@@ -532,16 +556,18 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
   const entry = pictures.get(key) ?? null
   const savedAt = entry?.picture.savedAt
   const failed = failedAt.get(key)
-  // The timer: the next read is due `every` after the shown picture was read, or
+  const read = readAt.get(key)
+  // The timer: the next read is due `every` after the shown picture was read, after
+  // the last read ended (one that stopped waiting keeps the picture's age), or
   // after the last read failed (the picture stays; the timer keeps going). It asks
   // the server to reconcile, as Refresh does, so a write that bypassed the store's
   // stamps shows at the next timed read too.
   useEffect(() => {
     if (savedAt === undefined) return
-    const from = Math.max(savedAt, failed ?? -Infinity)
+    const from = Math.max(savedAt, read ?? -Infinity, failed ?? -Infinity)
     const timer = window.setTimeout(() => start(store, now, false, true), Math.max(0, from + every - now()))
     return () => window.clearTimeout(timer)
-  }, [store, now, every, savedAt, failed])
+  }, [store, now, every, savedAt, read, failed])
 
   // While the server catches the layout up, its counts are asked for again each
   // second (a plain overview, which starts no read); the picture stays as drawn.
@@ -561,6 +587,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
         const e = pictures.get(key)
         const names = e ? namesFor(e.picture, o) : null
         if (e && names) commit(key, gen, { ...e, names })
+        else if (o.status === 'ready') noteLayout(key, o.layout)
         notify()
       }, (error: unknown) => {
         if (!live || catchups.get(key) !== catching) return
@@ -591,6 +618,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
   }, [key])
   const forget = useCallback((id: string) => { forgetIn(store, [id]) }, [store])
   const gone = useCallback(() => checkGone(store, now), [store, now])
+  const noteReply = useCallback((layout: string | undefined) => noteLayout(key, layout), [key])
   const addDetails = useCallback((rows: GraphNodeRow[], stamp: number, swap: number): boolean | null => {
     if (startedBeforeForget(key, stamp)) return null
     // Read for a picture since replaced (a Refresh): its titles may be older than the new one's.
@@ -632,5 +660,6 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     swapStamp: () => swapCount(key),
     forgets: forgetCount(key),
     startedBeforeForget: (stamp: number) => startedBeforeForget(key, stamp),
+    due: due.has(key), noteLayout: noteReply,
   }
 }

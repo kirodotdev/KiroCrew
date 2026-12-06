@@ -312,7 +312,7 @@ async def test_a_read_during_the_pass_waits_for_one_batch_at_most(env, monkeypat
     for handler, query in (
         (api.api_memory_graph_overview, {}),
         (api.api_memory_graph_nodes, {"bbox": EVERYWHERE}),
-        (api.api_memory_graph_select, {"bbox": EVERYWHERE}),
+        (api.api_memory_graph_select, {"body": {"boxes": [[0, *BOX]]}}),
     ):
         text = await asyncio.wait_for(_send(env, handler, **query), timeout=10)
         assert json.loads(text)["status"] == "ready"
@@ -383,6 +383,7 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
     db.commit()
     db.close()
     dot = f"{x - 0.5},{y - 0.5},{x + 0.5},{y + 0.5}"
+    boxes = _everywhere(graph)
     frames = Counted()
 
     class Socket:
@@ -398,11 +399,11 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
             await _send(env, api.api_memory_graph_nodes, bbox=EVERYWHERE),
             await _send(env, api.api_memory_graph_nodes, bbox=dot),
             await _send(env, api.api_memory_graph_search, q="walrus"),
-            await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE, q="walrus"),
+            await _send(env, api.api_memory_graph_select, body={"boxes": boxes, "q": "walrus"}),
         ]
         body = {
             "store": name,
-            "selection": {"query": {"filters": {"box": EVERYWHERE, "box_layout": layout}}},
+            "selection": {"query": {"filters": {"box": boxes, "box_layout": layout}}},
             "operation": {"type": "forget"},
         }
         hand_off = await memory_edit.api_memory_bulk_preview(request(env, body=body, owner=True))
@@ -420,7 +421,9 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
         return out
 
     async def box_count() -> int:
-        return json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))["count"]
+        return json.loads(
+            await _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+        )["count"]
 
     tier.delete_semantic(raw, "user_explicit")
     # Before: the pass that would remove it is held at its start.
@@ -675,21 +678,21 @@ async def test_a_placement_since_the_box_was_drawn_refuses_the_hand_off(env, mon
     _seed(tier, 5)
     layout = (await _ready(env, name))["layout"]
     graph = memory_graph_service.graph_for(Path(tier._db_path))
-    assert graph.sidecar.ids_at_revision(layout, BOX)
+    assert graph.sidecar.ids_at_revision(layout, [tuple(b) for b in _everywhere(graph)])
     assert tier.set_semantic("user.late", "late", 0.9, "user_explicit") is None
     # A batch of placements lands as the hand-off starts reading the box: after a
     # revision check that would run first, before the ids are read.
-    real = graph.sidecar._box_where
+    real = graph.sidecar._discs_sql
     landed: list[int] = []
 
-    def box_where(box, kinds):
+    def discs_sql(boxes, kinds):
         if not landed:
             landed.append(1)
             graph.refresh(tier)
-        return real(box, kinds)
+        return real(boxes, kinds)
 
-    monkeypatch.setattr(graph.sidecar, "_box_where", box_where)
-    filters = {"box": EVERYWHERE, "box_layout": layout}
+    monkeypatch.setattr(graph.sidecar, "_discs_sql", discs_sql)
+    filters = {"box": _everywhere(graph), "box_layout": layout}
     body = {
         "store": name,
         "selection": {"query": {"filters": filters}},
@@ -774,11 +777,23 @@ def _request(env):
     return request(env, query={"store": "default"}, owner=True)
 
 
-async def _send(env, handler, **query) -> str:
+async def _send(env, handler, body=None, **query) -> str:
     """One request's reply text, with no wait for the upkeep it asks for."""
-    response = await handler(request(env, query={"store": "default", **query}, owner=True))
+    response = await handler(
+        request(env, query={"store": "default", **query}, body=body, owner=True)
+    )
     assert response.status == 200, response.text
     return response.text
+
+
+def _everywhere(graph) -> list[list[float]]:
+    """A box select over the whole file: one box per disc, each over everything."""
+    return [[c["id"], *BOX] for c in graph.sidecar.clusters()]
+
+
+def _all_boxes(env) -> list[list[float]]:
+    """A box select over the whole default store, as the page sends one: by disc."""
+    return _everywhere(memory_graph_service.graph_for(Path(_tier(env, "default")._db_path)))
 
 
 def _json(response):
@@ -932,7 +947,9 @@ async def test_a_box_count_reads_the_box_again_when_a_batch_lands_between_its_re
         return None if len(calls) == 1 else real(revision, box, kinds)
 
     monkeypatch.setattr(graph.sidecar, "ids_at_revision", moved_once)
-    body = json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))
+    body = json.loads(
+        await _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+    )
     assert body["count"] == 30 and len(calls) == 2
 
 
@@ -1095,7 +1112,7 @@ async def test_a_pass_that_ends_between_two_reads_of_a_reply_leaks_nothing(env, 
     for read, request_args in (
         ("nodes_in_box", (api.api_memory_graph_nodes, {"bbox": EVERYWHERE, "fields": "dots"})),
         ("links", (api.api_memory_graph_nodes, {"bbox": EVERYWHERE})),
-        ("ids_at_revision", (api.api_memory_graph_select, {"bbox": EVERYWHERE})),
+        ("ids_at_revision", (api.api_memory_graph_select, {"body": {"boxes": _all_boxes(env)}})),
     ):
         assert tier.set_semantic(raw, text, 0.9, "user_explicit") is None
         _in_topics(tier, [raw])
@@ -1107,7 +1124,9 @@ async def test_a_pass_that_ends_between_two_reads_of_a_reply_leaks_nothing(env, 
         db.commit()
         db.close()
         built_at = graph.sidecar.meta()["built_at"]
-        live = json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))["count"]
+        live = json.loads(
+            await _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+        )["count"]
         tier.delete_semantic(raw, "user_explicit")
         handler, query = request_args
         with monkeypatch.context() as m:
@@ -1136,13 +1155,16 @@ async def test_a_box_counted_while_a_pass_is_due_hands_off_under_the_layout_it_l
     assert tier.set_semantic("user.late", "a late note", 0.9, "user_explicit") is None
     await _send(env, api.api_memory_graph_overview)
     assert held.entered.wait(WAIT)
-    counted = asyncio.ensure_future(_send(env, api.api_memory_graph_select, bbox=EVERYWHERE))
+    counted = asyncio.ensure_future(
+        _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+    )
     held.release.set()
     selected = json.loads(await asyncio.wait_for(counted, WAIT))
     assert selected["count"] == 11
-    filters = {"box": EVERYWHERE, "box_layout": selected["layout"]}
+    filters = {"box": _all_boxes(env), "box_layout": selected["layout"]}
+    # The hand-off sends the box as a body, as the page does.
     listed = await memory_edit.api_memory_records(
-        request(env, query={"store": "default", **filters}, owner=True)
+        request(env, body={"store": "default", **filters}, owner=True)
     )
     assert listed.status == 200, listed.text
     assert json.loads(listed.text)["total"] == 11
@@ -1166,7 +1188,9 @@ async def test_a_box_count_answers_when_the_due_pass_outlasts_its_wait(env, monk
     await _send(env, api.api_memory_graph_overview)
     assert held.entered.wait(WAIT)
     # The pass is still held: the count comes back anyway, before the late row is placed.
-    selected = json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))
+    selected = json.loads(
+        await _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+    )
     assert selected["status"] == "ready" and selected["count"] == 10
     held.release.set()
 
@@ -1192,7 +1216,9 @@ async def test_a_box_count_names_the_revision_it_counted_at(env, monkeypatch):
         return found
 
     monkeypatch.setattr(graph.sidecar, "ids_at_revision", then_a_batch)
-    body = json.loads(await _send(env, api.api_memory_graph_select, bbox=EVERYWHERE))
+    body = json.loads(
+        await _send(env, api.api_memory_graph_select, body={"boxes": _all_boxes(env)})
+    )
     assert graph.sidecar.revision() != counted
     assert body["layout"] == counted and body["count"] == 30
 

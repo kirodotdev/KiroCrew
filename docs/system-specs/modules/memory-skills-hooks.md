@@ -2266,11 +2266,18 @@ always reachable. The rail and the record detail open and shut over 225 ms
 (width with the list reflowing beside it, the content clipped; the detail also
 slides and fades, and switching records only crossfades); reduced motion snaps.
 `ref` filters to exact records by ten hex digits of `sha256("kind:id")`
-(`memory_record_facets.record_ref`, at most 500). `box` (`x0,y0,x1,y1` in layout
-units, `memory_record_facets.parse_box`) requires `box_layout`, the layout revision the
-Graph drew from, and accepts optional `box_kinds`. It filters to the
-rows whose stored layout point lies in that box (`resolve_box`, read from the
-layout file with no cap). List, selection refresh, preview and apply reject a
+(`memory_record_facets.record_ref`, at most 500). `box` (one box per disc the
+Graph's box covers, `[disc, x0, y0, x1, y1]` in the layout's build frame, each
+disc once, at most 2,048 and no more than the layout has discs,
+`memory_record_facets.parse_disc_boxes`) requires `box_layout`, the layout
+revision the Graph drew from, and accepts optional `box_kinds`. It filters to
+the rows of each disc whose stored layout point lies in that disc's box
+(`resolve_box`, `LayoutSidecar.ids_at_revision`, read from the layout file with
+no cap, on the index `(cluster, x)`, which a build makes and the background pass
+adds to a file built without it). Such a list has more numbers than a URL holds,
+so the list sends it as `POST /api/memory/records`, the same parameters as a
+JSON body (at most 256 KB) with `box` as its list; the query string carries no
+box, and a body without a box is refused (any other list goes by GET). List, selection refresh, preview and apply reject a
 missing revision with 400 and a changed revision with 409 `stale_memory_box`,
 before resolving any rows; the list shows the error and asks for a new box.
 The Graph tab's hand-off carries the box and layout revision. Each node carries its
@@ -2367,30 +2374,39 @@ layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
 nearest the middle when the file has none. A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
-free slot of its topic's sunflower nearest that place (`LayoutSidecar.place`,
+free slot of its topic's sunflower nearest that place, every row of a batch that
+is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,
 the build's count per topic kept as `slots` in the file's meta), so the slot a
 moved row leaves is filled by its topic's next placement and a topic keeps one
 filled round between builds. A slot counted free is still tested against the
-dots really there (any dot within half a spacing of it, held by a neighbouring
-slot or between slots, makes it taken). Once a topic's slots are all taken, a
-row goes between them, inside its own disc (`_Slots._between`): the point of the
-sunflower of four times the disc's slots nearest its place that is at least half
-a slot spacing from every dot of the file; the disc does not grow, so it never
-reaches a neighbour (a full sunflower leaves about two such points per slot).
-Only with none left does the disc take the next slot of its own sunflower, one
-past its last (`_Slots.grow`: the radius goes to `r * sqrt((n + 1) / n)`, which
-leaves every slot it had where it was). So no row lands on another and no disc
-grows into another. The no-topic disc takes slots the same way. A file built before `slots` was kept gets the
+dots of its own disc really there (any dot of that disc within half a spacing of
+it, held by a neighbouring slot or off its slots, makes it taken); another disc's
+dots are not, since a grown disc overlaps its neighbours in the build's frame
+and the page draws the discs apart (below). Once a topic's slots are all taken,
+the disc takes the next slot of its own sunflower, one past its last
+(`_Slots.grow`: the radius goes to `r * sqrt((n + 1) / n)`, which leaves every
+slot it had where it was). So every row sits on a slot, no row lands on another,
+and growth never moves another row. The no-topic disc takes slots the same way. A file built before `slots` was kept gets the
 counts worked out once by the background pass (`derived_slots`: a build gives a
 disc of `count` rows the radius `DISC_UNIT * sqrt(count)`). Once per build,
 after its placements, the pass also corrects dots already in a wrong place
-(`LayoutSidecar.misplaced_plan`): a dot no slot of its own disc reaches (half a
-slot spacing), and every dot but the nearest (ties: the smallest id) on a slot
-another holds, takes the free slot of its own topic nearest it, or with none
-free a place between its slots as above; every other dot keeps its place, no
-topic is re-packed, the token sums a later row is placed by move with the dots
-(as a build makes them from where its rows ended), and meta `slots_checked`
-names the build the pass planned on. The file holds positions, the
+(`LayoutSidecar.misplaced_plan`): a dot not on a slot of its own disc (within
+`_ON_SLOT`, 1e-4 of half a slot spacing, above the rounding of a stored place),
+and every dot but the nearest (ties: the smallest id) on a slot another holds,
+leaves its place (all of a disc's such dots first, so none keeps another from
+a free slot) and takes the free slot of its own topic nearest it, or with none free the next slot
+of its sunflower as above; every other dot keeps its place, no topic is
+re-packed, the token sums a later row is placed by move with the dots (as a
+build makes them from where its rows ended), and meta `slots_on_slot` names the
+build the pass planned on. The pass writes `slots_checked` beside it with the
+same value: that key is what an older package's check (which kept a dot within
+half a spacing of its slot) reads, so a file this check ran on is not checked
+again by it, and a file only that older check ran on (its build named by
+`slots_checked` alone) is checked once more by this one. Beside `slots_on_slot` the check stores the positions
+counter as it left it (`on_slot_at`), and every placement this package makes moves
+that stamp with the counter; so when the counter moved without it (an older
+package placed rows after a rollback, possibly between slots) the check is due
+again for the same build. The file holds positions, the
 per-cluster maps and each node's redacted id and label (`redacted`, below), never
 unredacted memory text.
 Snapshot staging excludes the layout, unfinished builds and their SQLite sidecars
@@ -2637,7 +2653,7 @@ canvas wraps a name over at most 2 lines of 150 px (96 px on a canvas under
 a name that still does not fit drops its last word (`topicLines`). Each name
 stands over its topic's memories, sliding in just far enough to show whole near
 an edge. A tap or click on a topic's name flies the camera into that topic
-(`flyIntoTopicAt`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
+(`flyIntoTopicAt`), fitting its disc as drawn (`reach`), also when the name covers a memory's dot. Names are placed in spiral order (`topicOrder`): with the whole
 store in view, by distance from the layout's middle; zoomed in, by distance
 from the topic nearest the middle of the screen, so the place being looked at
 is named first. A name is skipped when its grid cell already has one (cells
@@ -2716,10 +2732,11 @@ over pages of at most 2,000 (`PAGE_CAP`); a store of one page is read in one ful
 page with its titles. The picture is kept in the browser's IndexedDB
 (`memoryGraph/pictureStore.ts`, database `kirocrew-memory-graph`), one record per
 memory store: per dot its opaque graph id, kind, place, topic and weight;
-per topic its id, place, radius and count; the build, the bounds and the kind
-totals, and the overview's `gone_at` it was read under (version 4; a version-3
-record, which kept no `gone_at`, a version-2 record, which named a person, and a
-version-1 record, which held fact keys, are dropped on first read). A record is not kept
+per topic its id, place, radius, count and shift (below); the build, the bounds,
+the kind totals and the overview's `gone_at` it was read under (version 5; a
+version-4 record, which kept no shifts, a version-3 record, which kept no
+`gone_at`, a version-2 record, which named a person, and a version-1 record,
+which held fact keys, are dropped on first read). A record is not kept
 per person: every store's graph is read by the same people on a gateway (the
 owner and Shared Crew teammates pass the same owner gate,
 `resolve_requested_memory_store`, for every store, and every other dashboard
@@ -2728,12 +2745,49 @@ gateway is another origin with its own browser store. When the server refuses a
 store's graph read (the owner gate's 403, not a lapsed sign-in), the record for
 that store is deleted, nothing kept is drawn again, and the tab shows the
 refusal as a first read's failure; a later session the server lets in reads the
-store anew. Topic names, memory titles, links and records are never stored: the
-names come with one overview read, and the titles, links and records of a view
-of at most 2,000 memories are read for it (`readDetails`) and joined to its dots
-in place, with no new points for the canvas. A record read back is checked
+store anew. Topic names,
+memory titles, links and records are never stored: the names come with one
+overview read, and the titles, links and records of a view of at most 2,000
+memories are read for it, one read per disc the view meets with the view's box
+moved back by that disc's shift and cut to that disc's square (widened by
+1/100, the rounding of the drawn places its radius comes from), four at a time
+(`readDrawnDetails`), as one unit: a page of another build, or two pages of a
+disc that name different builds, mark none of them read (pages of two
+placements of one build are one read of it: placing a row moves only that row), and a failed read
+ends only once every lane has (the picture's own read of its tiles likewise); the rest
+are joined to its dots in place, with no new points for the canvas. Places are the server's, in the frame
+of the layout's last full build, where a disc that grew since (`_Slots.grow`)
+can cover a neighbour. When a picture is read (at open, and at Refresh) the
+page works out where each disc is drawn: from the build's centres and the radii
+just read, each widened to the farthest of its dots the read brought (`reach`:
+a row placed between the overview and the tiles can sit on a grown slot past it;
+the disc boxes and the fit of a tap on a topic's name use the same radius, names and ink keep the server's), the build's own push-apart (`memoryGraph/discPack.ts` `discShifts`,
+`_separate`'s arithmetic on Float64 in the same order, gap 0.35 of the median
+radius, the same bits as Python: `test/test_memory_graph_disc_pack.py` and
+`discPack.test.ts` share `website/src/test/fixtures/discPack.json`), 200
+rounds, then one round at a time while two rims touch (at most 1,800 more),
+then, should rims still touch, every centre moves out from their mean by the
+factor that clears the closest pair. Discs on one centre, which no round can push
+apart, are first set a thousandth of their two radii apart; a topic whose place
+or radius is not a number is left out at the read. Each disc's shift is kept with the picture;
+nothing else moves a disc. A dot is drawn at its place plus its disc's shift,
+and topic names, links, search hits and the bounds for fitting and zoom follow
+(the build's bounds stay the ones the tiles are read with); a search lights and
+fits only the hits the picture holds, where it draws them. What starts from a
+region on screen asks the server by disc in the build's frame (`discBoxes`):
+the zoomed titles read, a box select, the count of a kept box after a swap, and
+the hand-off to the Memories list (a box means the picture it was begun on: a
+drag begun while a swap holds or moves the marks is cancelled at its start, and
+every new picture cancels a drag in flight, since the canvas then shows neither
+picture's places; at release the picture and the drawn layout must still be the
+ones the drag began on, for a picture rendered before the page swaps it in; a box that meets no disc clears the selection and any count
+still pending, as every other clear does); a tap, the naming of one dot and the read of
+one dot after an edit ask at the dot's own place. A record read back is checked
 (version, store, shape, opaque and distinct ids, bounds in order, finite
-places and weights, at most 1,000,000 rows) and one that does not check is
+places, weights and shifts, one shift per topic, no radius below zero, no two
+discs overlapping or meeting where they are drawn (`drawable`, the same rule a
+fresh read must meet before it is published), at most 1,000,000 rows) and one
+that does not check is
 deleted, never drawn; a picture that would not check is never written. The
 record, the evictions and the index of records change in one read-write
 transaction, so two browser tabs cannot lose an entry. At most 12 stores and
@@ -2746,11 +2800,13 @@ builds, the tiles read whole of the tiles to read the rest (all of it with no bu
 never backwards and never full before the picture shows. Until the canvas draws
 its first frame of dots the age, Refresh and the controls hold their place unseen
 and the wait shows over the canvas (entering after 300 ms). The picture is read
-again in the background every 10 minutes after it was read or after the last
-read failed (`REFRESH_EVERY_MS`), at once on a stored one older than that, and on
+again in the background every 10 minutes after it was read, after the last read
+ended (a read that stopped waiting for the catch-up keeps the drawn picture's age, not the
+timer's), or after the last read failed (`REFRESH_EVERY_MS`), at once on a stored one older than that, and on
 Refresh; both ask the server to reconcile first (`reconcile=1`) and take the
 layout once the server's catch-up is done, so the picture is swapped once; a
-first read takes the file as it is and never waits for the catch-up. One read at a
+first read takes the file as it is and never waits for the catch-up. A Refresh that stopped waiting (`REFRESH_WAIT_MS`) swaps the picture
+it read but keeps the drawn picture's age. One read at a
 time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
 a press during a timed read makes it show. While such a read waits for a layout
@@ -3261,9 +3317,19 @@ on which the box was drawn: after a new build, Retry clears the selection
 without a request. Under one build every other memory keeps its place, so a
 count that comes back from any placement of the drawn build (a memory written
 elsewhere since) is the same box and is taken at once, with no second drag and
-no other read; a count from another build clears the box and reads the picture
-again. A swap to a newer placement of the same build counts a selected box again
-by the same rule. The hand-off carries the layout the server counted under as
+no other read; a count from another build clears the box, reads nothing, and
+shows Refresh as the primary button (`GraphAge`'s `due`), since only Refresh
+brings that build's picture; a search reply from another build clears what is
+lit the same way, and so do a kept box counted again on another build after a
+swap, a names overview or a progress poll of another build, a zoomed view's
+titles, and the one-dot reads of a tap, a hover and an edit; a reply that names
+no layout, or one read across a rebuild (`changed`), names no build and marks
+nothing. Refresh stays due for the store (a
+forget or a return to the tab keeps it) until a read lands. A box is sent as one box per disc it covers, in the build's
+frame and cut to that disc's square widened by 1/100 (the dots route rounds
+places to 1/100, so a rim dot drawn inside the box is inside its cut), so a swap to a newer placement of the same build counts a selected box
+again by the same rule, and it still means the same memories whatever the new
+picture shifted the discs by. The hand-off carries the layout the server counted under as
 `box_layout`. With an active word search, a box selects
 only the matches the graph lights inside it: the box and kind filter cut to the
 first 50,000 matches of the graph search's word matcher, in its order
@@ -5778,7 +5844,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | GET | `/api/memory/graph/overview` | The store's laid-out clusters (centre, radius, count, topic label), the layout's bounds and counts, `layout` and `revision` (`memory_graph_layout_api._nodes_revision`, which moves whenever a node page could differ), `gone_at`, and with `gone_since=<an earlier gone_at>` `gone`: the graph ids of the memories that left the layout since, or `null` when that cannot be told (`memory_graph_layout_api._gone`), or `{"status": "building"}` with `progress`, how far the running build is from 0 to below 1 (`memory_graph_progress.share`), and its `phase`, `rows` and, in a counted phase, `done`/`total`, once it wrote a usable status file |
 | GET | `/api/memory/graph/nodes` | The nodes whose layout point lies in `bbox` (`x0,y0,x1,y1`), optional repeated `kind`, paged by `cursor` with `limit` up to 2,000; each carries `ref`, `record` and `weight` (recall's weight, `episodic_search.recall_weight`). With `fields=dots` each carries only `id`, `kind`, `x`, `y` (to 1/100), `cluster` and `weight` (to 1/1000): no label, link or record, so the read that paints the whole store carries no memory text |
 | GET | `/api/memory/graph/search` | Laid-out points of the rows the Memories list lists for `q` in `mode` (`words`, the default, or `meaning`; 409 `meaning_unavailable` without a model); optional `kind`; each match carries `x`, `y`, `cluster` and `score` (1 for a word match, the meaning `match` otherwise); at most 50,000 matches plus the `total` and `meaning` |
-| GET | `/api/memory/graph/select` | How many nodes lie in `bbox` for the optional `kind`s, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
+| POST | `/api/memory/graph/select` | How many nodes lie in the body's `boxes` (one `[disc, x0, y0, x1, y1]` per disc, in the layout's build frame, each disc once, no more than the layout has discs; at most 256 KB) for the optional `kinds`, the count behind "N selected"; with `q` and `mode`, only the matches `/api/memory/graph/search` returns for them (its first 50,000) count. The store is named in the query as on every graph route; a malformed body is 400 `invalid_graph_query`: an optional field left out takes its default, and one sent as null or as another type is refused with the route's own text. The box is resolved by `memory_edit._with_box`, as the list and its count are, in the search's mode; a **Copy to…** of a box over a meaning search copies the ids the graph lit by meaning, and a bulk edit of such a query is refused. A count first waits (at most `SELECT_WAIT_SECS`, 10 s) for a catch-up pass that is running or asked for, so the layout it names is the one its hand-off reads next (the tab shows the catch-up's stage and counts in the count's place meanwhile, or "Loading graph data…", and Escape or a new box drops it; past the wait the count answers as the layout stands); one whose layout revision still moved between its two reads reads the box again, at most three times. The reply's `layout` is the revision the box was counted at, never a later one, so its hand-off takes exactly the rows counted |
 | GET/PUT | `/api/memory/settings` | Consolidation settings; see the memory settings card above |
 | GET | `/api/memory/carve` | Filter or count one crew store by carve facet. Query: the five facet names, `kind`, `count_by`, `limit`, `offset`, plus the shared `?store=`. Absent, it reads the global store; present, it is owner-gated like every other store-scoped route. 409 `facets_unsupported` on the v1 lineage, 400 `unknown_facet`, 400 `invalid_pagination`, 503 `store_unavailable`. Every answer echoes the `store` it read. See [Who reads a facet](#who-reads-a-facet) |
 | GET | `/api/memory/episodic` | Paginated episodic list |
