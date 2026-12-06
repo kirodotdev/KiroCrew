@@ -50,6 +50,22 @@ for (const lang of ['en', 'zh-CN']) {
           console.log(open)
         }
       }
+      // A 37-row card, paged five at a time: page 1, then a middle page (4 of 8),
+      // pending and under the applied card's Details.
+      for (const scene of ['all', 'applied']) {
+        await page.goto(`${BASE}/capture/memory-send-card.html?scene=${scene}&theme=${theme}&width=${width}&lang=${lang}&rows=37`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-capture-root] > *', { timeout: 60000 })
+        if (scene === 'applied') {
+          await page.getByTestId('change-card-details').click()
+          await page.waitForSelector('[data-testid="change-card-send-outcome"]', { timeout: 30000 })
+        }
+        for (const [name, presses] of [['page1', 0], ['page4', 3]]) {
+          for (let i = 0; i < presses; i++) await page.getByTestId('change-card-memory-next').click()
+          const file = `${OUT}/paged-${scene}-${name}-${device}-${theme}-${lang}.png`
+          await page.locator('[data-capture-root]').screenshot({ path: file })
+          console.log(file)
+        }
+      }
       if (errors.length) { failures++; console.log('PAGE ERRORS', errors) }
       await ctx.close()
     }

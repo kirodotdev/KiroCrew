@@ -3753,10 +3753,16 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`member_memory_records.own_store`), so Global is never a target, and the source
   never is. Every row is shown ticked, grouped by kind, its text clipped to 240
   characters as the Memory page shows it (redacted); `skip` is the only editable
-  field. The rows flow in the chat and scroll with it, with no scroller of their
-  own: a list scrolling inside the chat's scroller stuck under a finger on a phone.
-  Once applied, the card's Details shows the rows (ticked ones sent, unticked ones
-  not, read-only) and the copy job's counts and stop reason, read live from the job
+  field. A card of more than five rows shows them five at a time
+  (`MemoryChangesBody`, shared with the `crewmate.memory` card), with the range
+  ("6–10 of 37") and Previous / Next under them (`memoryEditing.page_range`,
+  `previous`, `next`, the Memory page's own pager words; 44 px buttons, disabled at
+  the ends, focus kept on the pager by `usePagerFocus`, the range announced): a
+  card holds up to 100 rows, and a list with its own scroller inside the chat's
+  stuck under a finger on a phone. Ticks are the card's `skip`, so they hold across
+  pages and the title counts them; Send stays in the footer on every page.
+  Once applied, the card's Details shows the copy job's counts and stop reason above
+  the rows (paged the same way; ticked ones sent, unticked ones not, read-only), read live from the job
   its undo step names, afresh each time Details opens and again every 2 s while it
   copies (`cards/MemorySendOutcome.tsx`); a failed read (also over counts a cache
   still holds), failed rows and a stop reason show through `ErrorNotice`, with no

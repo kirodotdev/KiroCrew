@@ -148,9 +148,9 @@ const CardResultLine = forwardRef<HTMLDivElement, CardResultLineProps>(function 
       )}
       <div id={detailsId} hidden={!open} className="pb-2 [&>[data-card-row]+[data-card-row]]:border-t [&>[data-card-row]+[data-card-row]]:border-border">
         {open && <CardChanges changes={changes} />}
-        {open && bodyRows && <MemoryChangesBody card={card} disabled />}
-        {/* The copy's outcome belongs to the Send; an undone card's job is the Undo's. */}
+        {/* Above the rows, so it shows on every page. The copy's outcome belongs to the Send; an undone card's job is the Undo's. */}
         {open && card.kind === 'memory.send' && (card.status === 'applied' || card.status === 'partial') && <MemorySendOutcome card={card} />}
+        {open && bodyRows && <MemoryChangesBody card={card} disabled />}
         {open && card.result?.details && <p className="m-0 pt-2 text-[12px] text-muted whitespace-pre-wrap break-words">{card.result.details}</p>}
       </div>
     </div>

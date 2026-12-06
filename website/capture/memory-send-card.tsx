@@ -9,7 +9,8 @@
  * gateway's own catalog and card store from a synthetic bot's memory.
  *
  * Scene from the query string: ?scene=all|unticked|applied|refused|notice&theme=dark|light&width=720|360&lang=en|zh-CN
- * `&chat=1` puts the card inside a scroller as tall as the window, between other
+ * `&rows=37` repeats the card's rows to that many (a long card, paged five at a
+ * time). `&chat=1` puts the card inside a scroller as tall as the window, between other
  * rows, the way the chat holds it, to show its rows scroll with the chat.
  */
 import { createRoot } from 'react-dom/client'
@@ -32,13 +33,23 @@ const scene = params.get('scene') || 'all'
 const width = Number(params.get('width') || 720)
 const lang = params.get('lang') || 'en'
 const inChat = params.get('chat') === '1'
+const rowCount = Number(params.get('rows') || 0)
 
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
 // The record's times come from the test clock that built it; a fresh card was
 // proposed a minute ago and has most of its day left.
 const now = Date.now()
-const all = records.all as unknown as Card
+const built = records.all as unknown as Card
+// A long card: the built rows repeated, each with its own index, as the gateway
+// numbers a card's rows; the title counts them.
+const all: Card = rowCount > built.changes.length
+  ? {
+      ...built,
+      title: built.title.replace(/\d+/, String(rowCount)),
+      changes: Array.from({ length: rowCount }, (_, i) => ({ ...built.changes[i % built.changes.length], index: i })),
+    }
+  : built
 // The unticked record keeps its own title, params and plan; its rows are the full
 // card's rows with each skipped index unticked, as the gateway's preview builds them.
 const unticked = records.unticked as unknown as Card

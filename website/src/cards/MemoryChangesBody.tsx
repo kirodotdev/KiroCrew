@@ -1,18 +1,26 @@
 /**
  * A `crewmate.memory` card's rows (each memory the bot asks to delete or edit)
  * and a `memory.send` card's rows (each memory proposed for another bot), with a
- * checkbox. A send card's rows are grouped by kind. Both lists flow in the chat
- * and scroll with it: a list with its own scroller inside the chat's scroller
- * sticks under a finger on a phone. Unticking a row re-previews the card with that row in `skip`,
+ * checkbox. A send card's rows are grouped by kind. A list longer than a page
+ * shows five rows at a time with Previous / Next under them: a card holds up to
+ * 100 rows, and a list scrolling inside the chat's scroller sticks under a finger
+ * on a phone. Ticks are the card's own (`skip`), so they hold across pages, and
+ * the card's buttons stay under the body on every page. Unticking a row re-previews the card with that row in `skip`,
  * so the plan the gateway runs is always the rows that are ticked. The last
  * ticked row cannot be unticked: declining the card is how to change nothing.
  */
 
-import { useId } from 'react'
-import { Checkbox } from '../components/ui'
+import { useId, useState } from 'react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { Btn, Checkbox } from '../components/ui'
+import { usePagerFocus } from '../hooks/usePagerFocus'
+import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { Card, CardChange } from '../api/cards'
 import type { KindBodyProps } from './kindBodies'
+
+/** Rows shown at a time; a list this long or shorter has no pager. */
+export const MEMORY_PAGE_SIZE = 5
 
 /** The `field` of each row (`change_card_memory.ROW_FIELD`). */
 export const MEMORY_ROW_FIELD = 'memory_change'
@@ -62,6 +70,11 @@ const text = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : JSON.
 export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
   const id = useId()
   const rows = memoryRows(card)
+  const [pageAt, setPage] = useState(0)
+  const pager = usePagerFocus()
+  const pages = Math.max(1, Math.ceil(rows.length / MEMORY_PAGE_SIZE))
+  const page = Math.min(pageAt, pages - 1)
+  const shown = rows.slice(page * MEMORY_PAGE_SIZE, (page + 1) * MEMORY_PAGE_SIZE)
   if (rows.length === 0) return null
   const sendTo = card.scope?.members?.[0] || String(card.params.to ?? '')
   const editable = card.status === 'pending' || card.status === 'failed'
@@ -72,8 +85,9 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
     void preview?.({ ...card.params, skip: next.sort((a, b) => a - b) })
   }
   return (
+    <>
     <ul className="m-0 list-none p-0 py-1" data-testid="change-card-memory-rows">
-      {rows.map(row => {
+      {shown.map(row => {
         const index = row.index as number
         const on = row.included !== false
         const boxId = `${id}-${index}`
@@ -123,5 +137,27 @@ export function MemoryChangesBody({ card, disabled, preview }: KindBodyProps) {
         )
       })}
     </ul>
+    {pages > 1 && (
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1" data-testid="change-card-memory-pager">
+        <span role="status" aria-live="polite" className="text-[12px] tabular-nums text-muted" data-testid="change-card-memory-range">
+          {i18nT('memoryEditing.page_range', {
+            from: fmtNumber(page * MEMORY_PAGE_SIZE + 1),
+            to: fmtNumber(page * MEMORY_PAGE_SIZE + shown.length),
+            total: fmtNumber(rows.length),
+          })}
+        </span>
+        <span className="flex gap-2">
+          <Btn ref={pager.prevRef} type="button" aria-label={i18nT('memoryEditing.previous')} className="min-h-11 min-w-11 justify-center"
+            disabled={page === 0} onClick={() => { setPage(page - 1); pager.pressedPrev() }} data-testid="change-card-memory-prev">
+            <ChevronLeft className="lucide-inline" aria-hidden="true" />
+          </Btn>
+          <Btn ref={pager.nextRef} type="button" aria-label={i18nT('memoryEditing.next')} className="min-h-11 min-w-11 justify-center"
+            disabled={page === pages - 1} onClick={() => { setPage(page + 1); pager.pressedNext() }} data-testid="change-card-memory-next">
+            <ChevronRight className="lucide-inline" aria-hidden="true" />
+          </Btn>
+        </span>
+      </div>
+    )}
+    </>
   )
 }
