@@ -67,7 +67,7 @@ def virtual_wait_clock(monkeypatch):
         clock.sleep(seconds)
         await real_asyncio_sleep(0)
 
-    async def run_to_completion(awaitable, bound, predicate=None):
+    async def run_to_completion(awaitable, bound, settle, predicate=None):
         return await awaitable
 
     monkeypatch.setattr(wait, "_monotonic", clock.monotonic)
