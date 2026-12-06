@@ -72,7 +72,7 @@ export class NodeCache {
     if (old) this.drop(old)
     this.tiles.delete(key)
     // A read that started before a forget may still carry the forgotten row.
-    if (this.forgotten.size) rows = rows.filter(r => !(epoch < (this.forgotten.get(r.id) ?? -Infinity)))
+    if (this.forgotten.size) rows = rows.filter(r => !this.forgottenSince(r.id, epoch))
     this.tiles.set(key, rows.map(r => r.id))
     if (epoch === this.epoch) this.stale.delete(key)
     else this.stale.add(key)
@@ -93,6 +93,10 @@ export class NodeCache {
       if (left <= 0) { this.refs.delete(id); this.nodes.delete(id) } else this.refs.set(id, left)
     }
   }
+
+  /** The memory was forgotten after a read that started at `epoch` began: that
+   *  read's answer may still carry it. Tile reads and search answers both ask. */
+  forgottenSince(id: string, epoch: number) { return epoch < (this.forgotten.get(id) ?? -Infinity) }
 
   /** A memory forgotten on this page: gone from every tile now, and left out of
    *  any read that started before the next store change (`markStale`), which
