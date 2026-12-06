@@ -135,6 +135,7 @@ def recall_evidence(row: dict, snippet: str, *, episodic: bool) -> dict:
             "algorithm",
             "cosine_floor",
             "query_coverage",
+            "weighted_coverage",
             "matched_terms",
             "cosine",
             "keyword_score",

@@ -130,6 +130,36 @@ def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], 
     return matched, coverage, enough
 
 
+def term_weights(
+    query_terms: Iterable[str], matched_per_row: Iterable[Iterable[str]]
+) -> dict[str, float]:
+    """BM25's inverse document frequency of each query term over the rows being ranked.
+
+    A term most of those rows hold (``bug`` in a store of bug reports) weighs little,
+    and one few hold (a person's handle, a ticket id) weighs a lot, so the word that
+    says which row is meant decides the lexical rank. Counted over the admitted rows
+    only, so an index that names exactly those rows ranks them as the full scan does.
+    """
+    from kiro_crew.history_search import inverse_document_frequency
+
+    wanted = frozenset(query_terms)
+    rows = [frozenset(matched) for matched in matched_per_row]
+    total = len(rows)
+    weights = {}
+    for term in wanted:
+        held = sum(1 for matched in rows if term in matched)
+        weights[term] = inverse_document_frequency(held, total)
+    return weights
+
+
+def weighted_coverage(weights: dict[str, float], matched: Iterable[str]) -> float:
+    """The share of the query's :func:`term_weights` that a row's matched terms hold."""
+    whole = sum(weights.values())
+    if whole <= 0:
+        return 0.0
+    return round(sum(weights.get(term, 0.0) for term in set(matched)) / whole, 4)
+
+
 def cosine_floor(text: str, *, instructed: bool = False) -> float:
     if instructed:
         long_text = len(text) > LONG_TEXT_CHARS
@@ -211,7 +241,7 @@ def rank_score(
     ``1 + recency_boost`` times higher.
     """
     cosine = max(0.0, evidence["cosine"] or 0.0)
-    lexical = evidence["query_coverage"]
+    lexical = evidence.get("weighted_coverage", evidence["query_coverage"])
     # A row awaiting embedding still competes through the lexical channel, but
     # it cannot claim the semantic channel it has not been measured on. Applying
     # the same weights to both populations prevents missing-vector state alone
