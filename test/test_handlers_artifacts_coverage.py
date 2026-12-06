@@ -233,30 +233,24 @@ class TestRecordEvent:
         assert "metadata must be an object" in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
-    async def test_non_string_message_ts_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("message_ts", 12345, id="non_string_message_ts"),
+            pytest.param("widget_index", "2", id="non_integer_widget_index"),
+        ],
+    )
+    async def test_bad_metadata_type_400(
+        self, isolated_store: ArtifactStore, patch_restricted: None, field, value
     ) -> None:
         art = isolated_store.create(name="Doc", content="x", kind="markdown")
         req = _request(
-            body={"type": "referenced", "metadata": {"message_ts": 12345}},
+            body={"type": "referenced", "metadata": {field: value}},
             match={"slug": art.slug},
         )
         resp = await api_artifact_record_event(req)
         assert resp.status == 400
-        assert "message_ts" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
-    async def test_non_integer_widget_index_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-        req = _request(
-            body={"type": "referenced", "metadata": {"widget_index": "2"}},
-            match={"slug": art.slug},
-        )
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 400
-        assert "widget_index" in _json_body(resp)["error"]
+        assert field in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
     async def test_invalid_slug_400(

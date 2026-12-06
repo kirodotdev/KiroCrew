@@ -301,21 +301,20 @@ class TestPriority:
         assert winner.source_id == "f"
         assert loser.source_id == "u"
 
-    def test_newest_wins_within_class(self):
+    @pytest.mark.parametrize(
+        "recency, resident_since, want",
+        [
+            pytest.param(2.0, 1.0, "b", id="newest_wins_within_class"),
+            pytest.param(1.0, 5.0, "a", id="oldest_resident_breaks_mtime_tie"),
+        ],
+    )
+    def test_pick_winner(self, recency, resident_since, want):
         a = self._doc(source_id="a", source_type="local_file", filename="x",
                       recency=1.0, resident_since=1.0)
         b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=2.0, resident_since=1.0)
+                      recency=recency, resident_since=resident_since)
         winner, _ = pick_winner(a, b)
-        assert winner.source_id == "b"
-
-    def test_oldest_resident_breaks_mtime_tie(self):
-        a = self._doc(source_id="a", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=1.0)
-        b = self._doc(source_id="b", source_type="local_file", filename="x",
-                      recency=1.0, resident_since=5.0)
-        winner, _ = pick_winner(a, b)
-        assert winner.source_id == "a"
+        assert winner.source_id == want
 
     def test_cross_format_prefers_better_recall_format(self):
         # Same doc as docx + pdf, both in folders (persistent); the pdf is NEWER.

@@ -89,18 +89,16 @@ def a_key(**overrides) -> ChatRuntimeKey:
 class TestChatSharingEligibility:
     """Only a dashboard chat slot in persistent memory mode may share."""
 
-    def test_dashboard_chat_slot_is_eligible(self):
+    @pytest.mark.parametrize(
+        "session_key",
+        [
+            pytest.param("dashboard:chat-12-1790000000", id="dashboard_chat_slot"),
+            pytest.param("chat-12-1790000000", id="bare_chat_slot_key"),
+        ],
+    )
+    def test_chat_slot_is_eligible(self, session_key):
         assert eligible_for_chat_sharing(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode="persistent",
-            sharing_enabled=True,
-            **_SHAREABLE,
-            member_context=False,
-        )
-
-    def test_bare_chat_slot_key_is_eligible(self):
-        assert eligible_for_chat_sharing(
-            session_key="chat-12-1790000000",
+            session_key=session_key,
             memory_mode="persistent",
             sharing_enabled=True,
             **_SHAREABLE,
