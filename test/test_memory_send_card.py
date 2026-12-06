@@ -370,6 +370,14 @@ async def test_nothing_is_copied_before_send_and_alice_is_told_once(env, card_st
     ((role, text, meta),) = alice_chat.rows
     assert role == "assistant" and meta["kind"] == memory_send_notice.NOTICE_KIND
     assert meta[memory_send_notice.NOTICE_KIND]["copied"] == 2
+    # The card keeps where the notice went, for get_change_status.
+    told = card_store.get(rec["id"])["result"]["receiver_notice"]
+    assert (told["outcome"], told["chat"], told["job_phase"], told["copied"]) == (
+        "posted",
+        "alice-thread",
+        "done",
+        2,
+    )
     assert "bob" in text and "2" in text and "postgres" not in text
     (told,), dropped = memory_send_notice.take_unreported("alice-thread")
     assert dropped == 0
@@ -713,3 +721,15 @@ def test_learn_list_names_each_lesson_by_its_id(monkeypatch):
     body = {"lessons": [{"category": "pitfall", "rule": "pin both homes", "key": "lesson.ab12"}]}
     monkeypatch.setattr(learn.mcp_core, "_get", lambda _path: json.loads(json.dumps(body)))
     assert learn.learn_list("learn_list", {}).endswith("(id lesson.ab12)")
+
+
+@pytest.mark.asyncio
+async def test_a_notice_outcome_that_lands_before_the_card_settles_is_kept(env, card_store):
+    # The copy can end, and its notice be recorded, before the Send step's own
+    # answer settles the card: settling keeps what the copy recorded.
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids))
+    card_store.add_result_data(rec["id"], "receiver_notice", {"outcome": "posted"})
+    card_store.mark_needs_review(card_store.get(rec["id"]), "unrecorded", "check it")
+    result = card_store.get(rec["id"])["result"]
+    assert result["receiver_notice"] == {"outcome": "posted"} and result["summary"]

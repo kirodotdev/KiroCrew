@@ -93,13 +93,17 @@ def _sender_label(member: str) -> str:
     return member_label(member, KiroCrewConfig.load().agents.get(member))
 
 
-async def post(state: Any, note: dict, job: dict) -> None:
-    """Tell ``note["to"]`` once: a row in its chat and a block for its next turn."""
+async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
+    """Tell ``note["to"]`` once: a row in its chat and a block for its next turn.
+
+    Returns what happened as data, ``{"outcome": "posted", "chat": <key>}`` or the
+    reason no row was written, for the card's result (``get_change_status``).
+    """
     from kiro_crew.shared_crew.memory_changes import slot_for_session
 
     slot_key = await asyncio.to_thread(_thread_slot_key, str(note.get("to") or ""))
     if not slot_key:
-        return
+        return {"outcome": "no_bound_chat", "to": str(note.get("to") or "")}
     from kiro_crew.context_blocks import _card_text
 
     # One line, brackets defused: the same guard the receiver's block applies.
@@ -126,12 +130,13 @@ async def post(state: Any, note: dict, job: dict) -> None:
         # the row is written now and not only to a thread nobody has opened.
         from kiro_crew.dashboard.goal_reminder import _load_thread
 
-        if await _load_thread(state, slot_key):
+        skipped = await _load_thread(state, slot_key)
+        if skipped:
             logger.info("memory received notice: the thread %s could not be loaded", slot_key)
-            return
+            return {"outcome": "chat_not_loaded", "chat": slot_key, "detail": skipped}
     slot = slot_for_session(state, slot_key)
     if slot is None:
-        return
+        return {"outcome": "no_chat_slot", "chat": slot_key}
     try:
         # A restored sidebar row reads its transcript on first access: read it off
         # the event loop, then append only if the chat still holds that slot.
@@ -140,15 +145,36 @@ async def post(state: Any, note: dict, job: dict) -> None:
 
             await load_window_off_loop(slot)
             if slot_for_session(state, slot_key) is not slot:
-                return
+                return {"outcome": "chat_replaced", "chat": slot_key}
         slot.append(
             "assistant",
             notice_text(sender, counts),
             "msg msg-a",
             meta={"kind": NOTICE_KIND, NOTICE_KIND: payload},
         )
-    except Exception:  # noqa: BLE001 -- the copy is committed; only the row is lost
+    except Exception as exc:  # noqa: BLE001 -- the copy is committed; only the row is lost
         logger.debug("memory received notice append failed", exc_info=True)
+        return {"outcome": "append_failed", "chat": slot_key, "detail": type(exc).__name__}
+    return {"outcome": "posted", "chat": slot_key, "slot": str(getattr(slot, "key", ""))}
+
+
+def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]) -> None:
+    """Keep the copy's end and the notice's outcome on the card that started it.
+
+    Data only, under the card's ``result``, so ``get_change_status`` reads it; the
+    dashboard draws nothing from it. A card gone from the store records nothing.
+    """
+    from kiro_crew.dashboard.change_cards import CardError, card_store_for
+
+    try:
+        store = card_store_for(state)
+        store.add_result_data(
+            str(note.get("card_id") or ""),
+            "receiver_notice",
+            {**told, "job_phase": str(job.get("phase") or ""), **_counts(job)},
+        )
+    except (CardError, AttributeError, TypeError):
+        logger.debug("memory send notice outcome not recorded", exc_info=True)
 
 
 def take_unreported(slot_key: str) -> tuple[list[dict[str, Any]], int]:

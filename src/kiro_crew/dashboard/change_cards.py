@@ -513,7 +513,13 @@ class CardStore:
         rec["inflight"] = None
         rec["progress"] = None
         error = rec.get("error") or {}
+        # Data a background step added (``add_result_data``) can land before the
+        # plan's last step settles the card: keep it.
+        kept = {
+            k: v for k, v in (rec.get("result") or {}).items() if k not in ("summary", "details")
+        }
         rec["result"] = {
+            **kept,
             "summary": catalog.result_summary(
                 rec["kind"],
                 rec["params"],
@@ -1016,6 +1022,16 @@ class CardStore:
     def complete_undo(self, rec: dict[str, Any]) -> None:
         self._finish(rec, STATUS_UNDONE)
         rec["error"] = None
+
+    def add_result_data(self, card_id: str, key: str, value: dict[str, Any]) -> None:
+        """Set *key* under a finished card's ``result``: what happened after its plan ran.
+
+        For an outcome a later background step reaches (a memory.send card's
+        copy, then its receiver's notice). Raises ``CardError`` for no such card.
+        """
+        rec = self.get(card_id)
+        rec["result"] = {**(rec.get("result") or {}), key: copy.deepcopy(value)}
+        self._dirty()
 
     def mark_needs_review(self, rec: dict[str, Any], code: str, message: str) -> None:
         """A step whose outcome is unknown or unrecorded: settle it for a person to check.

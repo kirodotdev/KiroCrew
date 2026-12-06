@@ -3791,7 +3791,12 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `dashboard/memory_send_notice.py` appends one `memory_received` notice row to the
   receiving bot's own chat, loading that chat from its transcript first when no slot
   holds it (after a restart, an idle sweep or a ✕), as a goal check-in does
-  (`goal_reminder._load_thread`), and queues a `[MEMORY RECEIVED]` block for its next turn
+  (`goal_reminder._load_thread`), and the scheduler writes what happened to the
+  card's `result.receiver_notice` (data only, read by `get_change_status`): the
+  job's phase and counts plus `posted` with the chat key, or the reason no row was
+  written (`no_bound_chat`: the bot's chat was never opened; `chat_not_loaded` with
+  the loader's reason; `no_chat_slot`; `chat_replaced`; `append_failed`; `error`).
+  No such entry on an applied card means the copy never reached that step, and queues a `[MEMORY RECEIVED]` block for its next turn
   (`context_blocks.render_memory_received`): the sender's display name and counts,
   no memory text, no wake. The copies themselves are recalled as every memory is.
   Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run

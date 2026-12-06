@@ -514,12 +514,17 @@ class CopyScheduler:
         """Tell the receiving bot once that a ``memory.send`` card's copy ended."""
         from kiro_crew.dashboard import memory_send_notice
 
+        note = None
         try:
             note = await self._worker.call(jobs.take_note, tier, job["job_id"])
-            if note is not None:
-                await memory_send_notice.post(self._state, note, job)
-        except Exception:  # noqa: BLE001 -- the copy is committed; only the notice is lost
+            if note is None:
+                return
+            told = await memory_send_notice.post(self._state, note, job)
+        except Exception as exc:  # noqa: BLE001 -- the copy is committed; only the notice is lost
             logger.debug("memory send notice skipped", exc_info=True)
+            told = {"outcome": "error", "detail": type(exc).__name__}
+        if note is not None:
+            memory_send_notice.record_on_card(self._state, note, job, told)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):
