@@ -138,10 +138,6 @@ class TestWidenedPermissions:
         held = {"sessionApproval": True}
         assert widened_permissions(held, {**held, "memberThreads": True}) == ["memberThreads"]
 
-    @pytest.mark.parametrize("grant", ["agentTurns", "workerAutoApprove"])
-    def test_starting_agent_turns_or_auto_approving_tools_is_a_widening(self, grant):
-        assert widened_permissions({}, {grant: True}) == [grant]
-
     @pytest.mark.parametrize(
         "grant", ["reachableByUserSessions", "desktopCapabilities", "browser", "bots"]
     )
@@ -156,6 +152,8 @@ class TestWidenedPermissions:
     @pytest.mark.parametrize(
         "grant",
         [
+            "agentTurns",
+            "workerAutoApprove",
             "chatSlots",
             "hiddenSessions",
             "webhookSource",

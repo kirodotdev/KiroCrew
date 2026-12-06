@@ -57,7 +57,6 @@ _MODULE_NAMES = tuple(
 )
 
 
-# Import safety
 class TestImportSafety:
     @pytest.mark.parametrize("module_name", _MODULE_NAMES)
     def test_every_module_imports_on_any_platform(self, module_name):
