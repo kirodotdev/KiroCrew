@@ -413,6 +413,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', *, admitted: 'bool') -> 'int | None'",
         "run_start",
     ),
+    "_task_kind_pinned": (
+        "function",
+        "(self, task_kind: 'str', cfg: 'Any') -> 'bool'",
+        "run_start",
+    ),
     "_resolve_child_aws_profile": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'ResolvedAwsProfile | None'",
