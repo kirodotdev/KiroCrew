@@ -5,7 +5,7 @@
  * of the step composer's ⋯ menu in the run view; its control row holds neither.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import type { KasRunRow } from '../../../api/client'
@@ -178,15 +178,20 @@ describe('after a mark confirm closes', () => {
   it.each([
     ['Mark done', 0],
     ['Mark failed', 1],
-  ] as const)("Cancel on %s's confirm puts keyboard focus back on the ⋯ trigger that opened the menu", async (_name, index) => {
+  ] as const)("%s's confirm holds focus while open, and Cancel puts it back on the ⋯ trigger that opened the menu", async (_name, index) => {
     // Given: the run view of a step waiting for a reply, its ⋯ menu opened from the keyboard
     await renderRunView()
     const trigger = within(screen.getByTestId('kas-step-reply')).getByTestId('composer-more-trigger')
-    trigger.focus()
+    act(() => trigger.focus())
     // When: the person picks the mark, then cancels its confirm
     fireEvent.click(markRows()[index])
+    const dialog = await screen.findByRole('dialog')
+    // The closing menu's queued return of focus to its trigger runs first.
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    const insideWhileOpen = dialog.contains(document.activeElement)
     await cancelConfirm()
-    // Then: focus is on the ⋯ trigger, not on the page body
+    // Then: focus was in the confirm, and is on the ⋯ trigger now, not on the page body
+    expect(insideWhileOpen).toBe(true)
     await waitFor(() => expect(document.activeElement).toBe(trigger))
     expect(stepAction).not.toHaveBeenCalled()
   })
