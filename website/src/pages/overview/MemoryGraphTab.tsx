@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { GraphTabShown } from './memoryPage/graphTabShown'
 import { Network as NetworkIcon, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
@@ -298,7 +299,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The store's picture: drawn at once from what was stored, read again in the
   // background and swapped in whole (useGraphPicture). Nothing here reads dots
   // from the network; a view's titles and links are read for it (readDetails).
-  const pic = useGraphPicture(store)
+  // Coming back to the Graph tab counts as an open (the page keeps the tab mounted).
+  const shownTab = useContext(GraphTabShown)
+  const pic = useGraphPicture(store, { shown: shownTab })
   const picRef = useRef(pic)
   picRef.current = pic
   const overview = pic.overview

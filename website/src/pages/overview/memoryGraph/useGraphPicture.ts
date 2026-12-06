@@ -1,17 +1,18 @@
 /**
  * The Graph tab's picture of one store: painted at once from what was stored,
  * read again once, in the background, when the tab is entered with a picture the
- * page has not read yet or one older than `REFRESH_EVERY_MS`, and whenever the
- * person asks (Refresh); swapped in whole when that read is done. Nothing else
- * reads it again: while the tab stays open, new memories, a newer build, a search
- * or a box count that names another build show at the next Refresh.
+ * page has not read yet or one older than `REFRESH_EVERY_MS` (coming back to the
+ * tab, which the page keeps mounted while hidden, is an entry: `shown`), and
+ * whenever the person asks (Refresh); swapped in whole when that read is done.
+ * Nothing else reads it again: while the tab stays shown, new memories, a newer
+ * build, a search or a box count that names another build show at the next Refresh.
  *
  * Module state, so a return to the tab in the same page draws in its first frame:
  * per store, the last picture, the topics' names and the
  * titles read for views (memory only), and the one read in flight. The picture
  * itself is also kept in the browser's store (`pictureStore.ts`) for a reload.
  */
-import { useCallback, useEffect, useReducer } from 'react'
+import { useCallback, useEffect, useReducer, useRef } from 'react'
 import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { GraphNodeRow, GraphOverview } from '../../../api/client/memory'
@@ -510,8 +511,15 @@ export type GraphPicture = {
   noteLayout: (layout: string | undefined) => void
 }
 
-export function useGraphPicture(store: string, opts: { now?: () => number } = {}): GraphPicture {
+/** The open rule's age bound: no read of this store runs, and the drawn picture is
+ *  REFRESH_EVERY_MS old or more. Entering the tab and coming back to it both use it. */
+function pastAge(key: string, entry: Entry, now: () => number): boolean {
+  return !jobs.has(key) && now() - entry.picture.savedAt >= REFRESH_EVERY_MS
+}
+
+export function useGraphPicture(store: string, opts: { now?: () => number; shown?: boolean } = {}): GraphPicture {
   const now = opts.now ?? Date.now
+  const tabShown = opts.shown ?? true
   const key = store
   const [, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => { listeners.add(bump); return () => { listeners.delete(bump) } }, [])
@@ -527,7 +535,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number } = {}
       // this page yet, or one older than REFRESH_EVERY_MS, is read once, unseen:
       // the one swap an open makes. After it, only Refresh reads.
       const first = stale.has(key) && !jobs.has(key)
-      const old = !first && !jobs.has(key) && now() - entry.picture.savedAt >= REFRESH_EVERY_MS
+      const old = !first && pastAge(key, entry, now)
       askNames(store, now)
       // Once, whatever it brings: a failed one leaves the picture and its error, as any read does.
       if (first) { stale.delete(key); start(store, now, false) }
@@ -548,6 +556,17 @@ export function useGraphPicture(store: string, opts: { now?: () => number } = {}
     }
     return () => { live = false }
   }, [key, store, now])
+
+  // Coming back to the tab (the page kept it mounted, hidden) is an open: the same
+  // age bound, the same one read, reconciled first. Nothing runs while it is hidden,
+  // and a return within the bound reads nothing.
+  const wasShown = useRef(tabShown)
+  useEffect(() => {
+    const back = tabShown && !wasShown.current
+    wasShown.current = tabShown
+    const e = pictures.get(key)
+    if (back && e && pastAge(key, e, now)) start(store, now, false, true)
+  }, [tabShown, key, store, now])
 
   const entry = pictures.get(key) ?? null
 
