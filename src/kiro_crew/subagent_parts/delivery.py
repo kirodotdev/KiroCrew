@@ -53,6 +53,13 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
             return "The run was stopped before it started, so there is no result to deliver."
         return "The run was stopped before it completed."
     if outcome == "failed":
+        if info._ending_claimed and info.result and not info.partial:
+            # Failed only because the teardown could not confirm its process
+            # stop: the answer itself is whole, and the hint below names it.
+            return (
+                "The agent finished its answer, but stopping its process was not "
+                "confirmed and the answer could not be delivered."
+            )
         if never_ran:
             return "The run failed before it started, so there is no result to deliver."
         return "The agent failed before a result could be delivered."

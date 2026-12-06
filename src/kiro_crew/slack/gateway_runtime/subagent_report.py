@@ -153,8 +153,18 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # A whole answer a reap got to first: the reap owns the ending and the
     # report, so the stop's outcome stands, but the parent still receives the
     # answer, cut and pointed at result.txt like any other truncated result.
+    # A run that claimed its completed ending (``_ending_claimed``) and then
+    # failed only because its teardown could not confirm the process stop
+    # (the kill undecided or cancelled) carries its answer the same way: the
+    # record reads failed so the survivor stays in orphan reconciliation, and
+    # the parent still receives the finished work instead of only that error.
+    _ending_claimed = bool(getattr(info, "_ending_claimed", False))
     _finished_answer = ""
-    if getattr(info, "_answer_finished", False) and info.result and not info.partial:
+    if (
+        (getattr(info, "_answer_finished", False) or _ending_claimed)
+        and info.result
+        and not info.partial
+    ):
         _finished_answer = (
             summarize_result(info.result, result_path)
             if result_path and info.result_truncated
@@ -175,7 +185,13 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
             )
     elif info.error:
         detail = f"Error: {info.error}"
-        if _finished_answer:
+        if _finished_answer and _ending_claimed:
+            detail += (
+                "\n\nThe run's answer is complete; only stopping its process was not "
+                "confirmed. Do NOT re-run it.\n\nIts answer:"
+                f"\n{_finished_answer}"
+            )
+        elif _finished_answer:
             detail += (
                 "\n\nThe run finished its answer before the stop took effect:"
                 f"\n{_finished_answer}"
@@ -442,7 +458,11 @@ def _subagent_wave_digest(
                 # transcript is named outside the slice, as an ok line's is.
                 + (
                     f"\n  → {result_path}"
-                    if result_path and getattr(info, "_answer_finished", False)
+                    if result_path
+                    and (
+                        getattr(info, "_answer_finished", False)
+                        or getattr(info, "_ending_claimed", False)
+                    )
                     else ""
                 )
                 + (f"\n  {no_tools_note}" if no_tools_note else "")

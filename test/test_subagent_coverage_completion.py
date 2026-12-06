@@ -383,6 +383,21 @@ class TestInjectionNoticeOutcome:
             "The agent failed before a result could be delivered."
         )
 
+    def test_a_finished_answer_whose_kill_was_not_confirmed_is_named_finished(self) -> None:
+        """Failed only on its process stop: the notice says the answer is whole, not lost."""
+        info = _info(
+            done=True,
+            error="kill failed: the teardown had not decided its kill 60s after the record",
+            result="the answer",
+            _exec_started=123.0,
+            _ending_claimed=True,
+        )
+        assert info.outcome == "failed"
+        assert sa._injection_notice_outcome(info) == (
+            "The agent finished its answer, but stopping its process was not "
+            "confirmed and the answer could not be delivered."
+        )
+
 
 class TestInjectionNoticeDoesNotContradictItsReason:
     """A completed run's outcome line must not name a mechanism.
