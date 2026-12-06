@@ -16555,6 +16555,7 @@
       "memoryGraphTab": {
         "updated_ago": "Mis à jour {{ago}}",
         "loading_graph_data": "Chargement des données du graphe…",
+        "counting_selection": "Comptage de la sélection…",
         "memory_graph": "Graphe de mémoire",
         "no_memory_data_to_visualize_add_preferences_proj": "Aucune donnée de mémoire à visualiser. Ajoutez d'abord des préférences, des projets ou des leçons.",
         "refresh": "Actualiser",

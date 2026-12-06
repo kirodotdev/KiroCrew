@@ -216,7 +216,7 @@ describe('the one bar', () => {
     const tiles = seen[0].total
     expect(tiles).toBeGreaterThan(1)
     expect(seen.every(p => p.total === tiles && p.pages <= tiles)).toBe(true)
-    expect(seen.map(p => p.pages)).toEqual(Array.from({ length: tiles + 1 }, (_, i) => i))
+    expect([...new Set(seen.map(p => p.pages))]).toEqual(Array.from({ length: tiles + 1 }, (_, i) => i))
   })
   it('fills with pages read when no build ran, and never full', () => {
     expect(barValue({ build: null, built: false, pages: 0, total: 4 })).toBe(0)

@@ -10,16 +10,19 @@ const TICK_MS = 30_000
 
 /**
  * How old the drawn picture is, and Refresh. While a read runs, the bar under
- * them shows how far it has come (and, while it waits for a layout build, the
- * build's stages); the picture stays until the swap. The age is
- * the product's own relative time (`fmtRelative`, short style).
+ * them shows how far it has come, with its stage (a layout build's stages, the
+ * server's catch-up it waits for, the memories read); the picture stays until
+ * the swap. While the server catches the layout up with no read waiting, the
+ * same bar shows that with its counts, and nothing moves when it ends. The age
+ * is the product's own relative time (`fmtRelative`, short style).
  */
 export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh }: {
   savedAt: number | undefined
   refreshing: boolean
   /** The read's share done, 0 to 1 (null: no number yet). */
   bar: number | null
-  /** The build's stages while the read waits for one. */
+  /** The stage under the bar (useGraphPicture's `steps`); given with no read,
+   *  the bar shows for the server's catch-up alone. */
   steps?: GraphLoadSteps | null
   onRefresh: () => void
 }) {
@@ -40,6 +43,8 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh }: {
         <RefreshCw className="lucide-inline" aria-hidden="true" /> {i18nT('pages.overview.memoryGraphTab.refresh')}
       </Btn>
     </span>
-    {refreshing && <GraphBar progress={bar} labelledBy={id} stages={steps?.stages} className="w-full" />}
+    {/* An asked read's bar, or the server's catch-up over the drawn picture
+        (steps with no read): either way the picture holds still under it. */}
+    {(refreshing || steps) && <GraphBar progress={bar} labelledBy={id} stages={steps?.stages} className="w-full" />}
   </span>
 }

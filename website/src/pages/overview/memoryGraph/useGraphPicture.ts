@@ -13,8 +13,11 @@ import { useCallback, useEffect, useReducer } from 'react'
 import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { GraphNodeRow, GraphOverview } from '../../../api/client/memory'
+import type { GraphCatchUp } from '../../../api/client/memory'
+import { fmtNumber } from '../../../i18n/format'
+import { i18nT } from '../../../i18n/t'
 import {
-  applyDetails, barValue, namesFor, pictureOverview, readPicture, withoutDot,
+  CatchUpFailed, applyDetails, barValue, catchingUp, namesFor, pictureOverview, readPicture, withoutDot,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
@@ -54,6 +57,40 @@ const startedBeforeForget = (key: string, stamp: number) => forgetCount(key) !==
 const swaps = new Map<string, number>()
 const swapCount = (key: string) => swaps.get(key) ?? 0
 const jobs = new Map<string, Job>()
+/** The server's catch-up of a key's layout, while the last overview seen reports
+ *  one running: shown beside the age, and asked again every `CATCH_UP_POLL_MS`.
+ *  It never changes the picture: new places show at the next Refresh or open. */
+const catchups = new Map<string, GraphCatchUp>()
+const CATCH_UP_POLL_MS = 1000
+/** What an overview says about the catch-up: running, done, or failed (the
+ *  failure notice over the picture, with Retry). */
+function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
+  if (catchingUp(o)) { catchups.set(key, { ...o.catchup }); return }
+  catchups.delete(key)
+  if (o?.status === 'ready' && o.catchup?.failed && pictures.has(key)) failures.set(key, new CatchUpFailed())
+}
+
+const countOf = (done: number, total: number) =>
+  i18nT('pages.overview.memoryGraphTab.build_count', { done: fmtNumber(done), total: fmtNumber(total) })
+/** The catch-up as one stage: `Laying out N memories` (the rows it places) and
+ *  rows placed of them. None until the server has counted them, or with none. */
+function catchUpSteps(c: GraphCatchUp | null | undefined): GraphLoadSteps | null {
+  if (!c || typeof c.total !== 'number' || c.total <= 0 || typeof c.done !== 'number') return null
+  const label = i18nT('pages.overview.memoryGraphTab.build_title', { count: c.total, formatted: fmtNumber(c.total) })
+  return {
+    title: i18nT('pages.overview.memoryGraphTab.loading_graph_data'), current: label,
+    stages: [{ id: 'catchup', label, state: 'current', count: countOf(Math.min(c.done, c.total), c.total) }],
+  }
+}
+/** The tiles' read as one stage: `Reading memories`, memories read of the store's total. */
+function readingSteps(p: ReadProgress | null): GraphLoadSteps | null {
+  if (!p || typeof p.read !== 'number' || !p.of) return null
+  const label = i18nT('pages.overview.memoryGraphTab.build_phase_read')
+  return {
+    title: i18nT('pages.overview.memoryGraphTab.loading_graph_data'), current: label,
+    stages: [{ id: 'read', label, state: 'current', count: countOf(p.read, p.of) }],
+  }
+}
 const failures = new Map<string, unknown>()
 /** When a key's last read failed, on the hook's clock: the timer counts from it too. */
 const failedAt = new Map<string, number>()
@@ -83,7 +120,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); pictures.clear(); failures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear()
+  stopJobs(); pictures.clear(); failures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); catchups.clear()
 }
 
 /** The server refused this store's graph (its owner gate answered 403; not a lapsed
@@ -145,12 +182,15 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     const kept = same ? old.details : new Map<string, GraphNodeRow>()
     for (const row of details) kept.set(row.id, row)
     applyDetails(picture, kept.values())
+    // The names are the layout file's: an empty map is an answer, no topic has a name.
     pictures.set(key, { picture, names: namesFor(picture, overview), details: kept })
     swaps.set(key, swapCount(key) + 1)
     jobs.delete(key)
     failures.delete(key)
     failedAt.delete(key)
     looked.add(key)
+    // A read that did not wait for the catch-up (a first open) shows it beside the age.
+    noteCatchUp(key, overview)
     void savePicture(picture)
     notify()
   }, (error: unknown) => {
@@ -177,6 +217,7 @@ function askNames(store: string, now: () => number): void {
     const e = pictures.get(key)
     // Module state, not a component's: a remount in between still takes the names.
     if (!e || e.picture !== entry.picture) return
+    noteCatchUp(key, o)
     const names = namesFor(e.picture, o)
     if (names) { pictures.set(key, { ...e, names }); notify() } else if (o.status === 'ready') start(store, now, false)
   }, (error: unknown) => {
@@ -202,8 +243,11 @@ export type GraphPicture = {
   refreshing: boolean
   /** The one bar's value while a read runs (null: no number yet, the bar sweeps). */
   bar: number | null
-  /** While a shown read waits for a layout build: the build's stages for under
-   *  the bar. None while the tiles are read, and none for an unseen read. */
+  /** The stage under the bar: while a shown read waits for a layout build, the
+   *  build's stages; while it waits for the server's catch-up, that one with its
+   *  rows placed of rows to place; while it reads the tiles, `Reading memories`
+   *  with memories read of the total. With no shown read, a catch-up the server
+   *  runs over the drawn picture (the bar then is its share). */
   steps: GraphLoadSteps | null
   /** The browser's store was not looked at yet, or the first read runs. */
   waiting: boolean
@@ -279,6 +323,46 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
     return () => window.clearTimeout(timer)
   }, [store, now, every, savedAt, failed])
 
+  // While the server catches the layout up, its counts are asked for again each
+  // second (a plain overview, which starts no read); the picture stays as drawn.
+  const catching = catchups.get(key)
+  useEffect(() => {
+    if (!catching) return
+    let live = true
+    const timer = window.setTimeout(() => {
+      const stamp = forgetCount(key)
+      // A poll asks the server for no catch-up of its own (`poll`).
+      void api.memoryGraphOverview(store, { poll: true }).then(o => {
+        if (!live || catchups.get(key) !== catching) return
+        // Asked before a forget: its names may hold the forgotten words; poll again.
+        if (startedBeforeForget(key, stamp)) { catchups.set(key, { ...catching }); notify(); return }
+        noteCatchUp(key, o)
+        // The names come from the layout file; a poll brings the file's current ones.
+        const e = pictures.get(key)
+        const names = e ? namesFor(e.picture, o) : null
+        if (e && names) pictures.set(key, { ...e, names })
+        notify()
+      }, (error: unknown) => {
+        if (!live || catchups.get(key) !== catching) return
+        // Refused for this session (the owner gate): no more polls, and what was kept goes.
+        if (refused(error)) { catchups.delete(key); dropRefused(store, error); return }
+        // The graph cannot be served here (503): no more polls; the failure
+        // notice the page already has shows it.
+        if (error instanceof ApiError && error.status === 503) {
+          catchups.delete(key)
+          if (pictures.has(key)) failures.set(key, error)
+          notify()
+          return
+        }
+        // Any other failed poll is asked again: a new object for the same counts
+        // runs this effect once more, so the line never stays after the work ended.
+        catchups.set(key, { ...catching })
+        notify()
+      })
+    }, CATCH_UP_POLL_MS)
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [key, store, catching])
+
   const refresh = useCallback((o: { reconcile?: boolean } = {}) => { start(store, now, true, o.reconcile) }, [store, now])
   const edited = useCallback(() => {
     forgets.set(key, forgetCount(key) + 1)
@@ -317,13 +401,21 @@ export function useGraphPicture(store: string, opts: { now?: () => number; every
   const job = jobs.get(key)
   // Only a read a person asked for, or the first one with nothing to draw, is seen.
   const shown = !!job && (job.asked || !entry)
+  // A catch-up nobody waits on (over a drawn picture, or under an unseen timed
+  // read) shows beside the age as its own bar and counts.
+  const quiet = !shown && entry ? (job?.progress?.catchup ?? catching) : undefined
+  const quietSteps = catchUpSteps(quiet)
   return {
     overview: entry ? overviewOf(key, entry) : undefined,
     picture: entry?.picture ?? null,
     details: entry?.details ?? null,
     refreshing: shown,
-    bar: shown ? job.bar : null,
-    steps: shown ? graphBuildSteps(job.progress?.building ?? undefined) : null,
+    bar: shown ? job.bar : quietSteps && quiet?.total ? Math.min((quiet.done ?? 0) / quiet.total, 1) : null,
+    // A shown read's one stage at a time: the build's stages, the catch-up it
+    // waits for, then the memories it reads.
+    steps: shown
+      ? graphBuildSteps(job.progress?.building ?? undefined) ?? catchUpSteps(job.progress?.catchup) ?? readingSteps(job.progress)
+      : quietSteps,
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),
     error: failures.get(key) ?? null,

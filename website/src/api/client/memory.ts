@@ -74,7 +74,15 @@ export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphClus
   progress?: number
   /** Beside `progress`, what the build's status file says: its phase, the
    *  store's row count, and `done`/`total` in a counted phase. */
-  phase?: GraphBuildPhase; rows?: number; done?: number; total?: number }
+  phase?: GraphBuildPhase; rows?: number; done?: number; total?: number
+  /** While `ready`: the server's background catch-up of the layout, rows placed
+   *  of rows to place (`total` null until counted), or `failed` once it failed.
+   *  Absent when none runs, and from an older gateway. */
+  catchup?: GraphCatchUp
+  /** Passes of the catch-up, numbered per store: the last one that ended, and
+   *  (on a `reconcile` read) the one that covers this read. */
+  pass_done?: number; pass_asked?: number }
+export type GraphCatchUp = { done?: number; total?: number | null; failed?: boolean }
 /** A phase of a layout build (memory_graph_progress.PHASES). */
 export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'save' | 'titles'
 /** One dot of a dots page (`fields=dots`): what drawing it needs, no memory text. */
@@ -340,8 +348,9 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
     /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
     /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
-    memoryGraphOverview: (store: string, opts: { reconcile?: boolean } = {}) =>
-      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
+    /** `poll`: the progress poll while the server catches up, which asks the server for no catch-up of its own. */
+    memoryGraphOverview: (store: string, opts: { reconcile?: boolean; poll?: boolean } = {}) =>
+      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined, poll: opts.poll ? '1' : undefined })).then(j) as Promise<GraphOverview>,
     memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
       fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
     /** The dots in a box: id, kind, place, topic and weight only (`fields=dots`), what the

@@ -281,7 +281,7 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(cosmos.instances).toHaveLength(1)
   })
 
-  it('lists the build stages under the Refresh bar while a Refresh meets a build, and none while the tiles are read', async () => {
+  it('lists the build stages under the Refresh bar while a Refresh meets a build, then the memories read', async () => {
     renderTab()
     await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'building', progress: 0.4, phase: 'link', rows: 3, done: 1, total: 3 } as never)
@@ -291,8 +291,8 @@ describe('the memory graph reads its store only for a refresh', () => {
     const age = screen.getByTestId('memory-graph-age')
     const list = await within(age).findByTestId('memory-graph-build')
     expect(list.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('link')
-    // The build is in and the tiles are read: the bar stays, with no stage list.
-    await waitFor(() => expect(within(age).queryByTestId('memory-graph-build')).toBeNull(), { timeout: 4000 })
+    // The build is in and the tiles are read: the bar stays, with that one stage.
+    await waitFor(() => expect(within(age).getByTestId('memory-graph-build').querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read'), { timeout: 4000 })
     expect(within(age).getByRole('progressbar')).toBeTruthy()
   })
 
@@ -500,6 +500,24 @@ describe('the fixes of the first CI round', () => {
     expect(jump).toHaveBeenLastCalledWith([], undefined, expect.objectContaining({ layout: 'B1.1', count: 3 }))
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
     expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(reads)
+  })
+
+  it('keeps a box still being counted through a swap of the same build, and takes its count', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    dragBox()
+    expect(await screen.findByTestId('memory-graph-counting')).toBeTruthy()
+    // The catch-up ends while the box is counted: a new picture of the same build is swapped in.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1', revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', nodes: NODES, cursor: null } as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 2 }) })
+    expect(await handOff()).toBeTruthy()
   })
 
   it('clears a box counted on another build and reads the picture again', async () => {

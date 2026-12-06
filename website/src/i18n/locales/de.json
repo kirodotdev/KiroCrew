@@ -16136,6 +16136,7 @@
       "memoryGraphTab": {
         "updated_ago": "Aktualisiert {{ago}}",
         "loading_graph_data": "Graphdaten werden geladen…",
+        "counting_selection": "Auswahl wird gezählt…",
         "memory_graph": "Erinnerungsgraph",
         "no_memory_data_to_visualize_add_preferences_proj": "Keine Erinnerungsdaten zur Visualisierung. Füge zuerst Präferenzen, Projekte oder Lektionen hinzu.",
         "refresh": "Aktualisieren",

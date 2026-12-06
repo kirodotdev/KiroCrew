@@ -9,7 +9,7 @@
  * read from the network for the view that needs them (`readDetails`).
  */
 import { api } from '../../../api/client'
-import type { GraphBbox, GraphCluster, GraphDotRow, GraphKind, GraphNodeRow, GraphOverview } from '../../../api/client/memory'
+import type { GraphBbox, GraphCatchUp, GraphCluster, GraphDotRow, GraphKind, GraphNodeRow, GraphOverview } from '../../../api/client/memory'
 import { PAGE_ROWS, gridStep, layoutBuild, tilesFor } from './nodeCache'
 
 /** 3: a record names no person (version 2 did); 2: ids are the server's opaque
@@ -25,6 +25,10 @@ const RECORD_KIND = { episode: 'episode', fact: 'fact', lesson: 'directive' } as
 const LANES = 4
 /** Seconds between two overview asks while the server builds the layout. */
 const BUILD_POLL_MS = 1000
+/** The longest a forced read (Refresh, the timed read) waits for the server's
+ *  catch-up pass that covers it, before it reads the layout as it is (and says
+ *  so in the console). The one bound on Refresh's wait. */
+export const REFRESH_WAIT_MS = 60_000
 
 /** A topic as stored: no name. */
 export type PictureTopic = { id: number; x: number; y: number; r: number; count: number }
@@ -150,13 +154,52 @@ export function withoutDot(p: Picture, id: string): Picture {
  *  `total` tiles (both known; no estimate of pages). `building`: the server's
  *  last `building` answer while the read waits for the build (its stages), none
  *  once the tiles are read. */
-export type ReadProgress = { build: number | null; built: boolean; pages: number; total: number; building?: GraphOverview | null }
+export type ReadProgress = {
+  build: number | null; built: boolean; pages: number; total: number; building?: GraphOverview | null
+  /** While a forced read waits for the server's catch-up: its counts. */
+  catchup?: GraphCatchUp | null
+  /** Memories read so far, of the overview's total: set once the tiles are read. */
+  read?: number; of?: number
+}
 
 export class LayoutMoved extends Error {}
+/** The server's catch-up of the layout failed: the read stops, the picture stays. */
+export class CatchUpFailed extends Error {}
+
+/** Whether an overview reports a catch-up still running. */
+export const catchingUp = (o: GraphOverview | null | undefined): o is GraphOverview & { catchup: GraphCatchUp } =>
+  !!o && o.status === 'ready' && !!o.catchup && !o.catchup.failed
 
 type ReadOpts = { reconcile?: boolean; onProgress?: (p: ReadProgress) => void; signal?: AbortSignal; now?: () => number; wait?: (ms: number) => Promise<void> }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+/** The longest wait between two asks of a poll whose answer was lost. */
+const POLL_RETRY_MAX_MS = 8000
+/** HTTP answers that mean the poll's answer was lost on the way, not given. */
+const LOST_STATUSES = new Set([500, 502, 504])
+
+/** One poll of the overview. A lost answer (the network, a 500, 502 or 504) is
+ *  asked again, each wait twice the last up to POLL_RETRY_MAX_MS, until
+ *  REFRESH_WAIT_MS after the first loss; then that failure stands. A 503 (a
+ *  gateway that cannot serve the graph), another refusal, and a pass the server
+ *  reports failed are answers, not losses. */
+async function poll(ask: () => Promise<GraphOverview>, opts: ReadOpts, wait: (ms: number) => Promise<void>): Promise<GraphOverview> {
+  const now = opts.now ?? Date.now
+  let lostAt: number | null = null
+  for (let delay = BUILD_POLL_MS; ; delay = Math.min(delay * 2, POLL_RETRY_MAX_MS)) {
+    try {
+      return await ask()
+    } catch (err) {
+      const status = (err as { status?: unknown } | null)?.status
+      if (typeof status === 'number' && !LOST_STATUSES.has(status)) throw err
+      lostAt ??= now()
+      if (opts.signal?.aborted || now() - lostAt >= REFRESH_WAIT_MS) throw err
+      await wait(delay)
+      if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    }
+  }
+}
 
 export type PictureRead = { picture: Picture; overview: GraphOverview; details: GraphNodeRow[] }
 
@@ -189,8 +232,35 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
     tell()
     await wait(BUILD_POLL_MS)
     if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
-    o = await api.memoryGraphOverview(store)
+    o = await poll(() => api.memoryGraphOverview(store), opts, wait)
   }
+  // A forced read (Refresh, the timed read) takes the layout once the server's
+  // pass that covers it has ended (`pass_done` >= `pass_asked`), whatever else
+  // the store or other readers do, at most REFRESH_WAIT_MS; so the picture is
+  // swapped once. Any other read takes the file as it is and never waits for it.
+  // A gateway that numbers no passes: the wait is for no catch-up running.
+  const asked = opts.reconcile && finite(o.pass_asked) ? o.pass_asked : null
+  const waitFrom = (opts.now ?? Date.now)()
+  const covered = (x: GraphOverview) => asked !== null ? (x.pass_done ?? 0) >= asked : !catchingUp(x)
+  while (opts.reconcile && o.status === 'ready' && !covered(o)) {
+    if ((opts.now ?? Date.now)() - waitFrom >= REFRESH_WAIT_MS) {
+      // eslint-disable-next-line no-console -- the brief's one log line when Refresh stops waiting
+      console.warn(`memory graph: the catch-up pass ${asked ?? ''} did not end in ${REFRESH_WAIT_MS} ms; reading the layout as it is`)
+      break
+    }
+    const { done, total } = o.catchup ?? {}
+    progress.built = true
+    progress.build = typeof done === 'number' && typeof total === 'number' && total > 0 ? Math.min(done / total, 1) : null
+    progress.catchup = catchingUp(o) ? o.catchup : { done: 0, total: null }
+    tell()
+    await wait(BUILD_POLL_MS)
+    if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    // The poll asks for no pass of its own: on a store written all the time each
+    // poll would otherwise queue another one and this wait would never end.
+    o = await poll(() => api.memoryGraphOverview(store, { poll: true }), opts, wait)
+  }
+  progress.catchup = null
+  if (opts.reconcile && o.status === 'ready' && covered(o) && o.catchup?.failed) throw new CatchUpFailed()
   const bounds = o.bounds ?? [0, 0, 0, 0]
   const totals = o.totals ?? {}
   const total = (totals.episode || 0) + (totals.fact || 0) + (totals.lesson || 0)
@@ -198,6 +268,8 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
   // What is known: the tiles. The bar counts tiles read whole, never an estimate of pages.
   progress.total = tiles.length
   progress.building = null
+  progress.read = 0
+  progress.of = total
   tell()
   const build = layoutBuild(o.layout)
   const rows = new Map<string, GraphDotRow>()
@@ -218,6 +290,9 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
         if (page.status !== 'ready' || layoutBuild(page.layout) !== build) throw new LayoutMoved()
         for (const r of page.nodes) rows.set(r.id, r)
         cursor = page.cursor
+        // The count is of memories read, never past the overview's total.
+        progress.read = Math.min(rows.size, total)
+        if (cursor) tell()
       } while (cursor)
       progress.pages++
       tell()
