@@ -7,7 +7,7 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
-import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch } from './transcript'
+import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
 import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
@@ -961,13 +961,17 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // below would restore them. It sits after the head: `cutIdx > 0` vs `< 0`.
       // An unanchored walk replaces too: either disjoint branch would publish the
       // gap between cache and walked window as contiguous history.
+      // The page's streaming row can fold a reply segment the tab finalized
+      // after the read (a tool boundary raced the fetch). The finalized segment
+      // is rescued below, so that fold is dropped rather than shown beside it.
+      const page = withoutFinalizedFold(warmed, newerTail)
       const base = olderHead.length
-        ? [...olderHead, ...warmed]
+        ? [...olderHead, ...page]
         : serverShrank || walkUnanchored
-          ? warmed
+          ? page
           : priorEndsBeforePage
-            ? [...prior, ...tailNotInPage(warmed, prior)]
-            : keptPrior ? prior : warmed
+            ? [...prior, ...tailNotInPage(page, prior)]
+            : keptPrior ? prior : page
       // The rescued tail recovers prior rows the base DROPPED, so a base already
       // carrying all of prior must not append it again -- that duplicates rows.
       const keepsAllPrior = keptPrior || priorEndsBeforePage
@@ -992,7 +996,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const revived = mergePreservedThinking(priorAll, merged, hydrated)
       // Omitting boundedLen DELETES the marker, while omitting hasMore keeps the
       // OLD value -- and its presence is what stops a late hydrate prepending.
-      const warmIsPrefix = base === warmed
+      const warmIsPrefix = base === page
       // The marker is an INDEX INTO the array written, and reviving inserts rows
       // above it, so it is re-derived against `revived` rather than taken as
       // `warmed.length`. The helper pushes incoming rows by reference, so the
@@ -1000,7 +1004,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // unrevived length rather than guessing.
       // Queued bubbles are not server page rows and the collapse above moves
       // them past the tail, so the boundary tracks the page's own last row.
-      const pageRows = warmed.filter(m => m.role !== 'queued')
+      const pageRows = page.filter(m => m.role !== 'queued')
       const boundaryIdx = pageRows.length ? revived.indexOf(pageRows[pageRows.length - 1]) : -1
       const boundedLen = boundaryIdx >= 0 ? boundaryIdx + 1 : pageRows.length
       // An unanchored walk may replace only the cache it read. Immer changes the

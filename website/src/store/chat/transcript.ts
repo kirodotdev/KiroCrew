@@ -784,6 +784,22 @@ export function tailNotInPage(tail: ChatMessage[], page: ChatMessage[]): ChatMes
   return tail.filter(m => !rowIdentities(m).some(id => seen.has(id)))
 }
 
+/** `page` without its trailing `streaming` row when that row is an older fold
+ *  of the reply segment that opens `newer` (rows the page does not carry, in
+ *  order): the page was read before a tool boundary finalized that segment, so
+ *  showing both draws its text twice. Only the first row past the page can be
+ *  the fold's own segment, since a tool, user or inject row ahead of it starts a
+ *  later segment or turn. That row must be a finalized `assistant` row with an
+ *  identity that starts with the fold's text; otherwise `page` itself is
+ *  returned. */
+export function withoutFinalizedFold(page: ChatMessage[], newer: readonly ChatMessage[]): ChatMessage[] {
+  const fold = page.findLast(m => m.role === 'streaming')
+  if (!fold?.content) return page
+  const next = newer.find(m => m.role !== 'thinking')
+  const finalized = next?.role === 'assistant' && rowIdentities(next).length > 0 && next.content.startsWith(fold.content)
+  return finalized ? page.filter(m => m !== fold) : page
+}
+
 /** Whether `page` already holds a reply to the user row that `local`'s trailing
  *  reply answers: that row is on the page by identity, and an assistant row
  *  follows it there. A local prompt with no identity is never matched, by the
