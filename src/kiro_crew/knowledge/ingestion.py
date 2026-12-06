@@ -1537,15 +1537,14 @@ class IngestionPipeline:
                                     source_id)
                 else:
                     self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
-                if hash_keyed_source:
-                    # Restore the hash a failed attempt forgot, or every repeat
-                    # drop re-ingests; a key delta, as in _ingest_file_body.
-                    self.store.merge_source_properties(
-                        source_id, set_keys={'content_hash': content_hash},
-                        sync_status='synced', last_synced=now)
-                else:
-                    self.store.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (source_id,))
-                    self.store.update_source(source_id, last_synced=now)
+                # A hash-keyed text restores the hash a failed attempt forgot,
+                # or every repeat drop re-ingests; a key delta, as in
+                # _ingest_file_body. The store's take also keeps a pause
+                # clicked during this ingest.
+                self.store.merge_source_properties(
+                    source_id,
+                    set_keys={'content_hash': content_hash} if hash_keyed_source else None,
+                    sync_status='synced', last_synced=now)
             elif processed < total:
                 # Partial failure: remove only items created during THIS call so we
                 # never delete another item group sharing this source_id. Taken
