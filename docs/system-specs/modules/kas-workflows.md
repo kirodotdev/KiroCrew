@@ -161,7 +161,7 @@ render; each move calls `DashboardHooks.changed`, which must return at once) and
 Every run has a visible parent, the chat it belongs to:
 
 - **Launch.** `launch_request` checks a launch against its bounds (the source
-  against `MAX_DEFINITION_BYTES`, each field against 4,096 characters, the inputs
+  against `MAX_DEFINITION_BYTES`, each field against `_MAX_LAUNCH_FIELD_CHARS`, the inputs
   against `MAX_LAUNCH_INPUTS`) and returns a `WorkflowLaunch`, or refuses with a
   `KasWorkflowError` whose text is safe to show. `start_in_session` sends
   `_kiro/workflow/new` and `invoke` for it on the chat's own process, naming the
