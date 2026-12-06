@@ -42,6 +42,13 @@ export default function AgentCfgTab() {
   // it; otherwise the person repeats it.
   const { confirm, confirmDialog } = useConfirm()
   const dirty = cfg !== (savedCfg ?? '')
+  // A reload or a tab close destroys the same edit; beforeunload is all the platform offers.
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
   // Read after the dialog closes: the first load may land while it is open.
   const savedRef = useRef(savedCfg)
   savedRef.current = savedCfg
