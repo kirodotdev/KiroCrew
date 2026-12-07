@@ -557,3 +557,36 @@ class TestAResumeAcrossAMovingLineageAndHeldRefusals:
         assert not trees.record_tree(k, fresh)
         assert await scratch_ownership._recorded_tree_of_own_session_tree(s, MagicMock()) is None
         assert trees.refused_across_trees(tree)
+
+    # -- a departure counts the owners a cleared mark left as provenance ------------------
+
+    @pytest.mark.asyncio
+    async def test_a_departure_counts_owners_a_cleared_mark_kept_as_provenance(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        """A and B's bindings to D are retired under a mark. Once B is adopted into
+        A's tree, a mount check clears the mark, and A and B stay on D only as
+        provenance. C joins D, is released into its own tree, and resets: its fresh
+        binding must leave D a former-owner row naming C, or A's next respawn reads D
+        as one tree's and mounts the files C staged there."""
+        unrelated = {"chat-1-1790000000": "", "chat-2-1790000000": "", "chat-3-1790000000": ""}
+        adopted = {**unrelated, "chat-2-1790000000": "chat-1-1790000000"}
+        self._real_reader(monkeypatch, unrelated)
+        tree, fresh, a, b = self._shared_with_two_owners(scratch_root)
+        assert trees.abandon_tree_all(tree, frozenset({a, b}))  # retired under a mark
+        self._real_reader(monkeypatch, adopted)  # B adopted into A's tree
+        # The surviving runtime's mount check settles the owners to one tree and
+        # clears the mark; A and B stay as provenance.
+        assert trees.clear_quarantine(tree, frozenset({a, b}))
+        assert trees.quarantined_keys(tree) is None
+        assert {a, b} <= trees.keys_on_tree(tree)  # kept only as provenance
+        c = "dashboard:chat-3-1790000000"
+        self._real_reader(monkeypatch, {**adopted, "chat-3-1790000000": "chat-1-1790000000"})
+        assert trees.record_tree(c, tree)  # C joins A's runtime on D
+        self._real_reader(monkeypatch, adopted)  # C released into its own tree
+        c_fresh = scratch_root / "dashboard-chat-3-fresh003"
+        c_fresh.mkdir()
+        assert trees.record_tree(c, c_fresh)  # C's reset: a fresh allocation
+        former = trees.former_owners(tree)
+        assert former is not None and c in former
+        assert await self._respawn_check(tree)  # A's respawn refuses D

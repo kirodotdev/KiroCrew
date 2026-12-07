@@ -289,11 +289,11 @@ class _DarwinSys:
 
 
 def _as_macos(monkeypatch) -> None:
-    """The vouch readers' platform test answers macOS, in the two modules that hold them."""
-    from kiro_crew import session_pid_orphan_scan
+    """The vouch readers' platform test answers macOS. Patched through the
+    ``session_pid`` facade, whose mirror reaches every family member holding ``sys``."""
+    from kiro_crew import session_pid
 
-    monkeypatch.setattr(session_pid_provider_kill, "sys", _DarwinSys())
-    monkeypatch.setattr(session_pid_orphan_scan, "sys", _DarwinSys())
+    monkeypatch.setattr(session_pid, "sys", _DarwinSys())
 
 
 def _proc_backed_darwin_readers(monkeypatch) -> None:
@@ -441,6 +441,7 @@ async def test_on_macos_a_refused_read_turns_the_vouch_off_and_the_stop_warns(
     by_identity = MagicMock(return_value=True)
     monkeypatch.setattr(session_pid_provider_kill, "_signal_pid_by_identity", by_identity)
     _as_macos(monkeypatch)
+    monkeypatch.setattr(os, "getpgrp", lambda: 1, raising=False)  # absent on Windows
     monkeypatch.setattr(
         platform_compat,
         "darwin_pgroup_members",

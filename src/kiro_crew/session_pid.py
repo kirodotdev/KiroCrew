@@ -1518,6 +1518,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _commit_teardown,
         _end_provider_leftovers,
         _group_from_witnessed_descendant,
+        _group_members_with_starts,
         _isolated_provider_group,
         _marked_group_members,
         _pgroup_has_member_besides,

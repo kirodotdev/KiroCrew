@@ -1068,18 +1068,21 @@ def _keys_bound_to(root: Path, rows: dict[str, str], name: str) -> frozenset[str
     A binding whose index write failed lives in memory only, or in the owner file
     after a restart, and it owns what it staged as much as a persisted one; a key
     whose disk row and live binding differ is counted for both, so ownership is
-    weighed over every piece of evidence. Raises :class:`OSError` when the owner
-    file cannot be read, so the caller holds a refusal rather than reading the
-    directory as one key's.
+    weighed over every piece of evidence. The owner file's ``provenance`` rows (the
+    owners of a mark a check cleared) count too, as :func:`keys_on_tree` and
+    :func:`clear_quarantine` count them: they still staged files there. Raises
+    :class:`OSError` when the owner file cannot be read, so the caller holds a
+    refusal rather than reading the directory as one key's.
     """
     with _TREE_INDEX_LIVE_LOCK:
         live = {k for k, t in _TREE_INDEX_LIVE.items() if t.parent == root and t.name == name}
     # Owners held only in memory (a mark that did not fit) still own the directory.
     held = _REFUSED_UNPERSISTED.get(name, frozenset())
     try:
-        recorded = _read_owners(root)["owner"].get(name, frozenset())
+        owners = _read_owners(root)
     except agent_scratch.ScratchBoundaryError as exc:
         raise OSError(str(exc)) from exc
+    recorded = owners["owner"].get(name, frozenset()) | owners["provenance"].get(name, frozenset())
     return frozenset(k for k, v in rows.items() if v == name) | live | held | recorded
 
 
