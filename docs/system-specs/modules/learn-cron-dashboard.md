@@ -1520,12 +1520,22 @@ configuration before it is useful). The contract, end to end:
   Cancel run button with it. The chat `cron remove <id>` and `cron remove all`
   replies (`messaging/commands.py`, used by Slack and Telegram) do the same
   after a successful removal; every one of these surfaces goes through
-  `cron_service/removed_runs.end_removed_runs`. The run ends as Cancel run ends it (the child is
-  killed or the agent sessions are reset) and delivers nothing; with the job
-  gone, the cancel writes no history row. A cancel that raises is logged and
-  the delete still answers `ok`. `CronService.remove_job*` itself leaves a run in
-  flight alone, since the goal-reminder resync relies on that, and the MCP
-  `cron_remove` door does not cancel yet.
+  `cron_service/removed_runs.end_removed_runs`. The run ends as Cancel run ends
+  it (the child is killed or the agent sessions are reset) and delivers
+  nothing. The cancel is told the job is gone (`cancel(job_id,
+  job_removed=True)`), so it writes no job state and no history row, and a
+  copy still in the service's cached job list (the store could not be re-read)
+  is disabled in place, so a tick on that cache cannot start it again. A cancel
+  that raises is logged and the delete still answers `ok`.
+  `CronService.remove_job*` itself leaves a run in
+  flight alone, since the goal-reminder resync relies on that. `POST
+  /api/crons/tools` ends runs the same way for `cron_remove` and
+  `cron_remove_all`: the tool removes through its own `CronService`, which
+  holds none of the gateway's runs, so the tool records the ids it actually
+  removed on the route's request (`mcp_cron_chat_folder.note_removed_jobs`,
+  through the same route-call context `set_route_call` opens) and the route
+  cancels each one still running, the same way. A call that removes nothing,
+  including a refusal over an unreadable store, cancels nothing.
 - **Lifecycle caveat**: `on_app_disable` removes the app's jobs; re-enabling
   the app re-registers from the manifest, so a cron the user had resumed
   returns to **paused** (manifest is the sole source of truth on
