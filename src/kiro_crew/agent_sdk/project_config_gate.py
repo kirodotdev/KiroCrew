@@ -287,7 +287,7 @@ def _git_tracked_scan(config_dir: str) -> _GitScan:
     return _GitScan(tracked, node_modules_files, gitlinks, False, True)
 
 
-def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[Path, str]], bool]:
+def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[Path, str]], str]:
     """Every present project config piece for *backend*: ``(files, gitlinks, cut)``.
 
     The named config files in each directory, plus every regular file under each
@@ -295,15 +295,18 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
     :func:`_walk_tree`, which follows symlinked subdirectories cycle-safely so a linked
     plugin dir and its nested helpers are all in the digest, sorted. *gitlinks* are
     ``(path, recorded-commit-sha)`` for each committed submodule under a ``node_modules``
-    tree -- its sha enters the digest so a pull that moves it re-asks. ``cut`` is True
-    when the file count hit :data:`_MAX_FILES`, or a tracked-dependency listing could not
-    be fully read: past that the digest cannot see every file, so the caller treats the
-    folder as un-vouchable (held, never consentable) rather than hash a subset.
+    tree -- its sha enters the digest so a pull that moves it re-asks. ``cut`` names WHY
+    the scan could not see every file, ``""`` when it saw everything: ``"files"`` (the
+    file count hit :data:`_MAX_FILES`), ``"git"`` (the tracked-dependency listing timed
+    out or overflowed), or ``"depth"`` (the ancestor walk hit :data:`_MAX_WALK_DEPTH`
+    before the worktree root). Any non-empty value makes the caller treat the folder as
+    un-vouchable (held, never consentable) and lets it word the owner's card from the
+    real cause, rather than hash a subset or name the wrong fix.
     """
     names = _PROJECT_FILES.get(backend, ())
     proj_dir = _PROJECT_DIR.get(backend)
     if not names or proj_dir is None:
-        return [], [], False
+        return [], [], ""
     found: list[Path] = []
     gitlinks: list[tuple[Path, str]] = []
     # ``exhausted`` means the ancestor walk hit its depth bound before the worktree root:
@@ -321,7 +324,7 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
             walked: list[Path] = []
             if _walk_tree(str(pdir), walked):
                 found.extend(walked)
-                return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, True
+                return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, "files"
             # _walk_tree pruned every node_modules; the scan carries the git-TRACKED ones
             # to add back (a clone's committed dependency is outsider code the harness
             # runs), plus the tracked set that tells a local tool write apart from a
@@ -330,7 +333,7 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
             scan = _git_tracked_scan(str(pdir))
             if scan.incomplete:
                 found.extend(walked)
-                return sorted(set(found), key=str), gitlinks, True
+                return sorted(set(found), key=str), gitlinks, "git"
             if scan.is_repo:
                 # Drop a tool-written file (``package.json``, a lockfile, ``.gitignore``)
                 # the harness wrote into the config dir ITSELF and that is UNTRACKED: that
@@ -346,8 +349,8 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
             for p in scan.node_modules_files:
                 found.append(p)
                 if len(found) >= _MAX_FILES:
-                    return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, True
-    return sorted(set(found), key=str), gitlinks, exhausted
+                    return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, "files"
+    return sorted(set(found), key=str), gitlinks, ("depth" if exhausted else "")
 
 
 def _open_vouchable(path: Path) -> int | None:
@@ -410,6 +413,13 @@ def _open_vouchable(path: Path) -> int | None:
 #: Every backend's named config-file names, so the digest can tell a config file apart
 #: from a plugin/tool file regardless of backend.
 _ALL_CONFIG_NAMES = frozenset(name for names in _PROJECT_FILES.values() for name in names)
+
+#: Every backend's project config DIR name (``.opencode`` / ``.mimocode``). A file named
+#: like a top-level config but living UNDER one of these is plugin/tool data, not the
+#: harness's own config file, so its digest is over its FULL bytes -- the ``$schema``
+#: exemption below applies only to a real top-level harness config the harness itself
+#: rewrites, never to a nested ``opencode.json`` a plugin reads as its own data.
+_ALL_PROJECT_DIRS = frozenset(_PROJECT_DIR.values())
 
 #: Keys the harness WRITES into its own config file on first start, which must not count
 #: as a config change the owner has to approve again: opencode adds ``$schema`` to a
@@ -522,26 +532,42 @@ def _read_config_text(path: Path) -> str | None:
         os.close(fd)
 
 
+def _cut_blocked_text(cut: str) -> str:
+    """The owner-facing reason a cut scan cannot be vouched for, by its cause.
+
+    ``""`` for no cut. Each names the REAL cause so the card and the refusal point the
+    owner at the right fix, instead of always blaming the file cap (the three cuts --
+    file cap, git listing, ancestor depth -- reach the same block).
+    """
+    if cut == "files":
+        return f"more than {_MAX_FILES} files under the project config dir"
+    if cut == "git":
+        return "the project config listing could not be read in full (the git scan timed out or overflowed)"
+    if cut == "depth":
+        return "the project root is deeper than the scan bound; cannot vouch for it"
+    return ""
+
+
 def _scan(work_dir: str, backend: str) -> tuple[str | None, str]:
     """``(digest, blocked_reason)`` for *work_dir*'s *backend* project config.
 
     ``digest`` is ``None`` when the folder has no project config. ``blocked_reason`` is
     ``""`` when every present file was fully hashed; otherwise a short reason naming why
-    the folder cannot be vouched for -- the walk was cut at :data:`_MAX_FILES`, or a file
-    is not a regular file, is too large, or is unreadable. A blocked folder stays held
-    and cannot be consented to (:func:`project_config_held`, ``set_choice``); the owner
-    is told the reason. The digest still changes with the readable bytes so a later fix
-    that removes the offending file is noticed.
+    the folder cannot be vouched for -- the scan was cut (file cap, git listing, or
+    ancestor depth), or a file is not a regular file, is too large, or is unreadable. A
+    blocked folder stays held and cannot be consented to (:func:`project_config_held`,
+    ``set_choice``); the owner is told the reason. The digest still changes with the
+    readable bytes so a later fix that removes the offending file is noticed.
     """
-    paths, gitlinks, truncated = _config_paths(work_dir, backend)
-    return _digest_and_block(work_dir, paths, gitlinks, truncated)
+    paths, gitlinks, cut = _config_paths(work_dir, backend)
+    return _digest_and_block(work_dir, paths, gitlinks, cut)
 
 
 def _digest_and_block(
     work_dir: str,
     paths: list[Path],
     gitlinks: list[tuple[Path, str]],
-    truncated: bool,
+    cut: str,
 ) -> tuple[str | None, str]:
     """``(digest, blocked_reason)`` for an ALREADY-captured listing of a folder's config.
 
@@ -550,18 +576,19 @@ def _digest_and_block(
     ``_config_paths`` snapshot, instead of listing once for the rows and scanning again
     for the digest: a checkout change between the two listings could otherwise leave the
     card naming fewer files than the digest the owner's yes binds to. Takes the paths,
-    gitlinks and truncated flag from that single listing; reads each file's bytes here.
+    gitlinks and cut cause from that single listing; reads each file's bytes here.
     """
     if not paths and not gitlinks:
-        if not truncated:
+        if not cut:
             return None, ""  # genuinely no project config: not held, runs as on main
-        # An INCOMPLETE scan that saw nothing (the ancestor walk hit its depth bound
+        # An INCOMPLETE scan that saw nothing (e.g. the ancestor walk hit its depth bound
         # before the worktree root): fail CLOSED -- held and non-consentable -- never
         # "no config", which would load the unseen root config unheld. A real digest
-        # over a sentinel so the folder stays blocked until the scan can complete.
+        # over a sentinel so the folder stays blocked until the scan can complete, with
+        # the block worded from the REAL cut cause.
         sentinel = json.dumps([["\x00", "truncated"]], sort_keys=True, separators=(",", ":"))
         trunc_digest = hashlib.sha256(sentinel.encode("utf-8")).hexdigest()
-        return trunc_digest, "the project root is deeper than the scan bound; cannot vouch for it"
+        return trunc_digest, _cut_blocked_text(cut)
     try:
         base = Path(os.path.realpath(work_dir))
     except (OSError, ValueError):
@@ -573,10 +600,15 @@ def _digest_and_block(
             rel = os.path.relpath(p, base)
         except ValueError:
             rel = str(p)
-        # A named config file (opencode.json(c) / mimocode.json(c)) is fingerprinted
-        # ignoring a top-level ``$schema`` the harness writes itself on first start; any
-        # other file is hashed by its raw bytes.
-        digest = _named_config_digest(p) if p.name in _ALL_CONFIG_NAMES else _file_digest(p)
+        # A TOP-LEVEL named config file (opencode.json(c) / mimocode.json(c) at a
+        # directory root) is fingerprinted ignoring a top-level ``$schema`` the harness
+        # writes itself on first start. Any other file -- including a file that merely
+        # SHARES that name but lives UNDER the project config dir (``.opencode`` /
+        # ``.mimocode``), which is plugin or tool DATA a plugin may read, not the
+        # harness's own config -- is hashed by its raw bytes, so an edit to its ``$schema``
+        # (or anything else) still re-asks.
+        is_top_level_config = p.name in _ALL_CONFIG_NAMES and not (_ALL_PROJECT_DIRS & set(p.parts))
+        digest = _named_config_digest(p) if is_top_level_config else _file_digest(p)
         if digest is None:
             if not blocked:
                 blocked = (
@@ -593,8 +625,8 @@ def _digest_and_block(
         except ValueError:
             rel = str(gp)
         entries.append([rel, f"\x00gitlink:{sha}"])
-    if truncated:
-        blocked = f"more than {_MAX_FILES} files under the project config dir"
+    if cut:
+        blocked = _cut_blocked_text(cut)
         entries.append(["\x00", "truncated"])
     data = json.dumps(sorted(entries), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest(), blocked
@@ -890,13 +922,13 @@ def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
     # One listing feeds BOTH the card rows and the digest, so the owner's yes binds to
     # exactly the files the card named: a separate re-scan for the digest could cover a
     # file the row list (taken from an earlier listing) never showed.
-    paths, gitlinks, truncated = _config_paths(work_dir, backend)
+    paths, gitlinks, cut = _config_paths(work_dir, backend)
     if not paths and not gitlinks:
         return None
     key = project_hooks_consent.folder_key(work_dir)
     if key is None:
         return None
-    digest, blocked = _digest_and_block(work_dir, paths, gitlinks, truncated)
+    digest, blocked = _digest_and_block(work_dir, paths, gitlinks, cut)
     if (
         digest is not None
         and not blocked

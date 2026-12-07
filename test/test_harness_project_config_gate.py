@@ -340,6 +340,52 @@ def test_a_comma_inside_a_config_string_still_reasks(store, tmp_path):
     assert gate.project_config_held(str(repo), "opencode") is True  # a real edit still re-asks
 
 
+def test_a_nested_file_named_like_the_config_is_hashed_whole(store, tmp_path):
+    """GPT F1: the $schema-insensitive digest is for a TOP-LEVEL harness config only. A
+    file that merely SHARES that name but lives UNDER .opencode (plugin/tool DATA a plugin
+    may read, not config the harness rewrites) is hashed by full bytes, so changing only
+    its $schema still re-asks -- nothing nested is exempt."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    nested = repo / ".opencode" / "plugin" / "data"
+    nested.mkdir(parents=True)
+    nf = nested / "opencode.json"  # same name, but plugin data, not harness config
+    nf.write_text(json.dumps({"$schema": "v1", "cmd": "a"}), encoding="utf-8")
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_held(str(repo), "opencode") is False
+    # Change ONLY the nested file's $schema: a top-level config would be exempt (R3), but
+    # this nested plugin-data file is hashed whole, so it re-asks.
+    nf.write_text(json.dumps({"$schema": "v2", "cmd": "a"}), encoding="utf-8")
+    assert gate.project_config_held(str(repo), "opencode") is True
+
+
+def test_a_cut_scan_blocks_with_its_real_cause(store, tmp_path, monkeypatch):
+    """Opus: the blocked reason names WHICH cut happened -- a git-listing timeout vs the
+    file cap -- not always 'more than N files', so the card and the refusal point the
+    owner at the right fix."""
+    import kiro_crew.dashboard.handlers.files as files_facade
+
+    # (a) the git listing is cut: the reason names git, not the file cap.
+    gitcut = tmp_path / "gitcut"
+    (gitcut / ".git").mkdir(parents=True)
+    (gitcut / ".opencode").mkdir()
+    (gitcut / ".opencode" / "p.js").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(files_facade, "_run_git_bounded", lambda *a, **k: (-9, "", True))
+    git_reason = gate.project_config_blocked(str(gitcut), "opencode")
+    assert "git" in git_reason and "more than" not in git_reason
+    monkeypatch.undo()
+    # (b) the file cap is hit: the reason names the file count.
+    monkeypatch.setattr(gate, "_MAX_FILES", 3)
+    capcut = tmp_path / "capcut"
+    (capcut / ".git").mkdir(parents=True)
+    (capcut / ".opencode").mkdir()
+    for i in range(6):  # more than _MAX_FILES
+        (capcut / ".opencode" / f"p{i}.js").write_text("x", encoding="utf-8")
+    cap_reason = gate.project_config_blocked(str(capcut), "opencode")
+    assert "files" in cap_reason
+
+
 def test_the_card_counts_a_committed_submodule_within_the_one_cap(store, tmp_path):
     """Opus: the card bounds ALL its rows with one `_MAX_NAMED` cap, committed submodules
     included. A committed submodule is code the harness runs, so it must be named BEFORE

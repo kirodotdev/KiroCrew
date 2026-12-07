@@ -319,6 +319,25 @@ def test_the_spawn_env_strips_the_unseen_overrides_and_pins_the_import_switch() 
     }
 
 
+def test_a_consented_folder_keeps_the_operators_project_config_opt_out() -> None:
+    """When the owner turned the folder on (disable_project_config=False), Crew leaves the
+    operator's own MIMOCODE_DISABLE_PROJECT_CONFIG exactly as it arrived -- it never
+    deletes an operator's gateway-wide opt-out, nor forces the flag on. Mirrors the
+    opencode adapter, which only ever SETS the flag when disabling."""
+    # The operator set the opt-out gateway-wide: it survives a consented folder.
+    env = {"MIMOCODE_DISABLE_PROJECT_CONFIG": "1"}
+    mimocode_mod._apply_mimocode_env(env, disable_project_config=False)
+    assert env["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+    # The operator did NOT set it: a consented folder does not force it on.
+    env_unset: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_unset, disable_project_config=False)
+    assert "MIMOCODE_DISABLE_PROJECT_CONFIG" not in env_unset
+    # The default (Crew holds the folder) forces it on regardless of the incoming value.
+    env_hold: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_hold, disable_project_config=True)
+    assert env_hold["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+
+
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
     """GPT toolset runs tools in ``exec``; nested asks name no ``tool_call`` frame, so a
     nested shell call reaches the gate with no command."""

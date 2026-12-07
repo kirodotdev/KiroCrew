@@ -111,12 +111,6 @@ _MIMOCODE_PINNED_ENV = (
     ("MIMOCODE_EXPERIMENTAL_CRON", "false"),
     ("MIMOCODE_DISABLE_CRON", "1"),
     ("MIMOCODE_CODEX_MODE", "false"),
-    # Hold the checkout's OWN project config (``mimocode.json`` / ``.mimocode`` plugins
-    # and MCP servers), which the harness runs in-process during config resolution.
-    # Pinned on by default on every child; dropped only for a folder the owner turned
-    # on for this backend (:func:`_apply_mimocode_env` ``disable_project_config``).
-    # Crew's own ``MIMOCODE_CONFIG_CONTENT`` seed and inline MCP array are unaffected.
-    (project_config_gate.ENV_MIMOCODE_DISABLE_PROJECT_CONFIG, "1"),
 )
 # Variables whose presence refuses the session, with the reason each one does.
 _MIMOCODE_REFUSED_ENV = (
@@ -133,16 +127,22 @@ _MIMOCODE_HOSTED_KEY_ENV = ("XIAOMI_API_KEY", "MIMOCODE_AUTH_CONTENT")
 def _apply_mimocode_env(env: dict[str, str], *, disable_project_config: bool = True) -> None:
     """Strip and pin this harness's variables on a child environment, in place.
 
-    *disable_project_config* drops the project-config hold flag for a folder the owner
-    turned on (so its ``mimocode.json`` / ``.mimocode`` loads as today); it stays on by
-    default, and on the version probe, which loads no project config either way.
+    When *disable_project_config* is True (the default, and the version probe, which
+    loads no project config either way) Crew FORCES the project-config hold flag on, to
+    hold the checkout's own ``mimocode.json`` / ``.mimocode`` plugins and MCP servers.
+    When it is False (a folder the owner turned on), Crew leaves the operator's own
+    incoming ``MIMOCODE_DISABLE_PROJECT_CONFIG`` exactly as it arrived -- set or unset --
+    rather than deleting it: an operator who disabled project config gateway-wide keeps
+    that even for a consented folder. (This mirrors the opencode adapter, which only ever
+    SETS the flag when disabling and never pops it; the flag is deliberately NOT in
+    :data:`_MIMOCODE_PINNED_ENV`, so the pin loop cannot overwrite the operator's value.)
     """
     for name in _MIMOCODE_STRIPPED_ENV:
         env.pop(name, None)
     for name, value in _MIMOCODE_PINNED_ENV:
         env[name] = value
-    if not disable_project_config:
-        env.pop(project_config_gate.ENV_MIMOCODE_DISABLE_PROJECT_CONFIG, None)
+    if disable_project_config:
+        env[project_config_gate.ENV_MIMOCODE_DISABLE_PROJECT_CONFIG] = "1"
 
 
 def _mimocode_refused_env_issue(env: dict[str, str]) -> str:
