@@ -27,13 +27,26 @@ def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
 
     The parent's completion quotes a failed run's output only when ``info.partial`` is
     set, so without the flag a run stopped at its limit reaches it as the error alone.
-    The keep and ``result_truncated`` are the ones the run's own ending applies. With no
-    text the record is left as the limit wrote it.
+    As at the run's own ending, the text loses the steering acks, quoted directive
+    markers and ``[OPTIONS:]`` tags and is redacted whole before the keep cuts it, so a
+    cut never strands a secret away from the label its redactor reads. With no text
+    left the result is ``_Partial output._``, not flagged.
     """
-    info.partial = bool(text)
-    if text:
-        info.result_truncated = max_chars > 0 and len(text) > max_chars
-        info.result = apply_completion_keep(text, mode, max_chars)
+    # Imported when a limit is hit: messaging.driver and slack.format load the
+    # messaging layer, which this module does not otherwise need.
+    from kiro_crew.messaging.driver import strip_steering_markers
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.slack.format import extract_options
+
+    cleaned = extract_options(strip_quoted_markers(strip_steering_markers(text)))[0]
+    info.partial = bool(cleaned)
+    info.result = "_Partial output._"
+    if cleaned:
+        cleaned, _ = redact_exfiltration_urls(cleaned)
+        cleaned, _ = redact_credentials(cleaned)
+        info.result_truncated = max_chars > 0 and len(cleaned) > max_chars
+        info.result = apply_completion_keep(cleaned, mode, max_chars)
 
 
 async def end_limited_prompt(

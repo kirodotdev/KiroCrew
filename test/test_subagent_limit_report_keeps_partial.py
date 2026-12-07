@@ -24,6 +24,7 @@ from test_subagent_limit_bail_usage import (  # noqa: F401  (autouse fixtures)
 )
 
 from kiro_crew.slack.gateway import _compose_subagent_completion
+from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
@@ -86,3 +87,33 @@ async def test_a_limit_stop_with_no_text_reads_as_before():
     assert run.info.partial is False
     assert run.info.result == "_Partial output._"
     assert _compose_subagent_completion(run.info, _flush_only=False).status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_the_partial_loses_the_protocol_frames_every_other_ending_strips():
+    ack = "[STEERING steer-1a2b3c4d-0e5f: Posted both comments on the PR.]"
+    text = f"{ack}\n{_FINDING}\n[OPTIONS: Fix it | Leave it]"
+    run, _ = _limit_run("turn_limit", text)
+    await run.run()
+
+    report = _compose_subagent_completion(run.info, _flush_only=False)
+    assert report.announce.count(_FINDING.strip()) == 1, report.announce
+    assert "steer-1a2b3c4d" not in report.announce
+    assert "[OPTIONS:" not in report.announce
+
+
+@pytest.mark.asyncio
+async def test_the_partial_is_redacted_whole_before_the_keep_cuts_it():
+    """A tail keep that cuts off a secret's label must not hand the parent the secret:
+    the label sits in the cut-off head, so only whole-text redaction still sees it."""
+    head = f"aws_secret_access_key={SAMPLE_AWS_SECRET}\n"
+    keep = len(head) + 200 - len("aws_secret_access_key=")
+    run, _ = _limit_run("turn_limit", head + "y" * 200)
+    run.manager._completion_keep = "tail"
+    run.manager._completion_keep_chars = keep
+    await run.run()
+
+    report = _compose_subagent_completion(run.info, _flush_only=False)
+    assert run.info.result_truncated is True
+    assert SAMPLE_AWS_SECRET not in report.announce, report.announce
+    assert SAMPLE_AWS_SECRET not in run.info.result
