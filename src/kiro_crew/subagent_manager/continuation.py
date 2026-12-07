@@ -1326,6 +1326,13 @@ class ContinuationCoordinator(ManagerComponent):
             # Leave the queue intact: cancel_all()'s shutdown sweep owns the
             # announce-and-drop for pending messages.
             return
+        # Where the run ran, as every other continuation caller passes it: an empty
+        # cwd resolves to the pool project. Read off the loop (state.json, a probe).
+        from asyncio import to_thread
+
+        cwd = await to_thread(self._manager.recorded_cwd, info.id)
+        if self._manager._shutting_down:
+            return
         task = "\n\n---\n\n".join(messages)
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
@@ -1364,6 +1371,7 @@ class ContinuationCoordinator(ManagerComponent):
                     task,
                     parent_session_key=info.parent_session_key,
                     agent=info.agent,
+                    cwd=cwd,
                     # The turn that asked for this follow-up, pinned when it was
                     # queued. This dispatch runs after the continued run finished, so
                     # the asking ordinal is not readable here. Several queued messages

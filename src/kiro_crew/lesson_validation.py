@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew.cjk_script import is_cjk_char, script_runs
 from kiro_crew.model_registry import MODEL_ID_LITERAL_PATTERN
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
 
 def utf8_encodable(value: str) -> bool:
@@ -28,7 +29,7 @@ def utf8_encodable(value: str) -> bool:
 
 _MODEL_ID_TOKEN_RE = rf"{MODEL_ID_LITERAL_PATTERN}" r"(?:\w|[.-](?=\w))*" r"(?!\w|[.-](?=\w))"
 _MODEL_CLAUSE_END_RE = (
-    r"(?=$|\n|[.,;:!?)\]]|\s+(?:"
+    rf"(?=$|\n|[.,;:!?){SPACED_SENTENCE_ENDS}{SPACELESS_SENTENCE_ENDS}\]]|\s+(?:"
     r"for|when|whenever|if|unless|in|on|at|to|over|instead|rather|and|or|but|as|"
     r"with|without|because|since|by|until|while|so|only|from|during|before|after|"
     r"except|via|per|not"
@@ -64,7 +65,7 @@ _MODEL_OBJECT_RE = (
 )
 _BEHAVIORAL_MODEL_PIN_RE = re.compile(
     rf"(?:\b(?:always|never|should|must)\s+{_MODEL_SELECTION_VERB_RE}"
-    rf"|(?:^|[.!?]\s+|\n\s*)"
+    rf"|(?:^|[.!?{SPACED_SENTENCE_ENDS}]\s+|[{SPACELESS_SENTENCE_ENDS}]\s*|\n\s*)"
     rf"\s*(?:(?:for|when)\b[^,\n]{{0,120}},\s*)?"
     rf"(?:(?:please|kindly)\s+)?(?:do\s+)?"
     rf"{_MODEL_SELECTION_VERB_RE})"

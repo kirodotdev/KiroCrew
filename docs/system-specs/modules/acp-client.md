@@ -4180,6 +4180,24 @@ before. A timeout after an extension names `agent.session_start_timeout_secs`;
 when the last gate read still had starts queued, it says the MCP gateway was
 still starting servers a few at a time and how many starts were waiting,
 instead of naming the host's queue.
+The same `stats` reply lists the front of the gate's queue
+(`admission.spawn_gate.waiting`, see
+[mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md)), each waiter
+named by its server and a digest of the session the daemon attested for its
+stub (`hashing.queue_session_digest`). Each read that answers keeps, for the
+timeout message, where this session's required servers stood in it, matched on
+the digest of the handle's own session key and the server's name
+(`GateRead.places`; a server queued twice keeps its first place). Any timeout
+then names each pending `connecting` server so placed by that place, how many
+starts were queued and how long it had waited, for example
+`kirocrew-core: waiting for a spawn permit (position 4 of 12, 81s)`, whether or
+not the wait was extended: near the front, a larger budget would have let it
+start; far back behind a gate that granted nothing, the budget is not what held
+it. A server the last read did not list (it holds a permit, it is past the
+list's cap, it is another session's, or its stub has no attested session yet),
+a session with no key, a server in any other state, and a last read that failed
+keep the wording above. At the ceiling no read is made, so the places, like the
+count, are those of the read at the deadline before it.
 The allowance is bounded so the subagent startup watchdog still outlives a
 start that spends its whole `session/new` budget and this wait, at the default
 and the 900 s maximum budget.
@@ -4397,6 +4415,13 @@ governed start still goes on), that the settings could not be read. While it is 
 browser harness's `add_loopback_bypass`; on any other host the engine's
 environment is untouched. The user guide's KAS section names the catalog entries and what
 the peer rule does and does not admit.
+
+Every line that says how to turn registry mode off on this machine also says how to
+tell a registry-governed profile: `kas_registry_loopback.REGISTRY_GOVERNED_ANSWER`, the
+KAS start check's own refusal with the mode off (`_registry_filtered_message`). The
+notice's off line, the projection's registry-mode warning and every branch of
+`kirocrew doctor`'s MCP Governance section that names the local `false` write carry
+it; a mode the security policy sets names the policy instead and leaves it out.
 
 #### The organization's sandbox rule: web entries on the same site
 

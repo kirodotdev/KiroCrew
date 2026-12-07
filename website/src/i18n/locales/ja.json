@@ -11372,6 +11372,7 @@
       "fork_point_open": "{{name}} を開く"
     },
     "chatSidebar": {
+      "sessions_settings": "セッション設定…",
       "sign_in_then_resume": "サインインしてから「再開」",
       "needsMeCard": {
         "card_label": "{{title}}：対応が必要です",
@@ -15119,9 +15120,7 @@
       "all_systems_running": "すべてのシステムが実行中",
       "kiro_sign_in_needed": "Kiro へのサインインが必要です。エージェントは返信できません",
       "open_kiro_sign_in": "サインイン設定を開く",
-      "back_to_overview": "概要に戻る",
       "connecting": "接続中…",
-      "overview": "概要",
       "reconnecting": "再接続中…",
       "stat_cron_jobs": "Cronジョブ",
       "stat_uptime": "稼働時間",
@@ -16783,7 +16782,6 @@
         "install_theme": "テーマをインストール",
         "intensity": "濃度",
         "interface": "インターフェース",
-        "light_or_dark_appearance_for_the_dashboard": "ダッシュボードのライトまたはダークの外観",
         "installed_theme_could_not_be_loaded": "インストール済みのテーマを読み込めませんでした。再インストールするか、別のテーマを選択してください。",
         "custom_theme_could_not_be_loaded": "このテーマを読み込めませんでした。別のテーマを選択するか、このテーマを編集してください。",
         "local_folder": "ローカルフォルダー",
@@ -16798,7 +16796,6 @@
         "palette": "パレット",
         "palette_categorical": "カテゴリ別",
         "select_a_theme_for_the_dashboard": "ダッシュボードのテーマを選択",
-        "sidebar_colors": "サイドバーカラー",
         "terminal": "ターミナル",
         "terminal_font_family": "フォント",
         "terminal_font_family_desc": "内蔵ターミナルのフォント。ダッシュボードを表示しているマシンにインストール済みのフォントから選ぶか、任意のフォント名を入力してください。Nerd Font なら Powerline やプロンプトテーマのグリフも表示されます。",
@@ -16851,6 +16848,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "ダッシュボードの UI フォントファミリー。コードのフォントは現在のテーマに従います。",
         "use_your_browser_s_zoom_your_browser_remembers_i": "ブラウザーのズームを使用してください。ブラウザーはこのサイトのズームを記憶します。",
         "view": "表示",
+        "general_language": "言語",
+        "general_controls": "操作",
+        "session_colors": "セッションの色",
+        "dock": "サイドバー",
+        "appearance": "外観",
         "zoom_font": "ズーム＆フォント",
         "zoom_level": "ズームレベル",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -16882,7 +16884,6 @@
         "custom_font_ligatures": "合字を有効にする",
         "custom_font_ligatures_desc": "カスタムフォントに合字がある場合、プログラミング用の合字（=>、!=、->）を表示します。メッセージ内のコードや差分には影響しません。",
         "translucent_panels": "半透明パネル",
-        "translucent_panels_desc": "上部バー、タブバー、メッセージ欄、提案チップ、検索欄を、下を流れる内容が透けるすりガラスとして表示します。オフのときは不透明なカードになります。",
         "contrast": "コントラスト",
         "contrast_desc": "「標準」は選択したテーマをそのまま使います。「システムに合わせる」は、OS がより高いコントラストを求めている間、高コントラストのテーマを表示します。「常に高」は常にそのテーマを使います。オフにすると、選択したテーマに戻ります。",
         "contrast_normal": "標準",
@@ -16912,6 +16913,7 @@
         "milestones_save_failed": "探索の設定を保存できませんでした。もう一度お試しください。",
         "milestones": "探索",
         "interface_chat": "チャット",
+        "interface_cli": "CLI",
         "theme_mode_auto": "自動",
         "theme_mode_light": "ライト",
         "theme_mode_dark": "ダーク",
@@ -20340,9 +20342,9 @@
         "description": "ズーム、フォント、およびカラーテーマの環境設定",
         "label": "表示"
       },
-      "imports": {
-        "description": "別のAIエージェントからデータを取得し、{{productName}} 設定をバックアップまたは復元",
-        "label": "インポート / エクスポート"
+      "general": {
+        "description": "言語、ショートカット、インポートとエクスポート",
+        "label": "一般"
       },
       "instances": {
         "description": "SSH または AWS Session Manager 経由でリモートクルーを管理し、トップヘッダーからそれらを切り替え",
@@ -20356,10 +20358,6 @@
         "description": "サウンドエフェクトとソース別のアラート設定",
         "label": "通知"
       },
-      "overview": {
-        "description": "システムの状態、アクティビティ、使用状況を一目で確認",
-        "label": "概要"
-      },
       "security": {
         "description": "セキュリティ体制、防御レイヤー、認定",
         "label": "セキュリティ"
@@ -20371,6 +20369,10 @@
       "skills": {
         "description": "セッションと承認ゲートからの自動スキル生成",
         "label": "スキル"
+      },
+      "usage": {
+        "description": "セッション、メッセージ、コーディング時間",
+        "label": "使用状況"
       },
       "voice": {
         "description": "テキスト読み上げとスピーチ認識（ディクテーション）の設定",

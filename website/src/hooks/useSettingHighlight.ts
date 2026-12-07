@@ -73,6 +73,29 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // The engine switch left Developer > Feature previews for the KAS row on
   // Agent Harness, as a two-way choice.
   'developer.run-kas-on-kiro-crew-s-own-engine': 'agent.engine',
+  // Display's View page split: these rows moved to General.
+  'display.language': 'general.language',
+  'display.touch-screen-layout': 'general.touch-screen-layout',
+  'display.show-search-in-the-top-bar': 'general.show-search-in-the-top-bar',
+  'display.reopen-where-i-left-off': 'general.reopen-where-i-left-off',
+  'display.reverse-trackpad-swipe': 'general.reverse-trackpad-swipe',
+  'display.use-command-bar': 'general.use-command-bar',
+  'display.explore': 'general.explore',
+  'display.keep-running-in-the-background-after-closing-the-window':
+    'general.keep-running-in-the-background-after-closing-the-window',
+  'display.show-tray-icon': 'general.show-tray-icon',
+  'display.minimize-to-tray': 'general.minimize-to-tray',
+  // Chat or CLI moved to Chat > Transcript.
+  'display.interface': 'chat.interface',
+  // Display's Sidebar colors page moved to the foot of Chat > Sessions.
+  'display.palette': 'chat.palette',
+  'display.intensity': 'chat.intensity',
+  'display.display-mode': 'chat.display-mode',
+  'display.color-the-thread-header': 'chat.color-the-thread-header',
+  'display.highlight-recent-sessions': 'chat.highlight-recent-sessions',
+  'display.default-for-new-sessions': 'chat.default-for-new-sessions',
+  'display.show-unread-dot-on-session-cards': 'chat.show-unread-dot-on-session-cards',
+  'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */

@@ -89,7 +89,7 @@ from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
     GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
+from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
@@ -382,7 +382,7 @@ def _toplevel_probe(repo: str) -> tuple[str | None, str]:
     """
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     probe = _run_git(["rev-parse", "--show-toplevel"], repo, env=env, scan_git_stderr=True)
-    top = probe.stdout.strip() if probe.returncode == 0 else ""
+    top = git_path_output(probe.stdout) if probe.returncode == 0 else ""
     if not top:
         return None, probe.stderr or probe.stdout or ""
     return os.path.realpath(top), ""
@@ -1277,8 +1277,10 @@ def _allowed_repo_roots(state: object) -> list[str]:
     roots: list[str] = []
     slots = getattr(state, "_slots", None) or {}
     for slot in list(getattr(slots, "values", list)()):
-        project = str(getattr(slot, "project", "") or "").strip()
-        if not project:
+        project = str(getattr(slot, "project", "") or "")
+        # Only blank text is skipped, never trimmed: Windows resolves "   " to the
+        # gateway's working directory, which would then pass as an allowed root.
+        if not project.strip():
             continue
         resolved = os.path.realpath(project)
         if os.path.isdir(resolved) and resolved not in roots:
@@ -1346,8 +1348,9 @@ async def api_worktree_create(request: web.Request) -> web.Response:
     branch = body.get("branch")
     if not isinstance(repo, str) or not isinstance(branch, str):
         return web.json_response({"error": "repo and branch must be strings"}, status=400)
-    repo, branch = repo.strip(), branch.strip()
-    if not repo or not branch:
+    # *repo* is a chat's stored project, kept as sent: a folder name can end in a space.
+    branch = branch.strip()
+    if not repo.strip() or not branch:
         return web.json_response({"error": "repo and branch are required"}, status=400)
     if len(branch) > MAX_FOLLOWUP_BRANCH or not is_valid_followup_branch(branch):
         sel().log_api_access(

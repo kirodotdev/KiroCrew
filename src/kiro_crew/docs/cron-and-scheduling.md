@@ -281,6 +281,10 @@ cron_add(
 
 It implies `persistent_session: false` when that is omitted, and `persistent_session: true` turns it off. It applies to a single-agent (message) job; a script, command or multi-agent job refuses it. `hide_in_chat` still wins, and a run whose result is a duplicate or that is `silent` opens no tab. A run's tab is kept like any other chat; a run that opened none is removed with the other stateless run transcripts after 7 days. It is for infrequent jobs, because every run keeps a tab: a schedule that can run twice within 24 hours is refused, on create and on an update that turns the switch on or changes the schedule.
 
+#### Where stateless run transcripts are kept, and when they are removed
+
+Each run of a stateless job (`persistent_session: false`) writes its own transcript, `cron_<job id>_<run id>.jsonl` (each id 8 hex characters), at the top of the sessions folder, `~/.kiro/crew/sessions/` (under `KIROCREW_HOME` when it is set). The job's own `cron_<job id>.jsonl` is not one of them and is never removed by this cleanup. The gateway's cron reaper runs the cleanup 5 minutes after the gateway starts and then once an hour. A pass removes a run transcript once it has not been written for 7 days, or once the same job has 20 newer run transcripts. It keeps a run that is still going, a pinned transcript, and a `new_chat_per_run` run's transcript that opened a tab. Each pass writes one line to `gateway.log`: `Cron run transcript prune: removed <n> of <m> run transcript(s) in <sessions folder>`.
+
 On the Schedule page the switch is **Start each run in a new chat** in the job form. Turn it on when you create the job. A job that already starts a fresh session every run can turn it on or off when you edit it; a job that keeps one session cannot, so create a new job for it.
 
 ### A Fresh Tab After You Close It (`on_tab_close`)

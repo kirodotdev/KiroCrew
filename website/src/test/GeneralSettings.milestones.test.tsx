@@ -4,10 +4,10 @@ import { renderWithProviders } from './helpers'
 import { PREVIEW_EXPLORE, setPreviewFlag } from '../utils/previewFlags'
 
 /**
- * Settings → Display → View: the Explore toggle (RFC "Milestones for New-User
- * Feature Discovery" 4.9). Shown only while the Explore Feature Preview is on
- * and the gateway's config carries the key, since an older gateway refuses the
- * write; default ON.
+ * Settings → General → Controls: the Explore toggle (RFC "Milestones for
+ * New-User Feature Discovery" 4.9). Shown only while the Explore Feature
+ * Preview is on and the gateway's config carries the key, since an older
+ * gateway refuses the write; default ON.
  */
 
 const { patchConfigMock, kirocrewConfigMock } = vi.hoisted(() => ({
@@ -30,72 +30,24 @@ vi.mock('../api/client', () => {
     api: {
       kirocrewConfig: kirocrewConfigMock,
       patchConfig: patchConfigMock,
-      installTheme: vi.fn(() => Promise.resolve({ ok: true })),
     },
     ApiError,
   }
 })
 
-const zoomCtx = {
-  zoom: 100,
-  zoomSupported: true,
-  zoomIn: vi.fn(),
-  zoomOut: vi.fn(),
-  reset: vi.fn(),
-  family: 'sans',
-  setFontFamily: vi.fn(),
-  cycleFamily: vi.fn(),
-}
-vi.mock('../hooks/ZoomProvider', () => ({
-  useZoomCtx: () => zoomCtx,
-}))
+import { GeneralSettings } from '../pages/settings/GeneralSettings'
 
-vi.mock('../hooks/useTheme', () => ({
-  useTheme: () => ({
-    preference: 'dark',
-    setTheme: vi.fn(),
-    colorTheme: 'default',
-    setColorTheme: vi.fn(),
-    allThemes: [{ value: 'default', label: 'Default', custom: false }],
-    theme: 'dark',
-    themeVersion: 0,
-    themeSwitching: false,
-    addCustomTheme: vi.fn(),
-    deleteCustomTheme: vi.fn(),
-    loadCustomThemes: vi.fn(),
-  }),
-  ThemeProvider: ({ children }: { children: React.ReactNode }) => children,
-  CUSTOM_THEMES_CHANGED_EVENT: 'custom-themes-changed',
-}))
-
-vi.mock('../hooks/useUIMode', () => ({
-  useUIMode: () => ({
-    uiMode: 'chat',
-    setUIMode: vi.fn(),
-    toggleUIMode: vi.fn(),
-  }),
-  UIModeProvider: ({ children }: { children: React.ReactNode }) => children,
-}))
-
-vi.mock('../hooks/useSessionPalette', () => ({
-  useSessionPalette: () => ({
-    paletteColors: ['#ff0000', '#00ff00', '#0000ff'],
-    colorMode: 'tint' as const,
-    paletteName: 'trailhead',
-    intensity: 'clear',
-    boost: {
-      activePct: [60, 60, 60],
-      idlePct: [30, 30, 30],
-    },
-  }),
-}))
-
-import { DisplayPanel } from '../pages/settings/DisplayPanel'
-
-const ROUTE = '/settings?tab=display&sub=view'
+const ROUTE = '/settings/general'
 const main = () => screen.queryByRole('switch', { name: 'Explore' })
 
-describe('DisplayPanel → View Explore toggle', () => {
+/** The Command Bar row sits in the same card and enables once the config read
+ *  succeeds, so it marks the point where the Explore row has had its chance. */
+async function waitForConfigRead() {
+  const commandBar = await screen.findByRole('switch', { name: 'Use Command Bar' })
+  await waitFor(() => expect(commandBar).not.toHaveAttribute('aria-disabled'))
+}
+
+describe('GeneralSettings → Controls Explore toggle', () => {
   beforeEach(() => {
     setPreviewFlag(PREVIEW_EXPLORE, true)
     patchConfigMock.mockReset()
@@ -105,24 +57,24 @@ describe('DisplayPanel → View Explore toggle', () => {
 
   it('hides the toggle on a gateway whose config has no milestones key', async () => {
     kirocrewConfigMock.mockImplementation(() => Promise.resolve({ dashboard: { show_unread_dot: true } }))
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     await waitFor(() => expect(kirocrewConfigMock).toHaveBeenCalled())
-    await screen.findByRole('switch', { name: 'Translucent panels' })
+    await waitForConfigRead()
     expect(main()).toBeNull()
   })
 
   it('hides the toggle while the Explore preview is off', async () => {
     setPreviewFlag(PREVIEW_EXPLORE, false)
     kirocrewConfigMock.mockImplementation(() => Promise.resolve({ dashboard: { milestones_enabled: true } }))
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     await waitFor(() => expect(kirocrewConfigMock).toHaveBeenCalled())
-    await screen.findByRole('switch', { name: 'Translucent panels' })
+    await waitForConfigRead()
     expect(main()).toBeNull()
   })
 
   it('shows it, reads it, and PATCHes the switch', async () => {
     kirocrewConfigMock.mockImplementation(() => Promise.resolve({ dashboard: { milestones_enabled: true } }))
-    renderWithProviders(<DisplayPanel />, { route: ROUTE })
+    renderWithProviders(<GeneralSettings />, { route: ROUTE })
     await waitFor(() => expect(main()).toHaveAttribute('aria-checked', 'true'))
     await waitFor(() => expect(main()).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(main()!)

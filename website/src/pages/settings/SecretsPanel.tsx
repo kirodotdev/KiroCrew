@@ -723,11 +723,11 @@ function ManagedPane({
       {deleteMutation.isError && (
         <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
       )}
-      {/* The WakaTime report, where an account is connected, has no card on
-          Overview, so the key's pane carries the way in. */}
+      {/* The WakaTime report, where an account is connected, has no summary
+          card on Usage, so the key's pane carries the way in. */}
       {secret.kind === 'wakatime_api_key' && (
         <Link
-          to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+          to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
           className="self-start text-[13px] text-accent hover:underline"
         >
           {i18nT('settings.secrets.wakatime_report_link')}
@@ -760,7 +760,7 @@ function WakatimeOAuthTokensPane({ secret }: { secret: ManagedSecret }) {
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} />
       <p className="text-[13px] text-muted">{i18nT('settings.secrets.wakatime_oauth_tokens_description')}</p>
       <Link
-        to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+        to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
         className="self-start text-[13px] text-accent hover:underline"
       >
         {i18nT('settings.secrets.wakatime_oauth_tokens_manage')}

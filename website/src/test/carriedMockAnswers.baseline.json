@@ -799,7 +799,6 @@
       "mockGet"
     ],
     "src/test/ChatHeaderMenu.mcpSubmenu.test.tsx": [
-      "api.mcpActive",
       "sendTurn"
     ],
     "src/test/ChatHeaderMenu.slack.test.tsx": [

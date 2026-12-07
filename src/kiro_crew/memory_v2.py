@@ -18,6 +18,12 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Final
 
+from kiro_crew.sentence_marks import (
+    SPACED_FULL_STOPS,
+    SPACED_QUESTION_MARKS,
+    SPACELESS_SENTENCE_ENDS,
+)
+
 ALGORITHM_VERSION: Final = "member-v2"
 SHORT_COSINE_FLOOR: Final = 0.62
 LONG_COSINE_FLOOR: Final = 0.57
@@ -260,6 +266,14 @@ def rank_score(
     return round(base, 4)
 
 
+#: Where a supersession clause ends: a ! or ? (and the Arabic ؟) with or without a
+#: space, a semicolon, a line break, a spaceless sentence end, or a . (and the danda
+#: and Urdu full stop) before whitespace.
+_CLAUSE_END = re.compile(
+    rf"[!?{SPACED_QUESTION_MARKS};\n" rf"{SPACELESS_SENTENCE_ENDS}；]|[.{SPACED_FULL_STOPS}]\s+"
+)
+
+
 def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
     """Conservative literal evidence; topic similarity alone never retires a row.
 
@@ -287,9 +301,7 @@ def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
         + r"(?![\w]|[.\-]\w)"
     )
     # A dot within pref.color is part of the subject, not a sentence boundary.
-    for clause in re.split(
-        r"[!?;\n。！？；]|\.\s+", unicodedata.normalize("NFKC", text).casefold()
-    ):
+    for clause in _CLAUSE_END.split(unicodedata.normalize("NFKC", text).casefold()):
         if re.search(r"\b(?:not|never|previously|formerly|old|historical|used to)\b", clause):
             continue
         if re.search(assignment, clause):

@@ -2516,6 +2516,54 @@ Writers: `apps/routes_lifecycle.py` (`_app_may_run_after_install`,
 `cli_commands_app.py`. Pinned by
 `test/test_apps_install_registers_nothing_disabled.py`.
 
+### 7.4 A hook load that keeps failing is retried on a backoff
+
+An app whose hooks did not load (an `on_startup` that raised, was refused or timed
+out, a `routes` hook that failed to import, an enable that raised) is left
+unrecorded in the shared loaded-signature registry, so the hook reconciler loads it
+again on a later tick and a transient fault clears without the operator. Each
+attempt runs the app's `on_startup` and, on the degraded path, its `on_shutdown`,
+so retrying on every 15-second tick would turn a fault that never clears into an
+endless loop of third-party code, audit rows and tracebacks.
+
+The reconciler therefore keeps a per-app backoff. After the Nth failed load the
+next attempt waits `FIRST_RETRY_DELAY_SECS * 2 ** (N - 1)` seconds, at most
+`MAX_RETRY_DELAY_SECS`: the first retry is still the next tick (15 s, equal to
+`hook_reconcile.POLL_INTERVAL_SECS`), then 30, 60, 120, 240, 480, and one attempt
+every 600 s from then on. A tick before the retry is due runs nothing for that app.
+The state lives in the gateway process, one entry per app whose load failed, and
+an entry ends, so the next load is attempted at once, when:
+
+- the app's hooks load (`record_loaded_hook_signature`, or the anti-churn record
+  of a denied app);
+- its hook signature changes, since new code or a rotated secret is a fresh start;
+- it is enabled from the dashboard (`handle_enable_app`), whether it was off or
+  already on;
+- it is disabled or uninstalled (`on_app_disable`, or the reconciler finding it
+  off, hookless or gone);
+- the reconciler stops (`stop_hook_reconciler`).
+
+**One traceback per distinct error.** A startup failure, or an enable that raised,
+logs its traceback only when its exception type and message differ from the app's
+previous failure since its last fresh start; a repeat is logged at DEBUG without
+it. Every failed attempt adds one WARNING line from the reconciler naming the app,
+the attempt count and the delay to the next attempt. A failure at boot or from the
+dashboard counts for the dedupe, so the reconciler's first retry of a boot failure
+does not log the same traceback a second time.
+
+**Audit rows are not deduplicated.** Every attempt that runs still writes its
+`lifecycle_hook_invoke` rows (startup `failed`, shutdown `ok`) and its
+`app_hooks_enable` row. The SEL records what third-party code ran; each attempt runs
+the app's hooks again, so suppressing a repeat row would hide an execution. The
+backoff bounds the volume instead: about 144 attempts a day at the cap rather than
+5,760, so a failing app no longer pushes older evidence out of the rotated log.
+
+Writers: `apps/hook_load_backoff.py` (the schedule and the dedupe key),
+`apps/hook_reconcile.py::_reconcile_app` (the gate and the attempt line),
+`apps/lifecycle.py::LifecycleDispatcher._invoke` (the startup log),
+`apps/hooks_integration.py` and `apps/routes_enable.py::handle_enable_app` (the
+resets). Pinned by `test/test_hook_load_backoff.py`.
+
 ## 8. An app's EventBus only exists with a real broadcast function
 
 `build_app_context` returns `events=None` when `broadcast_fn` is None, and
@@ -8817,6 +8865,21 @@ For the same reason `update_status.published_index` gives a `market:` install
 no `update` field: `GET /api/apps/<name>`, the installed list and the App SDK
 never tell such an app that a git version is out.
 
+An installed app's row whose `minKiroCrewVersion` is newer than this build
+carries no `updateAvailable` either (`_enrich_with_install_status`, through
+`version.check_min_version`, the check that refuses the install), so the Updates
+list, its count, Update All, the rail badge and the update notes do not offer an
+update the install would refuse; the app's detail page and Library menu show
+Sync instead, which gets the same refusal. A catalog row reads the minimum from
+the published entry beside its `version` (`official_catalog.list_catalog_rows`)
+and has none while the catalog does not publish one. A row dressed from an
+`app.json` reads that file's, which for an installed app is usually its
+checkout's copy and so names the installed version's minimum. The App SDK
+`update` stamp and the automatic updater compare versions only: they still
+report the newer published version, and an `on` app's updater tries it and notes
+the refusal once. A note announced before the version was hidden stays until the
+installed version catches up.
+
 The `update` stamp reads the cached rows of the apps it stamps, and a registry
 row's cached `app.json` only for those apps, never for every name the caches
 hold: `GET /api/apps/<name>` reads one app's rows, the installed list the
@@ -10862,9 +10925,9 @@ installed under that name is its own app and takes the ordinary path.
 
 | Former app | Switch | Where it is turned on and off |
 |---|---|---|
-| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > Display > View ([command-bar](command-bar.md)) |
-| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > View; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
-| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > View, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
+| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > General > Controls ([command-bar](command-bar.md)) |
+| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > Sidebar; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
+| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > Sidebar, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
 
 On the dashboard the page becomes an ordinary surface (`surfaces/surfaceData.ts`)
 and keeps what its app row had: the nav id (the app's bare name, so the rail's saved

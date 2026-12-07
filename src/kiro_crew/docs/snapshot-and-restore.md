@@ -389,7 +389,7 @@ So a merge never destroys anything on the receiving machine. If you want the
 snapshot to win, use `--mode replace`.
 
 **The dashboard's import follows the same rule for settings.** The import on
-Settings > Import / Export (a `.zip` from the dashboard's export) defaults to
+Settings > General > Back up & restore configuration (a `.zip` from the dashboard's export) defaults to
 Merge too, and its Merge never overwrites a settings document: `config.json`,
 `ui-prefs.json` (the browser-held settings) and `notification_settings.json` are
 installed only where this install has none, and one this install already has is

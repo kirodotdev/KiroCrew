@@ -746,6 +746,19 @@ Actions runs that step on Linux but the test does not. A shell script outside
 `.github/` uses the portable form. `test/test_gnu_only_shell_usage.py` enforces both
 and holds the reviewed exceptions.
 
+A shell pipe that reads raw bytes (a blob, an image, a `head -c` slice) through
+`tr`, `sed`, `grep`, `awk`, `cut` or `wc -m` runs that tool under `LC_ALL=C`.
+GNU tools read bytes in any locale, so Linux CI is green. The macOS tools read
+input as the locale's charset, and the macOS runners use `en_US.UTF-8`. At the
+first byte that is not valid UTF-8 (a PNG's leading `0x89`), macOS `tr` prints
+`Illegal byte sequence` and stops. An `|| true` or an unchecked pipe then turns
+that into an empty result. `added-text-lines.sh` counted NUL bytes this way, so
+on macOS every binary read as text and four tests in
+`test/test_added_text_lines.py` failed on every PR the macOS suite ran on
+(#48253, fixed in #48597). A test for such a script also runs it under a UTF-8
+locale with a stand-in that fails like the BSD tool, so Linux CI catches the
+missing `LC_ALL=C` too.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its

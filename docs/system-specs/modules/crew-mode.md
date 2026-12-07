@@ -1495,6 +1495,13 @@ conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
 continuing nothing, so a Bot re-made under that slug does not start paused;
 `kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
 pause state in memory.
+The dashboard delete, an app's `ctx.members.retire` and the `POST /api/agents/sync`
+prune also close the open sessions each open thread of the Bot (`member-<slug>` and
+every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
+runs (`crew_removal._close_member_thread_workers`, through
+`conductor_close._close_managed`), under the same live-crew condition; an app retiring
+its own Bot takes that Bot's workers too. The thread slot itself stays open until a
+same-name adopt retires it.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
@@ -3233,13 +3240,37 @@ kept per Bot (`openSessionBy` in `useMembersPageSidePanel`), so it survives a
 switch to Dashboard and back. A session that is not open offers **Reopen
 session**, through the resume route (`POST .../resume`) without making it the
 chat page's active session; a session
-on another crew says where it runs.
+on another crew says where it runs. A row whose session's browser is live
+(`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
+session's browser big in the panel's Preview tab. Its accessible name is the
+visible "Live" and then the row's title (`aria-labelledby`), so several Live
+buttons read apart.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
 page — advances the Profile open nonce and remounts the card at the requested
 initial tab. The nonce advances only inside the action admitted by the schedule
 draft guard, so a veto neither remounts the card nor loses its pushed form.
+
+The Bot's thread draws no card for a worker's browsing, so the panel's Preview
+tab follows the Bot's sessions as well as its thread (`SidePanel.browserFollowKeys`,
+every open session stamped with the Bot's `mate_root`): its Agent browser switch
+appears once any of them has browsed and opens on the one browsing now, else the
+turn that started last. A worker's big view names that session in its header
+(`SidePanel.browserFollowTitles`, `BrowserLiveStage`'s `sessionTitle`). The page
+registers as the browser stage host (`registerBrowserStageHost`) while its thread
+is confirmed, so a worker's stage opens in the Preview tab. The host hands the
+thread's own key back to the store as a sheet: Expand or Replay on the Bot's own
+browser card in its thread opens the full-screen sheet that card hosts, as on a
+page with no host. A worker's pane in the Sessions tab draws no browser card (a
+`ChatPane` names no session to `TurnBlock`), so the panel's Preview tab and Live
+are where this page shows a worker's browser. While the thread is not confirmed
+(it re-confirms on every reconnect, or its open failed) the Preview tab is
+withheld and the page is no host: a shown stage closes and Live is not offered.
+When a docked Profile keeps its schedule draft, the worker's stage is dropped, so
+no card says it is showing in the side panel, and an open reply thread stays; the
+reply thread steps aside only once the Preview tab opens. The tab shows one big
+view: a stage opened for another of its sessions closes the older one.
 
 **Goals** (`CrewGoals.tsx`, `CrewGoalsPane`) is the Bot's goal record
 (`member_goals.py`), shared by the user and the Bot, never written to
@@ -5378,6 +5409,9 @@ parts:
   Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
+  The job is one worker whatever its session keys: a stateless job's runs
+  (`cron:<id>:<run>`) replace one pending report under `cron:<id>`, as a
+  persistent job's do, and the report names the newest run's key.
   Its built-in tools are the default template's (the shell, the file writer and
   `code` included): it may run a quick command or make a small edit itself, and
   hands longer work to the worker. Its own notes go through `save_notes`. The spawn admission gate
@@ -5993,7 +6027,10 @@ records no report and wakes nobody, and a report already pending for that worker
 stays as it was. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
-`nothing_to_do` (`worker_report.no_reply`). The wake ends on one Dashboard line
+`nothing_to_do` (`worker_report.no_reply`). For the same reason the report
+carries the turn's newest reply row that holds text (`_TurnOutcome.last_answer`)
+when the text after its last tool call is empty or only a steering ack, so a
+worker that writes its answer and then calls one more tool reports that answer. The wake ends on one Dashboard line
 (`page_line`, read off the loop just before the turn starts), because a worker
 report is where a dispatched job's state changes and the check-ins that
 otherwise ask for the page run only with a goal and a switch on: a page in force

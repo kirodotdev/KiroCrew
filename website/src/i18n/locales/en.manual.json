@@ -9533,7 +9533,6 @@
         "custom_font_ligatures": "Enable ligatures",
         "custom_font_ligatures_desc": "Render programming ligatures (=>, !=, ->) when the custom font has them. Code and diffs in messages are unaffected.",
         "translucent_panels": "Translucent panels",
-        "translucent_panels_desc": "Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them. Off, they are solid cards.",
         "contrast": "Contrast",
         "contrast_desc": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
         "contrast_normal": "Normal",
@@ -11428,10 +11427,6 @@
         "description": "Zoom, font, and color theme preferences",
         "label": "Display"
       },
-      "imports": {
-        "description": "Bring data from another AI agent, and back up or restore {{productName}} configuration",
-        "label": "Import / Export"
-      },
       "kiroAccount": {
         "description": "Sign in to Kiro, switch account or sign out",
         "go_to": "Go to Kiro account",
@@ -11449,9 +11444,13 @@
         "description": "Sound effects and per-source alert preferences",
         "label": "Notifications"
       },
-      "overview": {
-        "description": "System health, activity, and usage at a glance",
-        "label": "Overview"
+      "usage": {
+        "label": "Usage",
+        "description": "Sessions, messages and coding time"
+      },
+      "general": {
+        "label": "General",
+        "description": "Language, shortcuts, import and export"
       },
       "security": {
         "description": "Security posture, defense layers, and certifications",

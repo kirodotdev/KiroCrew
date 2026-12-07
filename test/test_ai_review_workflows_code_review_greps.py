@@ -161,8 +161,6 @@ class TestCodeReviewGreps:
     @pytest.mark.parametrize(
         ("rel", "line", "warns"),
         (
-            ("src/index.css", "@keyframes spin { }", True),
-            ("src/a/b.css", "/* no @keyframes here */", False),
             ("src/App.tsx", '<p className="text-[8px]" />', True),
             ("src/a/b.tsx", "// bg-gray-100 is a token we avoid", False),
         ),

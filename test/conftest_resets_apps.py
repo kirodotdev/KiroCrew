@@ -31,3 +31,23 @@ def _forget_app_auto_update_state():
     updater = sys.modules.get("kiro_crew.apps.auto_update")
     if updater is not None:
         updater.reset_for_tests()
+
+
+@per_test_guard
+def _forget_hook_load_backoff():
+    """Give every test an app hook reconciler with no failed load on record.
+
+    ``hook_load_backoff._backoffs`` holds each app's failed hook loads, the time
+    its next retry is due and the last error it logged in full. A test that fails
+    a load leaves its app there, so a later test on the same worker with that app
+    name would see its load put off, or its first traceback logged as a repeat.
+    Cleared before and after, so a test that never imported the module pays one
+    dict lookup.
+    """
+    backoff = sys.modules.get("kiro_crew.apps.hook_load_backoff")
+    if backoff is not None:
+        backoff.forget_all()
+    yield
+    backoff = sys.modules.get("kiro_crew.apps.hook_load_backoff")
+    if backoff is not None:
+        backoff.forget_all()

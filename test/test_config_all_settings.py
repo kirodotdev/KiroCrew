@@ -107,8 +107,6 @@ _PANEL_WRITTEN_LINKS = {
     # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
     "agent.strands_provider": {"tab": "agent"},
     "agent.strands_model": {"tab": "agent"},
-    # Settings -> Memory -> Failures, the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "memory", "params": {"focus": "failures"}},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -130,6 +128,13 @@ async def test_the_role_efforts_settings_chat_writes_are_not_listed() -> None:
         entries = (await resp.json())["entries"]
     listed = [e["path"] for e in entries if "allSettings" in e]
     assert [p for p in listed if p.startswith("agent.role_efforts")] == []
+
+
+def test_the_repeated_failures_note_switch_links_to_its_row() -> None:
+    assert all_settings.descriptor(_BY_PATH["memory.repeated_failures_notice"]) == {
+        "mode": "control",
+        "settingId": "memory.weekly-note-in-the-bell",
+    }
 
 
 def test_the_mcp_sign_ins_switch_is_a_link_row() -> None:

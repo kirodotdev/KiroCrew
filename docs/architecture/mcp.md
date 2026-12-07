@@ -5153,7 +5153,7 @@ Selection and gate conditions become steps of their own, outermost first
 (after the page): one `gate` step per gate the path needs, then one `select`
 step per selection, then the reveal and menu steps, then the location. A gate
 is a condition in `UI_GATES` (`terminal_enabled` with no setting to name,
-`topbar_search_shown` turned on by `display.show-search-in-the-top-bar`) or a
+`topbar_search_shown` turned on by `general.show-search-in-the-top-bar`) or a
 preview flag, compiled to `preview_flag:<flag>` with the enabler from
 `PREVIEW_FLAG_ENABLERS`; its step is `{id, kind: "gate", gate, setting_id?}`
 and points at nothing. A selection is a condition in `UI_SELECTION_SCOPES`

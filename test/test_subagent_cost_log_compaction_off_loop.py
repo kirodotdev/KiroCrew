@@ -17,6 +17,7 @@ import pytest
 
 import kiro_crew.subagent as sa
 from kiro_crew.subagent import SubagentManager
+from kiro_crew.subagent_cost import _cost_log_path
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -37,8 +38,8 @@ def _manager() -> SubagentManager:
     return SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock(), on_done=AsyncMock())
 
 
-async def _run_ticks(manager: SubagentManager, compact: MagicMock) -> None:
-    """Run the real reaper loop for one whole tick, everything but the trim recorded."""
+async def _run_ticks(manager: SubagentManager, compact: MagicMock, pumps: int = 2) -> None:
+    """Run the real reaper loop until the pump has run *pumps* times, everything but the trim recorded."""
     pump = MagicMock()
     with (
         patch.object(sa, "_REAPER_INTERVAL", 0),
@@ -58,13 +59,13 @@ async def _run_ticks(manager: SubagentManager, compact: MagicMock) -> None:
         task = asyncio.ensure_future(manager._reaper_loop())
         # A whole tick has run once the pump runs twice.
         await async_wait_until(
-            lambda: pump.call_count >= 2 or task.done(),
+            lambda: pump.call_count >= pumps or task.done(),
             describe=lambda: f"pump ran {pump.call_count} time(s)",
         )
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await await_until(task)
-    assert pump.call_count >= 2, "the reaper loop did not complete a tick"
+    assert pump.call_count >= pumps, "the reaper loop did not complete a tick"
 
 
 @pytest.mark.asyncio
@@ -98,3 +99,57 @@ async def test_the_cost_log_is_not_compacted_while_shutting_down():
     await _run_ticks(manager, compact)
 
     compact.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_cost_log_is_not_read_again_on_every_sweep():
+    path = _cost_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"agent": "a", "mem_gb": 0.5, "cpu_cores": 0.1, "ts": 1}\n', encoding="utf-8")
+    compact = MagicMock()
+
+    await _run_ticks(_manager(), compact, pumps=5)
+
+    assert compact.call_count == 1, f"an untouched log was trimmed {compact.call_count} times"
+
+
+def test_a_cost_log_that_changed_since_the_last_trim_is_trimmed_again():
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    path = _cost_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"agent": "a", "mem_gb": 0.5, "cpu_cores": 0.1, "ts": 1}\n', encoding="utf-8")
+    compact = MagicMock()
+    seen: list = [None]
+
+    with patch.object(sa, "compact_cost_log", compact):
+        compact_cost_log_when_changed(seen)
+        compact_cost_log_when_changed(seen)
+        assert compact.call_count == 1
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write('{"agent": "a", "mem_gb": 0.6, "cpu_cores": 0.1, "ts": 2}\n')
+        compact_cost_log_when_changed(seen)
+
+    assert compact.call_count == 2
+
+
+def test_an_absent_cost_log_is_tried_on_every_call_and_a_failed_trim_is_not_remembered():
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    path = _cost_log_path()
+    compact = MagicMock()
+    seen: list = [None]
+
+    with patch.object(sa, "compact_cost_log", compact):
+        compact_cost_log_when_changed(seen)
+        compact_cost_log_when_changed(seen)
+        assert compact.call_count == 2
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n", encoding="utf-8")
+        compact.side_effect = OSError("disk is busy")
+        with pytest.raises(OSError):
+            compact_cost_log_when_changed(seen)
+        compact.side_effect = None
+        compact_cost_log_when_changed(seen)
+
+    assert compact.call_count == 4

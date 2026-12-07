@@ -769,7 +769,7 @@ describe('SecretsPanel managed pane', () => {
     await user.click(await screen.findByRole('option', { name: /WAKATIME_API_KEY/ }))
     expect(await screen.findByRole('link', { name: M.wakatime_report_link })).toHaveAttribute(
       'href',
-      '/settings/overview?view=wakatime',
+      '/settings/usage?view=wakatime',
     )
   })
 
@@ -818,7 +818,7 @@ describe('SecretsPanel managed pane', () => {
     expect(await screen.findByText(/Managed in the WakaTime panel/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: M.wakatime_oauth_tokens_manage })).toHaveAttribute(
       'href',
-      '/settings/overview?view=wakatime',
+      '/settings/usage?view=wakatime',
     )
     expect(screen.queryByRole('button', { name: /Delete|Edit|Replace|Save/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/secret:\/\//)).not.toBeInTheDocument()

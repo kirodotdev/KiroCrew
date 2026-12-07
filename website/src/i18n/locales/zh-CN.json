@@ -11372,6 +11372,7 @@
       "fork_point_open": "打开 {{name}}"
     },
     "chatSidebar": {
+      "sessions_settings": "会话设置…",
       "sign_in_then_resume": "先登录，再点“恢复”",
       "needsMeCard": {
         "card_label": "{{title}}：需要你处理",
@@ -15119,9 +15120,7 @@
       "all_systems_running": "所有系统运行中",
       "kiro_sign_in_needed": "需要登录 Kiro：代理无法回复",
       "open_kiro_sign_in": "打开登录设置",
-      "back_to_overview": "返回概览",
       "connecting": "正在连接…",
-      "overview": "概览",
       "reconnecting": "正在重连…",
       "stat_cron_jobs": "定时任务",
       "stat_uptime": "运行时长",
@@ -16783,7 +16782,6 @@
         "install_theme": "安装主题",
         "intensity": "强度",
         "interface": "界面",
-        "light_or_dark_appearance_for_the_dashboard": "仪表板的浅色或深色外观",
         "installed_theme_could_not_be_loaded": "无法加载已安装的主题。重新安装，或选择其他主题。",
         "custom_theme_could_not_be_loaded": "无法加载此主题。选择其他主题，或编辑此主题。",
         "local_folder": "本地文件夹",
@@ -16798,7 +16796,6 @@
         "palette": "调色板",
         "palette_categorical": "分类",
         "select_a_theme_for_the_dashboard": "为仪表板选择主题",
-        "sidebar_colors": "侧栏颜色",
         "terminal": "终端",
         "terminal_font_family": "字体",
         "terminal_font_family_desc": "内置终端的字体。请从你查看仪表板所用机器上已安装的字体中选择，或直接输入任意字体名——使用 Nerd Font 可渲染 Powerline 和提示符主题字形。",
@@ -16851,6 +16848,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "仪表板的界面字体。代码字体跟随当前主题。",
         "use_your_browser_s_zoom_your_browser_remembers_i": "使用浏览器自带的缩放，浏览器会为本站点记住此设置。浏览器会为此站点记住此设置。",
         "view": "视图",
+        "general_language": "语言",
+        "general_controls": "操作",
+        "session_colors": "会话颜色",
+        "dock": "侧边栏",
+        "appearance": "外观",
         "zoom_font": "缩放与字体",
         "zoom_level": "缩放级别",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -16882,7 +16884,6 @@
         "custom_font_ligatures": "启用连字",
         "custom_font_ligatures_desc": "当自定义字体包含连字时，渲染编程连字（=>、!=、->）。消息中的代码和差异不受影响。",
         "translucent_panels": "半透明面板",
-        "translucent_panels_desc": "把顶栏、标签栏、消息输入框、建议标签和搜索框显示为毛玻璃，下面滚动的内容会透出来。关闭时它们是实色卡片。",
         "contrast": "对比度",
         "contrast_desc": "“正常”保留你选择的主题。“跟随系统”会在操作系统要求更高对比度时显示高对比度主题。“始终高”会一直使用它。关闭后会恢复你选择的主题。",
         "contrast_normal": "正常",
@@ -16912,6 +16913,7 @@
         "milestones": "探索",
         "milestones_save_failed": "无法保存探索设置。请重试。",
         "interface_chat": "聊天",
+        "interface_cli": "CLI",
         "theme_mode_auto": "自动",
         "theme_mode_light": "浅色",
         "theme_mode_dark": "深色",
@@ -20340,10 +20342,6 @@
         "description": "缩放、字体与配色主题偏好设置",
         "label": "显示"
       },
-      "imports": {
-        "description": "从其他 AI 代理导入数据，并备份或恢复 {{productName}} 配置",
-        "label": "导入 / 导出"
-      },
       "instances": {
         "description": "通过 SSH 或 AWS Session Manager 管理远程 Crew；可在顶部标题栏切换",
         "label": "远程 Crew"
@@ -20356,9 +20354,13 @@
         "description": "音效与各来源提醒偏好设置",
         "label": "通知"
       },
-      "overview": {
-        "description": "系统健康状况、活动以及用量一览",
-        "label": "概览"
+      "usage": {
+        "label": "用量",
+        "description": "会话、消息与写代码的时间"
+      },
+      "general": {
+        "label": "通用",
+        "description": "语言、快捷入口、导入与导出"
       },
       "security": {
         "description": "安全态势、防御层级与认证",
