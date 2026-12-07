@@ -525,9 +525,14 @@ keeps the watch. A next round dispatched later is re-armed by its bind
 `monitor_update` and the default patrol set that watch (`POST /api/autonudge`
 takes no `watch`), so a loop a person armed and no agent re-aimed at the
 ledger is never ended this way. The runaway backstop is the same
-`monitoring.max_runtime_secs` ceiling, measured as the loop's age from
-`created_ts`: past it nothing is extended, the bound stops the loop as before,
-and the refusal is logged at WARNING. The age is read from `created_ts` once per
+`monitoring.max_runtime_secs` ceiling, measured from the ledger's last activity
+(its newest event across every item, `probes.work_ledger.last_activity_ts`):
+once the loop's age from `created_ts` passes it, `created_ts` moves forward to
+that activity (`_reanchor_to_ledger_activity`, written before it is applied),
+so a ledger that keeps moving keeps its patrol. A ledger with no activity for a
+whole ceiling window, an unreadable one, or a refused write is not extended:
+the bound stops the loop as before, it emits `expired`, and the refusal is
+logged at WARNING. The age is read from `created_ts` once per
 process (on the first read after a load) and advances on the monotonic clock
 from there, so a wall-clock step while the gateway runs neither spends a loop's
 runtime budget nor gives it back. A writer of `created_ts` in the running

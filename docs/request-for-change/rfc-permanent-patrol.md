@@ -93,7 +93,7 @@ A model that arms a loop today also picks when the loop dies.
 - A spent bound on a work-ledger loop with open items is raised, up to the
   `monitoring.max_runtime_secs` ceiling (`autonudge_service/firing.py`
   `_extend_for_open_ledger`), 7 days as shipped (`monitoring/limits.py`
-  `DEFAULT_RUNTIME_CEILING_SECS`).
+  `DEFAULT_RUNTIME_CEILING_SECS`), measured from the ledger's last activity.
 
 ## 4. Event-driven wakes
 
@@ -175,6 +175,10 @@ A model that arms a loop today also picks when the loop dies.
 - **Cost stays bounded by the gate.** Quiet ticks are free, and delivered quiet
   turns are capped by the floors in section 5.
 - **7-day backstop.** Every loop still ends at `monitoring.max_runtime_secs`.
+  On a work-ledger patrol with open items it counts from the ledger's last
+  activity (its newest event), not from `created_ts`: past it, `created_ts`
+  moves forward to that activity, so the patrol ends only once its ledger has
+  been still for a whole window, with `expired` as before.
 
 ## 8. Instruction simplification
 
