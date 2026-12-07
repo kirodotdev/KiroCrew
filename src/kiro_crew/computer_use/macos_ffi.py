@@ -77,8 +77,9 @@ from __future__ import annotations
 import importlib as _importlib
 import sys as _sys
 import time
-from ctypes import c_bool, c_int32, c_int64, c_long, c_uint16, c_uint32, c_uint64, c_void_p
-from typing import TYPE_CHECKING, Sequence
+from contextlib import contextmanager
+from ctypes import Array, c_bool, c_int32, c_int64, c_long, c_uint16, c_uint32, c_uint64, c_void_p
+from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
@@ -106,11 +107,196 @@ from kiro_crew.computer_use.types import (  # noqa: F401
     MOUSE_BUTTON_MIDDLE,
     MOUSE_BUTTON_RIGHT,
     SCREENSHOT_DIR_NAME,
+    ComputerUseError,
     ComputerUseUnsupported,
 )
 
+_S = TypeVar("_S")
 
-def post_key(pid: int, keycode: int, flags: int = 0) -> None:
+#: Every event of a gesture is built before the first one is posted, so this refusal
+#: means no input event reached the app and the pointer did not move.
+_ERR_NOT_BUILT = (
+    "macOS could not create the input events for this {gesture}, so nothing was sent. "
+    "It is safe to try again."
+)
+#: Each typed character is its own gesture. The ones before it went out whole, and it
+#: was not sent at all, so the model can type exactly the rest.
+_ERR_TEXT_CUT_SHORT = (
+    "macOS could not create the key events for character {index} of {total}, so typing "
+    "stopped after {typed} character(s). Type only the rest."
+)
+#: The same boundary when posting a character's key-down raised: that key-down was
+#: never posted, so nothing of the character reached the app.
+_ERR_TEXT_NOT_SENT = (
+    "the key events for character {index} of {total} could not be sent ({detail}), so "
+    "typing stopped after {typed} character(s). Type only the rest."
+)
+#: A character's key-down went out and its key-up did not. The app inserts text on
+#: the key-down, so that character may have been typed. No "press and release it"
+#: here: every typed character is built on keycode 0, the A key, and pressing that
+#: would type into whatever window the user has focused.
+_ERR_TEXT_KEY_HELD = (
+    "typing stopped after {typed} of {total} character(s), and character {index} may "
+    "have been typed as well: its key-up could not be posted ({detail}), so the app "
+    "may still see that key held. Read the field to see whether character {index} "
+    "landed, then type only the rest."
+)
+#: Posting a release raised while its press was out, so the release may not have
+#: reached the app.
+_ERR_RELEASE_NOT_POSTED = (
+    "the {control} may still be held: its release could not be posted ({detail}). "
+    "The {gesture} may have landed. Press and release it to clear it."
+)
+
+
+class _ReleaseNotPosted(ComputerUseError):
+    """A gesture's release raised while its press was out. *detail* names the error.
+
+    Its own type so a caller with a more specific reason (typing, which knows how many
+    characters went out) can replace the generic one.
+    """
+
+    def __init__(self, *, control: str, gesture: str, detail: str) -> None:
+        super().__init__(
+            _ERR_RELEASE_NOT_POSTED.format(control=control, gesture=gesture, detail=detail)
+        )
+        self.detail = detail
+
+
+#: Every button's down and up event types, for what a mouse plan step does to the
+#: button the gesture holds (:func:`_mouse_presses`).
+_MOUSE_DOWN_TYPES = frozenset(codes[1] for codes in MOUSE_EVENT_TYPES.values())
+_MOUSE_UP_TYPES = frozenset(codes[2] for codes in MOUSE_EVENT_TYPES.values())
+
+
+def _mouse_presses(event_type: int) -> "bool | None":
+    """``True`` for a down, ``False`` for an up, ``None`` for a move or a drag step."""
+    if event_type in _MOUSE_DOWN_TYPES:
+        return True
+    if event_type in _MOUSE_UP_TYPES:
+        return False
+    return None
+
+
+def _key_presses(is_down: bool) -> bool:
+    """A key plan's step is its ``is_down`` flag: a down presses, an up releases."""
+    return is_down
+
+
+@contextmanager
+def _built(
+    libs: Libs,
+    plan: "Sequence[_S]",
+    build: "Callable[[_S], c_void_p | None]",
+    refusal: str,
+) -> "Iterator[list[tuple[_S, c_void_p]]]":
+    """Build every event of one gesture before any is posted, and release them after.
+
+    A down posted before its up exists is a button left held when the up comes back
+    NULL. On the ``global`` path that is the operator's own mouse, and every move of
+    their hand becomes a drag. So the whole *plan* is built first, and one NULL raises
+    *refusal* while nothing has been sent. Building early does not change when an app
+    sees an event: ``CGEventGetTimestamp`` reads 0 on a freshly built one.
+
+    Yields each plan step paired with its event, for :func:`_post_built`.
+    """
+    built: "list[tuple[_S, c_void_p]]" = []
+    try:
+        for step in plan:
+            event = build(step)
+            if event is None:
+                raise ComputerUseError(refusal)
+            built.append((step, event))
+        yield built
+    finally:
+        for _step, event in built:
+            libs.cf.CFRelease(event)
+
+
+def _post_built(
+    built: "Sequence[tuple[_S, c_void_p]]",
+    deliver: "Callable[[_S, c_void_p], None]",
+    *,
+    presses: "Callable[[_S], bool | None]",
+    pause: "float | Callable[[_S], float]",
+    control: str,
+    gesture: str,
+) -> None:
+    """Post *built* in order, pausing after each event, and never leave a press held.
+
+    The last event of every plan is a release. A gesture that runs to the end posts it
+    like any other event. One that stops part way posts it from the ``finally`` only
+    while a press is out, so whatever stops a gesture, a posted press is not left held.
+    *presses* says what each step does to the held control: ``True`` presses it,
+    ``False`` releases it and ``None`` (a move, a drag step) leaves it as it is. So a
+    multi-click stopped right after an up, or a gesture whose first event never went
+    out, posts no lone release.
+
+    An event counts as sent once *deliver* returns. Every *deliver* raises only before
+    its event is posted: a post's ctypes argument check runs before the C call, and the
+    ``global`` drag's warp runs before its post. *pause* is seconds, or a function of
+    the step. A release that cannot be posted while its press is out raises
+    :class:`_ReleaseNotPosted`, whose reason names the held *control*.
+    """
+    *body, (last_step, last_event) = built
+    held = False
+    finished = False
+    try:
+        for step, event in body:
+            deliver(step, event)
+            pressed = presses(step)
+            if pressed is not None:
+                held = pressed
+            _pause_after(pause, step)
+        finished = True
+    finally:
+        if finished or held:
+            try:
+                deliver(last_step, last_event)
+            except Exception as exc:
+                if not held:
+                    raise
+                logger.warning("computer-use %s release was not posted", gesture, exc_info=True)
+                raise _ReleaseNotPosted(
+                    control=control, gesture=gesture, detail=type(exc).__name__
+                ) from exc
+    _pause_after(pause, last_step)
+
+
+def _pause_after(pause: "float | Callable[[_S], float]", step: _S) -> None:
+    seconds = pause(step) if callable(pause) else pause
+    if seconds:
+        time.sleep(seconds)
+
+
+def _key_event(
+    libs: Libs,
+    keycode: int,
+    is_down: bool,
+    flags: int,
+    units: "Array[c_uint16] | None" = None,
+) -> "c_void_p | None":
+    """Create one key event with explicit *flags*, or ``None``. **Caller must ``CFRelease``.**
+
+    *units* is a UTF-16 buffer the event types in place of *keycode*'s character. An
+    event whose setter raises is released here, because no caller holds it yet.
+    """
+    event = c_void_p(
+        libs.cg.CGEventCreateKeyboardEvent(event_source(), c_uint16(int(keycode)), c_bool(is_down))
+    )
+    if not event:
+        return None
+    try:
+        libs.cg.CGEventSetFlags(event, c_uint64(int(flags)))
+        if units is not None:
+            libs.cg.CGEventKeyboardSetUnicodeString(event, c_long(len(units)), units)
+    except BaseException:
+        libs.cf.CFRelease(event)
+        raise
+    return event
+
+
+def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
     """Post one key-down/key-up pair for *keycode* to *pid*.
 
     Three rules, all verified load-bearing and all violated by the obvious
@@ -124,20 +310,26 @@ def post_key(pid: int, keycode: int, flags: int = 0) -> None:
        to the global event tap, i.e. to whatever window the user is actually
        typing in — a keystroke aimed at a background app would land in their
        editor.
+
+    Both events are built before the down is posted (:func:`_built`), so a key-up
+    that cannot be built refuses the call instead of leaving the key held. *name* is
+    the key as the caller asked for it, so a key-up that cannot be posted names the
+    key that may be held.
     """
     libs = _frameworks()
-    source = event_source()
-    for is_down in (True, False):
-        event = c_void_p(
-            libs.cg.CGEventCreateKeyboardEvent(source, c_uint16(int(keycode)), c_bool(is_down))
+
+    def build(is_down: bool) -> "c_void_p | None":
+        return _key_event(libs, keycode, is_down, flags)
+
+    with _built(libs, (True, False), build, _ERR_NOT_BUILT.format(gesture="key press")) as built:
+        _post_built(
+            built,
+            lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
+            presses=_key_presses,
+            pause=0.0,
+            control=f"key {name!r}" if name else "key",
+            gesture="key press",
         )
-        if not event:
-            continue
-        try:
-            libs.cg.CGEventSetFlags(event, c_uint64(int(flags)))
-            libs.cg.CGEventPostToPid(int(pid), event)
-        finally:
-            libs.cf.CFRelease(event)
 
 
 def post_text(pid: int, text: str) -> None:
@@ -159,37 +351,62 @@ def post_text(pid: int, text: str) -> None:
     *after* every preceding character had already been typed into a live
     application. The caller then saw a failure while the target held a partial
     string, and a model told "typing failed" would retry and double the prefix.
-    Encoding up front makes the call all-or-nothing: it either types the whole
-    string or refuses having typed nothing, which is the contract the driver's
-    failed ``DriverResult`` claims. ``surrogatepass`` is deliberately NOT used —
-    delivering a lone surrogate to AppKit is not a meaningful keystroke.
+    So an unencodable character refuses the call having typed nothing.
+    ``surrogatepass`` is deliberately NOT used: delivering a lone surrogate to
+    AppKit is not a meaningful keystroke.
+
+    Key events are built one character at a time, so typing is the one call that can
+    stop part way. Each character is its own gesture: its down and up are built before
+    either is posted (:func:`_built`), so a NULL stops typing on a character boundary
+    with no key held. Once a character is typed, every refusal says how many were. A
+    NULL key event and a key-down that could not be posted mean the next character was
+    not sent; a key-up that could not be posted means it may have been. So the model
+    types only the rest instead of doubling the prefix. The Windows driver reports a
+    short accept the same way. Building every event of the string first would make the
+    NULL case refuse with nothing typed too, but it would hold two events per character
+    at once.
     """
     libs = _frameworks()
     try:
-        encoded = [(char, char.encode("utf-16-le")) for char in text]
+        encoded = [char.encode("utf-16-le") for char in text]
     except UnicodeEncodeError as exc:
         raise ComputerUseUnsupported(
             f"the text contains a character that cannot be typed ({exc.reason}); "
             "nothing was sent"
         ) from exc
-    source = event_source()
-    for _char, units in encoded:
-        count = len(units) // 2
-        if count <= 0:
-            continue
-        buf = (c_uint16 * count).from_buffer_copy(units)
-        for is_down in (True, False):
-            event = c_void_p(
-                libs.cg.CGEventCreateKeyboardEvent(source, c_uint16(0), c_bool(is_down))
-            )
-            if not event:
-                continue
-            try:
-                libs.cg.CGEventSetFlags(event, c_uint64(0))
-                libs.cg.CGEventKeyboardSetUnicodeString(event, c_long(count), buf)
-                libs.cg.CGEventPostToPid(int(pid), event)
-            finally:
-                libs.cf.CFRelease(event)
+    total = len(encoded)
+    for typed, units in enumerate(encoded):
+        buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
+
+        def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
+            return _key_event(libs, 0, is_down, 0, buf)
+
+        where = {"index": typed + 1, "total": total, "typed": typed}
+        refusal = (
+            _ERR_TEXT_CUT_SHORT.format(**where) if typed else _ERR_NOT_BUILT.format(gesture="text")
+        )
+        try:
+            with _built(libs, (True, False), build, refusal) as built:
+                _post_built(
+                    built,
+                    lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
+                    presses=_key_presses,
+                    pause=0.0,
+                    control="key",
+                    gesture="text",
+                )
+        except _ReleaseNotPosted as exc:
+            raise ComputerUseError(_ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)) from exc
+        except ComputerUseError:
+            raise
+        except Exception as exc:
+            # Raised before this character's key-down was posted. With nothing typed
+            # yet there is no count to report, so the error passes through as it is.
+            if not typed:
+                raise
+            raise ComputerUseError(
+                _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
+            ) from exc
 
 
 def post_scroll(
@@ -209,6 +426,9 @@ def post_scroll(
     scroll of a live window. So the event is built with ``wheelCount=1`` through
     the FIXED prototype and both axes are then written with the non-variadic
     ``CGEventSetIntegerValueField``, which was verified exact for every input.
+
+    An event macOS cannot build refuses the call with nothing posted, so the driver
+    never reports a wheel scroll that was not sent.
     """
     libs = _frameworks()
     source = event_source()
@@ -216,7 +436,7 @@ def post_scroll(
         libs.cg.CGEventCreateScrollWheelEvent(source, K_CG_SCROLL_EVENT_UNIT_LINE, 1, c_int32(0))
     )
     if not event:
-        return
+        raise ComputerUseError(_ERR_NOT_BUILT.format(gesture="scroll"))
     try:
         libs.cg.CGEventSetIntegerValueField(event, K_CG_SCROLL_DELTA_AXIS_1, c_int64(int(delta_y)))
         libs.cg.CGEventSetIntegerValueField(event, K_CG_SCROLL_DELTA_AXIS_2, c_int64(int(delta_x)))
@@ -265,7 +485,8 @@ def _mouse_event(
 
     ``click_state`` is written only when non-zero; a double click is a pair whose
     ``kCGMouseEventClickState`` is 2, NOT two separate pairs (AppKit reads
-    ``NSEvent.clickCount`` from that field).
+    ``NSEvent.clickCount`` from that field). An event whose setter raises is
+    released here, because no caller holds it yet.
     """
     event = c_void_p(
         libs.cg.CGEventCreateMouseEvent(
@@ -277,11 +498,15 @@ def _mouse_event(
     )
     if not event:
         return None
-    libs.cg.CGEventSetFlags(event, c_uint64(0))
-    if click_state:
-        libs.cg.CGEventSetIntegerValueField(
-            event, K_CG_MOUSE_EVENT_CLICK_STATE, c_int64(int(click_state))
-        )
+    try:
+        libs.cg.CGEventSetFlags(event, c_uint64(0))
+        if click_state:
+            libs.cg.CGEventSetIntegerValueField(
+                event, K_CG_MOUSE_EVENT_CLICK_STATE, c_int64(int(click_state))
+            )
+    except BaseException:
+        libs.cf.CFRelease(event)
+        raise
     return event
 
 
@@ -307,20 +532,39 @@ def post_mouse_click(
     :func:`_mouse_event`. Each pair is still posted so an app that tracks
     down/up transitions sees them, with a sub-double-click-interval pause between
     them so the OS recognizes the repetition.
+
+    Every pair is built before the first down is posted (:func:`_built`), so an up
+    that cannot be built refuses the call instead of leaving the button held.
     """
     libs = _frameworks()
     button_number, down_type, up_type, _dragged = mouse_button_codes(button)
-    for click_index in range(max(1, int(count))):
-        click_state = click_index + 1
-        for event_type in (down_type, up_type):
-            event = _mouse_event(libs, event_type, x, y, button_number, click_state=click_state)
-            if event is None:
-                continue
-            try:
-                libs.cg.CGEventPostToPid(int(pid), event)
-            finally:
-                libs.cf.CFRelease(event)
-            time.sleep(CLICK_PAIR_DELAY_SECS)
+
+    def build(step: "tuple[int, int]") -> "c_void_p | None":
+        return _mouse_event(libs, step[0], x, y, button_number, click_state=step[1])
+
+    plan = _click_plan(down_type, up_type, count)
+    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built:
+        _post_built(
+            built,
+            lambda _step, event: libs.cg.CGEventPostToPid(int(pid), event),
+            presses=lambda step: _mouse_presses(step[0]),
+            pause=CLICK_PAIR_DELAY_SECS,
+            control=f"{button} mouse button",
+            gesture="click",
+        )
+
+
+def _click_plan(down_type: int, up_type: int, count: int) -> "list[tuple[int, int]]":
+    """``(event_type, click_state)`` for *count* clicks: down, up, down, up, and so on.
+
+    Shared by both click functions so the app-scoped and the pointer-moving click
+    cannot disagree about the shape of a multi-click.
+    """
+    return [
+        (event_type, click_index + 1)
+        for click_index in range(max(1, int(count)))
+        for event_type in (down_type, up_type)
+    ]
 
 
 def _drag_plan(
@@ -388,19 +632,27 @@ def post_mouse_drag(
     The per-step sleep matters for the same reason the intermediate events do:
     identical timestamps let AppKit's recognizer coalesce the whole sequence into one
     motion.
+
+    The whole plan is built before the down is posted (:func:`_built`). A missing up
+    would leave the button held, and a missing motion event would draw a different
+    stroke, so either refuses the call with nothing sent.
     """
     libs = _frameworks()
     button_number, down_type, up_type, dragged_type = mouse_button_codes(button)
+
+    def build(step: "tuple[int, float, float]") -> "c_void_p | None":
+        return _mouse_event(libs, step[0], step[1], step[2], button_number)
+
     plan = _drag_plan(start, end, down_type, up_type, dragged_type, steps, points)
-    for event_type, px, py in plan:
-        event = _mouse_event(libs, event_type, px, py, button_number)
-        if event is None:
-            continue
-        try:
-            libs.cg.CGEventPostToPid(int(pid), event)
-        finally:
-            libs.cf.CFRelease(event)
-        time.sleep(DRAG_STEP_DELAY_SECS)
+    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built:
+        _post_built(
+            built,
+            lambda _step, event: libs.cg.CGEventPostToPid(int(pid), event),
+            presses=lambda step: _mouse_presses(step[0]),
+            pause=DRAG_STEP_DELAY_SECS,
+            control=f"{button} mouse button",
+            gesture="drag",
+        )
 
 
 def post_mouse_global(
@@ -431,28 +683,35 @@ def post_mouse_global(
     ``CGEventPost`` to ``kCGHIDEventTap`` rather than ``CGEventPostToPid``: there
     is no per-pid form of "simulate a physical mouse", and delivering to a pid
     would defeat the point (the app-scoped path already does that, better).
+
+    Every event is built before the warp (:func:`_built`). An up that cannot be
+    built would leave the operator's own button held, so it refuses the call with
+    the pointer unmoved and nothing posted.
     """
     libs = _frameworks()
     button_number, down_type, up_type, _dragged = mouse_button_codes(button)
-    # Warp FIRST: a global click is delivered to whatever sits under the cursor, so
-    # posting before the warp would click wherever the operator happened to leave
-    # it. The return code is advisory — a refused warp still leaves a coherent
-    # click at the (unchanged) cursor, and refusing the whole action would be worse
-    # than a click the caller can verify from the refreshed tree.
-    warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
-    if warped != 0:
-        logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
-    for click_index in range(max(1, int(count))):
-        click_state = click_index + 1
-        for event_type in (down_type, up_type):
-            event = _mouse_event(libs, event_type, x, y, button_number, click_state=click_state)
-            if event is None:
-                continue
-            try:
-                libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-            finally:
-                libs.cf.CFRelease(event)
-            time.sleep(CLICK_PAIR_DELAY_SECS)
+
+    def build(step: "tuple[int, int]") -> "c_void_p | None":
+        return _mouse_event(libs, step[0], x, y, button_number, click_state=step[1])
+
+    plan = _click_plan(down_type, up_type, count)
+    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built:
+        # Warp FIRST: a global click is delivered to whatever sits under the cursor, so
+        # posting before the warp would click wherever the operator happened to leave
+        # it. The return code is advisory: a refused warp still leaves a coherent
+        # click at the (unchanged) cursor, and refusing the whole action would be worse
+        # than a click the caller can verify from the refreshed tree.
+        warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
+        if warped != 0:
+            logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
+        _post_built(
+            built,
+            lambda _step, event: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event),
+            presses=lambda step: _mouse_presses(step[0]),
+            pause=CLICK_PAIR_DELAY_SECS,
+            control=f"{button} mouse button",
+            gesture="click",
+        )
 
 
 def post_mouse_drag_global(
@@ -471,20 +730,31 @@ def post_mouse_drag_global(
     first: a global drag is only coherent if the physical cursor tracks the
     synthesized motion, and warping once would leave the OS delivering the
     intermediate events to whatever sat under the start point.
+
+    The whole plan is built before the first warp (:func:`_built`), for the same
+    reason as :func:`post_mouse_drag`: nothing moves and nothing is posted unless
+    every event, the release included, exists.
     """
     libs = _frameworks()
     button_number, down_type, up_type, dragged_type = mouse_button_codes(button)
+
+    def build(step: "tuple[int, float, float]") -> "c_void_p | None":
+        return _mouse_event(libs, step[0], step[1], step[2], button_number)
+
+    def deliver(step: "tuple[int, float, float]", event: c_void_p) -> None:
+        libs.cg.CGWarpMouseCursorPosition(CGPoint(step[1], step[2]))
+        libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+
     plan = _drag_plan(start, end, down_type, up_type, dragged_type, steps, points)
-    for event_type, px, py in plan:
-        libs.cg.CGWarpMouseCursorPosition(CGPoint(px, py))
-        event = _mouse_event(libs, event_type, px, py, button_number)
-        if event is None:
-            continue
-        try:
-            libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-        finally:
-            libs.cf.CFRelease(event)
-        time.sleep(DRAG_STEP_DELAY_SECS)
+    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built:
+        _post_built(
+            built,
+            deliver,
+            presses=lambda step: _mouse_presses(step[0]),
+            pause=DRAG_STEP_DELAY_SECS,
+            control=f"{button} mouse button",
+            gesture="drag",
+        )
 
 
 __all__ = [

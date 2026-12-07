@@ -1269,6 +1269,56 @@ record. The generic record cannot answer "did the agent ever take control of my
 mouse?" because a pointer-moving click is indistinguishable from an `AXPress` in it,
 and that is the one question this path exists to keep answerable.
 
+### A macOS press is never posted before its release exists
+
+`CGEventCreateMouseEvent`, `CGEventCreateKeyboardEvent` and
+`CGEventCreateScrollWheelEvent` return NULL when an event cannot be built. Skipping a
+NULL up after its down went out leaves a button held, and on the `global` path that
+button is the operator's own mouse. So every macOS gesture builds all of its events
+before it posts the first one (`macos_ffi._built`): a click or multi-click, a drag, a
+key press, each typed character, and the `sky_click` recipe. A wheel scroll is one
+event, and a NULL one refuses the scroll instead of reporting a wheel scroll that was
+never sent.
+
+- A click, a drag, a key press, a wheel scroll and `sky_click` are each one gesture,
+  so one NULL refuses the call before anything is sent, and the `global` paths have
+  not warped the pointer yet. A missing motion event refuses too, because a drag with
+  a hole in its path draws a different stroke.
+- `sky_click` builds and stamps its whole recipe (`macos_skylight._built_recipe`)
+  before it flips the target window's synthetic focus, so a NULL event or a stamp that
+  raises refuses the click before the window server is sent an activation record or a
+  mouse event.
+- Typing is one gesture per character, so it is the one call that can stop part way.
+  It stops on a character boundary, and every refusal after the first character says
+  how many characters were typed, so the model types only the rest: a NULL key event
+  (`_ERR_TEXT_CUT_SHORT`) and a key-down that could not be posted (`_ERR_TEXT_NOT_SENT`)
+  both mean the character was not sent, and a key-up that could not be posted
+  (`_ERR_TEXT_KEY_HELD`) means it may have been typed. That last one asks nobody to
+  press a key: every typed character is built on keycode 0, the A key, so pressing it
+  would type into whatever window the user has focused. The Windows driver reports a
+  short `SendInput` accept the same way (`windows_driver._ERR_TEXT_SHORT`). A character
+  that cannot be encoded still refuses before anything is typed, because the whole
+  string is encoded first.
+- `macos_ffi._post_built` posts the plan's last event, which is always a release, as
+  part of a gesture that runs to the end, and from a `finally` when the gesture stops
+  part way while a press is out. Each plan step says what it does to the held control
+  (press, release, or neither for a move), so a multi-click stopped right after an up,
+  or a gesture whose first event never went out, posts no lone release. An event
+  counts as sent once its deliver call returns, and every deliver raises only before
+  its event is posted. A release that raises while its press is out fails the call,
+  and the reason names the held control (the mouse button, or the key the model asked
+  for) and says the gesture may have landed.
+- Building early changes no timing. `CGEventGetTimestamp` reads 0 on a freshly built
+  event, and the pacing sleeps still run between posts. The `global` drag warps the
+  pointer onto each event's point immediately before posting that event.
+- `_built` releases every event it holds when the gesture ends. An event whose setter
+  raises before the builder returns it (`_key_event`, `_mouse_event`, the `sky_click`
+  builder) is released by that builder, since nothing else holds it yet.
+- Each refusal has a row in the computer-use skill's `references/refusals.md` saying
+  what the model does next.
+
+`test_computer_use_macos_release.py` pins each path.
+
 ### FFI notes (each cost a debugging cycle)
 
 - `CGEventCreateMouseEvent` takes a `CGPoint` **by value**. Two bare doubles have
@@ -1597,7 +1647,7 @@ The fallback chain, in order:
 | Press the bar's page area (`AXButton` with subrole `AXIncrementPage` / `AXDecrementPage`) once per page | the element, or one of up to three ancestors, names an `AXVerticalScrollBar` / `AXHorizontalScrollBar` that has the page area | `scrolled element N down K of P page(s) with its scroll bar` plus the bar's `AXValue` before and after |
 | No press | the bar is disabled (`AXEnabled` false: the content fits) | refused: nothing to scroll |
 | No press | the bar's `AXValue` is already at the requested end | `already at the bottom` |
-| `CGEventCreateScrollWheelEvent` posted with `CGEventPostToPid`, located at the element's centre | no bar or page area, a press refused, or a press that moved nothing | `sent a ... wheel scroll ... not confirmed`; refused outright when the element has no frame |
+| `CGEventCreateScrollWheelEvent` posted with `CGEventPostToPid`, located at the element's centre | no bar or page area, a press refused, or a press that moved nothing | `sent a ... wheel scroll ... not confirmed`; refused outright when the element has no frame, or when macOS cannot build the wheel event |
 
 A page-area press animates the scroll, so the bar's `AXValue` still reads the old
 position right after the press: on TextEdit it read `1.0` at once, `0.85` after

@@ -45,6 +45,7 @@ import ctypes.util
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from ctypes import (
     POINTER,
     c_double,
@@ -55,7 +56,7 @@ from ctypes import (
     c_void_p,
 )
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterator, Sequence
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi
@@ -139,7 +140,7 @@ _DELAY_BEFORE_FOCUS_RELEASE = 0.100
 # ``kCGEventSourceStateHIDSystemState``. Declared HERE rather than imported from
 # ``macos_ffi``: that module only ever builds PRIVATE-source events (modifier
 # hygiene), so it has no HID constant to borrow, and adding one there would invite
-# a public path to use it. See ``_post_recipe`` for why this method needs it.
+# a public path to use it. See ``_built_recipe`` for why this method needs it.
 _K_CG_EVENT_SOURCE_STATE_HID = 1
 
 # Field 58's accepted width is unpublished, so the group id is kept in the range
@@ -188,7 +189,10 @@ _REFUSAL_FOCUS = (
     "click_method 'sky_click' could not synthesize target-window focus (OSStatus "
     "{status}). Use click_method 'app_post' instead"
 )
-_REFUSAL_EVENT = "click_method 'sky_click' could not build a mouse event"
+_REFUSAL_EVENT = (
+    "click_method 'sky_click' could not build its mouse events, so nothing was sent. "
+    "It is safe to try again, or use click_method 'app_post' instead"
+)
 
 # ONE click at a time, process-wide. The method mutates global window-server focus
 # state and restores it afterwards; two interleaved sequences would restore each
@@ -443,6 +447,8 @@ def sky_click(
     **Does not move the operator's pointer** and does not change which app is
     frontmost. It DOES briefly mark the target window synthetically focused, and
     restores that afterwards; the restore runs even when the click sequence fails.
+    Every event of the click is built before that focus flip, so one macOS cannot
+    build refuses the click before the window server has been sent anything.
     """
     spi = _get_spi()
     capability = spi.capability
@@ -463,31 +469,33 @@ def sky_click(
     with _dispatch_lock:
         if not _window_is_current(window_id, pid):
             raise ComputerUseError(_REFUSAL_STALE_WINDOW)
-        focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
-        try:
-            _post_recipe(
-                spi,
-                recipe,
-                pid=pid,
-                window_id=window_id,
-                screen=(screen_x, screen_y),
-                window=(window_x, window_y),
-            )
-        finally:
-            if focused:
-                # SkyLight delivery is asynchronous: drop focus too early and a
-                # renderer that hit-tests independently never sees the final
-                # mouse-up, so the click
-                # registers as a press with no release.
-                time.sleep(_DELAY_BEFORE_FOCUS_RELEASE)
-                _end_synthetic_focus(spi, pid=pid, window_id=window_id)
+        with _built_recipe(
+            spi,
+            recipe,
+            pid=pid,
+            window_id=window_id,
+            screen=(screen_x, screen_y),
+            window=(window_x, window_y),
+        ) as built:
+            focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
+            try:
+                _post_recipe(spi, built, pid=pid)
+            finally:
+                if focused:
+                    # SkyLight delivery is asynchronous: drop focus too early and a
+                    # renderer that hit-tests independently never sees the final
+                    # mouse-up, so the click
+                    # registers as a press with no release.
+                    time.sleep(_DELAY_BEFORE_FOCUS_RELEASE)
+                    _end_synthetic_focus(spi, pid=pid, window_id=window_id)
 
 
 def _finite(value: float) -> bool:
     return value == value and value not in (float("inf"), float("-inf"))
 
 
-def _post_recipe(
+@contextmanager
+def _built_recipe(
     spi: _SkyLightSPI,
     recipe: "tuple[SkyClickStep, ...]",
     *,
@@ -495,8 +503,15 @@ def _post_recipe(
     window_id: int,
     screen: "tuple[float, float]",
     window: "tuple[float, float]",
-) -> None:
-    """Build, stamp and post every step of *recipe*. Releases each event."""
+) -> "Iterator[list[tuple[SkyClickStep, c_void_p]]]":
+    """Build and stamp every event of *recipe*, then release them and their source.
+
+    The same rule as every other macOS gesture (``macos_ffi._built``): a down posted
+    before its up exists leaves the target holding a button when that up comes back
+    NULL. :func:`sky_click` enters this before it flips window focus, so one event
+    macOS cannot build, or one stamp that raises, refuses the click before the window
+    server has been sent an activation record or a mouse event.
+    """
     libs = macos_ffi._frameworks()
     # The HID source, NOT the private source every other path in this package
     # uses. The window server's routing of these private fields is only observed
@@ -508,44 +523,76 @@ def _post_recipe(
         raise ComputerUseError(_REFUSAL_EVENT)
     click_group = int(time.monotonic_ns() % _CLICK_GROUP_MODULUS)
     button_number, _down, _up, _dragged = macos_ffi.mouse_button_codes(_LEFT_BUTTON)
-    try:
-        for step in recipe:
-            point = screen if step.at_target else _PRIMER_POINT
-            local = window if step.at_target else _PRIMER_POINT
-            event = c_void_p(
-                libs.cg.CGEventCreateMouseEvent(
-                    source,
-                    c_uint32(int(step.event_type)),
-                    macos_ffi.CGPoint(float(point[0]), float(point[1])),
-                    c_uint32(int(button_number)),
-                )
+
+    def build(step: SkyClickStep) -> "c_void_p | None":
+        point = screen if step.at_target else _PRIMER_POINT
+        event = c_void_p(
+            libs.cg.CGEventCreateMouseEvent(
+                source,
+                c_uint32(int(step.event_type)),
+                macos_ffi.CGPoint(float(point[0]), float(point[1])),
+                c_uint32(int(button_number)),
             )
-            if not event:
-                raise ComputerUseError(_REFUSAL_EVENT)
-            try:
-                libs.cg.CGEventSetFlags(event, ctypes.c_uint64(0))
-                _stamp(
-                    spi,
-                    event,
-                    pid=pid,
-                    window_id=window_id,
-                    local=local,
-                    click_state=step.click_state,
-                    phase=step.phase,
-                    click_group=click_group,
-                )
-                # BOTH channels, deliberately, and not as a retry: the SkyLight
-                # post is what reaches a hit-testing renderer, while the public
-                # per-pid post preserves plain-AppKit compatibility. Dropping
-                # either makes one class of app stop responding.
-                spi.post_to_pid(int(pid), event)
-                libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
-            finally:
-                libs.cf.CFRelease(event)
-            if step.delay_after:
-                time.sleep(step.delay_after)
+        )
+        if not event:
+            return None
+        # Released here when a setter raises, because no caller holds it yet.
+        try:
+            libs.cg.CGEventSetFlags(event, ctypes.c_uint64(0))
+            _stamp(
+                spi,
+                event,
+                pid=pid,
+                window_id=window_id,
+                local=window if step.at_target else _PRIMER_POINT,
+                click_state=step.click_state,
+                phase=step.phase,
+                click_group=click_group,
+            )
+        except BaseException:
+            libs.cf.CFRelease(event)
+            raise
+        return event
+
+    try:
+        with macos_ffi._built(libs, recipe, build, _REFUSAL_EVENT) as built:
+            yield built
     finally:
         libs.cf.CFRelease(source)
+
+
+def _post_recipe(
+    spi: _SkyLightSPI,
+    built: "Sequence[tuple[SkyClickStep, c_void_p]]",
+    *,
+    pid: int,
+) -> None:
+    """Post every event :func:`_built_recipe` built, in order, on both channels.
+
+    Through the same poster as every other macOS gesture (``macos_ffi._post_built``),
+    so the last up is posted whenever a press is out, and each step settles for its
+    own ``delay_after``.
+    """
+    libs = macos_ffi._frameworks()
+
+    def deliver(_step: SkyClickStep, event: c_void_p) -> None:
+        # BOTH channels, deliberately, and not as a retry: the SkyLight
+        # post is what reaches a hit-testing renderer, while the public
+        # per-pid post preserves plain-AppKit compatibility. Dropping
+        # either makes one class of app stop responding. The second post cannot
+        # raise once the first has posted, since both take only a pid and an event
+        # already built, so this deliver too raises only before its event is posted.
+        spi.post_to_pid(int(pid), event)
+        libs.cg.CGEventPostToPid(c_int32(int(pid)), event)
+
+    macos_ffi._post_built(
+        built,
+        deliver,
+        presses=lambda step: macos_ffi._mouse_presses(step.event_type),
+        pause=lambda step: step.delay_after,
+        control="left mouse button",
+        gesture="click",
+    )
 
 
 def _stamp(

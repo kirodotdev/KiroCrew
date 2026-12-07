@@ -577,7 +577,7 @@ class MacOSBackend(ComputerUseBackend):
                 # secure field the policy check just cleared us away from.
                 if focus_err != macos_ffi.AX_ERR_SUCCESS:
                     return _focus_failed(app, rec, focus_err)
-            macos_ffi.post_key(app.pid, keycode, flags)
+            macos_ffi.post_key(app.pid, keycode, flags, name=key)
             # macOS hands a Cmd shortcut to the frontmost app's menu bar and key
             # window, so one posted to a background app may do nothing. The key
             # is still sent, since some apps do act on it, and the reply says so.
