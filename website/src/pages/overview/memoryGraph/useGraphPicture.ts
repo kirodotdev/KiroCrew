@@ -168,7 +168,7 @@ function catchUpSteps(c: GraphCatchUp | null | undefined): GraphLoadSteps | null
   const label = i18nT('pages.overview.memoryGraphTab.build_title', { count: c.total, formatted: fmtNumber(c.total) })
   return {
     title: i18nT('pages.overview.memoryGraphTab.loading_graph_data'), current: label,
-    stages: [{ id: 'catchup', label, state: 'current', count: countOf(Math.min(c.done, c.total), c.total) }],
+    stages: [{ id: 'catchup', label, state: 'current', count: countOf(Math.min(c.done, c.total), c.total), brief: `${fmtNumber(Math.min(c.done, c.total))} / ${fmtNumber(c.total)}` }],
   }
 }
 /** The tiles' read as one stage: `Reading memories`, memories read of the store's total. */

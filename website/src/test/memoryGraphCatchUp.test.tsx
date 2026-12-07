@@ -74,6 +74,8 @@ describe('the graph while it waits', () => {
     const drawn = result.current.picture
     expect(result.current.refreshing).toBe(false)
     expect(stage(result)).toEqual(['Laying out 40 memories | 10 of 40'])
+    // The phone's title row has room for no word: the two numbers alone.
+    expect(result.current.steps?.stages[0].brief).toBe('10 / 40')
     expect(result.current.bar).toBe(0.25)
     await waitFor(() => expect(stage(result)).toEqual(['Laying out 40 memories | 30 of 40']), SLOW)
     await waitFor(() => expect(result.current.steps).toBeNull(), SLOW)

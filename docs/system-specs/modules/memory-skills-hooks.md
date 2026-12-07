@@ -2768,11 +2768,15 @@ entering after 300 ms so a read that ends sooner shows only the cleared canvas.
 An opened detail stays mounted through it, with its edit box and typed text; when
 the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
-closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. The bar under Refresh follows the A catch-up the server runs while no read waits
-on it (after a first read, under a timed read) shows beside the age as the same bar
-with the same stage and counts, polled each second (`CATCH_UP_POLL_MS`, `poll=1`;
-a failed poll is asked again); when it
-ends the bar goes and nothing on the page moves: its places show at the next
+closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
+on it (after a first read, under a timed read) takes the age's place in the title
+row, with no bar and no row of its own: its stage and counts (`Laying out N
+memories`, `done of total`, tabular figures), and below the phone breakpoint
+(`md`, CSS) the count alone with no word (`done / total`, the locale's digits) and
+the stage and count as its name and title; it is
+polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked again).
+Refresh sits at the title row's end, so neither that switch nor a growing count
+moves it. When it ends the age comes back and nothing on the page moves: its places show at the next
 Refresh or open. The names an answer carries are taken as they are (an empty set
 is "no topic named"). Refresh polls (asking for no pass) until
 `pass_done` reaches its `pass_asked`, whatever other readers or writes do, for at
@@ -2804,7 +2808,7 @@ selection on the same build is counted again at the new layout. The title line s
 the drawn picture is (`Updated …`, the product's own `fmtRelative`, short style:
 `now`, then seconds under a minute, then minutes, hours, days) and Refresh; the
 title never breaks, the age and Refresh wrap below it as one group on a narrow
-screen, and while an asked read runs the bar sits under them. Nothing is drawn under the dots: a
+screen with Refresh at the row's end, and while an asked read runs the bar sits under them. Nothing is drawn under the dots: a
 topic shows as its dots and its name alone. A row that gains a vector is placed
 again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
