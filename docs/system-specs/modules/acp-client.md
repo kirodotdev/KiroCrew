@@ -3709,7 +3709,9 @@ spec the same way kiro-cli v2 does where the wire allows it:
   selects `invoke_sub_agent`: the engine's per-agent `subagent_<id>` tool hands its
   call to the same `invoke_sub_agent` handler, whose approval names the agent.
   A parent that selects only per-agent tools still has its refused targets denied
-  (`project_subagent_targets` classifies them and registers nothing). The engine
+  (`project_subagent_targets` classifies them and registers nothing), a target
+  with a `preToolUse` hook always among them: only a registered target is read
+  again at each claim, so there the parent's own hooks cover none. The engine
   has two kinds of sub-agent tool, `invoke_sub_agent` and one `subagent_<id>` per
   agent its registry holds; a `tools` of `"*"` or `@builtin` mounts them without
   naming them, both are the `subagent` capability, and both ask through one
@@ -3876,7 +3878,24 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`registered_unprompted`) and never as a union, since one entry's
   `mcp-held:` pattern or confined servers say nothing about another's grant, so
   a hook added later on what a target auto-approves re-projects the session, on
-  any mode the batch carries. The wire envelope finishes each
+  any mode the batch carries. The same check reads again, as its file stands
+  now, the own `preToolUse` hooks of each entry the running agent's entry does
+  not deny to its sub-agent tool (`kas_target_hooks.native_targets_stale`): the
+  session is stale when one of them is not an entry the running agent's turn
+  fires, so the running agent losing or changing the hook and a target gaining
+  one each re-project it. The check skips the generated helper only when the
+  registration records that it was built for the running agent. A mode switch
+  moves the session to another entry,
+  whose turn fires that agent's hooks, so each registered target's entry also
+  denies its sub-agent tool the agents of the batch whose hooks its own turn
+  would not fire, the session's first agent among them, and each target the
+  session's agent is denied for its hooks, or that has such hooks and is left
+  out for another reason (`_deny_unfired`). A deny names an
+  agent by the id it is registered under (`kas_wire_agent_id`) and is read as
+  the engine reads it (`kas_subagent_rules.refuses_agent`). The session-start
+  notice names the targets left out for their hooks in one line, the names no
+  agent answers to in another, and every other reason in a third. The
+  wire envelope finishes each
   entry from its stamp, so a target that does not opt in gets `@server` for the
   file servers it does not declare, one that does gets their glob
   `disabledTools`, and its servers get the same `timeout` default. A pooled stub leaves the
@@ -3952,7 +3971,21 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`kas_spec_denies.gate_refused_blocked`; an entry KAS carries itself binds the
   target and leaves it registered), its own `preToolUse` hooks), because a native sub-agent's request carries the
   session's own agent's gate limits, never the target's
-  (`session_handle_permissions._build_permission_event`); an agent that
+  (`session_handle_permissions._build_permission_event`). One agent with
+  `preToolUse` hooks is registered (`kas_target_hooks.hooks_left_out`): each of
+  them is one the session agent's own user-level spec carries as the same entry
+  (matcher and matcher mode, command, skills, timeout, output cap, and the kind
+  of folder the spec came from, by which the hook runner vets a hook), in the
+  same order and each matched by an entry of its own, and the agent declares no
+  hook on another event. The policy's `hooks` list judges a hook by its agent's
+  name, so it must also let each of the agent's hooks run under the agent's own
+  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`).
+  A refusal, or an answer that cannot be had, leaves the agent out, at
+  projection and at each claim-time re-check; with no `hooks` list and the
+  capability on, every name is permitted. These checks write no decision row
+  per hook. The turn fires that entry on the sub-agent's requests too,
+  with the request's own tool name and input, so the hook loses no call. A
+  folder agent's consented hooks never count as that cover; an agent that
   declares a Crew server the session's own entry does not, whose copy would
   refuse every call as `identity_unattested`; and an agent that declares a pooled
   server other than the session's own spec does, or that the session's own spec

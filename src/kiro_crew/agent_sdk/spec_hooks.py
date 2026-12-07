@@ -1837,6 +1837,9 @@ async def hook_projection_stale(
     as the provider's own session's merged spec (:func:`_agent_spec`). Each entry
     of the batch is checked on its own, a registered sub-agent target's included:
     its calls run inside this agent's turn under its own entry's permissions.
+    Stale too when a registered target's own PreToolUse hooks, as its file stands
+    now, are not all ones this agent's turn fires
+    (``kas_target_hooks.native_targets_stale``).
     """
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return False
@@ -1844,14 +1847,17 @@ async def hook_projection_stale(
     if approved is None:
         return False
     from kiro_crew.acp.kas_subagent_targets import registered_unprompted
+    from kiro_crew.acp.kas_target_hooks import native_targets_stale
 
+    agent_id = session_agent(provider, agent_id)
+    session_key = provider_session_key(provider)
+    if await asyncio.to_thread(native_targets_stale, provider, agent_id, session_key):
+        return True
     parts = registered_unprompted(approved, getattr(provider, "kas_registered_agents", None))
     if not parts:
         return False
-    agent_id = session_agent(provider, agent_id)
     if not agent_id:
         return True
-    session_key = provider_session_key(provider)
 
     def _covered() -> set[str]:
         # circular import: the ACP layer imports the config loader, which sits
