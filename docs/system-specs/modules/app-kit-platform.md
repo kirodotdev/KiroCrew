@@ -9866,6 +9866,22 @@ app, with the pin row's `repository` slug: the change lands in the app repositor
 first. Deleting a wheel-copy file is always allowed. The line's shape and slug are
 checked, not that the commit carries the same change.
 
+**A deleted copy cannot come back.** Once a name's row carries `deletedCopy` (in
+any of the three tables) and the base tip holds no non-test file under one of its two
+wheel-copy trees, the same step fails a pull request that adds a non-test file under
+that tree, and no `App repo:` line lets it through: the app lives only in its own
+repository, so the file would ship to nobody. The error tells the author to drop the
+file and send the change to the row's `repository`. This closes the path by which a
+branch cut before the deletion brings the copy back: a brand-new file merges cleanly
+after the deletion, and a rebase that resolves a conflict by keeping a file turns it
+into an add against the new base. The base tip is read, never the merge base, which
+still holds the copy for such a branch, and it fails closed when it cannot be read.
+Each tree is read on its own (`git_tree_ships`): a row can carry `deletedCopy` while
+its page under `website/src/apps/<name>/` still ships, and that page keeps the
+`App repo:` rule. Deletions and modifications stay under that rule and test files stay
+exempt: a modification of a deleted file conflicts with the deletion, and a resolve
+that keeps it is an add.
+
 **A pin is held to the wheel copy it was ported from.** A pin PR stays open while
 the wheel copy keeps changing, so its commit can go stale before it merges. The same
 step therefore treats every row the PR adds or changes (the head table's row differs
