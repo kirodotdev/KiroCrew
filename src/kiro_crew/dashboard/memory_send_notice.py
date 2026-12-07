@@ -305,6 +305,9 @@ async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
 #: withdraws its Undo instead of offering one that is refused.
 _UNDO_GONE_REASONS = frozenset({"bot_deleted"})
 
+#: The phases of a job whose current run is an undo.
+_UNDO_PHASES = frozenset({"undoing", "undone", "undo_ended"})
+
 
 def send_end(job: dict) -> dict | None:
     """How the end of a send's job settles its card (``CardStore.settle_send_end``).
@@ -344,6 +347,43 @@ def send_end(job: dict) -> dict | None:
             "rearm": rearm,
         }
     return None
+
+
+async def settle_own_end(store: Any, rec: dict) -> None:
+    """A send's press settles its job's end right after its own accepted write.
+
+    An end the scheduler reached while the press was in flight did not move the
+    card (``CardStore.settle_send_end`` waits for the press), so the press reads
+    that end itself, the way discovery would, before the card is published. A
+    job that has not ended changes nothing; the scheduler's end write does it
+    later. Never raises.
+    """
+    from kiro_crew import change_card_catalog as catalog
+
+    if rec.get("kind") != catalog.KIND_MEMORY_SEND:
+        return
+    undo = (rec.get("plan") or {}).get("undo") or []
+    body = undo[0].get("body") if undo and isinstance(undo[0], dict) else None
+    if not isinstance(body, dict) or not body.get("job_id") or not body.get("store"):
+        return
+    from kiro_crew.dashboard import memory_copy_scheduler as scheduler
+    from kiro_crew.dashboard.change_cards import STATUS_UNDONE
+
+    target, job_id = str(body["store"]), str(body["job_id"])
+    try:
+        if rec.get("status") == STATUS_UNDONE:
+            head = await asyncio.to_thread(scheduler.send_header, target, job_id)
+            if head is not None and head.get("phase") in _UNDO_PHASES:
+                # This Undo started the job's current run: an end of an earlier
+                # run read late (a Memory-page Undo, a run from before a restore)
+                # says nothing about it, and this run's own end is let through.
+                store.fence_undo_run(rec["id"], int(head["run"]) - 1)
+        job = await asyncio.to_thread(scheduler.ended_send, target, job_id)
+        end = send_end(job) if job is not None else None
+        if end is not None:
+            store.settle_send_end(rec["id"], end)
+    except Exception:  # noqa: BLE001 -- discovery settles it on its next pass
+        logger.debug("memory send card not settled from its own press", exc_info=True)
 
 
 async def settle_card_from_job_end(state: Any, card_id: str, job: dict) -> None:

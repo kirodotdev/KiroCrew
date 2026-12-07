@@ -1172,3 +1172,158 @@ def test_the_receivers_block_counts_rows_that_could_not_be_copied():
         [{"sender": "bob", "copied": 4, "existing": 0, "kept_own": 0, "failed": 2}]
     )
     assert "- 4 added from bob; 2 not copied (2 could not be copied)" in block
+
+
+async def _end_the_job(env, monkeypatch, edge: str, outcome: str) -> None:
+    """Bring the card's job to its end, then run the end write (the scheduler and
+    discovery), the way the gateway would."""
+    if outcome == "deleted":
+        assert jobs.hold_file(scheduler._db_path("member-alice"), "bot_deleted") == 1
+        await _run_scheduler(env)
+        return
+    if outcome == "short":
+        step = "copy_steps" if edge == "copy" else "undo_steps"
+        real = getattr(scheduler, step)
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("the step keeps failing")
+
+        monkeypatch.setattr(scheduler, step, broken)
+        try:
+            await _run_scheduler(env)
+        finally:
+            monkeypatch.setattr(scheduler, step, real)
+        return
+    await _run_scheduler(env)
+
+
+def _end_inside_the_press(env, monkeypatch, edge: str, outcome: str) -> None:
+    """The job ends while the card's press is in flight: inside the copy-job
+    route, after it woke the scheduler and before the card's accepted write."""
+    real_audit = copy_routes._audit
+    fired: list[bool] = []
+
+    async def audit(request, action, *args, **kwargs):
+        if not fired and action.endswith(".start" if edge == "copy" else ".undo"):
+            fired.append(True)
+            await _end_the_job(env, monkeypatch, edge, outcome)
+        return await real_audit(request, action, *args, **kwargs)
+
+    monkeypatch.setattr(copy_routes, "_audit", audit)
+
+
+async def _press_alone(env, card_store, rec, op: str) -> None:
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, card_store.get(rec["id"]), op=op)
+    finally:
+        await client.close()
+    assert status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["clean", "short", "deleted"])
+@pytest.mark.parametrize("edge", ["copy", "undo"])
+@pytest.mark.parametrize("timing", ["inside_the_press", "after_the_press"])
+async def test_a_jobs_end_settles_the_card_whether_it_lands_before_or_after_the_press(
+    env, card_store, alice_chat, monkeypatch, timing, edge, outcome
+):
+    if edge == "copy":
+        rec = await _propose(env, card_store, _params(_seed(env.tiers["member-bob"]), skip=[2]))
+    else:
+        rec = await _sent(env, card_store)
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"] if edge == "undo" else None
+    if timing == "inside_the_press":
+        _end_inside_the_press(env, monkeypatch, edge, outcome)
+        await _press_alone(env, card_store, rec, "apply" if edge == "copy" else "undo")
+    else:
+        await _press_alone(env, card_store, rec, "apply" if edge == "copy" else "undo")
+        # The press has returned and the job has not ended: the press's own word.
+        pressed = cards.STATUS_APPLIED if edge == "copy" else cards.STATUS_UNDONE
+        assert card_store.get(rec["id"])["status"] == pressed
+        await _end_the_job(env, monkeypatch, edge, outcome)
+    # Read at once: no discovery pass runs between the press and this read.
+    card = card_store.get(rec["id"])
+    if outcome == "clean":
+        want = cards.STATUS_APPLIED if edge == "copy" else cards.STATUS_UNDONE
+        assert card["status"] == want
+        assert "copy_outcome" not in card["result"]
+    else:
+        assert card["status"] == cards.STATUS_PARTIAL
+        reason = "repeated_error" if outcome == "short" else "bot_deleted"
+        assert card["result"]["copy_outcome"]["reason"] == reason
+        if edge == "undo":
+            assert card["result"]["copy_outcome"]["undo_left"] == 2
+    if outcome == "deleted":
+        assert card["plan"]["undo"] is None
+        assert card["undo_unavailable_reason"] == "copy_target_deleted"
+    elif outcome == "short" and edge == "undo":
+        head = jobs.header(env.tiers["member-alice"], job_id)
+        (step,) = card["plan"]["undo"]
+        assert (step["body"]["run"], step["body"]["epoch"]) == (head["run"], head["store_epoch"])
+    # A later discovery pass reads the same end and leaves the card as it is.
+    before = (card["status"], card["result"].get("copy_outcome"), card["plan"]["undo"])
+    await _run_scheduler(env)
+    card = card_store.get(rec["id"])
+    assert (card["status"], card["result"].get("copy_outcome"), card["plan"]["undo"]) == before
+
+
+@pytest.mark.asyncio
+async def test_an_end_never_moves_a_card_while_its_own_press_is_in_flight(env, card_store):
+    rec = await _sent(env, card_store)
+    run = rec["plan"]["undo"][0]["body"]["run"]
+    card_store._cards[rec["id"]]["inflight"] = {"op": "undo", "index": 0}
+    end = {"edge": "undo", "run": run + 1, "outcome": {"undo_left": 1, "reason": None}}
+    assert (
+        card_store.settle_send_end(rec["id"], {**end, "rearm": {"run": run + 1, "epoch": ""}})
+        is None
+    )
+    held = card_store._cards[rec["id"]]
+    assert held["status"] == cards.STATUS_APPLIED
+    assert held["plan"]["undo"][0]["body"]["run"] == run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", ["earlier", "later"])
+async def test_an_undo_press_binds_the_card_to_the_run_it_started(env, card_store, bound):
+    rec = await _sent(env, card_store)
+    held = card_store._cards[rec["id"]]
+    if bound == "later":
+        # Bound to a run past the job's own, as after a restore from a backup
+        # older than earlier Undo presses: the job's run counts from the backup.
+        (step,) = held["plan"]["undo"]
+        held["plan"]["undo"] = [{**step, "body": {**step["body"], "run": 99}}]
+    await _undo(env, card_store, rec, run_scheduler=False)
+    job_id = held["plan"]["undo"][0]["body"]["job_id"]
+    head = jobs.header(env.tiers["member-alice"], job_id)
+    assert head["phase"] == "undoing"
+    run = head["run"]
+    assert held["plan"]["undo"][0]["body"]["run"] == run - 1
+    end = {"edge": "undo", "outcome": {"undo_left": 2, "reason": None}}
+    # An earlier run's end read late (a Memory-page Undo) says nothing about this press.
+    stale = {**end, "run": run - 1, "rearm": {"run": run - 1, "epoch": ""}}
+    assert card_store.settle_send_end(rec["id"], stale) is None
+    assert held["status"] == cards.STATUS_UNDONE
+    own = {**end, "run": run, "rearm": {"run": run, "epoch": head["store_epoch"]}}
+    assert card_store.settle_send_end(rec["id"], own)["status"] == cards.STATUS_PARTIAL
+
+
+@pytest.mark.asyncio
+async def test_the_agent_hears_an_undo_that_stopped_after_a_copy_that_stopped(
+    env, card_store, alice_chat, monkeypatch
+):
+    bob = env.tiers["member-bob"]
+    rec = await _propose(env, card_store, _params(_seed(bob), skip=[2]))
+    await _press_alone(env, card_store, rec, "apply")
+    # One row changed since Send: it fails, the others are copied.
+    assert bob.set_semantic("project.db", "postgres 16", 0.8, "user_explicit") is None
+    await _run_scheduler(env)
+    (first,) = [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]
+    assert first["status"] == cards.STATUS_PARTIAL and "failed" in first["copy_outcome"]
+    # The Undo stops too, inside its own press: partial -> undone -> partial at once.
+    _end_inside_the_press(env, monkeypatch, "undo", "short")
+    await _press_alone(env, card_store, rec, "undo")
+    (second,) = [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]
+    assert second["status"] == cards.STATUS_PARTIAL
+    assert second["copy_outcome"]["undo_left"] > 0
+    assert not [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]

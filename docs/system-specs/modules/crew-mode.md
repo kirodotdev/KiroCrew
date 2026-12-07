@@ -3819,7 +3819,15 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   the job's current run and the store's copy epoch (a restore gives the store a new
   epoch), or withdraws it for `bot_deleted`. An undo end moves the card only when the
   job's run is newer than the run its Undo names, so a stale read of an earlier end
-  never undoes a later press. The change is published like a route's (`card_update`,
+  never undoes a later press. No end moves the card while its own press is in flight
+  (the Send or Undo request has not made its accepted write yet): that press then
+  reads the job's end itself right after its accepted write and before it publishes
+  the card (`memory_send_notice.settle_own_end`), so an end that lands first is
+  neither lost nor overwritten. An Undo press also binds the card's Undo to the run
+  it started minus one (`CardStore.fence_undo_run`), so an earlier run's end read
+  late (a Memory-page Undo, a run from before a restore) is refused and that run's
+  own end passes. The proposing agent hears a card again when its `copy_outcome`
+  changes, not only its status. The change is published like a route's (`card_update`,
   the conversation row, a second `card/finished` entry, the newest being the outcome).
   The scheduler settles the card when it ends a job itself, by its last step or by a
   stop after its tries; a store that will not open is ended in its file. A hold, a

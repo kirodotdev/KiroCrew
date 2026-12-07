@@ -43,7 +43,7 @@ from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
-from kiro_crew.dashboard import chat_cards, full_chat_waits
+from kiro_crew.dashboard import chat_cards, full_chat_waits, memory_send_notice
 from kiro_crew.dashboard.change_cards import CardError, CardStore, card_store_for
 from kiro_crew.dashboard.handlers._bounded_read import (
     TIMED_OUT,
@@ -1812,6 +1812,8 @@ async def _run_card_step(
                 )
             else:
                 store.complete_undo(rec)
+        # An end the job reached while this press was in flight lands now, before the publish.
+        await memory_send_notice.settle_own_end(store, rec)
     if mutates:
         unrecorded = await _publish_committed(request, rec)
         if unrecorded is not None:

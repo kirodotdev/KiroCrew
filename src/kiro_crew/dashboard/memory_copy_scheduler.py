@@ -687,6 +687,16 @@ def _headers_with_work() -> list[tuple[str, str]]:
     return found
 
 
+def send_header(store: str, job_id: str) -> dict | None:
+    """*job_id*'s header (phase, run) in *store*'s file, read-only, or ``None``."""
+    return _file_header(store, job_id)
+
+
+def ended_send(store: str, job_id: str) -> dict | None:
+    """*job_id*'s row in ``memory_copy_job.ended_sends`` of *store*; ``None`` until it ends."""
+    return next((r for r in jobs.ended_sends(_db_path(store)) if r["job_id"] == job_id), None)
+
+
 def _ended_sends() -> list[dict]:
     """``memory_copy_job.ended_sends`` of every declared member store."""
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, declared_store_names

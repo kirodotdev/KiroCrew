@@ -1026,6 +1026,15 @@ class CardStore:
         # settled from the job (``settle_send_end``).
         rec["result"].pop("copy_outcome", None)
 
+    def fence_undo_run(self, card_id: str, run: int) -> None:
+        """Bind a ``memory.send`` card's Undo to *run*: an undo end of that run or an
+        earlier one leaves the card as it is (``settle_send_end``)."""
+        rec = self.get(card_id)
+        undo = (rec.get("plan") or {}).get("undo") or []
+        if undo and isinstance(undo[0], dict) and isinstance(undo[0].get("body"), dict):
+            rec["plan"]["undo"] = [{**undo[0], "body": {**undo[0]["body"], "run": run}}]
+            self._dirty()
+
     def add_result_data(self, card_id: str, key: str, value: dict[str, Any]) -> None:
         """Set *key* under a finished card's ``result``: what happened after its plan ran.
 
@@ -1050,12 +1059,18 @@ class CardStore:
         end settles it ``undone``. A copy end moves only an ``applied`` card. An undo
         end moves the card only when the job's run is newer than the run its Undo
         names: every undo starts a new run, so a stale read of an earlier end
-        never undoes a later press. A second report of one end changes nothing.
-        Returns the card's public record when it moved, else ``None``.
+        never undoes a later press. A second report of one end changes nothing, and
+        no end moves a card while its own press is in flight. Returns the card's
+        public record when it moved, else ``None``.
         """
         self._ensure_loaded()
         rec = self._cards.get(str(card_id)) if valid_card_id(card_id) else None
         if rec is None or rec["kind"] != catalog.KIND_MEMORY_SEND:
+            return None
+        if rec.get("inflight"):
+            # The card's own press is still on its way: its accepted write would
+            # land over this end, so that request settles the end itself after it
+            # (``memory_send_notice.settle_own_end``).
             return None
         undo_plan = (rec.get("plan") or {}).get("undo") or []
         body = undo_plan[0].get("body") if undo_plan and isinstance(undo_plan[0], dict) else None
@@ -1119,9 +1134,15 @@ class CardStore:
         for rec in self._cards.values():
             if rec["slot_key"] != slot_key or rec["status"] not in REPORTED_STATUSES:
                 continue
-            if rec.get("reported_status") == rec["status"]:
+            # A memory.send card can move partial -> undone -> partial in one press
+            # with a different end each time: the end is part of what was heard.
+            outcome = (rec.get("result") or {}).get("copy_outcome")
+            if rec.get("reported_status") == rec["status"] and rec.get("reported_outcome") == (
+                outcome if isinstance(outcome, dict) else None
+            ):
                 continue
             rec["reported_status"] = rec["status"]
+            rec["reported_outcome"] = copy.deepcopy(outcome) if isinstance(outcome, dict) else None
             out.append(
                 {
                     "id": rec["id"],
