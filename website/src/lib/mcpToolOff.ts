@@ -10,6 +10,12 @@
  *   turns every tool off.
  */
 
+// Regex fragments, written as regex literals (not strings) so the i18n lint
+// does not read them as user-visible text.
+const ANY_RUN = /[\s\S]*/.source
+const ANY_CHAR = /[\s\S]/.source
+const NO_CHAR = /(?!)/.source
+
 // One character escaped for use inside a JS regex character class.
 const escapeInClass = (c: string) => c.replace(/[\\\]\[^-]/g, '\\$&')
 
@@ -32,7 +38,7 @@ function classToRegExp(body: string): string {
     }
   }
   // Nothing left (only reversed ranges): no character, or any one when negated.
-  if (parts === '') return negate ? '[\\s\\S]' : '(?!)'
+  if (parts === '') return negate ? ANY_CHAR : NO_CHAR
   return `[${negate ? '^' : ''}${parts}]`
 }
 
@@ -43,8 +49,8 @@ function globToRegExp(glob: string): RegExp {
   let i = 0
   while (i < glob.length) {
     const c = glob[i++]
-    if (c === '*') out += '[\\s\\S]*'
-    else if (c === '?') out += '[\\s\\S]'
+    if (c === '*') out += ANY_RUN
+    else if (c === '?') out += ANY_CHAR
     else if (c === '[') {
       // The class ends at the next `]`; a `]` right after `[` or `[!` is part of it.
       let j = i
