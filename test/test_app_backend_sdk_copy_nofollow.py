@@ -3,9 +3,10 @@
 What is pinned: the name is exported at level 63 and bound lazily; it is the gateway's own
 ``hooks.safe_copy_file_nolink`` looked up at call time, so nothing is a copy; an ordinary
 file is copied into a new owner-only file in the folder the caller names, with its
-extension, and the original is left alone; a sensitive source, one reached through a
-folder link to a sensitive folder, a final link and a hardlinked source are refused with
-no file left behind; and an answer that is not a path is ``None``.
+extension, and the original is left alone; a link is followed and its real target is
+what is judged and copied, as ``read_bytes_nofollow`` reads it; a sensitive source, one
+reached through a link to a sensitive file or folder, and a hardlinked source are refused
+with no file left behind; and an answer that is not a path is ``None``.
 """
 
 from __future__ import annotations
@@ -97,13 +98,32 @@ def test_a_folder_link_to_a_sensitive_folder_is_refused(
 
 
 @_POSIX_ONLY
-def test_a_link_at_the_final_name_is_refused(tmp_path: Path) -> None:
-    real = tmp_path / "real.mp4"
-    real.write_bytes(b"x")
+def test_a_link_at_the_final_name_copies_its_real_target(tmp_path: Path) -> None:
+    real = tmp_path / "real.wav"
+    real.write_bytes(b"pcm")
     link = tmp_path / "link.mp4"
     link.symlink_to(real)
     dest = tmp_path / "work"
     dest.mkdir()
+
+    copied = sdk.copy_file_nofollow(str(link), str(dest))
+
+    assert copied is not None
+    assert Path(copied).suffix == ".wav" and Path(copied).read_bytes() == b"pcm"
+
+
+@_POSIX_ONLY
+def test_a_link_to_a_sensitive_file_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    secret = tmp_path / "secret" / "key.pem"
+    secret.parent.mkdir()
+    secret.write_bytes(b"k")
+    link = tmp_path / "clip.mp4"
+    link.symlink_to(secret)
+    dest = tmp_path / "work"
+    dest.mkdir()
+    _secret_is_sensitive(monkeypatch)
 
     assert sdk.copy_file_nofollow(str(link), str(dest)) is None
     assert list(dest.iterdir()) == []

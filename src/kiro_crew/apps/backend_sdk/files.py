@@ -111,13 +111,14 @@ def copy_file_nofollow(path: str, dest_dir: str) -> str | None:
     """Copy *path* into a new private file in *dest_dir*; its path, or ``None`` when refused.
 
     ``kiro_crew.hooks.safe_copy_file_nolink``, looked up at call time (seam level 63). It
-    refuses what :func:`read_bytes_nofollow` refuses: the path gate first, then the open
-    refuses a link at the final name, the opened descriptor must be a regular file with
-    one link, and the descriptor's own real path must pass the sensitive-path gate, so a
-    folder swapped for a link after the check cannot carry the copy to another file. The
-    bytes stream from that descriptor into a new owner-only file created in *dest_dir*,
-    with the source's extension, so a library or a child process can read the copy by
-    name and the original is never opened again. Nothing caps the size: it is for media
+    refuses what :func:`read_bytes_nofollow` refuses: the path is resolved once, every link
+    followed, and its real target is what is judged and copied; the open then refuses a
+    link swapped in at the last component after that check, the opened descriptor must be
+    a regular file with one link, and the descriptor's own real path must pass the
+    sensitive-path gate, so a folder swapped for a link after the check cannot carry the
+    copy to another file. The bytes stream from that descriptor into a new owner-only file
+    created in *dest_dir*, with the extension of the file opened, so a library or a child
+    process can read the copy by name and the original is never opened again. Nothing caps the size: it is for media
     too large to hold in memory. It runs on Windows too, where the open refuses a reparse
     point and the real path comes from the handle, unlike :func:`pin_parent`. ``None`` for
     a refusal or any ``OSError``, with no file left behind; the caller deletes the copy.
