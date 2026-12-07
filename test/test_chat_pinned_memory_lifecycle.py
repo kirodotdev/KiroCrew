@@ -19,6 +19,7 @@ from session_control_revive_helpers import (  # noqa: F401 -- the autouse fixtur
 )
 
 from kiro_crew import pinned_memory
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_reset_conversation
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -26,6 +27,10 @@ _PINS = pinned_memory.Pins("", (pinned_memory.Pin("fact", "user.target", "r1", 1
 
 
 def _seeded_state(tmp_path):
+    """Run off the loop, as the product writes: on the loop, a rename Windows
+    refuses for a moment gets no retry (``atomic_write``), and the save fails."""
+    if on_event_loop():
+        raise RuntimeError("_seeded_state called on the event loop: use asyncio.to_thread")
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("pinned")
     slot.append("user", "Reply in Chinese for the rest of this chat.", "msg msg-u")
@@ -44,7 +49,7 @@ async def _close(client) -> None:
 @pytest.mark.asyncio
 async def test_closing_the_tab_keeps_the_pins(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    state, key = _seeded_state(tmp_path)
+    state, key = await asyncio.to_thread(_seeded_state, tmp_path)
 
     async with TestClient(TestServer(_make_app(state))) as client:
         await _close(client)
@@ -56,7 +61,7 @@ async def test_closing_the_tab_keeps_the_pins(tmp_path, monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_reopening_a_closed_chat_keeps_the_pins(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    state, key = _seeded_state(tmp_path)
+    state, key = await asyncio.to_thread(_seeded_state, tmp_path)
 
     async with TestClient(TestServer(_make_app(state))) as client:
         await _close(client)
@@ -72,7 +77,7 @@ async def test_reopening_a_closed_chat_keeps_the_pins(tmp_path, monkeypatch) -> 
 @pytest.mark.asyncio
 async def test_resetting_the_conversation_keeps_the_pins(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    state, key = _seeded_state(tmp_path)
+    state, key = await asyncio.to_thread(_seeded_state, tmp_path)
     app = _make_app(state)
     app.router.add_post(
         "/api/chat/slots/{slot}/reset-conversation", api_chat_slot_reset_conversation
@@ -92,7 +97,7 @@ async def test_the_real_discard_leaves_the_pins(tmp_path, monkeypatch) -> None:
     from kiro_crew.session import SessionManager
 
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    state, key = _seeded_state(tmp_path)
+    state, key = await asyncio.to_thread(_seeded_state, tmp_path)
     manager = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
 
     await manager.discard_conversation(key, replay=True, skip_if_busy=True)
