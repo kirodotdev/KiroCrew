@@ -1786,7 +1786,7 @@ default transport path, so both paths answer the same commands with the same gat
 | `!project <path>` / `!project off` | Thread-scoped agent-discovery directory |
 | `!channel always\|mention\|observe\|off` / `!channel agent <name>` / `!channel bot <name\|off>` / `!channel conductor on\|off` | Per-channel activation mode, agent, Channel Bot and Channel Conductor (`slack/channel_handler.py`). Owner-only, except that a confirmed `slack.shared_access` user may send `!channel agent <Bot>\|off` within the bounds under "A shared user's `!channel agent`" |
 | `!link-to-dashboard` | Import the Slack thread into the dashboard |
-| `!restart` | Restart the gateway. Bang alias intercepted in `events.py` before the LLM session; delegates to `/kirocrew restart` (`_handle_restart`) so owner-check + supervisor guard stay a single source of truth (`handler.py:_BANG_TO_SLASH`) |
+| `!restart` | Restart the gateway. Bang alias intercepted in `events.py` before the LLM session; delegates to `/kirocrew restart` (`_handle_restart`) so owner-check + supervisor guard stay a single source of truth (`handler.py:_BANG_TO_SLASH`). Typed after the bot's own mention (`@Bot !restart`) it is intercepted whichever copy of the mention Slack delivers first, read through `_past_own_mention` as `!stop` is |
 
 #### Allowed-User `!` Commands (`slack/handler_runtime/commands.py`)
 
