@@ -667,6 +667,9 @@ class ScriptHookStore:
         # hook the file holds, so ``_write_hooks_file`` refuses while it is set and
         # each mutation reloads first (``_atomic_mutation``).
         self._load_failed = False
+        # Why the last load failed, for the message a refused read or write carries.
+        # ``None`` whenever ``_load_failed`` is False.
+        self._load_error: str | None = None
         # Mutations are offloaded with asyncio.to_thread (the persistence takes a
         # file lock and fsyncs, which must not block the loop) rather than being
         # implicitly serialised on the single event-loop thread, so two of them can
@@ -680,15 +683,37 @@ class ScriptHookStore:
         if load:
             self._load()
 
+    def _mark_load_failed(self, error: str) -> None:
+        """Record a load that could not read or represent the file.
+
+        No hook is served from a failed load, so the in-memory set is emptied in the
+        same step that records the failure. ``fire`` reads ``_hooks`` without the
+        mutex, so each collection is replaced by assignment, never filled in place.
+        """
+        self._hooks = {}
+        self._unparsed_hook_entries = []
+        self._load_failed = True
+        self._load_error = error
+
     def _load(self) -> None:
+        self._load_error = None
         if not self._path.exists():
+            self._hooks = {}
+            self._unparsed_hook_entries = []
             return
         try:
             # Bytes: json.loads detects UTF-8 (BOM or not), UTF-16 and UTF-32.
             data = json.loads(self._path.read_bytes())
-        except (ValueError, OSError) as exc:
-            logger.warning("Failed to load hooks: %s", exc)
-            self._load_failed = True
+        except OSError as exc:
+            # The full exception goes to the server log. The 503 body gets only the OS
+            # reason: ``str(exc)`` for an OSError carries ``exc.filename``, the full
+            # path (``Path.read_bytes`` sets it), which names the user's home dir.
+            logger.warning("Failed to load hooks from %s: %s", self._path.name, exc)
+            self._mark_load_failed(exc.strerror or type(exc).__name__)
+            return
+        except ValueError as exc:
+            logger.warning("Failed to load hooks from %s: %s", self._path.name, exc)
+            self._mark_load_failed(str(exc))
             return
         self._load_data(data)
 
@@ -705,15 +730,21 @@ class ScriptHookStore:
         # `_write_hooks_file` validates the locked, current bytes and refuses any
         # mutation rather than overwriting data the store cannot preserve.
         if not isinstance(data, dict):
-            logger.warning("Failed to load hooks: root is not an object")
-            self._load_failed = True
+            logger.warning("Failed to load hooks from %s: root is not an object", self._path.name)
+            self._mark_load_failed("root is not an object")
             return
         hooks_data = data.get("hooks", [])
         if not isinstance(hooks_data, list):
-            logger.warning("Failed to load hooks: hooks collection is not a list")
-            self._load_failed = True
+            logger.warning(
+                "Failed to load hooks from %s: hooks collection is not a list", self._path.name
+            )
+            self._mark_load_failed("hooks collection is not a list")
             return
 
+        # Built locally and published in one assignment each at the end, so a concurrent
+        # ``fire`` (it reads ``_hooks`` without the mutex) never sees a half-filled set.
+        parsed_hooks: dict[str, ScriptHook] = {}
+        unparsed_entries: list[object] = []
         for h in hooks_data:
             try:
                 if not isinstance(h, dict):
@@ -742,11 +773,13 @@ class ScriptHookStore:
                     )
                 # Keep insertion inside the per-entry guard: a hand-edited ID
                 # can be an unhashable list/dict even when from_dict succeeds.
-                self._hooks[hook.id] = hook
+                parsed_hooks[hook.id] = hook
             except Exception:
                 logger.warning("Skipping unparseable hook entry", exc_info=True)
-                self._unparsed_hook_entries.append(h)
+                unparsed_entries.append(h)
                 continue
+        self._hooks = parsed_hooks
+        self._unparsed_hook_entries = unparsed_entries
 
     def _save(self) -> None:
         self._write_hooks_file(
@@ -818,6 +851,42 @@ class ScriptHookStore:
     def list_all(self) -> list[ScriptHook]:
         return list(self._hooks.values())
 
+    def list_all_strict(self) -> list[ScriptHook]:
+        """Every hook, or :class:`webhooks.WebhookStoreUnreadable` while the file cannot be loaded.
+
+        ``list_all`` answers an empty list for an unreadable file, which reads as
+        "no hooks". A failed load is retried here (as a mutation retries it), so a
+        repaired file is served without a restart; a file that is still unreadable is
+        refused rather than reported as empty. Reads the file when a load has failed,
+        so callers run it off the event loop.
+        """
+        with self._mutex:
+            if self._load_failed:
+                self._reload_failed_load_locked()
+            if self._load_failed:
+                detail = f": {self._load_error}" if self._load_error else ""
+                raise webhooks.WebhookStoreUnreadable(
+                    f"{self._path.name} could not be loaded{detail}"
+                )
+            return list(self._hooks.values())
+
+    def _reload_failed_load_locked(self) -> None:
+        """Retry a load that failed, starting from an empty in-memory set.
+
+        Callers hold ``self._mutex``. On success ``_load_failed`` is False; when the
+        file still cannot be loaded it stays True, and an exception from the load
+        leaves it True so the next call retries again.
+        """
+        self._hooks = {}
+        self._unparsed_hook_entries = []
+        self._load_failed = False
+        self._load_error = None
+        try:
+            self._load()
+        except BaseException:
+            self._load_failed = True
+            raise
+
     def get(self, hook_id: str) -> ScriptHook | None:
         return self._hooks.get(hook_id)
 
@@ -843,14 +912,7 @@ class ScriptHookStore:
         changes anything. Callers hold ``self._mutex``.
         """
         if self._load_failed:
-            self._hooks = {}
-            self._unparsed_hook_entries = []
-            self._load_failed = False
-            try:
-                self._load()
-            except BaseException:
-                self._load_failed = True
-                raise
+            self._reload_failed_load_locked()
             if self._load_failed:
                 raise webhooks.WebhookStoreUnreadable(
                     f"{self._path.name} could not be loaded; refusing to overwrite it "
