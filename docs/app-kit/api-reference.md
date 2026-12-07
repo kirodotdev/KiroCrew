@@ -2907,8 +2907,10 @@ given that agent's abilities the way a person gives a Bot another agent's abilit
 editor (Add abilities). Its servers, skills and resources join the Bot's own file and its
 prompt fills the Bot's directions, which its worker appends to its own; its limits join the
 Bot's, and its `hooks`, `permissions` and `toolsSettings` apply to the Bot's worker only,
-never its chat. So `run` turns on that Bot run with your agent's tools and directions, and
-your text can carry only the task. Any agent but your own is `not_own_agent`, and no Bot is
+never its chat. So `run` turns on that Bot run with your agent's servers and directions,
+and your text can carry only the task. Your agent's `tools` list is read only for the MCP
+servers it selects: the Bot's worker keeps its own built-in tools, so an agent that lists
+fewer built-in tools does not narrow the Bot. Any agent but your own is `not_own_agent`, and no Bot is
 made. An add the Bot's worker cannot carry exactly, one on a harness that applies none of
 those fields, and one that would let a tool run without a prompt (an agent whose
 `allowedTools` the Bot does not already hold) are `agent_uncarried`, and the Bot made for it

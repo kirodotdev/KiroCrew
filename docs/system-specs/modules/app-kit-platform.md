@@ -15353,7 +15353,7 @@ session defaults are rebuilt afterwards, as after the route.
 
 **A Bot on one of the app's own agents (level 63).** Part 1 of #45557.
 `create(name, *, description="", agent="")` with an `agent` gives the new Bot that agent's
-prompt, tools and limits the one way a person gives a Bot another agent's: the Bot
+prompt, servers and limits the one way a person gives a Bot another agent's: the Bot
 editor's Add abilities (`mate_worker_kit.preview` and `apply_reporting`, the owner the
 `/api/agents/{name}/worker-kit` route runs), run by `apps/app_members_agent.py` after the
 create above has published the Bot on its own file. So the Bot is never bound to the
@@ -15362,7 +15362,10 @@ and the agent's `hooks`, `permissions` and `toolsSettings` reach the Bot's worke
 the rules of decision 2026-11-02 and its amendments, never the Bot's chat. The agent's
 servers, skills and resources join the Bot's file, its prompt fills the file's directions
 slot (which the worker appends after its own prompt, so a `run` turn carries it), and its
-`excludedTools` and switched-off servers join the file's switch-offs. The harness half is
+`excludedTools` and switched-off servers join the file's switch-offs. The agent's `tools`
+list is read only for the `@server` selectors it names (`mate_worker_kit._kit_tools`), as
+the editor's add reads it: the Bot's worker keeps its own built-in tools, so an agent that
+lists fewer built-ins does not narrow the Bot. The harness half is
 the add's own (`_carry_policy`, `mate_spec_policy.backend_refusal`): a Bot whose worker
 harness applies none of those fields is refused when the agent declares any, a positive
 check, so no harness is named by its absence; and `run` still holds the Bot's worker to
