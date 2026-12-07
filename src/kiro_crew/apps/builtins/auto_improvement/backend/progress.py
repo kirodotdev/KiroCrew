@@ -81,6 +81,23 @@ def _target_slug(target: str) -> str:
 _CAND_DIGEST_RE = re.compile(r"_([0-9a-f]{8})$")
 
 
+def _cand_key(cand_id: str) -> tuple[str | None, str]:
+    """The candidate id's trailing digest (if any) and its lower-cased text, read once."""
+    tail = _CAND_DIGEST_RE.search(cand_id)
+    return (tail.group(1) if tail is not None else None, cand_id.lower())
+
+
+def _key_matches(key: tuple[str | None, str], digest: str, slug: str) -> bool:
+    cand_digest, lowered = key
+    if cand_digest is not None and cand_digest == digest:
+        return True
+    if not slug:
+        return False
+    if cand_digest is None:
+        return slug in lowered
+    return lowered.endswith("_" + slug)
+
+
 def cand_matches_target(cand_id: str, target: str) -> bool:
     """Whether the candidate id was built for exactly this target.
 
@@ -91,15 +108,7 @@ def cand_matches_target(cand_id: str, target: str) -> bool:
     other id is matched by the slug only when it was written before the digest existed: it
     has no digest, or it ends in the slug itself (a symbol whose own name ends in 8 hex).
     """
-    tail = _CAND_DIGEST_RE.search(cand_id)
-    if tail is not None and tail.group(1) == _disambig(target):
-        return True
-    slug = _target_slug(target)
-    if not slug:
-        return False
-    if tail is None:
-        return slug in cand_id.lower()
-    return cand_id.lower().endswith("_" + slug)
+    return _key_matches(_cand_key(cand_id), _disambig(target), _target_slug(target))
 
 
 def read_ruler() -> dict[str, Any]:
@@ -227,6 +236,9 @@ def read_progress() -> dict[str, Any]:
         if _target_slug(target):
             pr_by_target.setdefault(target, ref)
 
+    # Each filed target's digest and slug, computed once and not once per archive row.
+    target_keys = [(_disambig(t), _target_slug(t), ref) for t, ref in pr_by_target.items()]
+
     points: list[dict[str, Any]] = []
     for row in _archive_rows():
         delta = _coerce_float(row.get("primary_delta"))
@@ -255,8 +267,9 @@ def read_progress() -> dict[str, Any]:
         # then fall back to the target carried inside the candidate id.
         pr_ref = pr_by_fp.get(ref_id) or ""
         if not pr_ref:
-            for target, candidate_pr in pr_by_target.items():
-                if cand_matches_target(cand_id, target):
+            key = _cand_key(cand_id)
+            for digest, slug, candidate_pr in target_keys:
+                if _key_matches(key, digest, slug):
                     pr_ref = candidate_pr
                     break
         points.append(
