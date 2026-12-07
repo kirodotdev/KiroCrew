@@ -970,7 +970,10 @@ class DecisionModelEntry:
     host and its ``models`` list about ``model``. That host is the entry's alone: an
     address written by hand that names it is never sent to, so a policy that allows
     the host for the entry allows nothing else there. ``model`` is the id every
-    decision uses, whatever a config file says. ``timeout_ms`` is at most
+    decision uses, whatever a config file says. It is a letter or digit, then
+    letters, digits, dots, dashes and underscores, 64 characters at most
+    (``decision_model_id.MODEL_ID_RE``, the rule the gate holds every model id to):
+    boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
     ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
 
     ``provider(provider_config, model)`` builds the provider for one decision.

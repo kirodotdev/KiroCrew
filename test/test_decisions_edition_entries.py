@@ -563,6 +563,33 @@ class TestBootValidation:
         with pytest.raises(PlatformCompositionError, match=words):
             decision_models.validate_registry(_Registry(_entry(**overrides)))
 
+    @pytest.mark.parametrize(
+        "model",
+        ["vendor.model-v1:0", "vendor/model-v1", "acme:latest", "a" * 65, "-acme", 7, None],
+        ids=["colon", "slash", "colon-tag", "65-characters", "leading-dash", "number", "none"],
+    )
+    def test_a_model_id_the_gates_scrub_would_refuse_is_refused_at_boot(self, model):
+        """An id that boot took and the scrub refused could be picked and consented
+        to, and every decision with it would end as a scrubbed model."""
+        assert gate_mod.scrub_reason({}, [], model=model) == gate_mod.ERROR_SCRUBBED_MODEL
+        with pytest.raises(PlatformCompositionError, match="model id"):
+            decision_models.validate_registry(_Registry(_entry(model=model)))
+
+    @pytest.mark.parametrize("model", ["acme-decider-1", "vendor.model_v1", "Z9", "a" * 64])
+    def test_a_model_id_the_gates_scrub_takes_registers(self, model):
+        assert gate_mod.is_model_id(model)
+        decision_models.validate_registry(_Registry(_entry(model=model)))
+
+    def test_boot_and_the_scrub_read_one_rule_for_a_model_id(self):
+        """One object, not two patterns kept equal by hand."""
+        from kiro_crew import decision_model_id
+        from kiro_crew.decisions import types as types_mod
+
+        assert decision_models.is_model_id is decision_model_id.is_model_id
+        assert types_mod.is_model_id is decision_model_id.is_model_id
+        assert types_mod.MODEL_ID_RE is decision_model_id.MODEL_ID_RE
+        assert gate_mod.is_model_id is decision_model_id.is_model_id
+
     def test_a_registry_that_cannot_be_read_is_refused(self):
         class _Broken:
             def entries(self):

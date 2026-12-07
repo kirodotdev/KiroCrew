@@ -607,10 +607,16 @@ what is sent and where; a `position` (`first`: above the built-in models; `last`
 after them, before "No model"); the `policy_endpoint`, an `https://` address of the
 host a decision reaches; the `model` id and `timeout_ms` written to the config
 (`timeout_ms` is at most `decision_models.MAX_TIMEOUT_MS`, 5,000, what the slowest
-built-in model gets); a `provider` factory; and an async `check`. Boot validation
+built-in model gets); a `provider` factory; and an async `check`. The `model` id
+is held to the rule that the gate's scrub holds every model id to
+(`decision_model_id.MODEL_ID_RE`: a letter or digit, then letters, digits, dots,
+dashes and underscores, 64 characters at most, so no `:` and no `/`). Boot and the
+scrub read that one rule, so boot refuses an id that no decision could be sent
+with. Boot validation
 imports nothing from the decisions package: the ids an entry may not take are
 spelled in `decision_models.RESERVED_IDS`, held to `capability.reserved_provider_ids()`
-by a test, so an edition with an entry loads no decision gate at process start.
+by a test, and the model id rule is in a leaf module, so an edition with an entry
+loads no decision gate at process start.
 
 **The address.** `PUT /api/decisions/provider` takes `{"preset": <registered id>}`
 and writes `edition://<id>` with the entry's own model and timeout

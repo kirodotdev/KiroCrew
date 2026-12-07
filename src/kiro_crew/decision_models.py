@@ -37,7 +37,9 @@ stops the address when that read fails.
 This module sits outside the ``decisions`` package and imports nothing from it at
 module scope. Boot validates the registry (:func:`validate_registry`), and
 importing that package would put the decision gate on every process's boot path,
-so the ids an entry may not take are spelled here (:data:`RESERVED_IDS`).
+so the ids an entry may not take are spelled here (:data:`RESERVED_IDS`). The rule
+for an entry's model id is the gate's own, read from the leaf module
+``decision_model_id`` that the gate's scrub reads too.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ import time
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
+from kiro_crew.decision_model_id import is_model_id
 from kiro_crew.platform.context import PlatformCompositionError, installed_context
 from kiro_crew.platform.interfaces import (
     DECISION_MODEL_FIRST,
@@ -81,10 +84,6 @@ RESERVED_IDS = frozenset(
 #: An entry id: a lowercase ASCII slug, matched whole, so no upper case, space or
 #: invisible character can make an id look like a built-in one.
 _ID_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
-
-#: The model id an entry may have written to the config: no space and no control
-#: character, so it is one token in the config, the log and a policy's list.
-_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}")
 
 #: How long one entry's ``check()`` may take before it reads as hidden. The
 #: Decisions settings wait for every entry's check, so one slow check must not
@@ -191,8 +190,10 @@ def validate_registry(registry: "DecisionModelRegistry") -> None:
                 f"entry {entry_id!r} policy_endpoint must be an https:// address that "
                 "names the host a decision reaches"
             )
-        model = getattr(entry, "model", None)
-        if not isinstance(model, str) or not _MODEL_RE.fullmatch(model):
+        # The rule the gate's scrub holds every model id to. An id that boot took and
+        # the scrub refused could be picked and consented to, and no decision would
+        # ever be sent with it.
+        if not is_model_id(getattr(entry, "model", None)):
             raise _refuse(f"entry {entry_id!r} has no usable model id")
         if getattr(entry, "position", None) not in (DECISION_MODEL_FIRST, DECISION_MODEL_LAST):
             raise _refuse(
