@@ -248,6 +248,24 @@ def _unmark_dropped(orch: GatewayOrchestrator, dropped: list[Any]) -> None:
     _spawn_tracked(_remove(), owner=orch)
 
 
+def _queued_by(
+    orch: GatewayOrchestrator, session_key: str, owned_by: Callable[[dict], bool] | None
+) -> list[Any]:
+    """The entries of *session_key*'s live queue that *owned_by* selects, all for None.
+
+    What ``stop_turn``'s own pre-cancel clear drops for a Stop button that passes it
+    the same predicate. Read right before the stop, with no await between, so the
+    button can hand them to :func:`_unmark_dropped` once its stop went through. The
+    queue is detached and put straight back, as the manager offers no read of it.
+    """
+    sessions = orch.sessions
+    if sessions is None:
+        return []
+    queued = sessions.detach_queue(session_key)
+    sessions.restore_queue(session_key, queued)
+    return [entry for entry in queued if owned_by is None or owned_by(entry[2])]
+
+
 @contextlib.asynccontextmanager
 async def slack_stop_in_flight(
     orch: GatewayOrchestrator | None,
