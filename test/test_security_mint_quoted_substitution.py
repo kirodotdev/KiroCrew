@@ -445,14 +445,14 @@ def test_the_written_words_are_split_once_and_only_for_a_computed_assignment(
 
     plain = "A=1; B=2; echo $A $B"
     tokens = sn.normalize_shell_command(plain)
-    assert cost(lambda: sn._resolve_local_assignments(tokens, plain)) == cost(
+    assert cost(lambda: sn._read_local_assignments(tokens, plain)) == cost(
         lambda: sn._resolve_local_assignments(tokens)
     )
 
     # no protected name comes out of these substitutions: nothing to confirm
     computed = "; ".join(f"T{i}=$(echo {i})" for i in range(50)) + f"; echo {_V}"
     tokens = sn.normalize_shell_command(computed)
-    assert cost(lambda: sn._resolve_local_assignments(tokens, computed)) == cost(
+    assert cost(lambda: sn._read_local_assignments(tokens, computed)) == cost(
         lambda: sn._resolve_local_assignments(tokens)
     )
 
@@ -462,6 +462,60 @@ def test_the_written_words_are_split_once_and_only_for_a_computed_assignment(
     tokens = sn.normalize_shell_command(named)
     one_split = cost(lambda: sn._split_glued_operators(sn._split_shell_words(named)))
     assert one_split >= len(named)
-    with_text = cost(lambda: sn._resolve_local_assignments(tokens, named))
+    with_text = cost(lambda: sn._read_local_assignments(tokens, named))
     without_text = cost(lambda: sn._resolve_local_assignments(tokens))
     assert one_split <= with_text - without_text <= one_split + 2 * len(named)
+
+
+# A trailing function definition named like the verb (``token() (true)``) is collected by
+# the alias resolver. The second read must never hand it tokens to collect: bash runs the
+# mint before the function exists.
+_FUNCTION_AFTER_THE_MINT = [
+    f'T=$(: "{_Q}"; echo {_V}); echo $T; P={_N}; $P {_V} ; {_V}() (true)',
+    f'T=$(: "{_Q}"; echo {_V}); echo $T; P={_N}; $P {_V} ; function {_V}() (true)',
+    f'T=$(: "{_Q}"; echo {_V}); echo $T; P={_N}; $P {_V} ; {_V}() if true; then :; fi',
+]
+
+
+@pytest.mark.parametrize("cmd", _FUNCTION_AFTER_THE_MINT)
+def test_a_function_defined_after_the_mint_does_not_hide_it(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+_PREFIXES = ["", "A=1; "]
+_SUFFIXES = [
+    "",
+    f" ; {_V}() (true)",
+    f" ; function {_V}() (true)",
+    f" ; {_V}() if true; then :; fi",
+]
+
+
+def _property_rows() -> "list[str]":
+    rows = [*_FUNCTION_AFTER_THE_MINT, *_OTHER_QUOTE_MINTS, *_UNREAD_VALUE_MINTS]
+    for template in _MINT_TEMPLATES[:-1]:  # the 600-assignment row is timed elsewhere
+        rows += [_quirk(template), _twin(template)]
+    return [p + row + s for row in rows for p in _PREFIXES for s in _SUFFIXES]
+
+
+def test_what_the_first_reading_refuses_stays_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second read only adds: every command refused with it switched off (main's
+    reading, on main's tokens) is refused with it on."""
+    rows = _property_rows()
+    with_second = [bool(security.is_denied(row)) for row in rows]
+    monkeypatch.setattr(sn, "_self_unread_mint", lambda _text: False, raising=True)
+    first_only = [bool(security.is_denied(row)) for row in rows]
+    lost = [row for row, first, both in zip(rows, first_only, with_second) if first and not both]
+    assert not lost
+    assert any(with_second) and any(not refused for refused in first_only)
+
+
+def test_the_tokens_every_check_reads_are_the_first_readings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_self_tokens`` resolves with no reference to the second read."""
+    monkeypatch.setattr(sn, "_self_unread_mint", lambda _text: pytest.fail("called"))
+    for row in _FUNCTION_AFTER_THE_MINT:
+        assert sn._self_tokens(row) == sn._resolve_function_aliases(
+            sn._resolve_local_assignments(sn.normalize_shell_command(sn._self_command(row)))
+        )
