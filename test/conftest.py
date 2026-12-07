@@ -455,6 +455,9 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
 )
+from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_cron_turn_agents,
+)
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
