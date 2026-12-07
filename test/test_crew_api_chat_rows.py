@@ -322,10 +322,11 @@ def test_rows_are_oldest_first_with_id_breaking_time_ties() -> None:
     assert [row["id"] for row in built] == tied + [rows_mod.chat_id(KEY, "dashboard:new")]
 
 
-def test_creation_time_comes_from_the_row_not_disk_metadata() -> None:
+def test_creation_time_is_the_transcripts_not_the_tabs() -> None:
+    # A cron tab opened again on its transcript has a new tab time.
     slot = _slot(_disk_meta_created_at="2026-12-01T09:00:00+00:00")
     built = _build([_row("a")], {"a": slot})
-    assert built[0]["created_at"] == 1796119200
+    assert built[0]["created_at"] == 1796115600
 
 
 @pytest.mark.parametrize("created", ["2026-12-01T10:00:00+00:00", "2026-12-02T11:00:00+00:00"])
