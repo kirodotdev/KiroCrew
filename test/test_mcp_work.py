@@ -12,6 +12,7 @@ rule so it cannot silently revert.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
@@ -883,8 +884,8 @@ def test_open_rows_go_oldest_created_first_and_the_newest_stays():
 
 
 def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
-    """Dropping rows bisects the count: a 256-row board must not re-render once
-    per dropped row, each render running the whole egress scrub."""
+    """Dropping rows searches the count in O(log n) renders: a 256-row board must
+    not re-render once per dropped row, each render running the whole egress scrub."""
     board = _fat_board(256, chars=1_000)
     for i, row in enumerate(board["items"]):
         row["created_at"] = f"2026-09-01T{i // 60:02d}:{i % 60:02d}:00+00:00"
@@ -901,6 +902,62 @@ def test_a_board_at_the_item_ceiling_trims_in_few_renders(monkeypatch):
     assert calls <= 16
     assert doc["items"][-1]["item_id"] == "it_000000ff"
     assert len(doc["items"]) + len(doc["omitted_items"]) == 256
+
+
+def _conductor_ledger(closed: int, open_items: int = 5, *, events: bool) -> dict[str, Any]:
+    rows = []
+    for i in range(closed + open_items):
+        rows.append(
+            {
+                "item_id": f"it_{i:06d}",
+                "title": f"Fix issue number {i} in the gateway's read path",
+                "state": "closed" if i < closed else "open",
+                "created_at": f"2026-12-{1 + i // 100:02d}T{(i // 4) % 24:02d}:{i % 60:02d}:00+00:00",
+                "acceptance": {"kind": "file", "path": f"/srv/out/report-{i}.md"},
+                "summary": "Opened the fix, ran the gate, all green; the PR waits on review. " * 12,
+                "events": [{"status": "progress", "summary": "step " * 40}] * (3 if events else 0),
+            }
+        )
+    return {"conductor": "chat-1-conductor", "items": rows}
+
+
+def _with_one_fewer_dropped(doc: dict[str, Any], out: dict[str, Any]) -> str:
+    """The reply with the last dropped row kept. Rebuilds only what
+    :func:`_conductor_ledger` carries: no batch and no oversized acceptance."""
+    gone = set(out["omitted_items"][:-1])
+    trial = dict(doc, truncated=True, truncation_hint=out["truncation_hint"])
+    if "dropped_events_for" in out:
+        trial["dropped_events_for"] = out["dropped_events_for"]
+    trial["items"] = [dict(r, events=[]) for r in doc["items"] if r["item_id"] not in gone]
+    trial["omitted_items"] = out["omitted_items"][:-1]
+    return mcp_work._render(trial)
+
+
+@pytest.mark.parametrize("events", [False, True], ids=["compact", "full"])
+def test_a_long_conductor_ledger_is_cut_in_fewer_renders_than_bisection(events: bool) -> None:
+    """Rows alike in size let the search interpolate the cut: at most half the
+    steps a plain bisection over the droppable rows takes, plus the renders
+    before the search (entry, after the event tails, every row dropped)."""
+    doc = _conductor_ledger(395, events=events)
+    reference = json.loads(json.dumps(doc))
+    droppable = len(doc["items"]) - 1
+    real = mcp_work._render
+    sizes: list[int] = []
+
+    def spy(value: Any) -> str:
+        text = real(value)
+        sizes.append(len(text))
+        return text
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp_work, "_render", spy)
+        out_text = mcp_work.fit_ledger(doc)
+    out = json.loads(out_text)
+    assert len(out_text) <= mcp_work._READ_BUDGET_CHARS
+    assert out["omitted_items"]
+    # The cut is still the smallest that fits.
+    assert len(_with_one_fewer_dropped(reference, out)) > mcp_work._READ_BUDGET_CHARS
+    assert len(sizes) <= 3 + math.ceil(math.log2(droppable)) // 2, sizes
 
 
 def test_one_oversized_acceptance_does_not_evict_the_other_rows():
