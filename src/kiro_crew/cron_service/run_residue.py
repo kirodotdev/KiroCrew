@@ -33,7 +33,9 @@ A file is removed only when all of these hold:
 
 Deletion goes through :meth:`ConversationLog.delete_session`, which takes the
 transcript lock, drops the attachments and invalidates the caches; the staging
-sweep then reclaims the orphaned ``.lock``.
+sweep then reclaims the orphaned ``.lock``. On KAS the run's engine-side session
+record is deleted with it: :func:`kiro_crew.kas_record_retirement.expedite_run_records`
+makes the delete the run registered when it claimed its session due now.
 """
 
 from __future__ import annotations
@@ -95,6 +97,7 @@ def prune_stale_run_transcripts(
                 by_job.setdefault(job_id, []).append((mtime, run_id))
     except OSError:
         return 0
+    pruned: list[str] = []
     for job_id, runs in by_job.items():
         runs.sort(reverse=True)
         for rank, (mtime, run_id) in enumerate(runs):
@@ -105,9 +108,16 @@ def prune_stale_run_transcripts(
             key = f"cron:{job_id}:{run_id}"
             if key in active_keys:
                 continue
-            removed += _remove_if_finished_run(log, key, active_keys)
+            if _remove_if_finished_run(log, key, active_keys):
+                removed += 1
+                pruned.append(key)
     if removed:
         logger.info("Pruned %d finished cron run transcript(s)", removed)
+    if pruned:
+        # The KAS session each run used goes with its transcript.
+        from kiro_crew.kas_record_retirement import expedite_run_records
+
+        expedite_run_records(pruned, now=now)
     return removed
 
 
