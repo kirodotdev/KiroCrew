@@ -573,9 +573,37 @@ def _lesson_words(text: str) -> set[str]:
     return set(re.findall(r"\w+", text)) | cjk_parts(text)
 
 
-def _lesson_row_tokens(tokens: frozenset[str], parts: set[str]) -> frozenset[str]:
+#: Entries in the row ``cjk_parts`` memo: one per lesson text, at the width of the
+#: row token memo it is paired with (``_cjk_parts_reader``).
+_ROW_CJK_PARTS_CACHE_SIZE = 4_096
+
+
+@functools.lru_cache(maxsize=_ROW_CJK_PARTS_CACHE_SIZE)
+def _row_cjk_parts(text: str) -> frozenset[str]:
+    """Memoised ``cjk_parts`` of one lowercased lesson text.
+
+    A lesson that carries a negative clause holds the non-ASCII separator, so the
+    ASCII shortcut in ``cjk_parts`` never fires for it and every ranking would
+    otherwise rescan each such row word by word. Keyed on the text itself, like
+    the row token memo, so a row whose value changes hashes to a different entry.
+    """
+    return frozenset(cjk_parts(text))
+
+
+def _cjk_parts_reader(
+    row_tokens: Callable[[str], frozenset[str]],
+) -> Callable[[str], set[str] | frozenset[str]]:
+    """The ``cjk_parts`` reader that pairs with *row_tokens*: memoised only when it is.
+
+    ``_row_stem_tokens_for_scan`` returns the memo only for a pass that fits the
+    cache; a wider pass cannot hit either memo, so both stay uncached together.
+    """
+    return _row_cjk_parts if row_tokens is _text_scoring._row_stem_tokens else cjk_parts
+
+
+def _lesson_row_tokens(tokens: frozenset[str], parts: set[str] | frozenset[str]) -> frozenset[str]:
     """A lesson's memoised row *tokens*, plus its stemmed ``cjk_parts`` *parts*."""
-    return tokens | _text_scoring._stem_words(parts) if parts else tokens
+    return tokens | _text_scoring._stem_words(set(parts)) if parts else tokens
 
 
 def find_contradiction_candidates(
@@ -1706,9 +1734,10 @@ def _shared_lesson_stems(
     shared_by_row: list[frozenset[str]] = []
     sizes: list[int] = []
     document_frequency: dict[str, int] = {}
+    row_parts = _cjk_parts_reader(row_tokens)
     for _, text in entries:
         normalized_text = text.lower()
-        parts = cjk_parts(normalized_text)
+        parts = row_parts(normalized_text)
         tokens = _lesson_row_tokens(row_tokens(normalized_text), parts)
         shared = tokens & query_words
         shared_by_row.append(shared)
@@ -1808,7 +1837,8 @@ def any_lesson_overlap(
     if not query_words:
         return False
     row_tokens = _text_scoring._row_stem_tokens_for_scan(len(entries))
+    row_parts = _cjk_parts_reader(row_tokens)
     return any(
-        query_words & _lesson_row_tokens(row_tokens(row_text), cjk_parts(row_text))
+        query_words & _lesson_row_tokens(row_tokens(row_text), row_parts(row_text))
         for row_text in (text.lower() for _, text in entries)
     )
