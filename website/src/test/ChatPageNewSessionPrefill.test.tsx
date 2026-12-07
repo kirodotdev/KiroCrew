@@ -202,6 +202,9 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 beforeEach(() => {
   delete (window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch
+  // A test that switches to a touch pointer must not carry it into the next one.
+  vi.mocked(window.matchMedia).mockReset()
+  vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
   sessionStorage.clear()
   localStorage.clear()
   resetDrafts()
