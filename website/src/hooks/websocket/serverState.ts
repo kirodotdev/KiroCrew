@@ -379,6 +379,14 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // comes back with its folders missing.
   queryClient.invalidateQueries({ queryKey: ['artifacts'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+  // The cron lists the composer's watch popover, the Crew Members drawer and the
+  // schedules panes read never go stale on their own: only a `crons` frame
+  // refreshes them, and one pushed while the socket was down was never delivered.
+  // Re-read what that frame would have, the templates' `used_by` included.
+  for (const target of NARROW_KINDS.crons) invalidateTarget(queryClient, target)
+  // And the `cron_history` frame that a run recorded while it was down: the job
+  // dialog's Logs tab lists the runs per job under this key.
+  queryClient.invalidateQueries({ queryKey: ['cron-history'] })
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
