@@ -2531,6 +2531,14 @@ resolved port to the detached replacement (`_spawn_detached_gateway(port)`). The
 child re-resolves independently, so without that the replacement could bind 5476
 while the parent waited on the discovered port.
 
+The detached replacement outlives the CLI, so `_spawn_detached_gateway` starts the
+launcher it resolved (`_own_console_script` or `which`) from the tree a restart now
+runs: a launcher inside the managed venv layout is swapped for the same-named file in
+the tree `respawn_executable()` returns (`_launcher_in_current_tree`), as the dashboard
+restart does. Without it an agent shell's `kirocrew-bin` link, or the run-marker
+launcher a remote crew's update uses, brought back the superseded tree after an update.
+Any launcher outside the layout is spawned as given.
+
 The marker is written for **every** dashboard-serving gateway, including a
 source-tree `python -m kiro_crew` launch with no console script beside
 `sys.executable`: in that case the `.bin` file is written empty, which is inert
