@@ -979,7 +979,8 @@ then keeps the current URL or skips, as for a blank answer.
 `_SetupAborted`, `_setup` prints the reason, `Not finished:` with the running
 step and every step after it, and the `kirocrew setup` command to run again,
 carrying the `--agent-only`, `--clean`, `--slack` and `--whatsapp` flags this run
-was given. Setup exits as before; only the message is longer.
+was given, then exits with code 1, so a script running `kirocrew setup < /dev/null`
+sees that setup did not finish.
 
 ### Slack credentials are checked before they are stored
 
