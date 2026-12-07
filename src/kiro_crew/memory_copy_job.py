@@ -892,6 +892,48 @@ def take_note(store: Any, job_id: str) -> dict | None:
         return {"card_id": row[0], "to": row[1], "sender": row[2]}
 
 
+def note_card(store: Any, job_id: str) -> str | None:
+    """The card id of *job_id*'s sender note, told or not; ``None`` without one. Read-only."""
+    with _reading(store) as db:
+        if not _has_table(db, "memory_copy_job_notes"):
+            return None
+        row = db.execute(
+            "SELECT card_id FROM memory_copy_job_notes WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+
+#: Every copy a job made, with the receipt an undo checks it against.
+_ITEMS_SQL = (
+    "SELECT kind, id, copy_id, revision, surface, crew, scope, session_key "
+    "FROM memory_copy_job_items WHERE job_id = ?"
+)
+
+
+def live_copies(store: Any, job_id: str) -> int:
+    """How many of *job_id*'s copies are in *store* now as the job wrote them.
+
+    A copy an undo forgot, one deleted since, and one edited since are not
+    counted: the same check an undo makes before it forgets a copy.
+    """
+    from kiro_crew import memory_edit as edit
+
+    with store._db_lock, edit._read_snapshot(store):
+        db = store.db
+        if not _has_table(db, "memory_copy_job_items"):
+            return 0
+        wrote = {(r["kind"], r["copy_id"]): r for r in db.execute(_ITEMS_SQL, (job_id,))}
+        if not wrote:
+            return 0
+        rows = edit._rows(store, edit._query({}), list(wrote))
+        return sum(
+            1
+            for row in rows
+            if (row["kind"], row["id"]) in wrote
+            and _unchanged(store, row, wrote[(row["kind"], row["id"])])
+        )
+
+
 # ── Undo ──────────────────────────────────────────────────────────────────────
 
 _SET = "version = version + 1, revision = revision + 1, updated_at = ?"

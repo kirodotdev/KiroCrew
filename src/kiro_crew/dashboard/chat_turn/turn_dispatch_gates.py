@@ -194,7 +194,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
             from kiro_crew.context_blocks import render_memory_received
             from kiro_crew.dashboard import memory_send_notice
 
-            _received, _dropped = memory_send_notice.take_unreported(slot.key)
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
             if _received or _dropped:
                 _request_prefix_context += render_memory_received(_received, _dropped)
                 turn._request_prefix_context = _request_prefix_context

@@ -73,6 +73,12 @@ describe('the line', () => {
     )
   })
 
+  it('draws nothing once an undo has left none of the send’s copies', () => {
+    expect(readMemoryReceivedRef(row({ status: 'undone' }))).toBeNull()
+    const { container } = renderRow(row({ status: 'undone' }))
+    expect(container.textContent).toBe('')
+  })
+
   it('draws nothing for a malformed row', () => {
     const { container } = renderRow(row({ count: 'many' }))
     expect(container.textContent).toBe('')

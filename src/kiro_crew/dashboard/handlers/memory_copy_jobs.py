@@ -23,6 +23,7 @@ from aiohttp import web
 from kiro_crew import memory_copy_job as jobs
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard import memory_copy_scheduler as scheduler
+from kiro_crew.dashboard import memory_send_notice
 
 from ._shared import (
     _admin_store,
@@ -457,6 +458,8 @@ async def api_memory_copy_job_undo(request: web.Request) -> web.Response:
     except (ValueError, OSError, sqlite3.Error):
         return copy_unavailable(target)
     if not job.get("stale"):
+        # A send's receiver that has not heard of these copies yet will not now.
+        memory_send_notice.forget_job(str(job.get("target_store") or target), job_id)
         scheduler.wake(request.app["state"], target, job_id)
     await _audit(
         request,

@@ -245,11 +245,30 @@ async def _owner(request: web.Request, handler):
 
 
 class _Slot:
+    key = "alice-thread"
+
     def __init__(self) -> None:
         self.rows: list[tuple[str, str, dict]] = []
+        # The transcript rows as the chat keeps them, for a row patched later.
+        self.messages: list[dict[str, Any]] = []
 
     def append(self, role, text, _css, meta=None):
         self.rows.append((role, text, meta or {}))
+        row = {
+            "role": role,
+            "content": text,
+            "ts": str(len(self.messages)),
+            "meta": dict(meta or {}),
+        }
+        self.messages.append(row)
+        return row
+
+    def update_message(self, ts, meta=None, mid=None):
+        for row in self.messages:
+            if row["ts"] == ts:
+                row["meta"] = meta
+                return row
+        return None
 
 
 async def _client(env, store: CardStore) -> TestClient:
@@ -349,6 +368,26 @@ def alice_chat(monkeypatch):
     )
     yield slot
     memory_send_notice.reset()
+
+
+@pytest.fixture
+def live(env, monkeypatch):
+    """Delivery reads the receiver's store from the test's tiers."""
+
+    async def tier(_state, name):
+        return env.tiers.get(name)
+
+    monkeypatch.setattr(memory_send_notice, "_tier", tier)
+
+    async def deliver():
+        return await memory_send_notice.take_live(env.state, "alice-thread")
+
+    return deliver
+
+
+def _line(chat: _Slot) -> dict:
+    ((row,),) = [[m for m in chat.messages if m["role"] == "card"]]
+    return row["meta"]["card"]
 
 
 @pytest.mark.asyncio
@@ -469,6 +508,10 @@ async def test_undo_is_the_copy_jobs_own(env, card_store, alice_chat):
     assert status == 200
     await _run_scheduler(env)
     assert (await asyncio.to_thread(_alice_keys, env)) == set()
+    # Alice had not had a turn since the copy: she is not told of copies now undone.
+    # The line in her chat stays; it said what arrived.
+    assert memory_send_notice.take_unreported("alice-thread") == ([], 0)
+    assert len(alice_chat.rows) == 1
 
 
 @pytest.mark.asyncio
@@ -813,3 +856,139 @@ async def test_a_cold_store_is_loaded_off_the_loop_before_the_outcome_is_written
     reread = CardStore(card_store._path, clock=Clock())
     await reread.warm()
     assert reread.get(rec["id"])["result"]["receiver_notice"]["outcome"] == "posted"
+
+
+# ── what stays true between the send and the receiver's next turn ──
+#
+# The block is queued when the copy ends and delivered at the receiver's next
+# turn; the line is written when the copy ends. Each test is one row of the
+# table in the PR body: an event in between, then what the block names and what
+# the line shows.
+
+
+async def _sent(env, card_store, *, skip=(2,), ids=None) -> dict[str, Any]:
+    """A send of the ticked rows, copied to its end; the card as it is after."""
+    rec = await _propose(
+        env, card_store, _params(ids or _seed(env.tiers["member-bob"]), skip=list(skip))
+    )
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, rec)
+    finally:
+        await client.close()
+    assert status == 200
+    await _run_scheduler(env)
+    return card_store.get(rec["id"])
+
+
+async def _undo(env, card_store, rec, *, run_scheduler=True) -> None:
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, card_store.get(rec["id"]), op="undo")
+    finally:
+        await client.close()
+    assert status == 200
+    if run_scheduler:
+        await _run_scheduler(env)
+
+
+@pytest.mark.asyncio
+async def test_an_undo_pressed_before_the_turn_takes_the_block_back_at_once(
+    env, card_store, alice_chat, live
+):
+    rec = await _sent(env, card_store)
+    # Pressed, and the undo has not removed a copy yet: only the withdrawal stops it.
+    await _undo(env, card_store, rec, run_scheduler=False)
+    assert await live() == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_full_undo_leaves_no_block_and_hides_the_line(env, card_store, alice_chat, live):
+    rec = await _sent(env, card_store)
+    assert _line(alice_chat)["count"] == 2
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"]
+    tier = env.tiers["member-alice"]
+    head = jobs.header(tier, job_id)
+    # Started on the store, not through the card: no withdrawal, so delivery's
+    # own count is what keeps the block from naming copies that are gone.
+    jobs.start_undo(tier, job_id, head["run"], head["store_epoch"])
+    await _run_scheduler(env)
+    assert (await asyncio.to_thread(_alice_keys, env)) == set()
+    assert await live() == ([], 0)
+    assert _line(alice_chat)["status"] == "undone"
+
+
+@pytest.mark.asyncio
+async def test_a_copy_edited_before_the_turn_is_not_named(env, card_store, alice_chat, live):
+    await _sent(env, card_store)
+    assert (
+        env.tiers["member-alice"].set_semantic("project.db", "postgres 15", 0.8, "user_explicit")
+        is None
+    )
+    (told,), dropped = await live()
+    assert (told["copied"], dropped) == (1, 0)
+    assert "- 1 added from bob" in render_memory_received([told])
+    assert _line(alice_chat).get("status") != "undone"
+
+
+@pytest.mark.asyncio
+async def test_a_copy_deleted_before_the_turn_is_not_named(env, card_store, alice_chat, live):
+    await _sent(env, card_store)
+    assert env.tiers["member-alice"].delete_semantic("project.ci", "user_explicit")
+    (told,), _dropped = await live()
+    assert told["copied"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_second_send_before_the_turn_is_told_as_its_own_true_set(
+    env, card_store, alice_chat, live
+):
+    ids = _seed(env.tiers["member-bob"])
+    await _sent(env, card_store, ids=ids)
+    await _sent(env, card_store, skip=(0, 1), ids=ids)
+    sets, _dropped = await live()
+    assert [s["copied"] for s in sets] == [2, 1]
+    assert [row["meta"]["card"]["count"] for row in alice_chat.messages] == [2, 1]
+
+
+@pytest.mark.asyncio
+async def test_an_undo_after_the_turn_hides_the_line_and_tells_nothing_more(
+    env, card_store, alice_chat, live
+):
+    rec = await _sent(env, card_store)
+    (told,), _dropped = await live()
+    assert told["copied"] == 2
+    await _undo(env, card_store, rec)
+    # shortcut: the agent already heard of the copies and is not told they left.
+    assert await live() == ([], 0)
+    assert _line(alice_chat)["status"] == "undone"
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_restart_drops_the_unheard_block_and_keeps_a_true_line(
+    env, card_store, alice_chat, live
+):
+    rec = await _sent(env, card_store)
+    memory_send_notice.reset()  # the queue lives in the gateway process
+    assert await live() == ([], 0)
+    assert _line(alice_chat).get("status") != "undone"
+    # The card store and the transcript outlive the process: a later undo still
+    # finds the line and hides it.
+    await _undo(env, card_store, rec)
+    assert _line(alice_chat)["status"] == "undone"
+
+
+@pytest.mark.asyncio
+async def test_an_undo_stopped_part_way_names_only_the_copies_still_there(
+    env, card_store, alice_chat, live
+):
+    rec = await _sent(env, card_store)
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"]
+    tier = env.tiers["member-alice"]
+    head = jobs.header(tier, job_id)
+    started = jobs.start_undo(tier, job_id, head["run"], head["store_epoch"])
+    # One copy forgotten, then the undo stops there (one step of one row).
+    jobs.undo_group(tier, job_id, started["version"], 1)
+    (told,), _dropped = await live()
+    assert told["copied"] == 1
+    assert _line(alice_chat).get("status") != "undone"

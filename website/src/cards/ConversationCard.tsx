@@ -146,7 +146,8 @@ export function readMemoryReceivedRef(m: Pick<ChatMessage, 'role' | 'meta'>): Me
   const raw = (m.meta as { card?: unknown } | undefined)?.card
   if (!raw || typeof raw !== 'object') return null
   const c = raw as Record<string, unknown>
-  if (c.surface !== 'received') return null
+  // An Undo that left none of the send's copies marks the row undone: no line.
+  if (c.surface !== 'received' || c.status === 'undone') return null
   const id = str(c.id, 64)
   const count = c.count
   if (!id || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null

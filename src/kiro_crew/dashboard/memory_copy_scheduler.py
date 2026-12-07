@@ -509,6 +509,10 @@ class CopyScheduler:
             self._done(key)
             if after["phase"] in ("done", "ended"):
                 await self._tell_receiver(tier, after)
+            elif after["phase"] in ("undone", "undo_ended"):
+                from kiro_crew.dashboard import memory_send_notice
+
+                await memory_send_notice.hide_line_after_undo(self._state, tier, after)
 
     async def _tell_receiver(self, tier: Any, job: dict) -> None:
         """Tell the receiving bot once that a ``memory.send`` card's copy ended."""

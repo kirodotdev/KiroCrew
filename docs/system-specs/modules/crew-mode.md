@@ -3810,7 +3810,14 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   and epoch the Send returned), so a copy the receiver edited since is kept. Undo reads
   nothing of the source or the sender, so it works after the sender is rebound or
   deleted; an Undo the job answers `stale` (it did not start) is a failed step, so the
-  card keeps its Undo. The card's Undo follows the job as it is now (its current run
+  card keeps its Undo. The block stays true until it is heard: delivery
+  (`memory_send_notice.take_live`) counts the job's copies again, the check an undo
+  makes (`memory_copy_job.live_copies`: still there, as the job wrote them), names
+  only those, and drops a set with none left or whose store cannot be read. An Undo
+  that starts takes the job's block back at once (`forget_job`), and an Undo that
+  leaves none of the copies marks the line `undone`, which draws nothing
+  (`hide_line_after_undo`). shortcut: a bot that already heard of the copies is not
+  told they left. The card's Undo follows the job as it is now (its current run
   and epoch, `REQ_CARD_MEMORY_SEND_UNDO`), and a job already undone from the Memory
   page settles it as undone. The receiver is found by its persisted identity (`member_slug`),
   and at most 12 unheard sets wait per chat (256 chats per gateway); a set dropped

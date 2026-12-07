@@ -565,3 +565,17 @@ def memory_received_row(slot_key: str, sender: str, arrived: int) -> tuple[str, 
     # ``_row_meta`` drops a falsy field; a count of 0 is still a count.
     meta["card"]["count"] = arrived
     return content, meta
+
+
+def hide_received_row(state: Any, slot: Any, item_id: str) -> None:
+    """Mark a received row ``undone``: an Undo left none of its copies, and the
+    dashboard draws no line for it. Never raises."""
+    try:
+        row = find_row(slot, SURFACE_RECEIVED, item_id)
+        if (
+            row is not None
+            and ((row.get("meta") or {}).get("card") or {}).get("status") != "undone"
+        ):
+            _patch_row(state, slot, row, {"status": "undone"})
+    except Exception:
+        logger.warning("could not hide a received row in its conversation", exc_info=True)

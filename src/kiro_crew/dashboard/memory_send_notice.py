@@ -13,6 +13,12 @@ from its transcript first, the way a goal check-in loads it, so the row lands
 there. Nothing here starts a turn. The block waits in this gateway process until the bot's
 next turn, the way change-card outcomes do; a gateway that restarts first loses the
 block, and the row in the chat stays.
+
+Both stay true after the send. The block is checked when it is delivered
+(:func:`take_live`): it names only the copies still in the bot's memory as the job
+wrote them, and a set none of whose copies are left is dropped. An Undo that
+starts takes the job's set back at once (:func:`forget_job`), and an Undo that
+leaves none of the copies hides the line (:func:`hide_line_after_undo`).
 """
 
 from __future__ import annotations
@@ -102,7 +108,15 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
 
     # One line, brackets defused: the same guard the receiver's block applies.
     sender = _card_text(await asyncio.to_thread(_sender_label, str(note.get("sender") or "")))
-    payload = {"sender": sender, **counts}
+    # The job the set came from: an Undo of it takes the set back (``forget_job``),
+    # and delivery counts its copies again (``take_live``).
+    payload = {
+        "sender": sender,
+        **counts,
+        "job": _job_key(job.get("target_store"), job.get("job_id")),
+        "store": str(job.get("target_store") or ""),
+        "job_id": str(job.get("job_id") or ""),
+    }
     with _lock:
         entry = _pending.setdefault(slot_key, {"sets": [], "dropped": 0})
         waiting = entry["sets"]
@@ -141,10 +155,17 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
                 return {"outcome": "chat_replaced", "chat": slot_key}
         content, meta = chat_cards.memory_received_row(slot_key, sender, _arrived(counts))
         slot.append(chat_cards.ROLE_CARD, content, "msg msg-card", meta=meta)
+        row_id = str(meta["card"]["id"])
     except Exception as exc:  # noqa: BLE001 -- the copy is committed; only the row is lost
         logger.debug("memory received notice append failed", exc_info=True)
         return {"outcome": "append_failed", "chat": slot_key, "detail": type(exc).__name__}
-    return {"outcome": "posted", "chat": slot_key, "slot": str(getattr(slot, "key", ""))}
+    # ``row``: the line's id, so an Undo that leaves none of the copies can hide it.
+    return {
+        "outcome": "posted",
+        "chat": slot_key,
+        "slot": str(getattr(slot, "key", "")),
+        "row": row_id,
+    }
 
 
 async def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]) -> None:
@@ -172,6 +193,23 @@ async def record_on_card(state: Any, note: dict, job: dict, told: dict[str, str]
         logger.debug("memory send notice outcome not recorded", exc_info=True)
 
 
+def _job_key(store: Any, job_id: Any) -> str:
+    return f"{store or ''}:{job_id or ''}"
+
+
+def forget_job(store: str, job_id: str) -> None:
+    """Take back the unheard set a copy job queued, once its Undo has started.
+
+    The bot has not been told yet, and the copies are on their way out, so its next
+    turn must not hear that they are in its memory. The line in its chat stays: it
+    said what arrived, which was true.
+    """
+    key = _job_key(store, job_id)
+    with _lock:
+        for entry in _pending.values():
+            entry["sets"] = [held for held in entry["sets"] if held.get("job") != key]
+
+
 def take_unreported(slot_key: str) -> tuple[list[dict[str, Any]], int]:
     """The sets *slot_key*'s bot has not heard of yet, and how many more were dropped
     unread; marks them all heard."""
@@ -180,3 +218,84 @@ def take_unreported(slot_key: str) -> tuple[list[dict[str, Any]], int]:
     if entry is None:
         return [], 0
     return entry["sets"], int(entry["dropped"])
+
+
+async def _tier(state: Any, store: str) -> Any:
+    from kiro_crew.dashboard.handlers._shared import vector_memory_for_store
+    from kiro_crew.memory_stores import named_store_or_empty
+
+    return await vector_memory_for_store(state, named_store_or_empty(store))
+
+
+async def take_live(state: Any, slot_key: str) -> tuple[list[dict[str, Any]], int]:
+    """:func:`take_unreported`, with each set's added count read again now.
+
+    The block was queued when the copy ended and is delivered at the bot's next
+    turn; in between an undo, a delete or an edit can take copies away. Each set
+    says how many of its job's copies are in the bot's memory now as the job wrote
+    them (``memory_copy_job.live_copies``), and a set with none left is dropped. A
+    set whose copies cannot be read is dropped too: the block never says a memory
+    is there that may not be.
+    """
+    from kiro_crew import memory_copy_job as jobs
+
+    sets, dropped = take_unreported(slot_key)
+    live: list[dict[str, Any]] = []
+    for held in sets:
+        try:
+            tier = await _tier(state, str(held.get("store") or ""))
+            left = (
+                0
+                if tier is None
+                else await asyncio.to_thread(jobs.live_copies, tier, str(held.get("job_id") or ""))
+            )
+        except Exception:  # noqa: BLE001 -- unread is not told
+            logger.debug("memory received set dropped: its copies could not be read", exc_info=True)
+            continue
+        if left > 0:
+            live.append({**held, "copied": min(left, int(held.get("copied") or 0))})
+    return live, dropped
+
+
+async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
+    """Hide the received line of *job*'s send once an Undo has left none of its copies.
+
+    The line said "N memories arrived"; with every one of them gone it would say
+    something untrue. It is hidden in place (``chat_cards.hide_received_row``), found
+    through the card that started the send (``result.receiver_notice``). An Undo
+    that kept some copies leaves the line. Never raises.
+    """
+    from kiro_crew import memory_copy_job as jobs
+    from kiro_crew.dashboard import chat_cards
+    from kiro_crew.dashboard.change_cards import card_store_for
+    from kiro_crew.shared_crew.memory_changes import slot_for_session
+
+    try:
+        job_id = str(job.get("job_id") or "")
+        card_id = await asyncio.to_thread(jobs.note_card, tier, job_id)
+        if not card_id or await asyncio.to_thread(jobs.live_copies, tier, job_id) > 0:
+            return
+        store = card_store_for(state)
+        await store.warm()
+        card = store.get(card_id) or {}
+        told = (card.get("result") or {}).get("receiver_notice") or {}
+        chat, row = str(told.get("chat") or ""), str(told.get("row") or "")
+        if told.get("outcome") != "posted" or not chat or not row:
+            return
+        if slot_for_session(state, chat) is None:
+            from kiro_crew.dashboard.goal_reminder import _load_thread
+
+            if await _load_thread(state, chat):
+                return
+        slot = slot_for_session(state, chat)
+        if slot is None:
+            return
+        if getattr(slot, "window_pending", False) is True:
+            from kiro_crew.dashboard.state import load_window_off_loop
+
+            await load_window_off_loop(slot)
+            if slot_for_session(state, chat) is not slot:
+                return
+        chat_cards.hide_received_row(state, slot, row)
+    except Exception:  # noqa: BLE001 -- the undo is committed; only the line stays
+        logger.debug("received line not hidden after an undo", exc_info=True)
