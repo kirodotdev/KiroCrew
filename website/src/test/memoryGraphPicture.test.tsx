@@ -65,6 +65,12 @@ describe('whether a box took a drawn memory', () => {
     expect(boxHoldsDot(p, [NaN, NaN, NaN, NaN])).toBe(false)
     expect(boxHoldsDot({ ...p, ids: [], kinds: new Uint8Array(0), xs: new Float64Array(0), ys: new Float64Array(0) }, [-1, -1, 1, 1])).toBe(false)
   })
+  it('takes a memory where its disc is drawn, shift included, not where the layout placed it', () => {
+    // The disc is drawn 3 to the right: A shows at (3, 0) and B at (3.5, 0.5).
+    const moved = picture('s', { shifts: Float64Array.from([3, 0]) })
+    expect(boxHoldsDot(moved, [2.9, -0.1, 3.1, 0.1])).toBe(true)
+    expect(boxHoldsDot(moved, [-0.1, -0.1, 0.6, 0.6])).toBe(false)
+  })
   it('takes only the kinds asked for, and with a search only what it lit', () => {
     expect(boxHoldsDot(p, [-1, -1, 1, 1], ['fact'])).toBe(true)
     expect(boxHoldsDot(p, [-1, -1, 1, 1], ['lesson'])).toBe(false)

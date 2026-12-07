@@ -264,11 +264,11 @@ export function dotsInBox(p: Picture, box: GraphBbox | null, kinds?: string[]): 
  *  included), among `among` only when given (the ids a search lit). A box that
  *  is not a number holds nothing. */
 export function boxHoldsDot(p: Picture, box: GraphBbox, kinds?: string[], among?: { has(id: string): boolean }): boolean {
-  for (let i = 0; i < p.ids.length; i++) {
-    const x = p.xs[i], y = p.ys[i]
-    if (!(x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3])) continue
-    if (kinds && !kinds.includes(KINDS[p.kinds[i]])) continue
-    if (!among || among.has(p.ids[i])) return true
+  // Where each dot is drawn, its disc's shift included, as the box was drawn over it.
+  for (const r of pictureRows(p)) {
+    if (!(r.x >= box[0] && r.x <= box[2] && r.y >= box[1] && r.y <= box[3])) continue
+    if (kinds && !kinds.includes(r.kind)) continue
+    if (!among || among.has(r.id)) return true
   }
   return false
 }
