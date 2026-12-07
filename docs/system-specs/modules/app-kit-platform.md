@@ -5727,7 +5727,7 @@ no-UI placeholder: the entry is optional, never defaulted.
 Because the module runs in the dashboard's own origin, with the owner's session,
 an operator can choose to stop reading its scripts (`.js`, `.mjs`) from the app's
 tree, which a sandboxed process can write: with `agent.apps_ui_protected_copy`
-on (off by default, which keeps reading the tree) the route serves them from the
+on (the default; off keeps reading the tree) the route serves them from the
 gateway's copy. The gateway takes that copy either way, so turning the setting on
 works at once. It copies them to `member-records/app-ui/<app>/`
 (masked in every sandbox mode) inside its own transactions: an install or update

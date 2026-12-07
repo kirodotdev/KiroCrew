@@ -34,6 +34,15 @@ def _browser_only(**extra):
     return {"name": "ghost", "version": "1.0.0", "ui": dict(_UI), "iconPath": "ui/x.svg", **extra}
 
 
+@pytest.fixture(autouse=True)
+def _live_tree_scripts(monkeypatch):
+    """These tests cover serving from the app's folder, which is what the protected
+    copy setting turns on or off; the copy itself is covered in test_protected_app_ui."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: False)
+
+
 @pytest.fixture(name="no_confinement")
 def no_confinement_fixture(monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.agent_confinement_evidence", lambda: None)

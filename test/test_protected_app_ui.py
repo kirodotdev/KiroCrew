@@ -27,17 +27,6 @@ INSTALLED = b"export default () => 'installed'\n"
 CHANGED = b"export default () => 'changed on disk'\n"
 
 
-@pytest.fixture(autouse=True)
-def _protected_copy_on():  # type: ignore[no-untyped-def]
-    """Every test here is about the opt-in protected copy, so it is switched on;
-    the default (off) is pinned by the two tests that patch it back."""
-    from kiro_crew.apps import protected_app_ui
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(protected_app_ui, "enabled", lambda: True)
-        yield
-
-
 def _source_with_ui(tmp_path, *, name="test-app", version="1.0.0", body=INSTALLED):
     src = _make_app_source(
         tmp_path / version, name=name, version=version, ui={"entry": "index.mjs"}
@@ -441,7 +430,20 @@ def test_off_by_default_an_uninstall_goes_ahead_when_the_mark_cannot_be_written(
     assert not (app_dir("test-app") / "installed.json").exists()
 
 
-def test_the_config_setting_is_off_by_default(app_home):
+def test_a_fresh_config_has_the_protected_copy_on(app_home):
+    from kiro_crew.apps import protected_app_ui
     from kiro_crew.config.loader import KiroCrewConfig
 
+    assert KiroCrewConfig.load().agent.apps_ui_protected_copy is True
+    assert protected_app_ui.enabled() is True
+
+
+def test_an_explicit_stored_false_is_respected(app_home):
+    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    cfg.agent.apps_ui_protected_copy = False
+    cfg.save()
     assert KiroCrewConfig.load().agent.apps_ui_protected_copy is False
+    assert protected_app_ui.enabled() is False
