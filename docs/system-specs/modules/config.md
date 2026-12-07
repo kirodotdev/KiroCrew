@@ -5714,7 +5714,7 @@ reader's own validator for a free-text key in `_TEXT_CHECKS` (`timezone` must pa
 again, including a later release's default (the agent's memory line for it says
 `reset config <path> to its default`, from `change_card_catalog.describe_manual_change`); it is refused for a curated key, whose
 guards a removal could step around, unless its entry sets `resettable` (only
-`memory.pinned_memory`, whose Advanced row then keeps its Reset), and together with `if_unset`. Owner gate, SEL
+`memory.pinned_memory`; its Advanced row is a link to the Settings -> Memory switch and has no Reset of its own), and together with `if_unset`. Owner gate, SEL
 audit, overlay refusal, write lock and hot-apply are the route's own and apply
 unchanged.
 
