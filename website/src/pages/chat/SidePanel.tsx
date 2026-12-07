@@ -288,6 +288,13 @@ interface SidePanelProps {
    *  Members page calls Files "Workspace": there it is the mate's own
    *  directory). Only the displayed title changes; the tab id stays the kind. */
   viewTitles?: Partial<Record<ViewKind, string>>
+  /** More sessions whose agent browser the Preview tab shows, besides `slot`.
+   *  The Members page passes the Bot's own sessions, whose browsing its
+   *  thread draws no card for. */
+  browserFollowKeys?: readonly string[]
+  /** The display titles of `browserFollowKeys`, by key: the big view's header
+   *  names the session whose browser it shows. */
+  browserFollowTitles?: Readonly<Record<string, string>>
   /** Pin Summary (`dashboard.side_panel_pin_summary`); see `usePinnedViews`. */
   pinSummary?: boolean
   /** Reports the tab the strip actually SHOWS whenever it changes — the stored
@@ -340,7 +347,7 @@ export default function SidePanel({
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -1318,6 +1325,8 @@ export default function SidePanel({
                 // editor answer Escape and Cmd+S.
                 tab={t} active={isActive && !panelHidden}
                 slot={slot}
+                browserFollowKeys={browserFollowKeys}
+                browserFollowTitles={browserFollowTitles}
                 onClose={() => handleCloseTab(t.id)}
                 onPanelHandle={registerPanelHandle}
                 onContentChange={(c) => patchTab(t.id, { content: c, placeholder: undefined })}
