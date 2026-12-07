@@ -212,20 +212,19 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
 #: that one file and nothing new loads.
-#: Raised by 3 for every server: the ssh-to-self floor adds
-#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse) and
-#: ``shell_normalizer_protected`` (the protected-substitution reader), which load through
+#: Raised by 2 for every server: the ssh-to-self floor adds
+#: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), which loads through
 #: ``_OWNERS`` when the floor is imported, before tool listing, and ``argv_floor_ssh_case``,
 #: which holds the ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay
 #: under the line cap.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 526,
-    "mcp-cron": 389,
-    "mcp-guide": 383,
-    "mcp-mate": 386,
-    "mcp-work": 385,
-    "mcp-panel": 460,
-    "mcp-dashboard": 387,
+    "mcp-core": 525,
+    "mcp-cron": 388,
+    "mcp-guide": 382,
+    "mcp-mate": 385,
+    "mcp-work": 384,
+    "mcp-panel": 459,
+    "mcp-dashboard": 386,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

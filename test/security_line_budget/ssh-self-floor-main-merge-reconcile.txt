@@ -1,7 +1,0 @@
-+5
-Merging live main (#43942 echo-output transport check, #45140 reading every command after a
-quoted here-document) into the ssh-to-self floor reconciled the shared security modules:
-_CASE_BODY_KEYWORDS is single-sourced in argv_floor_self and imported by argv_floor_ssh_case,
-all three shell_commands kwargs were kept, and the facade imports were adjusted. These few net
-lines sit on top of the executed-scripts descent already accounted by ssh-self-executed-scripts.txt
-(+1760), so the floor's own net under src/kiro_crew/security/*.py is +1765 in total.

@@ -63,9 +63,6 @@ from .shell_normalizer_programs import (  # noqa: F401  (also re-exported for im
     _PYTHON_OPERAND_FLAGS,
     _PYTHON_PROGRAM_RE,
 )
-from .shell_normalizer_protected import (  # noqa: F401  (also re-exported for importers)
-    _protected_name_in_substitution,
-)
 from .shell_normalizer_quote_pairs import (  # noqa: F401  (also re-exported for importers)
     _drop_empty_quote_pairs,
     _drop_token_empty_pairs,
