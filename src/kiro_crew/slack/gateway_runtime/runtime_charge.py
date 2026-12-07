@@ -152,7 +152,9 @@ def _record_delivered_success(job: CronJob, tally: _GateTally, stopped: str) -> 
     """Record a cron agent run's success once its delivery returns.
 
     Both cron agent paths call this after ``_deliver_cron_agent_result``
-    returns, never before: a delivery error that escapes it reaches the run's
+    returns, never before, and the single-agent path only once its closing
+    session reset returned too, as a sequence's resets come before it delivers:
+    a delivery or reset error that escapes reaches the run's
     failure handler, which charges it by its usual rules, and a success
     recorded first would reset the streak that charge adds to. A job whose
     delivery failed that way on every run would then read one failure forever
