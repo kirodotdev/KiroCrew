@@ -1372,6 +1372,8 @@ class ContinuationCoordinator(ManagerComponent):
                     parent_session_key=info.parent_session_key,
                     agent=info.agent,
                     cwd=cwd,
+                    # The run's own turn budget, as a restart resume and a retry pass it.
+                    max_turns=info.max_turns,
                     # The turn that asked for this follow-up, pinned when it was
                     # queued. This dispatch runs after the continued run finished, so
                     # the asking ordinal is not readable here. Several queued messages
