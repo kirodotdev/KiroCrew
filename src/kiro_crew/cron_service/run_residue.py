@@ -106,8 +106,13 @@ def prune_stale_run_transcripts(
             if key in active_keys:
                 continue
             removed += _remove_if_finished_run(log, key, active_keys)
-    if removed:
-        logger.info("Pruned %d finished cron run transcript(s)", removed)
+    # Every pass is logged, an empty one too, so an operator can see it ran.
+    logger.info(
+        "Cron run transcript prune: removed %d of %d run transcript(s) in %s",
+        removed,
+        sum(len(runs) for runs in by_job.values()),
+        os.fspath(log._dir),
+    )
     return removed
 
 
