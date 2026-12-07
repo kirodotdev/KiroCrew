@@ -49,7 +49,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.platform_compat import is_link_or_junction, remove_with_retry
@@ -163,6 +163,41 @@ def clean_url(url: object) -> str:
     except ValueError:
         return ""
     return kept[:MAX_URL_CHARS]
+
+
+def clean_title(title: object, url: object) -> str:
+    """A page title with what :func:`clean_url` drops from *url* cut out of it.
+
+    A page without a ``<title>`` is titled with its own address, so a form sent
+    with GET puts its fields (a password among them) in the title too. Where the
+    title shows *url*'s host and path, the user info before them and everything
+    from a ``?`` or ``#`` after them to the title's end are cut, whatever their
+    spelling (decoded, truncated), and so are the ``;`` parameters of each path
+    segment, which :func:`clean_url` drops too. A segment may show encoded or
+    decoded. *url* may already be clean.
+    """
+    text = title if isinstance(title, str) else ""
+    place = clean_url(url)
+    # One trailing "/" only: the pattern's optional "/" stands for it, and the
+    # empty segments before it (``/signin//``) must still be matched.
+    base = place.split("://", 1)[-1].removesuffix("/")
+    if not text or not base:
+        return text
+    # A decoded parameter may hold a space, so only the URL's own separators end it.
+    params = r"(?:;[^/?#]*)?"
+    host, *segments = base.split(_URL_SEP)
+    # One literal per distinct spelling, and none that could run into the next
+    # segment: equal or overlapping alternatives backtrack exponentially on a miss.
+    spellings = (
+        dict.fromkeys((seg, dec) if not set(dec) & set("/;?#") else (seg,))
+        for seg, dec in ((s, unquote(s)) for s in segments)
+    )
+    path = "".join(f"/(?:{'|'.join(map(re.escape, alts))}){params}" for alts in spellings)
+    shown = re.compile(
+        rf"(?:[^\s@/]*@)?{re.escape(host)}{path}(/?){params}(?:[?#].*)?",
+        re.IGNORECASE | re.DOTALL,
+    )
+    return shown.sub(lambda m: base + m.group(1), text)
 
 
 def sanitize_args(op: str, args: Mapping[str, Any] | None, *, secret: bool = False) -> dict:

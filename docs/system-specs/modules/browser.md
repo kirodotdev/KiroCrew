@@ -1012,7 +1012,13 @@ tested on a fake clock.
 `headless`, `step`, `steps`, `rung`, `fps`, `turn_over`, `tab`, `loop`,
 `handback_options`, `ask`, `aim` once something aimed, and
 `started_at_ms`/`ended_at_ms`, the turn's wall-clock start and end in epoch ms, 0
-while not yet). A newly
+while not yet). `url` is the recordings' `clean_url` of the page's address (no
+user and password, query or fragment). `title` is cut wherever it shows that
+address: no user info before it, no `;` path parameters in it, nothing from a
+`?` or `#` after it
+(`clean_title`, re-applied when the address changes). A GET form puts its
+fields, a password among them, in the address, and an untitled page is titled
+with it. A newly
 connected owner socket is sent each open chat's last published event
 (`LiveHub.snapshot_events`, from `dashboard/ws.py`), so a reloaded tab shows the
 card, a waiting quick ask included, without waiting for a change. The card takes
