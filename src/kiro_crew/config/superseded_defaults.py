@@ -671,7 +671,7 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         dotted_key="agent.apps_ui_protected_copy",
         old_default=False,
         new_default=True,
-        changed_in="PRNUM",
+        changed_in="#48798",
         note=(
             "this setting serves app UI scripts from a copy no sandboxed process can "
             "write; to turn it on, run `kirocrew config set agent.apps_ui_protected_copy "
