@@ -239,6 +239,17 @@ def _is_fault_terminal(stop_reason: str) -> bool:
     return stop_reason == STOP_REASON_REFUSAL or stop_reason.startswith(_ERROR_STOP_PREFIX)
 
 
+def _is_error_terminal(stop_reason: str) -> bool:
+    """The ``error:`` family the ACP layer synthesises, bar a failed compaction.
+
+    A failed compaction is left out because the ACP compaction-status path has
+    already told the user, so a second notice would repeat it.
+    """
+    return stop_reason.startswith(_ERROR_STOP_PREFIX) and stop_reason != (
+        STOP_REASON_COMPACTION_FAILED
+    )
+
+
 def empty_turn_notice(
     accumulated: str,
     *,
@@ -1593,6 +1604,23 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
+                    # An ``error:`` terminal after text: what streamed is the start
+                    # of an answer the turn never finished, and the textless verdict
+                    # above is owed only when nothing streamed. It is the textless
+                    # verdict of a turn that did work, so it never says resend.
+                    # The renderer may word it for its users; the returned text
+                    # keeps the driver's sentence, as the textless verdict does.
+                    self.empty_turn_notice = ""
+                    notice = empty_turn_notice(
+                        "", completed=True, stop_reason=event.stop_reason or "", productive=True
+                    )
+                    await self.renderer.dispatch(
+                        OutputEvent(
+                            kind=TEXT_CHUNK, text="\n\n" + self.renderer.localize_notice(notice)
+                        )
+                    )
+                    accumulated += "\n\n" + notice
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice

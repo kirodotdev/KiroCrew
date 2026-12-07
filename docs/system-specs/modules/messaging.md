@@ -403,7 +403,7 @@ and the durable write, so neither files an assistant row the other skipped.
 | stream ended without a terminal | the same flushes the terminal branch runs (the compaction, quoted-marker and steering filters, then the stream redactor — the redactor withholds a whole trailing letter run, so a last chunk of `Done` is still in its buffer) runs first, so the verdict reads the real text and a reply that ended in an exhausted stream is delivered and recorded as a reply; only a genuinely textless exhaustion takes `EMPTY_TURN_NOTICE_UNCLOSED`, or `EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK` when the turn did work — no `DONE` reached the renderer, so the dispatcher hands it one (`stop_reason="error"`, the verdict riding it) BEFORE it judges delivery: the bubble carries the same sentence the row records, and `delivery_failed` reads the fate of that send rather than a turn that had not yet tried to say anything |
 | `cancelled` | `""` — the cancel is the answer; a notice would contradict it |
 | a terminal directive applied (`TurnDriver.terminal_directive_applied`) | `""` — the quiet end IS the reply. The injected `directive_consumer` answers `True` when the applied directive's structured `DirectiveOutcome.ends_turn` is set (`build_directive_consumer` reads it from `apply_session_directive_outcome`); on an inbound channel turn no directive reaches it: `nothing_to_do` is refused there because the driver cannot tell a human's message from a loop's wake (`producer_is_channel` with no self-wake provenance) — the conservative answer, so an inbound turn gets the pre-existing notice rather than silence. A caller that fires a loop's own wake supplies that provenance with `build_directive_consumer(wake_loop_id=...)` (the Slack thread's monitor and prompt-loop wakes do, as `_fire_dashboard_nudge` marks a dashboard wake), and there the quiet end applies. A consumer that answers anything else (`None` from an older one) leaves the verdict as it was. Only a CLEAN terminal consults the flag: a `refusal` or an `error:`-family terminal after the directive keeps its notice (`_is_fault_terminal`) because that fault is still the user's to hear, and a stream that ended without a terminal still takes the unclosed notice, because that fault is the transport's, not the model's |
-| any text at all | `""` |
+| any text at all | `""`; an `error:*` terminal other than `compaction failed` still appends `EMPTY_TURN_NOTICE_ERROR_AFTER_WORK` after the text (as a `TEXT_CHUNK`, like the request-cap sentence, worded through `Renderer.localize_notice`; the returned text keeps the English sentence), so a partial answer is never read as the whole reply. `compaction failed` is left out because the ACP compaction-status path has already told the user |
 
 The sentences live in `messaging/empty_turn_copy.py`, and the dashboard runner's
 own empty-response card (`chat_runner`) reads the same constants, so a channel
@@ -440,7 +440,9 @@ stream that ends with no terminal sends Slack no DONE, so it posts no notice);
 Telegram, like Discord, also lets it past the "earlier segments carried the
 turn" shortcut, because an acked steer seals an empty pre-steer segment. The
 three Chinese-language renderers (Feishu, WeCom,
-Weixin) post it through `messaging.commands.empty_turn_notice_zh`, the
+Weixin) post it, and their `localize_notice` posts the after-text error
+sentence (the pipeline's compaction-retry guard and `TeeRenderer` forward
+that call to the renderer they wrap), through `messaging.commands.empty_turn_notice_zh`, the
 hand-written Chinese copy of every sentence the driver can state, kept beside
 the other `_ZH` replies; the driver's verdict and the `notice` row stay
 English, so only the bubble's language differs. A driver sentence with no
