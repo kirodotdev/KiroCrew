@@ -3159,7 +3159,9 @@ mounted.
 **Sessions** lists every session the Bot dispatched, at any depth: the live
 slots whose `mate_root` is the Bot's DM slot (birth `created_by` alone does not count), merged
 with the Bot's `GET .../crew-workers` answer, which adds closed sessions, the
-ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). While
+ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). That
+answer is re-read on the same slot-store push the Crew tab's list uses
+(`useCrewWorkersPush`) and on its 60 s fallback poll, not on a timer of its own. While
 the Bot's thread is live, the same sessions leave the person's own lists (sidebar,
 Recents, grid, unread counts and a person's `GET /api/chat/slots`; `crewModeView`,
 `crew_mode.list_view`), unless a switch keeps them listed. Two switches do:
