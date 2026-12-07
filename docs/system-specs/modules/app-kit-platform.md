@@ -8469,7 +8469,7 @@ declaration's schema subset cannot say: the exact (method, path) allowlist of th
 a body only on POST and only a JSON object, the decoded body sanitized and then
 redacted before a handler reads it, and the hold of `POST /rotation/arm` for a caller
 whose forwarded `X-Session-Key` is a channel agent's (`channel:...`), refused with 403
-`channel_agent_refused` and audited. An allowed call is answered by the handler the
+(an error code the app defines) and audited. An allowed call is answered by the handler the
 app's own route serves. The core holds
 no row for the tool: no descriptor, handler or `apps`-domain entry, no validation
 schema or allowlist in `validation_parts`, no internal-secret admission of the routes

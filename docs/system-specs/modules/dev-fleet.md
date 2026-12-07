@@ -778,6 +778,13 @@ routes admit only an app token whose app holds their approved exact entry.
    base branch lacks, and the class is pruned through the MANUAL path only.
 3. **Empty + stale** (`empty`) — zero own commits, not dirty, and older than 48 hours.
 
+The fleet row's `shipped` flag (`fleet_state.py`) picks the page's Remove dialog: true
+offers the "PR merged — safe to remove" dialog, false the unmerged-work one. It is true
+only when the PR is merged into the repository's default branch (the PR lookups read
+`baseRefName`, kept as the internal `_base` field), the worktree is positively clean,
+it is not the main worktree, and its head is known. Like the `merged` verdict it does
+not consult `git cherry`, so a clean squash-merged worktree counts as shipped.
+
 Refusal codes: `merged_dirty`, `merged_unverified` (head or PR OID unknown),
 `merged_new_commits` (commits after the PR head), `closed_dirty`, `closed_unverified`,
 `closed_new_commits`, `fresh` (empty but younger than 48h), `active` (own commits),
