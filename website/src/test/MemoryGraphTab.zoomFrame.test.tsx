@@ -80,7 +80,8 @@ async function open(count: number, r: number, marks: number, clusters?: object[]
   const g = cosmos.instances.at(-1)!
   const start = performance.now()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-  vi.advanceTimersByTime(start + 1000)
+  // A whole-millisecond start keeps every frame time exact, so a PAINT_MS step between frames is never 99.999 ms.
+  vi.advanceTimersByTime(Math.ceil(start) + 1000)
   onTestFinished(() => { vi.useRealTimers() })
   const frame = async (ms = 16) => { await act(async () => { vi.advanceTimersByTime(ms); frames.step(performance.now()) }) }
   for (let i = 0; i < 20; i++) await frame()
