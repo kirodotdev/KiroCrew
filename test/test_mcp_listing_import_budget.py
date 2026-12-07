@@ -412,6 +412,7 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
 #: trigger client and the hook graph load on a tool's first call, not with the handlers.
 HANDLER_MODULE_CEILING = {
+    "mcp-computer": 320,
     "mcp-cron": 320,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
@@ -437,6 +438,16 @@ FORBIDDEN_IN_A_SMALL_HANDLER["mcp-cron"] = (
     "kiro_crew.cron_script",
     "kiro_crew.cron_trigger",
     "kiro_crew.hooks",
+)
+
+#: ``mcp-computer`` starts only while Computer Use is on, once per session and sub-agent.
+#: It reads the gateway client and the session-key check from the ``mcp_core_parts`` owners,
+#: so the conversation store and the hook graph stay unloaded.
+FORBIDDEN_IN_A_SMALL_HANDLER["mcp-computer"] = (
+    "kiro_crew.history",
+    "kiro_crew.hooks",
+    "pysqlite3",
+    "sqlite3",
 )
 
 _HANDLER_PROBE = f"""
