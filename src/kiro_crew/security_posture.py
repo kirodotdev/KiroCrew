@@ -110,6 +110,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # that serve the snapshot are the egress.
         "dashboard/widget_snapshot.py",
         "dashboard_verify.py",  # redacts before cutting; the sink is member_dashboard_fields.py
+        # Pure helper: `_page_safe` returns a masked, redacted copy of a fold value and
+        # emits nothing. `dashboard/handlers/member_dashboard.py`, the registered sink,
+        # re-exports it and puts that copy on the page.
+        "dashboard/handlers/member_dashboard_page_safe.py",
         # Pure helper: `redact_note` returns a redacted copy and emits nothing. Its
         # only caller is `notifications/bridge.py`, the registered sink that hands
         # the copy to a transport.
