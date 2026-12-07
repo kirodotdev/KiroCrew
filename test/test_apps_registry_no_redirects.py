@@ -31,8 +31,10 @@ import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew.apps import git_install, registry
+from kiro_crew.apps import routes as routes_mod
 from kiro_crew.apps import routes_art as routes_art_mod
 from kiro_crew.apps.registry_pipeline import checkout, indexes, manifests
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV, _trusted_git
@@ -129,7 +131,9 @@ def _git(*args, cwd=None, env=None):
 
 
 def _bare_env():
-    return {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"]}
+    env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.environ["PATH"]}
+    env.update(git_maintenance_off_entries(env))
+    return env
 
 
 def _seed_upstream(tmp_path, name="up"):
@@ -293,8 +297,8 @@ async def test_the_blob_proxy_clone_reads_no_user_config(
 ):
     first_repo, _fp, _s, second_paths = redirecting
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True, raising=False)
-    monkeypatch.setattr(routes_art_mod, "_context_clone_sandbox_mode", lambda url: "strict")
-    monkeypatch.setattr(routes_art_mod, "_sel_credential_grant", lambda *a, **k: None)
+    monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "strict")
+    monkeypatch.setattr(routes_mod, "_sel_credential_grant", lambda *a, **k: None)
     _passthrough_sandbox(monkeypatch, routes_art_mod)
     ok = await routes_art_mod._fetch_git_blob(
         "owner/demo",
