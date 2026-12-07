@@ -1811,7 +1811,9 @@ against sweep completeness, and are torn down at `close_all`.
   successful tool calls, both classified empty and the first verbatim-replayed.
   `chat_utils.EmptyTurnActivity.productive` is the guard: a flushed visible
   segment, a dispatched tool call, or thinking. A productive turn skips to rung 2,
-  which carries `_ACTIVITY_NO_REPLY_CONTINUE_MSG` instead — the same
+  which carries `_ACTIVITY_NO_REPLY_CONTINUE_MSG` instead (or
+  `_QUIET_END_REFUSED_CONTINUE_MSG` after a refused quiet end, see "Who may end
+  quietly") — the same
   `EMPTY_RESPONSE_RECOVERY_PREFIX` marker (so no new recovery card or locale pair
   is needed) with a body that does NOT claim the turn produced nothing, because
   that body is read by the model and would invite it to redo work whose side
@@ -1900,6 +1902,11 @@ against sweep completeness, and are torn down at `close_all`.
   (`_directive_user_origin` True, or any channel turn) is REFUSED
   (`QUIET_END_REFUSED_USER_TURN`), so the ladder, Resume and the channel notice
   run as before and a model that dodged a question fails VISIBLY, not silently.
+  The runner records the refusal on the turn (`_terminal_directive_refused`),
+  and rung 2 then queues `_QUIET_END_REFUSED_CONTINUE_MSG` in place of
+  `_ACTIVITY_NO_REPLY_CONTINUE_MSG`: the same marker, with a body that names the
+  refusal and asks for a text reply, so the recovery turn answers instead of
+  calling the refused `nothing_to_do` again.
   A quiet end is also a FINISHED turn for the interrupted-turn scan: its tail
   (`[nudge, tool…]`) is shape-identical to a gateway that died mid-turn, so
   `state.is_turn_interrupted` and its mirror `selectTurnInterrupted` treat the

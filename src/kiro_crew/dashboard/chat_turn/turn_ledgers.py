@@ -19,6 +19,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
@@ -401,6 +402,8 @@ def _requeue_owed_completion(turn) -> None:
 def _record_terminal_directive(turn, kind: str, outcome: DirectiveOutcome, tcid: str) -> None:
     _terminal_directive_tcids = turn._terminal_directive_tcids
     if not outcome.ends_turn:
+        if outcome.text == QUIET_END_REFUSED_USER_TURN:
+            turn._terminal_directive_refused = True
         return
     if tcid:
         _terminal_directive_tcids.add(_redact_tool_field(tcid))

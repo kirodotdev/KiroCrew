@@ -742,6 +742,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EMPTY_AUTO_CONTINUE_MSG,
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
+        _QUIET_END_REFUSED_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
