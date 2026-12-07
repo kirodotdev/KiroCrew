@@ -16,6 +16,7 @@ from kiro_crew import _facade_mirror
 #   ``cron_shared`` -- the refusals, limits and caller checks several cron routes share
 #   ``cron_caller_session`` -- recognizing the session a member-scoped call comes from
 #   ``cron_lesson_supersede`` -- retiring the lessons a new rule contradicts
+#   ``cron_lesson_autopin`` -- pinning a lesson a person taught to the chat they taught it in
 #   ``cron_lessons`` -- the lesson routes: create, delete and list
 #   ``cron_app_agent`` -- the app a caller's session runs for, and whether its job names an agent
 #   ``cron_jobs`` -- creating, updating, enabling and deleting jobs, and the cron tools route
@@ -28,6 +29,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.cron_shared",
     "kiro_crew.dashboard.handlers.cron_caller_session",
     "kiro_crew.dashboard.handlers.cron_lesson_supersede",
+    "kiro_crew.dashboard.handlers.cron_lesson_autopin",
     "kiro_crew.dashboard.handlers.cron_lessons",
     "kiro_crew.dashboard.handlers.cron_app_agent",
     "kiro_crew.dashboard.handlers.cron_jobs",

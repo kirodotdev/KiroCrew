@@ -29,7 +29,7 @@ import json
 import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 
 #: Tiers a lesson auto-pins at: a standing rule, stated or not.
 _STANDING = ("unstated", "always")
