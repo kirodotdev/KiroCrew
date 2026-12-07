@@ -230,6 +230,15 @@ interface SttStatus {
 const DOWNLOAD_STEP_RUNNING = 'downloading'
 const DOWNLOAD_STEP_FAILED = 'failed'
 
+/** The selected catalog model when it is not on disk yet. The recogniser can be
+ *  installed, so the probe answers `available`, yet the live socket refuses every
+ *  dictation until the weights land. */
+function modelAwaitingDownload(stt: SttConfig, status: SttStatus | undefined): SttModel | undefined {
+  if (!CATALOG_MODEL_PROVIDERS.includes(stt.provider || PROVIDER_LOCAL)) return undefined
+  const model = status?.models?.find(m => m.name === stt.model)
+  return model && !model.present && model.name !== CUSTOM_MODEL ? model : undefined
+}
+
 /**
  * Decoder stages, which are the backend's `stage` values verbatim.
  *
@@ -1116,6 +1125,22 @@ export default function SttSettings({ cardIndex }: {
   const available = status ? status.available : stt.available
   const unavailableText = status ? unavailableMessage(status.code, status.detail) : ''
   const usesCatalogModel = CATALOG_MODEL_PROVIDERS.includes(provider)
+  const modelToFetch = modelAwaitingDownload(stt, status)
+  // Turning voice on is the moment the user chose to use it, so the one-time
+  // download starts then rather than on the first dictation, which it would fail.
+  // Before the first status read lands it waits for that read through the query
+  // client, which outlives this page, so going back to the chat cannot drop it.
+  const handleEnabled = (v: boolean) => {
+    set({ enabled: v })
+    if (!v || prepareMut.isPending) return
+    const read = status
+      ? Promise.resolve(status)
+      : qc.fetchQuery<SttStatus>({ queryKey: ['sttStatus'], queryFn: () => api.sttStatus() })
+    void read.then(s => {
+      const model = modelAwaitingDownload(stt, s)
+      if (model && s.download?.step !== DOWNLOAD_STEP_RUNNING) prepareMut.mutate(model.name)
+    }, () => {})
+  }
 
   // What the native build actually links, and whether the configured request for it
   // took effect. Read from the status endpoint rather than inferred from the config:
@@ -1239,7 +1264,7 @@ export default function SttSettings({ cardIndex }: {
         actionPlacement="below-on-phone"
       />
       <SettingsCard index={cardIndex}>
-        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} hint={i18nT('pages.settings.sttSettings.transcribe_voice_into_the_message_box_when_you_c')} checked={stt.enabled} onChange={v => set({ enabled: v })} disabled={saving} />
+        <SettingsToggle label={i18nT('pages.settings.sttSettings.enabled')} hint={i18nT('pages.settings.sttSettings.transcribe_voice_into_the_message_box_when_you_c')} checked={stt.enabled} onChange={handleEnabled} disabled={saving} />
 
         <InfoRow label={i18nT('pages.settings.sttSettings.status')}>
           <div className="flex items-center gap-1.5">
@@ -1248,6 +1273,8 @@ export default function SttSettings({ cardIndex }: {
                 rows says why, and a green badge beside it would contradict it. */}
             {customUnusable
               ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_custom_model_unusable')}</Badge>
+              : available && modelToFetch
+              ? <Badge variant="warn">{i18nT('pages.settings.sttSettings.status_model_not_downloaded')}</Badge>
               : available
               ? <Badge variant="ok">{i18nT('pages.settings.sttSettings.ready')}</Badge>
               : status?.code === 'stt_provider_off'

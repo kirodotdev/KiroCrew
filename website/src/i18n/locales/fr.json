@@ -19223,6 +19223,7 @@
         "unavailable_disabled": "La reconnaissance vocale est désactivée. Activez-la ci-dessus.",
         "status_provider_off": "N’écoute pas",
         "status_not_working": "ne fonctionne pas",
+        "status_model_not_downloaded": "modèle pas encore téléchargé",
         "status_unavailable_provider": "indisponible",
         "unavailable_provider_off": "La voix est activée, mais le fournisseur est réglé sur Désactivé, donc rien n’écoute. Choisis un autre fournisseur dans le menu Fournisseur ci-dessous.",
         "unavailable_extra_missing": "Les paquets vocaux ne sont pas installés dans l’environnement Python du gateway.",

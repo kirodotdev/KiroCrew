@@ -562,7 +562,10 @@ After the three gates, each provider has its own precondition and failure frame:
   (Transcribe) or turning voice off first, and the source build only for a pip
   install.
   The model remains an explicit one-click download, and first dictation can join
-  the same transfer. Source/PyPI installs can still add the `voice` extra without
+  the same transfer. Turning voice on in Settings starts that download for a
+  catalog model not on disk, and until it lands the Status badge reads "model not
+  downloaded yet" rather than "ready", because the socket refuses a session while
+  the weights are missing. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and

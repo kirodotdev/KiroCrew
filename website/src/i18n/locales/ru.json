@@ -19678,6 +19678,7 @@
         "unavailable_disabled": "Распознавание речи отключено. Включите его выше.",
         "status_provider_off": "Не слушает",
         "status_not_working": "не работает",
+        "status_model_not_downloaded": "модель ещё не загружена",
         "status_unavailable_provider": "недоступно",
         "unavailable_provider_off": "Голос включён, но провайдер выключен, поэтому ничего не слушает. Выбери другого провайдера в меню «Провайдер» ниже.",
         "unavailable_extra_missing": "Голосовые пакеты не установлены в окружении Python этого gateway.",

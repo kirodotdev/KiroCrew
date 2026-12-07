@@ -10226,6 +10226,7 @@
         "unavailable_disabled": "Speech-to-text is turned off. Switch it on above.",
         "status_provider_off": "Not listening",
         "status_not_working": "not working",
+        "status_model_not_downloaded": "model not downloaded yet",
         "status_unavailable_provider": "unavailable",
         "unavailable_provider_off": "Voice is on, but the provider is set to Off, so nothing is listening. Pick another provider from the Provider menu below.",
         "unavailable_extra_missing": "The voice packages are not installed in the gateway's Python environment.",

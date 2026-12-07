@@ -18313,6 +18313,7 @@
         "unavailable_disabled": "语音转文字已关闭。请在上方将其打开。",
         "status_provider_off": "未在监听",
         "status_not_working": "无法工作",
+        "status_model_not_downloaded": "模型尚未下载",
         "status_unavailable_provider": "不可用",
         "unavailable_provider_off": "语音已开启，但提供方已设为“关闭”，因此没有在监听。请在下方的“提供方”菜单中选择另一个提供方。",
         "unavailable_extra_missing": "语音相关软件包未安装在 gateway 的 Python 环境中。",

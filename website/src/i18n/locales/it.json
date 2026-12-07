@@ -19223,6 +19223,7 @@
         "unavailable_disabled": "Il riconoscimento vocale è disattivato. Attivalo qui sopra.",
         "status_provider_off": "Non in ascolto",
         "status_not_working": "non funziona",
+        "status_model_not_downloaded": "modello non ancora scaricato",
         "status_unavailable_provider": "non disponibile",
         "unavailable_provider_off": "La voce è attiva, ma il provider è impostato su Disattivato, quindi nulla è in ascolto. Scegli un altro provider dal menu Provider qui sotto.",
         "unavailable_extra_missing": "I pacchetti vocali non sono installati nell’ambiente Python del gateway.",

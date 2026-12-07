@@ -28,6 +28,7 @@ vi.mock('../api/client', () => ({
 
 const mockApi = api as unknown as {
   sttConfig: ReturnType<typeof vi.fn>
+  saveSttConfig: ReturnType<typeof vi.fn>
   sttStatus: ReturnType<typeof vi.fn>
   sttPrepare: ReturnType<typeof vi.fn>
 }
@@ -52,9 +53,9 @@ function statusBody(status: Record<string, unknown> = {}) {
   })
 }
 
-function mount(status: Record<string, unknown> = {}) {
-  mockApi.sttConfig.mockResolvedValue({
-    enabled: true,
+function mount(status: Record<string, unknown> = {}, enabled = true) {
+  const cfg = {
+    enabled,
     provider: 'local',
     model: 'base',
     streaming: false,
@@ -62,7 +63,9 @@ function mount(status: Record<string, unknown> = {}) {
     streaming_providers: ['local', 'transcribe'],
     language_codes: ['en-US'],
     prereqs: [],
-  })
+  }
+  mockApi.sttConfig.mockResolvedValue(cfg)
+  mockApi.saveSttConfig.mockImplementation(async (p: Record<string, unknown>) => ({ ...cfg, ...p }))
   mockApi.sttStatus.mockImplementation(async () => statusBody(status))
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
@@ -212,6 +215,62 @@ describe('SttSettings model download disclosure', () => {
     expect(screen.queryByText(/disk full/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /download now/i }))
     expect(await screen.findByText(/disk full/)).toBeTruthy()
+  })
+
+  it('does not read ready while the selected model is not on disk', async () => {
+    // The recogniser is installed, so the probe says available, but the live
+    // socket refuses every dictation until the weights land.
+    mount()
+    expect(await screen.findByText('model not downloaded yet')).toBeTruthy()
+    expect(screen.queryByText(/^ready$/)).toBeNull()
+  })
+
+  it('reads ready once the selected model is on disk', async () => {
+    mount({ models: [{ name: 'base', size_bytes: BASE_BYTES, present: true }] })
+    expect(await screen.findByText(/^ready$/)).toBeTruthy()
+    expect(screen.queryByText('model not downloaded yet')).toBeNull()
+  })
+
+  it('starts the model download when voice is turned on', async () => {
+    mount({}, false)
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    fireEvent.click(screen.getByRole('switch', { name: /enabled/i }))
+    await waitFor(() => expect(mockApi.saveSttConfig).toHaveBeenCalledWith({ enabled: true }))
+    await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))
+  })
+
+  it.each([
+    ['on the page', false],
+    ['after the page closed', true],
+  ])('starts the model download once a pending status read lands %s', async (_label, unmount) => {
+    // Every status read stays pending until `answer`, so voice is turned on
+    // before the page knows whether the model is on disk.
+    const pending: ((body: unknown) => void)[] = []
+    const answer = (body: unknown) => pending.splice(0).forEach(resolve => resolve(body))
+    mount({}, false)
+    mockApi.sttStatus.mockReset()
+    mockApi.sttStatus.mockImplementation(() => new Promise(resolve => { pending.push(resolve) }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    cleanup()
+    const view = render(
+      <Provider store={store}>
+        <QueryClientProvider client={qc}><SttSettings /></QueryClientProvider>
+      </Provider>,
+    )
+    fireEvent.click(await screen.findByRole('switch', { name: /enabled/i }))
+    await waitFor(() => expect(mockApi.saveSttConfig).toHaveBeenCalledWith({ enabled: true }))
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
+    if (unmount) view.unmount()
+    await act(async () => answer(statusBody()))
+    await waitFor(() => expect(mockApi.sttPrepare).toHaveBeenCalledWith('base'))
+  })
+
+  it('starts no download when voice is turned on with the model on disk', async () => {
+    mount({ models: [{ name: 'base', size_bytes: BASE_BYTES, present: true }] }, false)
+    await waitFor(() => expect(modelSelect()).toBeTruthy())
+    fireEvent.click(screen.getByRole('switch', { name: /enabled/i }))
+    await waitFor(() => expect(mockApi.saveSttConfig).toHaveBeenCalledWith({ enabled: true }))
+    expect(mockApi.sttPrepare).not.toHaveBeenCalled()
   })
 
   it('reports a model already on disk instead of offering it again', async () => {

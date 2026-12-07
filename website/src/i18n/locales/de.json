@@ -18768,6 +18768,7 @@
         "unavailable_disabled": "Die Spracherkennung ist ausgeschaltet. Schalte sie oben ein.",
         "status_provider_off": "Hört nicht zu",
         "status_not_working": "funktioniert nicht",
+        "status_model_not_downloaded": "Modell noch nicht heruntergeladen",
         "status_unavailable_provider": "nicht verfügbar",
         "unavailable_provider_off": "Sprache ist an, aber der Anbieter steht auf „Aus“, daher hört nichts zu. Wähle unten im Menü „Anbieter“ einen anderen Anbieter aus.",
         "unavailable_extra_missing": "Die Sprachpakete sind nicht in der Python-Umgebung des Gateways installiert.",

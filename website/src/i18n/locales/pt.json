@@ -19223,6 +19223,7 @@
         "unavailable_disabled": "A transcrição de voz está desativada. Ative-a acima.",
         "status_provider_off": "Não está ouvindo",
         "status_not_working": "não está funcionando",
+        "status_model_not_downloaded": "modelo ainda não baixado",
         "status_unavailable_provider": "indisponível",
         "unavailable_provider_off": "A voz está ativada, mas o provedor está definido como Desativado, então nada está ouvindo. Escolha outro provedor no menu Provedor abaixo.",
         "unavailable_extra_missing": "Os pacotes de voz não estão instalados no ambiente Python do gateway.",

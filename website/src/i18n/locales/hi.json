@@ -18768,6 +18768,7 @@
         "unavailable_disabled": "वाक्-से-पाठ बंद है। इसे ऊपर चालू करें।",
         "status_provider_off": "सुन नहीं रहा",
         "status_not_working": "काम नहीं कर रहा",
+        "status_model_not_downloaded": "मॉडल अभी डाउनलोड नहीं हुआ",
         "status_unavailable_provider": "उपलब्ध नहीं",
         "unavailable_provider_off": "आवाज़ चालू है, लेकिन प्रदाता बंद पर सेट है, इसलिए कुछ भी सुन नहीं रहा है। नीचे प्रदाता मेनू से कोई दूसरा प्रदाता चुनो।",
         "unavailable_extra_missing": "वॉयस पैकेज gateway के Python एनवायरनमेंट में इंस्टॉल नहीं हैं।",

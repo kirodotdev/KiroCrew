@@ -18768,6 +18768,7 @@
         "unavailable_disabled": "স্পিচ-টু-টেক্সট বন্ধ আছে। উপরে এটি চালু করুন।",
         "status_provider_off": "শুনছে না",
         "status_not_working": "কাজ করছে না",
+        "status_model_not_downloaded": "মডেল এখনও ডাউনলোড হয়নি",
         "status_unavailable_provider": "অনুপলব্ধ",
         "unavailable_provider_off": "ভয়েস চালু আছে, কিন্তু প্রোভাইডার বন্ধ করা আছে, তাই কিছুই শুনছে না। নিচের প্রোভাইডার মেনু থেকে অন্য একটি প্রোভাইডার বেছে নাও।",
         "unavailable_extra_missing": "ভয়েস প্যাকেজগুলি gateway-এর Python এনভায়রনমেন্টে ইনস্টল করা নেই।",

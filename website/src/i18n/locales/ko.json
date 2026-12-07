@@ -18313,6 +18313,7 @@
         "unavailable_disabled": "음성 인식이 꺼져 있습니다. 위에서 켜세요.",
         "status_provider_off": "듣고 있지 않음",
         "status_not_working": "작동하지 않음",
+        "status_model_not_downloaded": "모델이 아직 다운로드되지 않음",
         "status_unavailable_provider": "사용할 수 없음",
         "unavailable_provider_off": "음성은 켜져 있지만 공급자가 끄기로 설정되어 있어 아무것도 듣고 있지 않습니다. 아래 공급자 메뉴에서 다른 공급자를 선택하세요.",
         "unavailable_extra_missing": "음성 패키지가 게이트웨이의 Python 환경에 설치되어 있지 않습니다.",

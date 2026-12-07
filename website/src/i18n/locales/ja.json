@@ -18313,6 +18313,7 @@
         "unavailable_disabled": "音声入力はオフになっています。上でオンにしてください。",
         "status_provider_off": "聞き取っていません",
         "status_not_working": "動作していません",
+        "status_model_not_downloaded": "モデルはまだダウンロードされていません",
         "status_unavailable_provider": "利用不可",
         "unavailable_provider_off": "音声はオンですが、プロバイダーがオフに設定されているため、何も聞き取っていません。下のプロバイダーメニューから別のプロバイダーを選択してください。",
         "unavailable_extra_missing": "音声用パッケージがゲートウェイの Python 環境にインストールされていません。",
