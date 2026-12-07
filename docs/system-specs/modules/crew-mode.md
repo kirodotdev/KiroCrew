@@ -3251,7 +3251,10 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   a compare-and-set on `expected`), and removes one (an empty text with its
   `goal_id`, or `DELETE .../goals/items/{goal_id}`, which keeps it and which
   milestones served it as `removed_goal` for one inline **Undo**, `POST
-  .../goals/items/{goal_id}/restore`). Two goals with the same text are refused
+  .../goals/items/{goal_id}/restore`; when it was the last goal, the check-ins
+  its removal turned off are kept too, and the Undo turns them and their
+  schedules back on, `member_goals_check_ins`; when the schedules cannot be
+  written they go off again and the Undo answers 503 `schedule_failed`). Two goals with the same text are refused
   (`duplicate_goal`). A goal is numbered by its place in the list, and that
   number is what the tab, the card and the Bot's context all show. The
   Bot only proposes one (`set_goal` -> a `crewmate.goal` card: add, or a
