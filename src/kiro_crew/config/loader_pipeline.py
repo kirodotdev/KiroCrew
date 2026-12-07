@@ -140,6 +140,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
+    FilesConfig,
     InstancesConfig,
     KiroCrewAgentConfig,
     MemoryStoreConfig,
@@ -1090,6 +1091,7 @@ def build_config(
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
@@ -1441,6 +1443,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),
         session_environments=_sections.SessionEnvironmentsConfig.from_raw(

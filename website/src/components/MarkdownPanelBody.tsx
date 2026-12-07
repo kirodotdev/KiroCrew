@@ -2,8 +2,9 @@ import { memo, useMemo } from 'react'
 import { MessageSquare, X, FileDiff, TriangleAlert, CaseSensitive, ChevronUp, ChevronDown } from 'lucide-react'
 import { CommentList, type InlineComment } from './CommentOverlay'
 import { PierreFilePair, PierrePatch } from '../pierre'
+import { lazyRetry } from './lazyRetry'
 import { i18nT } from '../i18n/t'
-import { Badge } from './ui'
+import { Badge, ContentSkeleton } from './ui'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import type { PartialCause } from '../utils/fileReadQuery'
 import type { useImeGuard } from '../hooks/useImeGuard'
@@ -16,6 +17,16 @@ import type { useMarkdownPanelFind } from './useMarkdownPanelFind'
  * find bar. Presentational: the panel owns every state they draw, and lays
  * them out in both the side-panel and the full-screen layouts.
  */
+
+// The paged diff loads when a file first needs it, so the first page load does
+// not carry it. A chunk that fails to load shows its notice in the diff's place.
+// No hand-off: the panel can hold unsaved edits to the file.
+const PagedFileDiff = lazyRetry(() => import('./largeDiff/PagedFileDiff'), {
+  layout: 'block',
+  title: () => i18nT('components.largeDiff.hunks_failed'),
+  scope: 'paged-file-diff',
+  askAgent: false,
+})
 
 /** Comment hint banner for markdown files, shown until the reader dismisses it.
  *  `image` names the image gesture, and `isNew` badges the tip when it is back
@@ -100,8 +111,15 @@ export function ZeroDiffNotice({ onExitDiff, message }: { onExitDiff?: () => voi
   )
 }
 
-export function DiffViewBlock({ diffMode, fileName, originalContent, content, gitPatch, lineNums, wordWrap, collapseUnchanged, flush, sideBySide = true, autoLineByLine }: {
+export function DiffViewBlock({ diffMode, fileName, originalContent, content, gitPatch, lineNums, wordWrap, collapseUnchanged, flush, sideBySide = true, autoLineByLine, pagedPath, gatewayPath }: {
   diffMode: boolean; fileName: string; originalContent: string; content: string
+  /** The file's path when the gateway's summary has no `small` pair for it (an
+   *  over-budget or byte-backed file): the paged view, which reads the diff
+   *  from the gateway, replaces the in-panel pair. */
+  pagedPath?: string | null
+  /** The file's path when the pair on screen is exactly the gateway's (a clean
+   *  buffer against HEAD), so an over-budget pair is diffed by the gateway. */
+  gatewayPath?: string | null
   /** Git's own unified diff, drawn INSTEAD of comparing the two bodies. Set
    *  when the buffer is only part of the file (see `gitPatch` in the panel). */
   gitPatch?: string | null
@@ -133,12 +151,27 @@ export function DiffViewBlock({ diffMode, fileName, originalContent, content, gi
     }),
     [sideBySide, lineNums, wordWrap, collapseUnchanged],
   )
+  const gatewayDiff = useMemo(() => (gatewayPath ? { path: gatewayPath } : undefined), [gatewayPath])
   if (!diffMode) return null
+  if (pagedPath) {
+    return (
+      <div className={`w-full h-full flex flex-col overflow-hidden ${flush ? '' : 'border border-border rounded-md'}`}>
+        <PagedFileDiff
+          path={pagedPath}
+          fileName={fileName}
+          options={options}
+          autoLineByLine={autoLineByLine}
+          className="flex-1"
+          loading={<ContentSkeleton rows={6} />}
+        />
+      </div>
+    )
+  }
   return (
     <div className={`w-full h-full overflow-auto pierre-surface ${flush ? '' : 'border border-border rounded-md'}`}>
       {gitPatch != null
         ? <PierrePatch patch={gitPatch} options={options} />
-        : <PierreFilePair oldFile={oldFile} newFile={newFile} options={options} autoLineByLine={autoLineByLine} />}
+        : <PierreFilePair oldFile={oldFile} newFile={newFile} options={options} autoLineByLine={autoLineByLine} gatewayDiff={gatewayDiff} />}
     </div>
   )
 }

@@ -59,7 +59,7 @@ function basename(p: string): string {
  * already `cd`'d into it" is offered here instead of requiring the user to know
  * that a side-panel tab kind spawns a shell in the right directory.
  */
-export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, onOpenDiff, onAddToContext, onOpenTerminal, onOpenFolder, onExternalTerminalFailed, active = true }: {
+export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, onOpenDiff, onOpenSnapshotDiff, onAddToContext, onOpenTerminal, onOpenFolder, onExternalTerminalFailed, active = true }: {
   projectDir: string
   /** The chat's slot key. With it the tab leads with the files this chat
    *  edited; without it (a host with no chat) only the tree is shown. */
@@ -71,6 +71,9 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
   onFileOpen: (absPath: string, diff: boolean, opts?: { line?: number }) => void
   /** Open an Edited row's recorded change as a before/after diff tab. */
   onOpenDiff?: (absPath: string, modified: string, original: string) => void
+  /** Open an Edited row's change held as stored whole sides (past the inline
+   *  limit) as a diff tab against this chat's snapshot. */
+  onOpenSnapshotDiff?: (absPath: string, slot: string, change: string) => void
   /** Right-click "Add to context" on a tree row — forwarded to the composer
    *  host so a file/folder becomes an `@`-mention. */
   onAddToContext?: (absPath: string, kind: 'file' | 'dir') => void
@@ -326,6 +329,7 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
               active={active}
               onFileOpen={(abs, diff) => onFileOpen(abs, diff)}
               onOpenDiff={onOpenDiff}
+              onOpenSnapshotDiff={onOpenSnapshotDiff ? (abs, change) => onOpenSnapshotDiff(abs, slot, change) : undefined}
               onBrowse={() => setView('browse')}
             />
           </div>
