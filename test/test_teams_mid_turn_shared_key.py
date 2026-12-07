@@ -8,6 +8,7 @@ queue and run as its sender's own turn, not be folded into that turn and acknowl
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -19,8 +20,8 @@ from kiro_crew.messaging.link import (
     build_dm_session_key,
 )
 from kiro_crew.messaging.queue_receipt import STEER_ACK_EMOJI
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.teams.client import TeamsInbound
-from kiro_crew.teams.turn_conversations import TurnConversations
 from kiro_crew.testing.wait import await_until
 
 _SVC = "https://smba.trafficmanager.net/teams"
@@ -77,12 +78,17 @@ async def _run(monkeypatch: Any, scope: str) -> tuple[Any, ...]:
     client = _Client()
 
     async def _fake_drive(turn: Any, **kw: Any) -> None:
+        # The pipeline's order: the renderer starts, the turn takes the session and
+        # binds its provider, and the renderer closes before the session goes back.
+        await turn.renderer.on_turn_start()
         turn.bind_provider(provider)
         if started.is_set():
+            await turn.renderer.close()
             return  # a later message's own turn, on a key u1's turn does not hold
         sessions.held = turn.session_key
         started.set()
         await await_until(finish, what="u1's turn released")
+        await turn.renderer.close()
         sessions.held = None
 
     async def _permitted(_c: Any, **_kw: Any) -> bool:
@@ -131,32 +137,49 @@ class TestMidTurnSharedKey:
         assert sessions.queues == {}
 
 
-class TestTurnConversations:
+class TestTurnPlaces:
     def test_a_turn_releases_only_its_own_record(self) -> None:
         key = build_dm_session_key("teams", "a", "u1", dm_scope=DM_SCOPE_UNIFIED)
         provider = object()
-        first, later = object(), object()
-        records = TurnConversations()
-        records.hold(key, first, _from("u1@example.com", "C1", "a1", "x"), provider)
-        records.hold(key, later, _from("u2@example.com", "C2", "a2", "y"), provider)
+        first, later = _answering(True), _answering(True)
+        records = TurnPlaces()
+        records.hold(key, first, "C1", provider)
+        records.hold(key, later, "C2", provider)
 
         records.release(key, first)
 
         # The later turn's record survives the earlier turn's release.
-        assert records.steers(key, _from("u2@example.com", "C2", "a3", "z"), provider)
-        assert not records.steers(key, _from("u1@example.com", "C1", "a4", "z"), provider)
+        assert records.steers(key, "C2", provider)
+        assert not records.steers(key, "C1", provider)
         records.release(key, later)
         # No record on a unified key: the turn may be anyone's.
-        assert not records.steers(key, _from("u2@example.com", "C2", "a5", "z"), provider)
+        assert not records.steers(key, "C2", provider)
 
     def test_a_record_a_reset_replaced_counts_as_none(self) -> None:
         unified = build_dm_session_key("teams", "a", "u1", dm_scope=DM_SCOPE_UNIFIED)
         per_peer = build_dm_session_key("teams", "a", "u1", dm_scope=DM_SCOPE_PER_CHANNEL_PEER)
-        records = TurnConversations()
+        records = TurnPlaces()
         for key in (unified, per_peer):
-            records.hold(key, object(), _from("u1@example.com", "C1", "a1", "x"), object())
+            records.hold(key, _answering(True), "C1", object())
 
         replaced_by = object()
-        message = _from("u1@example.com", "C1", "a2", "y")
-        assert not records.steers(unified, message, replaced_by)
-        assert records.steers(per_peer, message, replaced_by)
+        assert not records.steers(unified, "C1", replaced_by)
+        assert records.steers(per_peer, "C1", replaced_by)
+
+    def test_a_record_whose_turn_stopped_answering_counts_as_none(self) -> None:
+        unified = build_dm_session_key("teams", "a", "u1", dm_scope=DM_SCOPE_UNIFIED)
+        per_peer = build_dm_session_key("teams", "a", "u1", dm_scope=DM_SCOPE_PER_CHANNEL_PEER)
+        provider = object()
+        records = TurnPlaces()
+        for key in (unified, per_peer):
+            records.hold(key, _answering(False), "C1", provider)
+
+        # The turn gave the session back; whoever holds it now may be anyone on a
+        # unified key, and is this conversation's own on any other key.
+        assert not records.steers(unified, "C1", provider)
+        assert records.steers(per_peer, "C1", provider)
+
+
+def _answering(value: bool) -> Callable[[], bool]:
+    """A turn token: a new callable each time, saying whether its turn still answers."""
+    return lambda: value

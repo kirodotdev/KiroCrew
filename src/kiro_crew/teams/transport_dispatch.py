@@ -99,6 +99,7 @@ from kiro_crew.messaging.queue_receipt import (
     receipt_address_key,
 )
 from kiro_crew.messaging.session_resume import refused_resume_is_restricted
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.messaging.upload_gate import session_is_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
@@ -141,7 +142,6 @@ from kiro_crew.teams.transport_dispatch_origin import (  # noqa: F401
     _QueuedOrigin,
     _wake_template,
 )
-from kiro_crew.teams.turn_conversations import TurnConversations
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -255,7 +255,7 @@ class TeamsDispatcher:
         # answered and resolve an option chip against the labels that turn
         # actually offered. Read by _handle_card_action.
         self._active_renderers: dict[str, TeamsRenderer] = {}
-        self._turn_conversations = TurnConversations()  # the conversation a held turn answers in
+        self._turn_conversations = TurnPlaces()  # the conversation a held turn answers in
         # Owner-only dashboard-session picker + the durable resume binding. Constructed
         # here (not in the gateway) so `handle_message` can route every message through
         # it; the gateway only attaches `dashboard_state` afterwards.
@@ -658,11 +658,16 @@ class TeamsDispatcher:
         self._active_renderers.setdefault(session_key, renderer)
         bound = False
 
+        def _answering() -> bool:  # this turn's token for the conversation record
+            return renderer._started and not renderer._finalized
+
         def _bind_provider(provider: Any) -> None:
             nonlocal bound
             bound = True
             self._active_renderers[session_key] = renderer
-            self._turn_conversations.hold(session_key, renderer, inbound, provider)
+            self._turn_conversations.hold(
+                session_key, _answering, inbound.conversation_id, provider
+            )
             renderer.authorize_scratch_root(str(getattr(provider, "work_scratch_dir", None) or ""))
 
         # The turn skeleton lives once in messaging.dispatch; only the Teams pieces
@@ -722,7 +727,7 @@ class TeamsDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
-            self._turn_conversations.release(session_key, renderer)
+            self._turn_conversations.release(session_key, _answering)
             # An approval window the driver never awaited -- the card went out and
             # the turn then ended before the decider -- has no wait of its own to
             # close it, so it would outlive this turn with its nonce still armed
@@ -890,7 +895,8 @@ class TeamsDispatcher:
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                (live and self._turn_conversations.steers(session_key, inbound, provider))
+                live
+                and self._turn_conversations.steers(session_key, inbound.conversation_id, provider)
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)

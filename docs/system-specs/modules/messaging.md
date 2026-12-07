@@ -87,6 +87,7 @@ legacy metadata do not override a canonical execution.
 | `messaging/markup.py` | `strip_thinking_tags` / `flatten_pipe_tables` / `flatten_mermaid_body`: Markdown reductions for a surface that renders none of the source form (a `<thinking>` block, a pipe table needing a monospace grid, a `mermaid` fence needing an image). Emits Markdown, never a channel dialect, so each channel's own inline converter finishes the job. Stdlib-only leaf |
 | `messaging/cards/` | The channel card catalog: `spec.py` (the typed card spec, `Fit`, `Issue`, `CardError`), `render.py` (`render`: redaction, mention defuse and Slack's caps, then Block Kit) and `limits.py` (`SLACK_LIMITS`). See [Channel cards](#channel-cards-cards) |
 | `messaging/turn_ceiling.py` | The per-conversation channel turn ceiling (see [Channel turn ceiling](#channel-turn-ceiling-turn_ceilingpy)) |
+| `messaging/turn_places.py` | `TurnPlaces`: the place (room, conversation) and provider of the turn holding each session key, so a mid-turn message from another place is not steered into it (see [Mid-turn routing](#mid-turn-routing-queue-receipts--cancel)) |
 | `messaging/split.py` | `split_markdown_safe` — the shared fence-safe markdown splitter (its first-party dependencies are `messaging.display_safety` and the grapheme rule `messaging.graphemes.joins_previous`). Prefix-stable without a redactor or with `stable=True`, so streaming callers can send sealed chunks and keep only the last as a live buffer. Also exports `repaired_for_delivery` and `bounded_for_delivery`. `split_markdown_bytes` wraps it for a byte-capped platform, measuring the produced chunks and shrinking the character budget until they fit, with the `chunk_utf8_bytes` primitive as the floor. Also exports `iter_fence_spans`, the same fence machine viewed as character spans over a whole message, `rebalance_fenced_cuts`, which seals a caller's own source-slice cuts through a fence the way the splitter seals its own, and `split_markdown_safe_with_tier`, which additionally declares whether the split entered the context-degrading tier (a cut that leaves a dirty remainder, so the deferred text can read as a delimiter the source line never contained). |
 | `messaging/graphemes.py` | `joins_previous` — where a text may be cut without splitting a grapheme cluster (a flag, a ZWJ emoji, a mark on its base, a keycap). Channel-neutral, so the shared splitter, `imessage/plaintext.py` (iMessage text, notifications, chat titles, computer-use output) and any later cutter share one rule set. |
 | `messaging/outbound_files.py` | `extract_local_refs` (+ `extract_local_refs_off_loop`) — pulls local markdown image references out of an outbound reply into `OutboundFile` payloads carrying the validated bytes, with `Rejection` reasons for everything refused. Also `iter_local_refs` / `hide_local_refs`, the text-only scan a streaming channel uses to keep the markup off live frames. Channel-neutral; the upload stays per-transport |
@@ -2320,9 +2321,16 @@ turn records once it holds the session (in its `prepare` hook) and only that tur
 removes. It is not the published renderer: that is built before the acquire, so a
 turn still waiting for the key has one too. A message from another channel queues,
 and on a `unified` key a turn with no record (another channel's, a dashboard turn,
-an injected event) or one a reset replaced is not steered into either. Teams keeps
-the same record as `_turn_conversations` (`teams/turn_conversations.py`), written in
-`_bind_provider` once the turn holds the session.
+an injected event) or one a reset replaced is not steered into either. Teams and
+Webex keep the same record in one channel-neutral `TurnPlaces`
+(`messaging/turn_places.py`): Teams as `_turn_conversations`, keyed by conversation
+id and written in `_bind_provider`; Webex as `_turn_rooms`, keyed by room id and
+written in the turn's `bind_provider` hook, since its `prepare` hook runs only for a
+message with files. Each writes once the turn holds the session. The pipeline gives
+the session back before the dispatcher's own cleanup removes the record, so the
+record's token also says whether its turn is still answering (its renderer started
+and not finished); once it is not, the record counts as none, and another channel's
+turn that took the key in between is not steered into from the old place.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
