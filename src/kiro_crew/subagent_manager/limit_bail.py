@@ -18,7 +18,22 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.context_management import apply_completion_keep
 from kiro_crew.llm_helpers import usage_has_billing
+
+
+def keep_limit_partial(info: Any, text: str, mode: str, max_chars: int) -> None:
+    """Flag the text a limit stopped as the run's partial, held to the completion keep.
+
+    The parent's completion quotes a failed run's output only when ``info.partial`` is
+    set, so without the flag a run stopped at its limit reaches it as the error alone.
+    The keep and ``result_truncated`` are the ones the run's own ending applies. With no
+    text the record is left as the limit wrote it.
+    """
+    info.partial = bool(text)
+    if text:
+        info.result_truncated = max_chars > 0 and len(text) > max_chars
+        info.result = apply_completion_keep(text, mode, max_chars)
 
 
 async def end_limited_prompt(

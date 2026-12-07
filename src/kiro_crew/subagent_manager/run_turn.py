@@ -1306,9 +1306,11 @@ async def _run_inner_impl(
 
     async def _end_limited_prompt(cause: tool_permission.BailReason) -> None:
         # The limit's prompt is cancelled and read on to the terminal that bills it.
-        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt
+        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt, keep_limit_partial
 
         _limit_bailed[0] = True
+        _keep = (self._manager._completion_keep, self._manager._completion_keep_chars)
+        keep_limit_partial(info, result_text, *_keep)
         try:
             await end_limited_prompt(
                 client,
