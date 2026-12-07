@@ -221,7 +221,9 @@ fetches the JWT-SVID for the Kiro audience from the SPIFFE Workload API, writes 
 to `KIROCREW_WORKLOAD_IDENTITY_SVID_FILE` and keeps it fresh; Crew reads that file
 for each use and speaks no Workload API itself. `..._AUDIENCE` (the Kiro runtime
 URL) and `..._PROFILE_ARN` are required (`kiro_crew/workload_identity.py`); a
-missing audience is named, since nothing public derives it yet. The
+missing audience is named. Crew does not derive the audience, since the profile
+ARN names no stage and the sidecar needs the same value; the Helm chart derives it
+for both (`deploy/helm/kiro-crew/README.md`, "Kiro stage and Region"). The
 file is opened non-blocking and must be a regular file (a symlink is followed, as a
 mounted secret is one), and the claims are checked (`sub` is `spiffe://`, `aud`
 names the audience, `exp` a finite time before the year 10000 with at least 3
