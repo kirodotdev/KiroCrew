@@ -1,9 +1,9 @@
 """``artifact_revert`` must not write a past version's masked read back as the live text.
 
 The version route masks credentials and suspicious URLs and says so with
-``content_redacted``. The dashboard's Revert stops on that flag (#48131); the
-agent tool sends the masked text as the new live content and replies
-"Reverted", so the placeholder replaces the hidden value in the record for good.
+``content_redacted``. The dashboard's Revert stops on that flag, and so must the
+agent tool: a tool that sent the masked text as the new live content would put
+the placeholder over the hidden value in the record for good.
 
 The version read goes through the real route on a real store; the PATCH is
 recorded, so the test counts the writes the tool sends.
