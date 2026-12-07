@@ -8941,9 +8941,9 @@ level 58 adds `link_thread` on `ctx.slack`, an app's own thread linked to its ow
 level 59 adds the manifest's `ownerCeilings`, a first-party app's owner-only ceiling file
 edited on its page in core and never by the app (§59);
 level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable` (§40);
-level 61 adds the backend SDK's `AWSError`, `AwsCliRefused`, `BucketHardeningFailed`,
-`HostDataRefused`, `ArtifactNotFoundError` and `ArtifactValidationError`, the classes
-`ctx.aws_cli` and the `hostData` seams raise (§40, §51, §55).
+level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
+`ArtifactValidationError`, the classes `ctx.aws_cli` and `ctx.artifact_library` raise
+(§40, §51, §55).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and level 48 has one name, so an app that needs one
@@ -11984,7 +11984,7 @@ that wants one helper does not pay for the security stack.
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
-| AWS CLI and host-data errors (level 61) | `AWSError`, `AwsCliRefused`, `BucketHardeningFailed`; `HostDataRefused`, `ArtifactNotFoundError`, `ArtifactValidationError` | `deploy.engine.AWSError`, `apps.aws_cli_sdk.AwsCliRefused`, `apps.aws_cli_harden.BucketHardeningFailed`, bound when `backend_sdk.aws_errors` is imported; `apps.host_data_grants.HostDataRefused`, `artifact_store.model.ArtifactNotFoundError` and `ArtifactValidationError`, bound when `backend_sdk.host_data_errors` is imported |
+| AWS CLI and artifact library errors (level 61) | `AWSError`; `ArtifactNotFoundError`, `ArtifactValidationError` | `deploy.engine.AWSError`, bound when `backend_sdk.aws_errors` is imported; `artifact_store.model.ArtifactNotFoundError` and `ArtifactValidationError`, bound when `backend_sdk.host_data_errors` is imported. The seams' refusals have no name here: each is a `PermissionError` |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
 | Context errors (level 50) | `AppSlackRefused`, `AppSlackUnavailable`, `AppSlackUnrecorded` | `apps.slack_sdk.AppSlackRefused`, `AppSlackUnavailable` and `AppSlackUnrecorded`, bound when `backend_sdk.errors` is imported, the classes `ctx.slack` raises (§57) |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
@@ -12861,8 +12861,7 @@ raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` 
 plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
-`AwsCliRefused`, `BucketHardeningFailed`, `HostDataRefused`, `ArtifactNotFoundError` and
-`ArtifactValidationError`. A host from level 7
+`ArtifactNotFoundError` and `ArtifactValidationError`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -14803,13 +14802,14 @@ allowed or denied, off the event loop. The SDK is a registered redaction sink (`
 Nothing here names an app, and the only state is the SDK's own live staging handles,
 tickets and the buckets its creates made, each until hardened or stale, per app context.
 
-**The classes it raises, importable (level 61).** `ctx.aws_cli.AWSError`, `.Refused` and
-`.HardeningFailed` exist only on a bound context, and an app catches them in modules that
-are imported before any hook hands it one. The backend SDK names the same three objects,
-`AWSError` (`deploy.engine.AWSError`), `AwsCliRefused` and `BucketHardeningFailed`
-(`backend_sdk.aws_errors`), bound from their owners, so an `except` written against
-either spelling catches both. A name grants nothing: every call still goes through
-`ctx.aws_cli` and its grant (`test/test_app_backend_sdk_seam_errors.py`).
+**The class it raises, importable (level 61).** `ctx.aws_cli.AWSError` exists only on a
+bound context, and an app catches it in modules that are imported before any hook hands
+it one. The backend SDK names the same object, `AWSError` (`deploy.engine.AWSError`,
+bound by `backend_sdk.aws_errors`), so an `except` written against either spelling
+catches both, `ctx.aws_cli.HardeningFailed` (a subclass) included. `ctx.aws_cli.Refused`
+gets no SDK name: it is a `PermissionError`, which an app already names. A name grants
+nothing: every call still goes through `ctx.aws_cli` and its grant
+(`test/test_app_backend_sdk_seam_errors.py`).
 
 Pinned by `test/test_app_aws_cli_sdk.py`, `test/test_app_aws_cli_harden.py`,
 `test/test_deploy_transfer_staging.py` and `test/test_app_backend_sdk_seam_errors.py`.
@@ -15513,11 +15513,12 @@ export is never swept into the next one.
 are level 39's, and `ctx.host_exports` with the three `export.*` entries level 41's;
 `scripts/adoption_pin.py` counts the key at 39 (41 when it names an `export.*` entry), both
 level 39 context names at 39 and `ctx.host_exports` at 41. None of the seams has a backend
-SDK spelling: the app that needs them runs its routes in the gateway. The classes they
-raise do, at level 61 (`backend_sdk.host_data_errors`): `HostDataRefused`, and the store's
-own `ArtifactNotFoundError` and `ArtifactValidationError`, the same objects as
+SDK spelling: the app that needs them runs its routes in the gateway. The library read's
+two classes do, at level 61 (`backend_sdk.host_data_errors`): the store's own
+`ArtifactNotFoundError` and `ArtifactValidationError`, the same objects as
 `ctx.artifact_library.NotFound` and `.Invalid`, for an `except` in a module imported before
-a hook hands the app its context (`test/test_app_backend_sdk_seam_errors.py`).
+a hook hands the app its context (`test/test_app_backend_sdk_seam_errors.py`). A refusal,
+`HostDataRefused`, gets no SDK name: it is a `PermissionError`, which an app already names.
 
 `test/test_app_host_data.py` pins the declaration (validation, the context attributes, the
 staged family and the app row, an entry an update added held for the owner), the grant on

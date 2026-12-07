@@ -216,6 +216,6 @@
  * Level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable`; the
  * dashboard gains nothing at that level.
  * Level 61 adds the backend SDK's names for the classes the backend's AWS CLI and
- * host-data seams raise; the dashboard gains nothing at that level.
+ * artifact library seams raise; the dashboard gains nothing at that level.
  */
 export const APP_SDK_LEVEL = 61

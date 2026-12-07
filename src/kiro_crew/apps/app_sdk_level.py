@@ -362,10 +362,9 @@ the write-side sensitive-path gate the agent's file-edit tool asks, answered as 
 absolute path or ``None``. Both only answer.
 
 Level 61 adds backend SDK names, one batch, each the gateway's own class by reference:
-``AWSError``, ``AwsCliRefused`` and ``BucketHardeningFailed``, what ``ctx.aws_cli``
-raises; and ``HostDataRefused``, ``ArtifactNotFoundError`` and ``ArtifactValidationError``,
-what ``ctx.aws_profiles``, ``ctx.artifact_library`` and ``ctx.host_exports`` raise. An app
-catches them in code that runs before a hook has handed it a context. They grant nothing.
+``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
+and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
+them in code that runs before a hook has handed it a context. They grant nothing.
 """
 
 APP_SDK_LEVEL = 61

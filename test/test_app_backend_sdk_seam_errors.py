@@ -1,10 +1,11 @@
-"""The level-61 backend SDK names for the classes the AWS CLI and host-data seams raise.
+"""The level-61 backend SDK names for the classes the AWS CLI and artifact library raise.
 
 What is pinned: every name is published at seam level 61 from its submodule; each one IS
 the gateway's own class (identity, not a look-alike), the same object the bound context
-hands out (``ctx.aws_cli.AWSError``, ``.Refused``, ``.HardeningFailed``,
-``ctx.artifact_library.NotFound``, ``.Invalid``), so an ``except`` written against either
-spelling catches what the other raises; and touching the package without these names
+hands out (``ctx.aws_cli.AWSError``, ``ctx.artifact_library.NotFound``, ``.Invalid``), so
+an ``except`` written against either spelling catches what the other raises; the classes
+left unnamed (``ctx.aws_cli.Refused``, ``.HardeningFailed``, the ``hostData`` refusal)
+stay caught by a name an app already has; and touching the package without these names
 loads none of their owners. Naming a class grants nothing.
 """
 
@@ -32,9 +33,6 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 
 _NAMES = {
     "AWSError": (aws_errors, engine.AWSError),
-    "AwsCliRefused": (aws_errors, aws_cli_sdk.AwsCliRefused),
-    "BucketHardeningFailed": (aws_errors, aws_cli_harden.BucketHardeningFailed),
-    "HostDataRefused": (host_data_errors, host_data_grants.HostDataRefused),
     "ArtifactNotFoundError": (host_data_errors, artifacts.ArtifactNotFoundError),
     "ArtifactValidationError": (host_data_errors, artifacts.ArtifactValidationError),
 }
@@ -54,8 +52,8 @@ def test_each_name_is_the_gateways_own_class_published_at_level_sixty_one(name) 
 def test_the_aws_classes_are_the_ones_the_bound_context_hands_out() -> None:
     aws = AwsCliSDK("probe-app")
     assert aws.AWSError is sdk.AWSError
-    assert aws.Refused is sdk.AwsCliRefused
-    assert aws.HardeningFailed is sdk.BucketHardeningFailed
+    assert aws.Refused is aws_cli_sdk.AwsCliRefused
+    assert aws.HardeningFailed is aws_cli_harden.BucketHardeningFailed
 
 
 def test_the_library_classes_are_the_ones_the_bound_context_hands_out() -> None:
@@ -69,19 +67,29 @@ def test_an_except_on_either_spelling_catches_what_the_seam_raises() -> None:
         raise aws_cli_harden.BucketHardeningFailed(
             "s3:PutBucketTagging", aws_cli_harden.STEP_FAILED, (), "tagging failed"
         )
-    with pytest.raises(sdk.AwsCliRefused) as refused:
+    with pytest.raises(PermissionError) as refused:
         raise aws_cli_sdk.AwsCliRefused(aws_cli_sdk.CONSENT_REQUIRED)
     assert refused.value.reason == aws_cli_sdk.CONSENT_REQUIRED
-    with pytest.raises(sdk.HostDataRefused) as denied:
+    with pytest.raises(PermissionError) as denied:
         raise host_data_grants.HostDataRefused(host_data_grants.NOT_APPROVED)
     assert denied.value.reason == host_data_grants.NOT_APPROVED
-
-
-def test_the_refusals_stay_permission_errors_and_the_failure_an_aws_error() -> None:
-    assert issubclass(sdk.AwsCliRefused, PermissionError)
-    assert issubclass(sdk.HostDataRefused, PermissionError)
-    assert issubclass(sdk.BucketHardeningFailed, sdk.AWSError)
     assert not issubclass(sdk.AWSError, PermissionError)
+
+
+#: A seam class with no SDK name, and the name an app already has that catches it.
+_CAUGHT_BY_BASE = {
+    "AwsCliRefused": (aws_cli_sdk.AwsCliRefused, PermissionError),
+    "BucketHardeningFailed": (aws_cli_harden.BucketHardeningFailed, engine.AWSError),
+    "HostDataRefused": (host_data_grants.HostDataRefused, PermissionError),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CAUGHT_BY_BASE))
+def test_a_class_an_app_catches_by_its_base_gets_no_sdk_name(name) -> None:
+    owner, base = _CAUGHT_BY_BASE[name]
+    assert issubclass(owner, base)
+    assert name not in sdk.__all__
+    assert name not in sdk._LAZY_EXPORTS
 
 
 def test_importing_the_package_loads_none_of_the_owners(tmp_path) -> None:

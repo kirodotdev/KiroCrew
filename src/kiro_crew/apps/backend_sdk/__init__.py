@@ -17,7 +17,7 @@ raises (its Slack seam's included), the dashboard's UI language, the model picke
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
 asks, the write-side sensitive-path gate, the ``aws`` CLI's location and the classes its
-AWS CLI and host-data seams raise) otherwise looks
+AWS CLI and artifact library seams raise) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -66,11 +66,7 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
-    from kiro_crew.apps.backend_sdk.aws_errors import (  # noqa: F401
-        AwsCliRefused,
-        AWSError,
-        BucketHardeningFailed,
-    )
+    from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
     from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
         SandboxedChild,
         SandboxedChildRefused,
@@ -131,7 +127,6 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
         ArtifactNotFoundError,
         ArtifactValidationError,
-        HostDataRefused,
     )
     from kiro_crew.apps.backend_sdk.host_policy import (  # noqa: F401
         gitlab_ambient_token_allowed,
@@ -239,8 +234,6 @@ BACKEND_SDK_LEVEL = 7
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
     "AWSError": "aws_errors",
-    "AwsCliRefused": "aws_errors",
-    "BucketHardeningFailed": "aws_errors",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
@@ -284,7 +277,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "worktree_probe_failure_is_empty_scope": "git_scope",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
-    "HostDataRefused": "host_data_errors",
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
@@ -456,11 +448,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "aws_executable": 60,
     "is_sensitive_write_path": 60,
     "AWSError": 61,
-    "AwsCliRefused": 61,
-    "BucketHardeningFailed": 61,
     "ArtifactNotFoundError": 61,
     "ArtifactValidationError": 61,
-    "HostDataRefused": 61,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
