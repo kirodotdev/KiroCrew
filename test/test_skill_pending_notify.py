@@ -17,7 +17,6 @@ from __future__ import annotations
 import shutil
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 from path_identity import same_path

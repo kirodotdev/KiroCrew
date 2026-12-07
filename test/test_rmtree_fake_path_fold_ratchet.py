@@ -19,15 +19,21 @@ comparison that cannot meet the prefix says so on its line with
 ``docs/system-specs/common/testing-conventions.md``, "A path a Windows helper
 hands to a fake".
 
+A fake is a lambda, a ``def`` the install names in its own scope (``self.<name>``
+for a method), or the inner ``def`` of a factory the install calls.
+
 shortcut: only fakes of ``rmtree`` are checked, and only comparisons inside the
-fake; a recorded path asserted after the run (``seen == [tree]``) is the doc's
-rule alone. Widen ``_FAKED`` when another call is found receiving ``\\?\`` paths.
+fake. A recorded path asserted after the run (``seen == [tree]``), a fake bound
+through ``functools.partial`` and a module swapped whole
+(``SimpleNamespace(rmtree=f)``) are the doc's rule alone. Widen ``_FAKED`` when
+another call is found receiving ``\\?\`` paths.
 """
 
 from __future__ import annotations
 
 import ast
 import re
+import subprocess
 from pathlib import Path
 from typing import Union
 
@@ -42,15 +48,40 @@ _PREFILTER = tuple(f"{name}{quote}" for name in sorted(_FAKED) for quote in "\"'
 _FOLDS = frozenset({"same_path", "strip_extended_length_prefix"})
 _OK = re.compile(r"#\s*path-fold-ok:\s*\S")
 _WRAPS = frozenset(
-    {"Path", "PurePath", "PureWindowsPath", "str", "fspath", "abspath", "normpath", "realpath"}
+    {
+        "Path",
+        "PurePath",
+        "PureWindowsPath",
+        "str",
+        "fspath",
+        "abspath",
+        "normpath",
+        "realpath",
+        "normcase",
+        "dirname",
+        "join",
+    }
 )
 _ITERS = frozenset({"sorted", "list", "tuple", "reversed", "set", "frozenset"})
 _PATH_METHODS = frozenset(
-    {"resolve", "absolute", "rglob", "glob", "iterdir", "joinpath", "with_name", "with_suffix"}
+    {
+        "resolve",
+        "absolute",
+        "rglob",
+        "glob",
+        "iterdir",
+        "joinpath",
+        "with_name",
+        "with_suffix",
+        "lower",
+        "casefold",
+        "replace",
+    }
 )
 _PATH_ATTRS = frozenset({"parent", "parents"})
 _PREFIX_SENSITIVE_CALLS = frozenset({"startswith", "is_relative_to", "relative_to"})
-_COMPARE_OPS = (ast.Eq, ast.NotEq, ast.In, ast.NotIn)
+#: Calls that turn a path into its text, so `x in <call>` is a substring test.
+_TEXT_CALLS = frozenset({"str", "fspath", "lower", "casefold", "replace", "normcase"})
 _FakeFn = Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda]
 
 
@@ -94,9 +125,12 @@ def _taint(fn: _FakeFn) -> set[str]:
     positional = fn.args.posonlyargs + fn.args.args
     if positional and positional[0].arg in ("self", "cls"):
         positional = positional[1:]
-    if not positional:
+    if positional:
+        tainted = {positional[0].arg}
+    elif fn.args.vararg is not None:
+        tainted = {fn.args.vararg.arg}  # ``args[0]`` is then a subscript of it
+    else:
         return set()
-    tainted = {positional[0].arg}
     while True:
         before = len(tainted)
         for node in ast.walk(fn):
@@ -115,6 +149,23 @@ def _taint(fn: _FakeFn) -> set[str]:
             return tainted
 
 
+def _prefix_sensitive(op: ast.cmpop, left: ast.expr, right: ast.expr, tainted: set[str]) -> bool:
+    r"""Whether ``left <op> right`` answers differently once the path carries ``\\?\``.
+
+    ``in`` against a path's TEXT is a substring test, which the prefix cannot
+    break; ``in`` against a container of paths (``.parents``, a set) and ``==``
+    can.
+    """
+    if isinstance(op, (ast.Eq, ast.NotEq)):
+        return _path_like(left, tainted) or _path_like(right, tainted)
+    if isinstance(op, (ast.In, ast.NotIn)):
+        if _path_like(left, tainted):
+            return True
+        text = isinstance(right, ast.Call) and _call_name(right) in _TEXT_CALLS
+        return _path_like(right, tainted) and not text
+    return False
+
+
 def _unfolded_compares(fn: _FakeFn) -> list[ast.expr]:
     tainted = _taint(fn)
     if not tainted:
@@ -123,8 +174,9 @@ def _unfolded_compares(fn: _FakeFn) -> list[ast.expr]:
     for node in ast.walk(fn):
         if isinstance(node, ast.Compare):
             operands = [node.left, *node.comparators]
-            if any(isinstance(op, _COMPARE_OPS) for op in node.ops) and any(
-                _path_like(o, tainted) for o in operands
+            if any(
+                _prefix_sensitive(op, left, right, tainted)
+                for op, left, right in zip(node.ops, operands, operands[1:])
             ):
                 found.append(node)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -240,22 +292,42 @@ def offenders_in(source: str, label: str) -> list[str]:
             continue
         for fn in _fakes(bindings, replacement, node):
             for compare in _unfolded_compares(fn):
-                if id(compare) in seen or _OK.search(lines[compare.lineno - 1]):
+                span = lines[compare.lineno - 1 : (compare.end_lineno or compare.lineno) + 1]
+                if id(compare) in seen or any(_OK.search(line) for line in span):
                     continue
                 seen.add(id(compare))
                 out.append(f"{label}:{compare.lineno}: {ast.unparse(compare)}")
     return sorted(out)
 
 
-def _test_files() -> list[Path]:
-    test_root = repo_root() / "test"
+def _candidate_files() -> list[Path]:
+    """The test files holding a :data:`_PREFILTER` literal.
+
+    ``git grep`` answers in well under a second; reading every one of the ~10k
+    test files in Python costs seconds more on a Windows runner. It reads the same
+    tracked and not-ignored files :func:`source_corpus.repo_files` lists, which is
+    the fallback when git cannot answer.
+    """
+    root = repo_root()
+    patterns = [arg for literal in _PREFILTER for arg in ("-e", literal)]
+    argv = ["git", "-C", str(root), "grep", "--untracked", "-l", "-z", "-F", *patterns]
+    try:
+        out = subprocess.run(
+            [*argv, "--", "test/*.py"], capture_output=True, timeout=60, cwd=str(root)
+        )
+    except (OSError, subprocess.SubprocessError):
+        out = None
+    if out is not None and out.returncode in (0, 1):  # 1: no file matched
+        names = out.stdout.decode("utf-8", "surrogateescape").split("\0")
+        return sorted(root / name for name in names if name)
+    test_root = root / "test"
     return [p for p in repo_files_named(".py") if p.is_relative_to(test_root)]
 
 
 def test_no_rmtree_fake_compares_an_unfolded_path() -> None:
     root = repo_root()
     offenders: list[str] = []
-    for path in _test_files():
+    for path in _candidate_files():
         source = path.read_text(encoding="utf-8")
         offenders += offenders_in(source, path.relative_to(root).as_posix())
     assert not offenders, (
@@ -266,7 +338,7 @@ def test_no_rmtree_fake_compares_an_unfolded_path() -> None:
     )
 
 
-_BAD_DEF = '''
+_BAD_DEF = """
 def test_x(monkeypatch, tmp_path):
     real = shutil.rmtree
 
@@ -276,11 +348,13 @@ def test_x(monkeypatch, tmp_path):
         return real(path, *a, **k)
 
     monkeypatch.setattr(shutil, "rmtree", fake)
-'''
+"""
 
 
 def test_a_planted_unfolded_compare_is_caught() -> None:
     assert offenders_in(_BAD_DEF, "t.py") == ["t.py:6: Path(path) == tmp_path"]
+    in_parents = _BAD_DEF.replace("Path(path) == tmp_path", "tmp_path in Path(path).parents")
+    assert offenders_in(in_parents, "t.py") == ["t.py:6: tmp_path in Path(path).parents"]
 
 
 def test_a_folded_compare_passes() -> None:
@@ -302,7 +376,7 @@ def test_a_marked_compare_passes() -> None:
 def test_lambda_factory_and_patch_installs_are_followed() -> None:
     lam = 'monkeypatch.setattr("kiro_crew.x.shutil.rmtree", lambda p, **k: str(p) in held)\n'
     assert offenders_in(lam, "t.py") == ["t.py:1: str(p) in held"]
-    factory = '''
+    factory = """
 def _failing_on(tree):
     def rmtree(path, *a, **k):
         if str(path).startswith(str(tree)):
@@ -310,9 +384,9 @@ def _failing_on(tree):
     return rmtree
 
 monkeypatch.setattr(snap.shutil, "rmtree", _failing_on(home))
-'''
+"""
     assert offenders_in(factory, "t.py") == ["t.py:4: str(path).startswith(str(tree))"]
-    patched = '''
+    patched = """
 def fake(path, *a, **k):
     for f in sorted(p for p in Path(path).rglob("*") if p.is_file()):
         if f == held:
@@ -320,14 +394,14 @@ def fake(path, *a, **k):
 
 with mock.patch.object(shutil, "rmtree", side_effect=fake):
     pass
-'''
+"""
     assert offenders_in(patched, "t.py") == ["t.py:4: f == held"]
 
 
 def test_keyword_installs_bound_methods_and_annotations_are_followed() -> None:
     by_keyword = _BAD_DEF.replace('"rmtree", fake)', '"rmtree", value=fake)')
     assert offenders_in(by_keyword, "t.py") == ["t.py:6: Path(path) == tmp_path"]
-    method = '''
+    method = """
 class TestX:
     def fake(self, path, *a, **k):
         here: Path = Path(path)
@@ -336,13 +410,27 @@ class TestX:
 
     def test_x(self, monkeypatch):
         monkeypatch.setattr(shutil, "rmtree", self.fake)
-'''
+"""
     # A bound method's first positional parameter is ``self``; the path is the next one.
     assert offenders_in(method, "t.py") == ["t.py:5: here == self.tree"]
+    varargs = 'monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: Path(a[0]) == home)\n'
+    assert offenders_in(varargs, "t.py") == ["t.py:1: Path(a[0]) == home"]
+    spelled = _BAD_DEF.replace("Path(path) == tmp_path", "str(path).lower() == low")
+    assert offenders_in(spelled, "t.py") == ["t.py:6: str(path).lower() == low"]
+    parent = _BAD_DEF.replace("Path(path) == tmp_path", "os.path.dirname(path) == top")
+    assert offenders_in(parent, "t.py") == ["t.py:6: os.path.dirname(path) == top"]
+
+
+def test_a_marker_on_the_closing_line_of_a_split_compare_counts() -> None:
+    split = _BAD_DEF.replace(
+        "        if Path(path) == tmp_path:\n",
+        "        if (\n            Path(path) == tmp_path\n        ):  # path-fold-ok: built by the fake\n",
+    )
+    assert offenders_in(split, "t.py") == []
 
 
 def test_a_same_named_def_in_another_test_is_not_the_fake() -> None:
-    source = '''
+    source = """
 def test_a(monkeypatch):
     def fake(path, *a, **k):
         return None
@@ -355,12 +443,14 @@ def test_b(monkeypatch):
         return Path(path) == tree
 
     monkeypatch.setattr(os, "rename", fake)
-'''
+"""
     assert offenders_in(source, "t.py") == []
 
 
 def test_a_compare_the_prefix_cannot_reach_passes() -> None:
     by_name = _BAD_DEF.replace("Path(path) == tmp_path", 'Path(path).name == "memory"')
     assert offenders_in(by_name, "t.py") == []
+    substring = _BAD_DEF.replace("Path(path) == tmp_path", '"memory" in str(path)')
+    assert offenders_in(substring, "t.py") == []
     other_fake = _BAD_DEF.replace('"rmtree"', '"unlink"')
     assert offenders_in(other_fake, "t.py") == []
