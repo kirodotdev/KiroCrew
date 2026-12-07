@@ -6917,7 +6917,9 @@ data home keeps, per kiro-cli binary identity (path, mtime, size, keyed like the
 start check, so a runtime's refusal on a `PATH`-only kiro-cli is kept for that
 binary), whether its v3 engine started or was refused, so the start runs once per
 kiro-cli install, not
-once per process, and a new kiro-cli is checked again. The floor reads that
+once per process, and a new kiro-cli is checked again. A record that is there but
+cannot be read is never rewritten from nothing: the new verdict is not kept. The
+floor reads that
 record without starting anything when no stored pick is at stake, so after a
 restart a defaulted or chosen KAS on a refusing kiro-cli falls back before the
 first chat; otherwise it confirms from the help text alone. In an LTS build, where
