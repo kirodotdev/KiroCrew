@@ -234,6 +234,18 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+
+    def _soul_voice() -> bool:
+        # Read only where the reply-style frame is built: a Bot whose own Soul sets
+        # how it talks gets the frame without the style level. A minimal turn of a
+        # V1 Bot carries no member section, so no Soul, and keeps the style level;
+        # a private owner's minimal turn carries its Soul in the essentials.
+        if minimal_context and not _private_owner:
+            return False
+        return _member.member_soul(
+            member, member_is_id=bool(execution_context and execution_context.member_id)
+        )[1]
+
     if sender_tags:
         # Earlier messages and a linked thread's opening post are people's words too.
         compressed_history = compressed_history and _markers.neutralize_replay_sender_tag(
@@ -721,7 +733,9 @@ def build_message(
         if not reinject_on_resume and ctx._response_preferences_apply(
             session_key or "", runtime_source
         ):
-            _prefs = ctx._build_response_preferences_section(ctx.KiroCrewConfig.load())
+            _prefs = ctx._build_response_preferences_section(
+                ctx.KiroCrewConfig.load(), soul_voice=_soul_voice()
+            )
             if _prefs:
                 parts.append(_prefs)
 
@@ -839,6 +853,7 @@ def build_message(
                 provider_type=provider_type,
                 context_provider=context_provider,
                 native_launch_sources=native_launch_sources,
+                soul_voice=_soul_voice(),
                 # The user's own text (or a transform hook's output), never a
                 # dispatcher prefix, ranks the lessons -- as on the per-message path.
                 query_text=(

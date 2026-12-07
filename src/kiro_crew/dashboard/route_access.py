@@ -99,6 +99,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
+    # own Soul, read and written from the Bot editor's Soul section.
+    ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when
