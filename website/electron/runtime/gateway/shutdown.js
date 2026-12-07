@@ -14,6 +14,9 @@ const { secretCandidates } = require("../../home-dir");
 // once it accepted the stop. The backend's own shutdown finishes inside an 18s
 // hard deadline, so this covers a full graceful stop with margin.
 const ADOPTED_UPDATE_STOP_TIMEOUT_MS = 30_000;
+// How long a process the stopped gateway left running from this bundle gets
+// between its SIGTERM and SIGKILL before an update.
+const BUNDLE_LEFTOVER_GRACE_MS = 5_000;
 
 /**
  * Stopping the gateway: the graceful stop of the child this app spawned (on
@@ -60,6 +63,7 @@ function createShutdown({
   runGatewayStop,
   posixDescendantPids,
   psCommand,
+  psIdentity,
   isTrustedWindowsGatewayCommand,
   windowsTaskkillTreeFn = windowsTaskkillTree,
 }) {
@@ -71,6 +75,9 @@ function createShutdown({
   function adoptedGatewayStopCommand() {
     return getGatewayOwnership() === "reused-service" ? "kirocrew stop" : `kirocrew stop --port ${PORT}`;
   }
+
+  // The spawned child's bundle descendants, as the last graceful stop listed them.
+  let bundleLeftoverCandidates = [];
 
   /**
    * POST /api/shutdown, then POSIX SIGTERM -> SIGKILL or the bounded Windows
@@ -96,6 +103,9 @@ function createShutdown({
       return;
     }
     glog("Stopping gateway gracefully...");
+    // Listed while the child is still up (its stop re-parents the tree) and kept
+    // for the update stop, which can run after a quit-time stop already ended it.
+    bundleLeftoverCandidates = await spawnedGatewayDescendants();
     // Resolve the home at call time: the gateway publishes its listener entries
     // there. postShutdown sends only the entry for the listener BACKEND_URL
     // dials, never the home-wide `.local_secret`.
@@ -138,16 +148,27 @@ function createShutdown({
    * gateway.lock. Elsewhere there is no pidfd to pin a signal to the checked
    * process, so nothing is signalled.
    *
+   * On POSIX the spawned child's descendants are listed before it is stopped,
+   * and any of them still running from this bundle once it is gone (a kiro-cli
+   * or MCP child the gateway did not reap) is stopped too: Squirrel.Mac's ShipIt
+   * aborts the swap with "App Still Running Error" while one is alive.
+   *
    * Rejects with GATEWAY_STILL_RUNNING (gateway-stop.js) when a gateway from
    * this bundle is still running afterwards: still holding the port, released
-   * it but not exited, or started again by a service manager. The lane then
-   * refuses the swap instead of running it.
+   * it but not exited, or started again by a service manager; or when such a
+   * leftover outlives SIGKILL. The lane then refuses the swap instead of
+   * running it.
    */
   async function stopGatewayForUpdate({
     timeoutMs = 15000,
     adoptedTimeoutMs = ADOPTED_UPDATE_STOP_TIMEOUT_MS,
+    leftoverGraceMs = BUNDLE_LEFTOVER_GRACE_MS,
+    leftoverPollMs = 200,
   } = {}) {
     await stopGatewayGracefully({ timeoutMs });
+    // Kept until the leftovers are gone, so a retry after a refusal checks them again.
+    await stopBundleLeftovers(bundleLeftoverCandidates, { graceMs: leftoverGraceMs, pollMs: leftoverPollMs });
+    bundleLeftoverCandidates = [];
     if (!getRunLocalGateway()) return;
     if (getGatewayOwnership() !== "reused-local" && getGatewayOwnership() !== "reused-service") return;
     if (!(await isCurrentBundleGateway())) return;
@@ -201,6 +222,100 @@ function createShutdown({
       throw gatewayStillRunningError(PORT, adoptedGatewayStopCommand());
     }
     glog(`update: no gateway from this app's bundle holds :${PORT}`);
+  }
+
+  // The spawned child's descendants that run from this bundle, each with the
+  // identity (start time and command line) read while the child is still up.
+  // A live descendant whose identity could not be read is kept with a null
+  // identity: it is never signalled, and the stop refuses while it lives.
+  // Windows is left out: its graceful stop already tree-kills the child.
+  async function spawnedGatewayDescendants() {
+    const gateway = getGatewayProcess();
+    if (IS_WIN || !processObj.resourcesPath || !gateway || gateway.exitCode !== null || !gateway.pid) return [];
+    const bundleRoot = path.resolve(processObj.resourcesPath) + path.sep;
+    let pids = [];
+    try { pids = await posixDescendantPids(gateway.pid); } catch { return []; }
+    const entries = [];
+    for (const pid of Array.isArray(pids) ? pids : []) {
+      const identity = await readIdentity(pid);
+      if (identity === null ? pidIsAlive(pid) : identity.includes(bundleRoot)) entries.push({ pid, identity });
+    }
+    return entries;
+  }
+
+  // null when ps could not answer, "" when it reports no such pid.
+  async function readIdentity(pid) {
+    try {
+      const identity = await psIdentity(pid);
+      return identity === null ? null : String(identity || "");
+    } catch {
+      return null;
+    }
+  }
+
+  function pidIsAlive(pid) {
+    try { processObj.kill(pid, 0); return true; }
+    catch (error) { return Boolean(error && error.code === "EPERM"); }
+  }
+
+  // The start time alone (lstart's five fields): a process that execs or
+  // rewrites its arguments keeps it, so only a reused pid changes it.
+  function birthOf(identity) {
+    return identity.trim().split(/\s+/).slice(0, 5).join(" ");
+  }
+
+  // The recorded descendants not yet proven gone, each with `confirmed` set
+  // when its start time matched on this read. A pid that exited and was reused
+  // starts at another time, so it never matches and counts as gone; one whose
+  // identity cannot be read now, or was not read at listing, stays unconfirmed.
+  async function stillRunning(entries) {
+    const running = [];
+    for (const entry of entries) {
+      if (!pidIsAlive(entry.pid)) continue;
+      const identity = entry.identity === null ? null : await readIdentity(entry.pid);
+      if (identity === null) running.push({ ...entry, confirmed: false });
+      else if (identity && birthOf(identity) === birthOf(entry.identity)) running.push({ ...entry, confirmed: true });
+    }
+    return running;
+  }
+
+  async function waitForExit(entries, graceMs, pollMs) {
+    const until = Date.now() + graceMs;
+    let running = await stillRunning(entries);
+    while (running.length && Date.now() < until) {
+      await new Promise((resolve) => setTimeoutFn(resolve, pollMs));
+      running = await stillRunning(running);
+    }
+    return running;
+  }
+
+  // Only a confirmed pid is signalled, and only if its start time still matches
+  // on a read taken right before its own signal, with no other read between.
+  async function signalAll(entries, signal) {
+    for (const { pid, identity, confirmed } of entries) {
+      if (!confirmed) continue;
+      const current = await readIdentity(pid);
+      if (!current || birthOf(current) !== birthOf(identity)) continue;
+      try { processObj.kill(pid, signal); }
+      catch (error) { glog(`update: ${signal} pid=${pid} failed: ${error && error.message}`); }
+    }
+  }
+
+  // Rejects with GATEWAY_STILL_RUNNING when one is still alive after SIGKILL,
+  // or still alive with an identity ps could not read, so the lane refuses the
+  // swap ShipIt would abort.
+  async function stopBundleLeftovers(entries, { graceMs, pollMs }) {
+    let running = await stillRunning(entries);
+    if (!running.length) return;
+    glog(`update: ${running.length} process(es) from this app's bundle outlived the gateway — stopping them before the update`);
+    await signalAll(running, "SIGTERM");
+    running = await waitForExit(running, graceMs, pollMs);
+    if (!running.length) return;
+    await signalAll(running, "SIGKILL");
+    running = await waitForExit(running, graceMs, pollMs);
+    if (!running.length) return;
+    glog(`update: pid(s) ${running.map((entry) => entry.pid).join(", ")} from this app's bundle survived SIGKILL or could not be identified — refusing to replace its files`);
+    throw gatewayStillRunningError(PORT, "");
   }
 
   function killGatewayTreeOnWindowsBounded(pid) {

@@ -263,6 +263,24 @@ function createPortHolders({
     });
   }
 
+  // A pid's start time and command line together: the identity a signal is
+  // pinned to, since a reused pid starts at a different time. "" when ps
+  // reports no such pid (exit 1, no row); null when ps itself failed (a
+  // timeout, a spawn error), so a caller never reads that as an exit.
+  function psIdentity(pid) {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/ps",
+        ["-p", String(pid), "-o", "lstart=,command="],
+        { timeout: 5000 },
+        (error, stdout) => {
+          const row = String(stdout || "").trim();
+          resolve(row || !error || error.code === 1 ? row : null);
+        },
+      );
+    });
+  }
+
   // PPID 1 marks a gateway a service manager may own, which must never be
   // evicted into a launchd/systemd respawn race. An orphan has that parent too;
   // on macOS isLaunchdJob tells the two apart.
@@ -400,6 +418,7 @@ function createPortHolders({
     lsofListenPids,
     lsofHoldsFile,
     psCommand,
+    psIdentity,
     psPpid,
     launchdJobPids,
     isLaunchdJob,
