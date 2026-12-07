@@ -82,8 +82,11 @@ def _error_after_text_notice(stop_reason: str) -> str:
     It is the channel driver's sentence for an error after work; a failed
     compaction is left out, as there, because the compaction status already said so.
     """
-    from kiro_crew.acp.types_stop import STOP_REASON_COMPACTION_FAILED
-    from kiro_crew.messaging.driver import _ERROR_STOP_PREFIX, empty_turn_notice
+    from kiro_crew.messaging.driver import (
+        _ERROR_STOP_PREFIX,
+        STOP_REASON_COMPACTION_FAILED,
+        empty_turn_notice,
+    )
 
     if not stop_reason.startswith(_ERROR_STOP_PREFIX) or stop_reason == (
         STOP_REASON_COMPACTION_FAILED
