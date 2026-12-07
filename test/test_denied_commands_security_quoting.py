@@ -176,7 +176,7 @@ class TestDenyMatchingIsQuoteNormalized:
         monkeypatch.setattr(
             security,
             "_emit_deny_event",
-            lambda tool, pattern, segment, raw_segment="": events.append(
+            lambda tool, pattern, segment, raw_segment="", **_named: events.append(
                 {"pattern": pattern, "segment": segment, "raw_segment": raw_segment}
             ),
         )
