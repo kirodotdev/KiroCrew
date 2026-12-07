@@ -1835,13 +1835,14 @@ async def _run_inner_impl(
         from kiro_crew.dashboard.chat_utils_turn_text import has_leaked_tool_call
 
         info.leaked_tool_call = has_leaked_tool_call(_final_segment)
+    _reap_echo = self._shared_reap_echo(info, _stop)
     if not _stop.is_success:
         # Whatever streamed before the non-success completion is a PARTIAL:
         # preserved (result + result.txt) and flagged, never a finished
         # answer. A cancel the user asked for keeps the neutral record
         # contract (error unset, ``user_stopped`` carries the outcome).
         info.partial = bool(cleaned)
-        if not info.user_stopped:
+        if not info.user_stopped and not _reap_echo:
             info.error = self._manager._stop_error_text(info, _stop, _complete_event)
     info.result = cleaned or "_No response._"
     # Flag whether the completion-event copy will drop content, so the gateway
@@ -1941,6 +1942,8 @@ async def _run_inner_impl(
             # would finalize it again. Arm with the flip.
             if _flipped:
                 self._manager.arm_report_in_flight(info)
+        return
+    if _reap_echo:  # the reap in flight owns this ending and its report
         return
     # Any other ending, including a whole answer a stop got to first: _run's
     # ``finally`` caps the streamed file and records no whole answer.
