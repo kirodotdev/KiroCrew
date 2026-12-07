@@ -192,6 +192,12 @@
       "subagents_still_running_or_queued": "अभी भी चल रहे हैं या कतार में हैं: {{list}}।",
       "subagents_could_not_be_checked": "कुछ उप-एजेंट जाँचे नहीं जा सके।",
       "file_pending_review": "यह सेटिंग फ़ाइल {{productName}} के बाहर बदली गई, इसलिए यह सेव नहीं हुआ। पहले सेटिंग → सुरक्षा में बदलाव देखो (लागू करो या छोड़ दो), फिर दोबारा कोशिश करो।",
+      "config_unreadable": "config.json पढ़ी नहीं जा सकती, इसलिए कुछ भी सेव नहीं हुआ।",
+      "config_unreadable_answers": "config.json पढ़ी नहीं जा सकती, इसलिए तुम्हारे उत्तर सेव नहीं हुए। दोबारा कोशिश करने के लिए “जारी रखो” दबाओ, या सेव किए बिना छोड़ने के लिए “सब छोड़ो” दबाओ।",
+      "config_unreadable_setup": "config.json पढ़ी नहीं जा सकती, इसलिए सेटअप को पूरा नहीं माना जा सका।",
+      "config_unreadable_outside_app": "config.json पढ़ी नहीं जा सकती, इसलिए कुछ भी सेव नहीं हुआ। फ़ाइल ठीक करो, फिर दोबारा कोशिश करो।",
+      "file_pending_review_outside_app": "यह सेटिंग फ़ाइल {{productName}} के बाहर बदली गई, इसलिए कुछ भी सेव नहीं हुआ।",
+      "file_pending_review_outside_app_exit": "यह सेटिंग फ़ाइल {{productName}} के बाहर बदली गई, इसलिए कुछ भी सेव नहीं हुआ। “{{control}}” दबाओ, सेटिंग → सुरक्षा में बदलाव देखो, फिर दोबारा कोशिश करो।",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "टर्मिनल में kirocrew token चलाऐँ, फिर नीचे साइन-इन URL पेस्ट करें और Enter दबाएँ।",
       "session_expired": "सत्र समाप्त हो गया।",
@@ -2312,7 +2318,6 @@
       "choose_sources": "स्रोत चुनो",
       "continue": "जारी रखो",
       "could_not_save_onboarding_state": "ऑनबोर्डिंग स्थिति सहेजी नहीं जा सकी।",
-      "config_unreadable_onboarding_state": "{{productName}} अपनी config.json (डिफ़ॉल्ट रूप से ~/.kiro/crew में) नहीं पढ़ पा रहा है, इसलिए सेटअप को पूरा चिह्नित नहीं किया जा सकता। तुम्हारे आयात किए गए आइटम प्रभावित नहीं हुए। अभी के लिए सेटअप बंद करो, और एजेंट से फ़ाइल ठीक करवाओ।",
       "close_setup_for_now": "अभी के लिए सेटअप बंद करो",
       "close_setup_for_now_hint": "तुम्हारे आयात किए गए आइटम बने रहेंगे। अगली बार सेटअप फिर खुलेगा।",
       "credentials_remain_with_their_source_rules_hooks": "क्रेडेंशियल अपने स्रोत के साथ ही रहते हैं। बातचीत का इतिहास, हुक, एजेंट परिभाषाएँ और किसी स्रोत की पर्सोना पहचान इंपोर्ट नहीं की जाती। तुम्हारे लिखे नियम और निर्देश उच्च-प्राथमिकता मेमोरी के रूप में इंपोर्ट किए जाते हैं।",
@@ -3528,7 +3533,8 @@
     },
     "errorNotice": {
       "dismiss": "खारिज करें",
-      "review_pending_change": "बदलाव देखो"
+      "review_pending_change": "बदलाव देखो",
+      "open_config_note": "सूचनाएं में नोट खोलो"
     },
     "excalidrawBlock": {
       "render_failed": "आरेख रेंडर नहीं हो सका — स्रोत दिखाया जा रहा है"
@@ -4981,7 +4987,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "एक मोड, एक रंग थीम और पारभासी पैनल चुनो — तुम इसे कभी भी बदल सकते हो।",
       "color_theme": "रंग थीम",
       "continue": "जारी रखो",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "तुम्हारे उत्तर सहेजे नहीं जा सके — दोबारा कोशिश करने के लिए “जारी रखो” दबाओ, या सहेजे बिना\n            आगे बढ़ने के लिए फिर से “सब छोड़ो” दबाओ।",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "तुम्हारे उत्तर सहेजे नहीं जा सके — दोबारा कोशिश करने के लिए “जारी रखो” दबाओ, या सहेजे बिना छोड़ने के लिए “सब छोड़ो” दबाओ।",
       "customize_kirocrew": "{{productName}} को अनुकूलित करो",
       "customize_step": "कस्टमाइज़ करो · {{total}} में से {{n}}",
       "describe_your_role": "अपनी भूमिका बताओ",
@@ -14260,6 +14266,7 @@
       "cron": "Cron",
       "heartbeat": "हार्टबीट",
       "hooks": "हुक",
+      "note_key_missing": "यह नोट अभी सूचनाएं में नहीं है।",
       "notifications": "सूचनाएं",
       "select_a_notification": "कोई सूचना चुनें",
       "total": "कुल",

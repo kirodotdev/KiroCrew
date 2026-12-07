@@ -192,6 +192,12 @@
       "subagents_still_running_or_queued": "Noch aktiv oder in der Warteschlange: {{list}}.",
       "subagents_could_not_be_checked": "Einige Unteragenten konnten nicht geprüft werden.",
       "file_pending_review": "Diese Einstellungsdatei wurde außerhalb von {{productName}} geändert, deshalb wurde nicht gespeichert. Prüfe die Änderung zuerst unter Einstellungen → Sicherheit (Übernehmen oder Verwerfen) und versuche es dann erneut.",
+      "config_unreadable": "config.json kann nicht gelesen werden, deshalb wurde nichts gespeichert.",
+      "config_unreadable_answers": "config.json kann nicht gelesen werden, deshalb wurden deine Antworten nicht gespeichert. Drücke „Weiter“, um es erneut zu versuchen, oder „Alle überspringen“, um ohne Speichern fortzufahren.",
+      "config_unreadable_setup": "config.json kann nicht gelesen werden, deshalb konnte die Einrichtung nicht als abgeschlossen markiert werden.",
+      "config_unreadable_outside_app": "config.json kann nicht gelesen werden, deshalb wurde nichts gespeichert. Korrigiere die Datei und versuche es dann erneut.",
+      "file_pending_review_outside_app": "Diese Einstellungsdatei wurde außerhalb von {{productName}} geändert, deshalb wurde nichts gespeichert.",
+      "file_pending_review_outside_app_exit": "Diese Einstellungsdatei wurde außerhalb von {{productName}} geändert, deshalb wurde nichts gespeichert. Drücke „{{control}}“, prüfe die Änderung unter Einstellungen → Sicherheit und versuche es dann erneut.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Führe kirocrew token in einem Terminal aus, füge die Anmelde-URL unten ein und drücke die Eingabetaste.",
       "session_expired": "Sitzung abgelaufen.",
@@ -2312,7 +2318,6 @@
       "choose_sources": "Quellen wählen",
       "continue": "Weiter",
       "could_not_save_onboarding_state": "Onboarding-Status konnte nicht gespeichert werden.",
-      "config_unreadable_onboarding_state": "{{productName}} kann seine config.json (standardmäßig in ~/.kiro/crew) nicht lesen, daher kann die Einrichtung nicht als abgeschlossen markiert werden. Deine importierten Elemente sind nicht betroffen. Schließ die Einrichtung vorerst und bitte den Agenten, die Datei zu reparieren.",
       "close_setup_for_now": "Einrichtung vorerst schließen",
       "close_setup_for_now_hint": "Deine importierten Elemente bleiben erhalten. Die Einrichtung öffnet sich beim nächsten Mal wieder.",
       "credentials_remain_with_their_source_rules_hooks": "Anmeldedaten verbleiben bei ihrer Quelle. Gesprächsverlauf, Hooks, Agentendefinitionen und die Persona-Identität einer Quelle werden nicht importiert. Deine schriftlichen Regeln und Anweisungen werden als Erinnerung mit hoher Priorität importiert.",
@@ -3528,7 +3533,8 @@
     },
     "errorNotice": {
       "dismiss": "Schließen",
-      "review_pending_change": "Änderung prüfen"
+      "review_pending_change": "Änderung prüfen",
+      "open_config_note": "Hinweis unter Benachrichtigungen öffnen"
     },
     "excalidrawBlock": {
       "render_failed": "Diagramm konnte nicht gerendert werden – Quelltext wird angezeigt"
@@ -4981,7 +4987,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Wähle Modus, Farb-Theme und durchscheinende Flächen – du kannst es jederzeit ändern.",
       "color_theme": "Farb-Theme",
       "continue": "Weiter",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Deine Antworten konnten nicht gespeichert werden — drücke „Weiter“, um es erneut zu versuchen, oder erneut „Überspringen“, um\n            ohne Speichern fortzufahren.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Deine Antworten konnten nicht gespeichert werden — drücke „Weiter“, um es erneut zu versuchen, oder „Alle überspringen“, um ohne Speichern fortzufahren.",
       "customize_kirocrew": "{{productName}} anpassen",
       "customize_step": "Anpassen · {{n}} von {{total}}",
       "describe_your_role": "Beschreibe deine Rolle",
@@ -14260,6 +14266,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hooks",
+      "note_key_missing": "Dieser Hinweis ist gerade nicht in den Benachrichtigungen.",
       "notifications": "Benachrichtigungen",
       "select_a_notification": "Wähle eine Benachrichtigung",
       "total": "Gesamt",

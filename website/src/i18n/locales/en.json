@@ -2344,7 +2344,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Choose a mode, a color theme and translucent panels — you can change it anytime.",
       "color_theme": "Color theme",
       "continue": "Continue",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Next to retry, or Skip again to\n            continue without saving.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
       "customize_kirocrew": "Customize {{productName}}",
       "describe_your_role": "Describe your role",
       "e_g_solutions_architect_sre_founder": "e.g. solutions architect, SRE, founder",

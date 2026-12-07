@@ -182,6 +182,12 @@
       "subagents_still_running_or_queued": "仍在运行或排队：{{list}}。",
       "subagents_could_not_be_checked": "部分子代理无法检查。",
       "file_pending_review": "此设置文件在 {{productName}} 之外被修改，所以这次没有保存。先在“设置 → 安全”中查看这项更改（应用或放弃），然后再试一次。",
+      "config_unreadable": "无法读取 config.json，所以什么都没有保存。",
+      "config_unreadable_answers": "无法读取 config.json，所以你的回答没有保存。按“继续”重试，或点击“全部跳过”以不保存继续。",
+      "config_unreadable_setup": "无法读取 config.json，所以设置没能标记为完成。",
+      "config_unreadable_outside_app": "无法读取 config.json，所以没有保存任何内容。修好文件后再试一次。",
+      "file_pending_review_outside_app": "此设置文件在 {{productName}} 之外被修改，所以没有保存任何内容。",
+      "file_pending_review_outside_app_exit": "此设置文件在 {{productName}} 之外被修改，所以没有保存任何内容。点击“{{control}}”，在“设置 → 安全”中查看这项更改，然后再试一次。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "在终端中运行 kirocrew token，然后将登录 URL 粘贴到下方并按 Enter。",
       "session_expired": "会话已过期。",
@@ -2266,7 +2272,6 @@
       "choose_sources": "选择来源",
       "continue": "继续",
       "could_not_save_onboarding_state": "无法保存引导状态。",
-      "config_unreadable_onboarding_state": "{{productName}} 无法读取其 config.json（默认位于 ~/.kiro/crew），因此无法将设置标记为完成。已导入的内容不受影响。请先暂时关闭设置，然后让智能体修复该文件。",
       "close_setup_for_now": "暂时关闭设置",
       "close_setup_for_now_hint": "已导入的内容会保留。下次会再次打开设置。",
       "credentials_remain_with_their_source_rules_hooks": "凭证保留在原处。对话历史、钩子、agent 定义以及来源的人格身份不会被导入。你自己编写的规则和指令会作为高优先级记忆导入。",
@@ -3457,7 +3462,8 @@
     },
     "errorNotice": {
       "dismiss": "忽略",
-      "review_pending_change": "查看更改"
+      "review_pending_change": "查看更改",
+      "open_config_note": "在“通知”中打开这条提示"
     },
     "excalidrawBlock": {
       "render_failed": "无法渲染此图 — 显示源码"
@@ -4892,7 +4898,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "选择模式、配色主题和半透明面板 — 可随时更改。",
       "color_theme": "配色主题",
       "continue": "继续",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "无法保存你的回答 — 按“下一步”重试，或再次点击“跳过”以不保存继续。",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "无法保存你的回答 — 按“继续”重试，或点击“全部跳过”以不保存继续。",
       "customize_kirocrew": "自定义 {{productName}}",
       "customize_step": "自定义 · 第 {{n}} 步，共 {{total}} 步",
       "describe_your_role": "描述你的角色",
@@ -13892,6 +13898,7 @@
       "cron": "Cron",
       "heartbeat": "心跳",
       "hooks": "钩子",
+      "note_key_missing": "这条提示现在不在“通知”里。",
       "notifications": "通知",
       "select_a_notification": "选择一条通知",
       "total": "总计",

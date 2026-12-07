@@ -202,6 +202,12 @@
       "subagents_still_running_or_queued": "Ainda em execução ou na fila: {{list}}.",
       "subagents_could_not_be_checked": "Não foi possível verificar alguns subagentes.",
       "file_pending_review": "Este arquivo de configurações foi alterado fora do {{productName}}, então não foi salvo. Revise primeiro a alteração em Configurações → Segurança (Aplicar ou Descartar) e tente de novo.",
+      "config_unreadable": "Não é possível ler o config.json, então nada foi salvo.",
+      "config_unreadable_answers": "Não é possível ler o config.json, então suas respostas não foram salvas. Pressione Continuar para tentar novamente ou Ignorar tudo para continuar sem salvar.",
+      "config_unreadable_setup": "Não é possível ler o config.json, então a configuração não pôde ser marcada como concluída.",
+      "config_unreadable_outside_app": "Não é possível ler o config.json, então nada foi salvo. Corrija o arquivo e tente novamente.",
+      "file_pending_review_outside_app": "Este arquivo de configurações foi alterado fora do {{productName}}, então nada foi salvo.",
+      "file_pending_review_outside_app_exit": "Este arquivo de configurações foi alterado fora do {{productName}}, então nada foi salvo. Pressione {{control}}, revise a alteração em Configurações → Segurança e tente novamente.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Execute kirocrew token num terminal, cole abaixo a URL de início de sessão e pressione Enter.",
       "session_expired": "Sessão expirada.",
@@ -2358,7 +2364,6 @@
       "choose_sources": "Escolher fontes",
       "continue": "Continuar",
       "could_not_save_onboarding_state": "Não foi possível salvar o estado da introdução.",
-      "config_unreadable_onboarding_state": "O {{productName}} não consegue ler o config.json (em ~/.kiro/crew por padrão), então não dá para marcar a configuração como concluída. Seus itens importados não foram afetados. Feche a configuração por enquanto e peça ao agente para corrigir o arquivo.",
       "close_setup_for_now": "Fechar a configuração por enquanto",
       "close_setup_for_now_hint": "Seus itens importados são mantidos. A configuração abre de novo na próxima vez.",
       "credentials_remain_with_their_source_rules_hooks": "As credenciais permanecem na origem. Histórico de conversas, hooks, definições de agentes e a identidade de persona de uma origem não são importados. As suas regras e instruções escritas são importadas como memória de alta prioridade.",
@@ -3599,7 +3604,8 @@
     },
     "errorNotice": {
       "dismiss": "Dispensar",
-      "review_pending_change": "Revisar a alteração"
+      "review_pending_change": "Revisar a alteração",
+      "open_config_note": "Abrir a nota em Notificações"
     },
     "excalidrawBlock": {
       "render_failed": "Não foi possível renderizar o diagrama — exibindo a origem"
@@ -5070,7 +5076,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Escolha um modo, um tema de cores e painéis translúcidos — você pode mudar a qualquer momento.",
       "color_theme": "Tema de cores",
       "continue": "Continuar",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Não foi possível salvar suas respostas — pressione Avançar para tentar novamente ou Ignorar novamente para\n            continuar sem salvar.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Não foi possível salvar suas respostas — pressione Continuar para tentar novamente ou Ignorar tudo para continuar sem salvar.",
       "customize_kirocrew": "Personalizar o {{productName}}",
       "customize_step": "Personalizar · {{n}} de {{total}}",
       "describe_your_role": "Descreva sua função",
@@ -14628,6 +14634,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hooks",
+      "note_key_missing": "Essa nota não está em Notificações agora.",
       "notifications": "Notificações",
       "select_a_notification": "Selecione uma notificação",
       "total": "Total",

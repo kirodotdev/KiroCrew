@@ -51,6 +51,7 @@ import App from './App'
 import { queryClient } from './api/queryClient'
 import ErrorBoundary from './components/ErrorBoundary'
 import DashboardBootstrap from './components/DashboardBootstrap'
+import { InAppLinksProvider } from './components/InAppLinks'
 import { installPageZoomSuppression } from './utils/pageZoom'
 import { installStaleShellHeal } from './lib/staleShellHeal'
 import { installScrollReveal } from './lib/scrollReveal'
@@ -253,7 +254,9 @@ const appTree = (
                         element={(
                           <BrandingProvider>
                             <ProviderProvider>
-                              <DashboardBootstrap>{withCommitProfiler('app', <App />)}</DashboardBootstrap>
+                              {/* In-app recovery links work only inside the app: the
+                                  gate's own screens are outside this provider. */}
+                              <DashboardBootstrap><InAppLinksProvider>{withCommitProfiler('app', <App />)}</InAppLinksProvider></DashboardBootstrap>
                             </ProviderProvider>
                           </BrandingProvider>
                         )}

@@ -11,6 +11,7 @@ import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { useConfirm } from '../../components/ConfirmDialog'
 
 import { i18nT } from '../../i18n/t'
+import { saveFailureText } from '../../api/apiError'
 export default function AgentCfgTab() {
   const provider = useProvider()
   const queryClient = useQueryClient()
@@ -70,7 +71,7 @@ export default function AgentCfgTab() {
   const saveMut = useMutation({
     mutationFn: (config: object) => api.saveAgentConfig(config),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['agent-config'] }) },
-    onError: () => { setSaveError(i18nT('pages.overview.agentCfgTab.save_failed')) },
+    onError: (err: unknown) => { setSaveError(saveFailureText(err, i18nT('pages.overview.agentCfgTab.save_failed'))) },
   })
 
   return (
