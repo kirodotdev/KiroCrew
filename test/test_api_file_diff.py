@@ -198,9 +198,6 @@ async def test_a_name_ending_in_a_space_shows_its_own_diff(tmp_path, git_seed):
 def test_no_dashboard_route_trims_the_path_it_is_given() -> None:
     """A space at either end of ``?path=`` is part of the name, in every route
     whose path names a file or folder on disk."""
-    # The skill trust store strips a project path when it grants and when it
-    # revokes, so the revoke route trims to match the key it stored.
-    trims_to_match_its_store = ["handlers/prompts_skill_catalog.py"]
     trimmed_path = re.compile(r"""query\.get\(\s*["']path["'][^)]*\)\s*\.strip\(""")
     dashboard = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard"
     trimming = sorted(
@@ -208,7 +205,7 @@ def test_no_dashboard_route_trims_the_path_it_is_given() -> None:
         for source in dashboard.rglob("*.py")
         if trimmed_path.search(source.read_text(encoding="utf-8"))
     )
-    assert trimming == trims_to_match_its_store
+    assert trimming == []
     assert trimmed_path.search('raw = request.query.get("path", "").strip()')
 
 

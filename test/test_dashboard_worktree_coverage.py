@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1238,6 +1239,25 @@ class TestAllowedRepoRoots:
     def test_empty_and_whitespace_projects_are_skipped(self):
         assert wt._allowed_repo_roots(self._state("", "   ", None)) == []
 
+    def test_a_blank_project_is_skipped_where_it_resolves_to_the_working_directory(
+        self, tmp_path, monkeypatch
+    ):
+        """On Windows ``realpath("   ")`` is the working directory; the stub gives every
+        platform that answer, so blank text must be refused before it is resolved."""
+        real = os.path.realpath
+        monkeypatch.setattr(
+            wt.os.path, "realpath", lambda p: str(tmp_path) if not p.strip() else real(p)
+        )
+        assert wt._allowed_repo_roots(self._state("   ")) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot name a folder '   '")
+    def test_a_blank_project_never_resolves_to_a_real_folder_of_that_name(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "   ").mkdir()
+        assert wt._allowed_repo_roots(self._state("   ")) == []
+
     def test_missing_directories_are_skipped(self, tmp_path):
         assert wt._allowed_repo_roots(self._state(str(tmp_path / "gone"))) == []
 
@@ -1252,11 +1272,12 @@ class TestAllowedRepoRoots:
         roots = wt._allowed_repo_roots(self._state(str(proj), str(proj)))
         assert roots == [os.path.realpath(str(proj))]
 
-    def test_projects_are_realpathed_and_stripped(self, tmp_path):
+    def test_projects_are_kept_as_stored_not_stripped(self, tmp_path):
+        """A folder name can end in a space, so padding names another folder, not ``proj``."""
         proj = tmp_path / "proj"
         proj.mkdir()
         roots = wt._allowed_repo_roots(self._state(f"  {proj}  "))
-        assert roots == [os.path.realpath(str(proj))]
+        assert roots == []
 
     def test_non_string_project_is_coerced_then_skipped(self):
         assert wt._allowed_repo_roots(self._state(12345)) == []
