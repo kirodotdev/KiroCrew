@@ -503,6 +503,9 @@ async def start_background(
                         placeholder.status = "failed"
                         placeholder.error = str(exc)
                         await self._apersist_runs()
+                        # run() raised before its lifecycle ``try``, so no finally ended
+                        # the workflow run registered above; end it as the run ended.
+                        await self._workflow_finalize(placeholder)
                 finally:
                     self._tasks.pop(task_id, None)
 
