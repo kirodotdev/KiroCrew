@@ -679,10 +679,10 @@ def test_restoring_the_scanner_verb_prefilter_reddens_the_split_verb(monkeypatch
     verb slip (ALLOW), so the removal is load-bearing, not incidental."""
     real = _bodies._folded_scanner_reaches_self
 
-    def with_prefilter(text_lower, raw_text=None, **kwargs):  # type: ignore[no-untyped-def]
+    def with_prefilter(text_lower, raw_text=None):  # type: ignore[no-untyped-def]
         if not _bodies._line_may_name_ssh_verb(text_lower):
             return False
-        return real(text_lower, raw_text, **kwargs)
+        return real(text_lower, raw_text)
 
     monkeypatch.setattr(_bodies, "_folded_scanner_reaches_self", with_prefilter)
     assert _argv_floor._reaches_self_over_ssh(_GPT_SPLIT_TRIGGER.lower()) is False

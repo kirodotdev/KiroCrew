@@ -666,46 +666,6 @@ def _only_prints(text: str) -> bool:
     )
 
 
-#: Words that read code into the running shell, run a line again, rebind a command name or
-#: assign a variable from their arguments (``printf -v PS4 ...`` with a later ``set -x`` runs
-#: what it assigned). On a line that holds one, a bare ``echo`` is not proven to only print.
-_SHELL_STATE_WORDS = frozenset({".", "source", "eval", "enable", "fc", "hash", "printf", "trap"})
-
-
-def _without_terminal_prints(text: str) -> str:
-    """*text* without its ``echo`` commands, when what they print can only reach the
-    terminal: ``cd /tmp; echo bash -c '...'`` prints a script that nothing runs, so the
-    descent reads the line without it. That holds only when the reader shows, for the whole
-    line, no substitution, pipe, redirect, here-document, group, subshell or compound
-    command (so no command's output goes anywhere else), and every other command is plain
-    words, none of them in :data:`_SHELL_STATE_WORDS`. Only ``echo`` is dropped: it has no
-    option that assigns or formats, while ``printf`` does, so a line with a ``printf`` is
-    read whole. The head is read as written, as in :func:`_only_prints`. Anything less
-    certain returns *text* unchanged, so the descent reads every payload on it."""
-    if any(op in text for op in ("$", "`", "<(", ">(")):
-        return text
-    try:
-        cmds = read_commands(text, heredocs=True, nested=False)
-    except Exception:  # noqa: BLE001  # an unreadable frame keeps every payload
-        return text
-    prints = []
-    for c in cmds:
-        if c.redirects or c.heredocs or c.separator not in ("", ";", "&", "&&", "||", "\n"):
-            return text
-        words = [w.raw for w in c.argv]
-        if words[:1] and words[0] == "echo":
-            prints.append(c)
-        elif (
-            words[:1]
-            and words[0] in _COMPOUND_HEADS
-            or any(w in _SHELL_STATE_WORDS or not _PLAIN_WORD_RE.fullmatch(w) for w in words)
-        ):
-            return text
-    for c in reversed(prints):
-        text = text[: c.argv[0].start] + text[c.steps[-1].end :]
-    return text
-
-
 #: An assignment prefix or ``env`` operand (``NAME=...``) whose NAME changes how a bare
 #: command name resolves: a function exported through the environment (``BASH_FUNC_*``), a
 #: startup file bash sources (``BASH_ENV`` for a non-interactive shell, ``ENV`` for sh), or a
@@ -999,9 +959,7 @@ def _without_escaped_opener_spans(text: str) -> str:
     return "".join(out)
 
 
-def _folded_scanner_reaches_self(
-    text_lower: str, raw_text: "str | None" = None, *, own_line: bool = False
-) -> bool:
+def _folded_scanner_reaches_self(text_lower: str, raw_text: "str | None" = None) -> bool:
     """The fold scanner leg: fold ``\\``-newline continuations, descend into every executed
     shell-script payload, and judge each line with :func:`_is_ssh_to_self`. This runs
     ALONGSIDE :func:`_substitution_reaches_self` (origin/main's reading, sharing its reads);
@@ -1106,20 +1064,11 @@ def _folded_scanner_reaches_self(
         # (an exported function, an ``alias``, a ``PATH`` swap) still reads as all-``echo``
         # here, so without this guard its payload would be dropped as printed while the real
         # consumer runs it.
-        # On the submitted line (*own_line*, its top frame) that holds other commands too, an
-        # ``echo`` whose output can only reach the terminal is dropped the same way, under the
-        # same two conditions, and the rest is read. A script or a descended frame is read
-        # whole: where its output goes is decided by the line around it.
-        descent = text if judge else _cut_data_bodies(text, descended=False)
-        if own_line and not judge and cut_ok and "echo" in descent:
-            trimmed = _without_terminal_prints(descent)
-            if trimmed != descent and not _consumer_resolution_redefined(text):
-                descent = trimmed
         nested = (
             []
             if _only_prints(text) and cut_ok and not _consumer_resolution_redefined(text)
             else _nested_shell_payloads(
-                _tokens(descent, preserve=True),
+                _tokens(text if judge else _cut_data_bodies(text, descended=False), preserve=True),
                 allow_join=allow_join,
                 joined_out=joined_here,
             )
@@ -1405,7 +1354,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     # line), and the caller judged the script only unfolded, so a verb split by a ``\``-newline
     # on a later line of the script -- behind a leading assignment that made the payload
     # resolver hand the script over as its own frame -- is read whole here.
-    if _folded_scanner_reaches_self(text_lower, raw_text, own_line=True) or any(
+    if _folded_scanner_reaches_self(text_lower, raw_text) or any(
         _folded_scanner_reaches_self(s) or _is_ssh_to_self(_fold_outside_quoted_heredocs(s))
         for s in (() if printed_only else scripts)
     ):

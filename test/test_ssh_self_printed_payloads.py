@@ -1,13 +1,13 @@
-"""A script that ``echo`` only prints to the terminal is not read as one that runs.
+"""A ``bash -c`` script printed beside another command is read as a script (fail closed).
 
 The descent reads every ``bash -c`` script on a line, folded, so a verb split over a
-``\\``-newline inside it is found. A script that is an argument of ``echo`` runs nowhere when
-the line gives its output no way to a shell: no substitution, pipe, redirect, group or
-compound command anywhere on it, and no other command that can change what ``echo`` is.
-Then the line reads as it does on main, with or without other plain commands beside the
-``echo``. Any line that is less certain keeps the descent and is refused. ``printf`` is
-never skipped this way: ``printf -v`` assigns a variable (``PS4``, which ``set -x`` then
-runs), so a line with a ``printf`` beside other commands is read whole.
+``\\``-newline inside it is found. It skips a printed script only when every command on the
+line is ``echo`` or ``printf``. On a line that holds any other command the script is read
+even when ``echo`` only prints it: whether a print stays a print depends on the rest of the
+line (``printf -v PS4`` with ``set -x`` runs what it assigned; ``ECHO`` is not the builtin;
+an alias or a function can stand in for ``echo``), and the floor does not try to prove it.
+So ``true; echo bash -c '...'`` is refused where main allows it, a known over-refusal. The
+same text passes as a command of its own, or as one quoted word.
 """
 
 from __future__ import annotations
@@ -22,8 +22,9 @@ _L = "local" + "host"
 _S = "'true\ns?\\\nh %s id'" % _L
 _P = "bash -c " + _S
 
-# The print reaches only the terminal: allowed, the verdict main gives.
-_ALLOWED = {
+# Known over-refusals: the print reaches only the terminal and main allows the line, but the
+# floor reads the script because another command shares the line.
+_OVER_REFUSED = {
     "after_true": "true; echo %s" % _P,
     "after_cd": "cd /tmp; echo %s" % _P,
     "after_ls": "ls; echo %s" % _P,
@@ -31,9 +32,22 @@ _ALLOWED = {
     "before_ls": "echo %s; ls -la src/" % _P,
     "in_background": "ls; echo %s &" % _P,
     "on_next_line": "true\necho %s" % _P,
+    "printf_to_terminal": "cd /tmp; printf '%%s' %s" % _P,
+    "printf_plain_words_to_terminal": "cd /tmp; printf %%s %s" % _P,
+    "printf_beside_echo": "cd /tmp; printf %%s x; echo %s" % _P,
 }
 
-# The output can reach a shell, or ``echo`` may not be the real one: the descent stays.
+# The ways to print the same text that pass, as on main: the print as a command of its own,
+# or the script as one quoted word.
+_ALLOWED = {
+    "echo_alone": "echo %s" % _P,
+    "one_double_quoted_word": 'true; echo "%s"' % _P,
+    "one_double_quoted_word_after_cd": 'cd /tmp; echo "%s"' % _P,
+    "one_single_quoted_word": "true; echo '%s'" % _P.replace("'", '"'),
+    "printf_one_quoted_word": "cd /tmp; printf '%%s\\n' \"%s\"" % _P,
+}
+
+# The output can reach a shell, or the word that prints may not be the real ``echo``.
 _REFUSED = {
     "redirect_then_run": "ls; echo %s > /tmp/f; sh /tmp/f" % _P,
     "append_then_source": "ls; printf %%s %s >> /tmp/f; . /tmp/f" % _P,
@@ -81,15 +95,20 @@ _REFUSED = {
     "printf_v_ps4_glued": "true; printf -vPS4 '\\x24(%%s %%s %%q)' %s; set -x; true" % _P,
     "printf_v_ps4_quoted": "true; printf '-v' PS4 '\\x24(%%s %%s %%q)' %s; set -x; true" % _P,
     "printf_v_ps4_then_ls": "true; printf -v PS4 '\\x24(%%s %%s %%q)' %s; set -x; ls" % _P,
-    # A ``printf`` to the terminal beside other commands is read whole (a known over-refusal).
-    "printf_to_terminal": "cd /tmp; printf '%%s' %s" % _P,
-    "printf_plain_words_to_terminal": "cd /tmp; printf %%s %s" % _P,
-    "printf_beside_echo": "cd /tmp; printf %%s x; echo %s" % _P,
+    # Bash names are case-sensitive: ``ECHO`` is whatever program or function has that name.
+    "upper_case_echo": "true; ECHO %s" % _P,
+    "mixed_case_echo": "true; Echo %s" % _P,
+    "upper_case_echo_after_cd": "cd /tmp; ECHO %s" % _P,
 }
 
 
+@pytest.mark.parametrize("key", sorted(_OVER_REFUSED))
+def test_a_script_printed_beside_another_command_is_refused(key):
+    assert _denied_by(_OVER_REFUSED[key]) == _RULE, key
+
+
 @pytest.mark.parametrize("key", sorted(_ALLOWED))
-def test_a_script_printed_to_the_terminal_is_allowed(key):
+def test_a_script_printed_alone_or_as_one_word_is_allowed(key):
     assert _denied_by(_ALLOWED[key]) is None, key
 
 
