@@ -62,9 +62,10 @@ function renderWindow() {
     instances: { warm: { 'cd-1': { local_port: 1, token: 't' } } } as unknown as RootState['instances'],
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(
+  render(
     <QueryClientProvider client={qc}><Provider store={store}><MemoryRouter><Host /></MemoryRouter></Provider></QueryClientProvider>,
   )
+  return qc
 }
 
 const PEER_ROW_WAIT = { timeout: 5000 }
@@ -143,5 +144,31 @@ describe('CrewChatWindow after its event feed opens again', () => {
     await act(async () => { es.readyState = 1; es.onopen?.() })
     expect(mocks.crewPeerGet.mock.calls.map(c => c[1]).slice(before).sort())
       .toEqual(['api/chat/slots/k1?limit=200', 'api/chat/slots?crew=all'])
+  })
+
+  it('keeps a slots frame that lands while the reopen read of the slot is still out', async () => {
+    const qc = renderWindow()
+    await screen.findByText('hello', {}, PEER_ROW_WAIT)
+    const es = FakeEventSource.all[0]
+    let answerStale: (rows: unknown) => void = () => {}
+    const stale = new Promise(r => { answerStale = r })
+    const answer = mocks.crewPeerGet.getMockImplementation()!
+    let held = false
+    mocks.crewPeerGet.mockImplementation((id: string, path: string) => {
+      if (path !== 'api/chat/slots?crew=all' || held) return answer(id, path)
+      held = true
+      return stale
+    })
+    const slotReads = () => mocks.crewPeerGet.mock.calls.filter(c => c[1] === 'api/chat/slots?crew=all').length
+    act(() => { es.readyState = 0; es.onerror?.() })
+    await act(async () => { es.readyState = 1; es.onopen?.() })
+    const afterReopen = slotReads()
+    // The turn finishes while that read is out: the peer's frame says so first.
+    slotRow = { ...slotRow, running: false, title: 'Done' }
+    act(() => { es.emit('slots', [slotRow]) })
+    await act(async () => { answerStale([{ ...slotRow, running: true, title: 'Build fix' }]) })
+    // The stale answer settles, then the owed read runs and answers the current row.
+    await waitFor(() => expect(qc.getQueryData(['crew-window', 'cd-1', 'k1', 'slot'])).toMatchObject({ running: false, title: 'Done' }), PEER_ROW_WAIT)
+    expect(slotReads()).toBe(afterReopen + 1)
   })
 })

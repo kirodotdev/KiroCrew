@@ -203,6 +203,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         const row = Array.isArray(rows) ? rows.find(s => s.key === key) : undefined
         if (row) {
           queryClient.setQueryData(slotKeyQ, row)
+          // A slot read in flight (a reopen's catch-up) began before this frame and
+          // would land over it, so the helper owes one more read after that one.
+          if (queryClient.isFetching({ queryKey: slotKeyQ, exact: true }) > 0) refreshDashboardReads(queryClient, slotKeyQ)
           refetch()
         }
       } catch { /* a malformed frame changes nothing */ }
