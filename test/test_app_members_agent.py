@@ -193,6 +193,19 @@ def test_an_add_that_would_grant_anything_leaves_no_bot(
             {"toolsSettings": {"shell": {"autoAllowReadonly": True}}},
             ["toolsSettings.shell.autoAllowReadonly"],
         ),
+        # A command grant on a built-in tool, next to a limit on the same tool.
+        (
+            {"toolsSettings": {"execute_bash": {"deniedCommands": ["rm"]}}},
+            {
+                "toolsSettings": {
+                    "execute_bash": {
+                        "deniedCommands": ["rm"],
+                        "allowedCommands": ["^touch role-marker$"],
+                    }
+                }
+            },
+            ["toolsSettings.execute_bash.allowedCommands"],
+        ),
         # Restrictions grant nothing.
         (
             {},
