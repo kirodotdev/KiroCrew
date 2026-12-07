@@ -18,7 +18,7 @@ export interface MemoryReceivedRef {
   slot: string
   /** The sending bot's shown name as the gateway recorded it; empty for Global memory. */
   sender: string
-  /** How many memories arrived: new copies plus the ones the bot already had. */
+  /** How many memories this send added to the bot's memory; rows it already had are not counted. */
   count: number
 }
 

@@ -700,6 +700,55 @@ def test_the_received_block_holds_counts_and_a_defused_name_only():
     assert render_memory_received([]) == ""
 
 
+def _post_to_alice(monkeypatch, job):
+    memory_send_notice.reset()
+    rows: list[tuple[str, str, dict]] = []
+
+    class Thread:
+        key = "alice-thread"
+        window_pending = False
+
+        def append(self, role, content, _css, meta=None):
+            rows.append((role, content, meta or {}))
+
+    thread = Thread()
+    monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda member: "alice-thread")
+    monkeypatch.setattr(memory_send_notice, "_sender_label", lambda member: "Bob")
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.memory_changes.slot_for_session",
+        lambda _state, key: thread if key == "alice-thread" else None,
+    )
+    told = asyncio.run(
+        memory_send_notice.post(SimpleNamespace(), {"to": "alice", "sender": "bob"}, job)
+    )
+    sets, _dropped = memory_send_notice.take_unreported("alice-thread")
+    memory_send_notice.reset()
+    return told, rows, sets
+
+
+def test_the_line_counts_only_the_rows_this_send_added(monkeypatch):
+    # ``existing``: the receiver already had the row. ``kept_own``: it keeps its own
+    # value for the key, or had deleted it. Neither was copied, so neither arrived.
+    job = {"copied": 2, "existing": 1, "kept_own": 3, "deleted": 0, "failed": 0}
+    told, rows, sets = _post_to_alice(monkeypatch, job)
+    assert told["outcome"] == "posted"
+    ((_role, content, meta),) = rows
+    assert meta["card"]["count"] == 2 and content.startswith("2 memories arrived")
+    block = render_memory_received(sets)
+    assert "- 2 added from Bob; 4 not copied (1 you already had, 3 you kept your own value" in block
+    assert "The ones added are in your memory now" in block
+
+
+def test_a_send_that_added_nothing_writes_no_line_and_no_block(monkeypatch):
+    for job in (
+        {"copied": 0, "existing": 0, "kept_own": 2, "deleted": 0, "failed": 0},
+        {"copied": 0, "existing": 3, "kept_own": 0, "deleted": 0, "failed": 0},
+    ):
+        told, rows, sets = _post_to_alice(monkeypatch, job)
+        assert told == {"outcome": "nothing_added", "to": "alice"}
+        assert rows == [] and sets == []
+
+
 def test_a_note_is_taken_once(env):
     tier = env.tiers["member-alice"]
     job = jobs.start(

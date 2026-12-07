@@ -568,15 +568,21 @@ def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
     for item in sets:
         sender = _card_text(item.get("sender"))
         source = f"from {sender}" if sender else "from Global memory"
-        there = int(item.get("existing") or 0) + int(item.get("kept_own") or 0)
-        line = f"- {int(item.get('copied') or 0) + there} {source}"
-        if there:
-            line += f" ({there} you already had)"
+        added = int(item.get("copied") or 0)
+        there = int(item.get("existing") or 0)
+        # Not copied: the bot keeps its own value for the key, or had deleted it.
+        kept = int(item.get("kept_own") or 0)
+        line = f"- {added} added {source}"
+        reasons = ([f"{there} you already had"] if there else []) + (
+            [f"{kept} you kept your own value for or had deleted"] if kept else []
+        )
+        if reasons:
+            line += f"; {there + kept} not copied ({', '.join(reasons)})"
         lines.append(line)
     more = max(0, int(dropped))
     if more:
         lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
-    lines.append("They are in your memory now; recall finds them like any other memory.")
+    lines.append("The ones added are in your memory now; recall finds them like any other memory.")
     return "\n".join(lines) + "\n\n"
 
 

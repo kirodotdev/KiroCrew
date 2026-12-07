@@ -3789,7 +3789,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   reviewed. When
   the job ends (`done` or `ended`), the scheduler takes that note once and
   `dashboard/memory_send_notice.py` appends one `card` row (surface `received`,
-  `chat_cards.memory_received_row`: the sender's shown name and how many arrived) to the
+  `chat_cards.memory_received_row`: the sender's shown name and how many rows this send
+  added, never rows already there or kept as the bot's own) to the
   receiving bot's own chat, drawn there as one quiet centred line
   (`website/src/cards/MemoryReceivedRow.tsx`), the same `QuietLine` the pinned-memory
   row draws, with nothing to
@@ -3799,7 +3800,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`goal_reminder._load_thread`), and the scheduler writes what happened to the
   card's `result.receiver_notice` (data only, read by `get_change_status`): the
   job's phase and counts plus `posted` with the chat key, or the reason no row was
-  written (`no_bound_chat`: the bot's chat was never opened; `chat_not_loaded` with
+  written (`nothing_added`: every row was already there, or the bot kept its own
+  value for it or had deleted it, so no line and no block; `no_bound_chat`: the bot's chat was never opened; `chat_not_loaded` with
   the loader's reason; `no_chat_slot`; `chat_replaced`; `append_failed`; `error`).
   No such entry on an applied card means the copy never reached that step, and queues a `[MEMORY RECEIVED]` block for its next turn
   (`context_blocks.render_memory_received`): the sender's display name and counts,

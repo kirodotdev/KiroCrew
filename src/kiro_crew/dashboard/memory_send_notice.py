@@ -52,8 +52,12 @@ def _counts(job: dict) -> dict[str, int]:
 
 
 def _arrived(counts: dict[str, int]) -> int:
-    """What arrived: the new copies plus the rows the bot already had."""
-    return counts["copied"] + counts["existing"] + counts["kept_own"]
+    """What arrived: only the rows this send added to the bot's memory.
+
+    Rows the bot already had (``existing``) and rows it keeps its own value for or
+    had deleted (``kept_own``) were not copied, so they did not arrive.
+    """
+    return counts["copied"]
 
 
 def _thread_slot_key(member: str) -> str:
@@ -87,6 +91,10 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
     from kiro_crew.dashboard import chat_cards
     from kiro_crew.shared_crew.memory_changes import slot_for_session
 
+    counts = _counts(job)
+    if not _arrived(counts):
+        # Nothing was added, so there is nothing to tell: no line and no block.
+        return {"outcome": "nothing_added", "to": str(note.get("to") or "")}
     slot_key = await asyncio.to_thread(_thread_slot_key, str(note.get("to") or ""))
     if not slot_key:
         return {"outcome": "no_bound_chat", "to": str(note.get("to") or "")}
@@ -94,7 +102,6 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
 
     # One line, brackets defused: the same guard the receiver's block applies.
     sender = _card_text(await asyncio.to_thread(_sender_label, str(note.get("sender") or "")))
-    counts = _counts(job)
     payload = {"sender": sender, **counts}
     with _lock:
         entry = _pending.setdefault(slot_key, {"sets": [], "dropped": 0})
