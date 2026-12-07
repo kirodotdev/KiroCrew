@@ -222,8 +222,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``validation_parts.input_bounds``, builds its model-pin pattern at import from the
 #: sentence-end marks in ``kiro_crew.sentence_marks``, so that one small module loads too.
 #: The pattern is compiled at import, so the import cannot move behind the list.
+#: Raised by 1 for ``mcp-core`` (525 to 526): the lesson tier names live in the leaf
+#: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
+#: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
+#: module count rose by that one file and nothing new loads. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 525,
+    "mcp-core": 526,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,
