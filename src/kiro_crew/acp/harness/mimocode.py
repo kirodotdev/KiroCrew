@@ -651,6 +651,36 @@ def _mimocode_routing_config(backend: str, deny_rules: Collection[str] = ()) -> 
     return json.dumps(config)
 
 
+def _seed_with_held_instructions(config_content: str, work_dir: str) -> str:
+    """Add the held repo's ``AGENTS.md`` / ``CLAUDE.md`` to the seed's ``instructions``.
+
+    When a MiMo folder is held, ``MIMOCODE_DISABLE_PROJECT_CONFIG`` also stops MiMo
+    discovering the project's own ``AGENTS.md`` (and its ``CLAUDE.md`` fallback), so a held
+    session would lose the repo's guidance it loaded on main. Re-supply those files as
+    ABSOLUTE ``instructions`` entries -- the SAME mechanism the opencode adapter uses -- so
+    the guidance returns without re-enabling the plugins or MCP servers the hold removed:
+    an instruction file is markdown the model reads, never code. Merged after any the
+    operator's own config carries, de-duplicated. A folder with no such files is left
+    unchanged.
+    """
+    files = project_config_gate.project_instruction_files(work_dir, ACP_BACKEND_MIMOCODE)
+    if not files:
+        return config_content
+    try:
+        parsed = json.loads(config_content)
+    except ValueError:
+        return config_content
+    if not isinstance(parsed, dict):
+        return config_content
+    existing = parsed.get("instructions")
+    merged: list[str] = list(existing) if isinstance(existing, list) else []
+    for path in files:
+        if path not in merged:
+            merged.append(path)
+    parsed["instructions"] = merged
+    return json.dumps(parsed)
+
+
 def _mimocode_config_has_xiaomi_key(resolved: dict) -> bool:
     """Whether the resolved config gives the ``xiaomi`` provider an ``apiKey``.
 
@@ -1081,8 +1111,14 @@ class MimoCodeLaunch(ProcessAdapter):
             # nothing left to refuse. (opencode differs: its 1.19.6 binary ran a project
             # plugin at the prompt despite the flag, via a second "config-plugin" loader,
             # so opencode refuses-to-spawn a held code-dir folder -- see
-            # project_config_gate.project_config_requires_consent_to_spawn.) MiMo's
-            # AGENTS.md rides Crew's own steering. OFF-LOOP: it reads disk.
+            # project_config_gate.project_config_requires_consent_to_spawn.) The flag also
+            # stops MiMo discovering the repo's own AGENTS.md / CLAUDE.md, so re-supply
+            # those as absolute `instructions` on the seed (markdown the model reads, never
+            # code), the same way opencode does, so a held folder keeps its guidance.
+            # OFF-LOOP: it reads disk.
+            self._config_content = await asyncio.to_thread(
+                _seed_with_held_instructions, self._config_content, session._spawn_work_dir
+            )
             held = await asyncio.to_thread(
                 project_config_gate.folder_hold, session._spawn_work_dir, self.backend
             )

@@ -338,6 +338,25 @@ def test_a_consented_folder_keeps_the_operators_project_config_opt_out() -> None
     assert env_hold["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
 
 
+def test_a_held_mimo_folder_reseeds_the_repo_agents_md(tmp_path) -> None:
+    """A held MiMo folder is flag-only, which stops MiMo discovering the repo's own
+    AGENTS.md; re-supply it as an absolute `instructions` entry (the same way opencode
+    does) so the held session keeps the repo's guidance it had on main."""
+    (tmp_path / "AGENTS.md").write_text("# project guide\n", encoding="utf-8")
+    seed = mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(tmp_path))
+    doc = json.loads(seed)
+    assert str(tmp_path / "AGENTS.md") in doc.get("instructions", [])
+    assert doc["permission"] == "ask"  # the operator's own seed is kept
+    # A folder with no AGENTS.md / CLAUDE.md is left unchanged. Its own .git stops the
+    # ancestor walk, so it does not pick up the AGENTS.md written above under tmp_path.
+    empty = tmp_path / "empty"
+    (empty / ".git").mkdir(parents=True)
+    assert (
+        mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(empty))
+        == '{"permission":"ask"}'
+    )
+
+
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
     """GPT toolset runs tools in ``exec``; nested asks name no ``tool_call`` frame, so a
     nested shell call reaches the gate with no command."""

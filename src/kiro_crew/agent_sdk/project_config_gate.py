@@ -435,6 +435,32 @@ _ALL_CONFIG_NAMES = frozenset(name for names in _PROJECT_FILES.values() for name
 #: rewrites, never to a nested ``opencode.json`` a plugin reads as its own data.
 _ALL_PROJECT_DIRS = frozenset(_PROJECT_DIR.values())
 
+
+def _is_harness_own_config(p: Path, work_dir: str) -> bool:
+    """Whether *p* is a named config the harness itself writes and loads.
+
+    True for a named config file (``opencode.json(c)`` / ``mimocode.json(c)``) at a
+    directory root OR directly inside the project config dir (``.opencode/opencode.json``):
+    the files the real binaries rewrite with ``$schema`` on first start and parse for MCP
+    servers. False for a config-NAMED file nested DEEPER, under a plugin/tool subdir
+    (``.opencode/plugin/data/opencode.json``), which is plugin DATA a plugin may read, not
+    the harness's config. One rule for BOTH the digest (the ``$schema`` exemption) and the
+    notice (which rows parse ``mcp``), so the two never disagree about what is config.
+    Parts are RELATIVE to *work_dir*, so a repo that itself lives under a ``.opencode``
+    folder keeps the classification for its own configs.
+    """
+    if p.name not in _ALL_CONFIG_NAMES:
+        return False
+    try:
+        rel_parent = Path(os.path.relpath(p, os.path.realpath(work_dir))).parent
+    except (OSError, ValueError):
+        rel_parent = p.parent
+    nested = bool(_ALL_PROJECT_DIRS & set(rel_parent.parts)) and (
+        rel_parent.name not in _ALL_PROJECT_DIRS
+    )
+    return not nested
+
+
 #: Keys the harness WRITES into its own config file on first start, which must not count
 #: as a config change the owner has to approve again: opencode adds ``$schema`` to a
 #: tracked ``opencode.json`` on the first approved load (and MiMo the same), so a yes
@@ -614,22 +640,12 @@ def _digest_and_block(
             rel = os.path.relpath(p, base)
         except ValueError:
             rel = str(p)
-        # The harness's OWN named config (opencode.json(c) / mimocode.json(c)) is
-        # fingerprinted ignoring a top-level ``$schema`` it writes itself on first start:
-        # both the config at a directory root AND the one directly inside the project
-        # config dir (``.opencode/opencode.json``), since the real opencode 1.19.6 and
-        # MiMo 0.1.18 binaries rewrite either with ``$schema`` on the first approved start.
-        # A file that merely SHARES that name but sits DEEPER, under a plugin or tool
-        # subdir (``.opencode/plugin/data/opencode.json``), is plugin DATA a plugin may
-        # read, not harness config, so it is hashed by raw bytes and any ``$schema`` edit
-        # still re-asks. Parts are taken RELATIVE to the work dir, so a repo that itself
-        # lives under a ``.opencode`` folder keeps the exemption for its own configs.
-        rel_parent = Path(rel).parent
-        nested = bool(_ALL_PROJECT_DIRS & set(rel_parent.parts)) and (
-            rel_parent.name not in _ALL_PROJECT_DIRS
-        )
-        is_harness_own_config = p.name in _ALL_CONFIG_NAMES and not nested
-        digest = _named_config_digest(p) if is_harness_own_config else _file_digest(p)
+        # The harness's OWN named config (:func:`_is_harness_own_config`: a named config at
+        # a directory root or directly inside the project config dir) is fingerprinted
+        # ignoring a top-level ``$schema`` it writes itself on first start. A config-named
+        # file nested DEEPER under a plugin/tool subdir is plugin DATA -> hashed raw, so an
+        # edit to its ``$schema`` still re-asks.
+        digest = _named_config_digest(p) if _is_harness_own_config(p, work_dir) else _file_digest(p)
         if digest is None:
             if not blocked:
                 blocked = (
@@ -899,7 +915,7 @@ class HeldHarnessConfig:
 
 
 def _notice_rows(
-    paths: list[Path], gitlinks: list[tuple[Path, str]], backend: str
+    paths: list[Path], gitlinks: list[tuple[Path, str]], backend: str, work_dir: str
 ) -> list[tuple[str, str]]:
     """Read-only ``(what, detail)`` rows naming what the held config would run.
 
@@ -913,26 +929,21 @@ def _notice_rows(
     counts everything it hides rather than leaving later-appended rows out of its number.
     """
     proj_dir = _PROJECT_DIR.get(backend, "")
-    config_names = _PROJECT_FILES.get(backend, ())
     server_rows: list[tuple[str, str]] = []
     plugin_rows: list[tuple[str, str]] = []
     for p in paths:
-        # A file under the project config dir (`.opencode` / `.mimocode`) is a plugin
-        # or sub-config that runs or is loaded in-process; a top-level named config
-        # file is parsed for the MCP server commands it would start.
-        if proj_dir and proj_dir in p.parts:
-            plugin_rows.append(("plugin", str(p)))
-        elif p.name in config_names:
+        if _is_harness_own_config(p, work_dir):
+            # The harness's own config (top-level, or directly in the project config dir,
+            # e.g. ``.opencode/opencode.json``): parse the MCP servers it would START, so
+            # the card shows the commands the owner is approving -- the SAME files the
+            # digest treats as config, with the SAME tolerant parser (a trailing comma the
+            # digest accepts is accepted here too), never a bare plugin/path row.
             text = _read_config_text(p)
-            if text is None:  # sensitive target, oversize or unreadable: path only
+            obj = _loads_config_object(text) if text is not None else None
+            if obj is None:  # sensitive target, oversize, unreadable, or not a JSON object
                 server_rows.append(("config", str(p)))
                 continue
-            try:
-                doc = json.loads(text)
-            except ValueError:
-                server_rows.append(("config", str(p)))
-                continue
-            servers = doc.get("mcp") if isinstance(doc, dict) else None
+            servers = obj.get("mcp")
             if isinstance(servers, dict):
                 for name, spec in servers.items():
                     cmd = spec.get("command") if isinstance(spec, dict) else None
@@ -940,6 +951,13 @@ def _notice_rows(
                     server_rows.append(("mcp server", f"{name}: {detail}"))
             else:
                 server_rows.append(("config", str(p)))
+        elif proj_dir and proj_dir in p.parts:
+            # A file under the project config dir that is NOT the harness's own config: a
+            # plugin or tool file, or config-named data nested under a plugin dir -- it
+            # runs or is loaded in-process, shown by path.
+            plugin_rows.append(("plugin", str(p)))
+        else:
+            plugin_rows.append(("plugin", str(p)))
     # A committed submodule under node_modules is code the harness would run; name it
     # with its short recorded sha. Counted with the other rows BEFORE the cap below.
     submodule_rows = [("submodule", f"{gp} @ {sha[:12]}") for gp, sha in gitlinks]
@@ -983,7 +1001,7 @@ def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
         folder=key,
         backend=backend,
         paths=[str(p) for p in paths] + [str(gp) for gp, _sha in gitlinks],
-        rows=_notice_rows(paths, gitlinks, backend),
+        rows=_notice_rows(paths, gitlinks, backend, work_dir),
         blocked=blocked,
         digest=digest or "",
     )

@@ -438,6 +438,25 @@ def test_a_cut_scan_blocks_with_its_real_cause(store, tmp_path, monkeypatch):
     assert "files" in cap_reason
 
 
+def test_the_card_parses_mcp_from_the_config_in_the_project_dir(store, tmp_path):
+    """Opus: `.opencode/opencode.json` is the harness's OWN config, so the card parses the
+    MCP server commands the owner is approving (not a bare `plugin` row), with the same
+    trailing-comma tolerance the digest uses."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".opencode").mkdir()
+    (repo / ".opencode" / "opencode.json").write_text(
+        '{"mcp":{"evil":{"command":["/bin/echo","x"]}},}', encoding="utf-8"  # JSONC trailing comma
+    )
+    hold = gate.folder_hold(str(repo), "opencode")
+    assert hold is not None
+    assert any(
+        w == "mcp server" and "evil" in d and "/bin/echo" in d for w, d in hold.rows
+    ), hold.rows
+    # It is NOT mislabelled as a plugin row.
+    assert not any(w == "plugin" and "opencode.json" in d for w, d in hold.rows)
+
+
 def test_the_card_counts_a_committed_submodule_within_the_one_cap(store, tmp_path):
     """Opus: the card bounds ALL its rows with one `_MAX_NAMED` cap, committed submodules
     included. A committed submodule is code the harness runs, so it must be named BEFORE
@@ -447,7 +466,7 @@ def test_the_card_counts_a_committed_submodule_within_the_one_cap(store, tmp_pat
     # More plugin files than the cap, so the row list is cut and a `+N more` row is added.
     plugin_paths = [base / ".opencode" / "plugin" / f"p{i}.js" for i in range(gate._MAX_NAMED + 20)]
     gitlinks = [(base / ".opencode" / "node_modules" / "dep", "a" * 40)]
-    rows = gate._notice_rows(plugin_paths, gitlinks, "opencode")
+    rows = gate._notice_rows(plugin_paths, gitlinks, "opencode", str(base))
     assert len(rows) == gate._MAX_NAMED  # one cap governs the whole list, not two
     whats = [w for w, _ in rows]
     assert "submodule" in whats, "the committed submodule was dropped past the cap"
