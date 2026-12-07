@@ -186,6 +186,13 @@ export interface ChatEmbedProps {
    */
   aboveComposer?: ReactNode
   /**
+   * Compact host controls on the left of the composer row, beside attach, where
+   * the dashboard composer keeps its approval-mode picker; Send and Stop stay
+   * on the right. For a control that acts on the session (an approval-mode
+   * picker), not content (`aboveComposer`). Omitted, the row is unchanged.
+   */
+  composerControls?: ReactNode
+  /**
    * Cap for the composer's auto-grow, in px. The textarea grows with the draft
    * up to this height, then keeps it and scrolls. Defaults to the shared
    * `useComposerDraft` cap (240px), which suits a full-height page but not a
@@ -517,6 +524,7 @@ function ChatEmbed({
   startAtBottom,
   onSend,
   aboveComposer,
+  composerControls,
   composerMaxHeight,
   onFileOpen,
   onArtifactOpen,
@@ -1892,6 +1900,7 @@ function ChatEmbed({
               </button>
             </>
           )}
+          {composerControls && <div data-testid="chat-embed-composer-controls" className="flex items-center gap-0.5 shrink-0">{composerControls}</div>}
           {/* The paste-chip mirror sits behind a transparent textarea in one
               box, as in the main composer (`ChatInput`): `block` and the
               reserved scrollbar gutter on the textarea keep the two boxes the
