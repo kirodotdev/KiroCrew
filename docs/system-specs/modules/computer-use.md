@@ -1390,6 +1390,14 @@ is always pressable — eventually the page), so it is bounded twice:
   the fallback declines rather than guessing** — and declines before spending any AX
   round-trips on a climb it could not judge.
 
+It also stops at any ancestor it climbs through whose live `AXEnabled` is false,
+including one with no frame that the area guard would climb past: that ancestor
+encloses the control the model meant, and it is disabled, so neither it nor a larger
+one further up is pressed (see the disabled-press rule in
+[The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code)). The click
+then returns that rule's refusal, naming the `AXPress` the rung held back, not the
+generic failure, which would send the model on to a parent or to coordinates.
+
 Only `AXPress` is attempted (not the full ladder): `AXOpen` on a container can mean
 something quite different from activating the row inside it. It never applies to a
 right click, for the same reason the menu ladder never falls back to a press — a
@@ -1727,6 +1735,56 @@ So the macOS driver still posts the key, then reads the app's `AXFrontmost` for 
 key carrying the Cmd modifier and, when it is not `true` (an unreadable value counts
 as background), keeps `ok=True` but says macOS may have ignored it and names the
 element routes. Plain keys get no caveat.
+
+**An action that operates a control refuses on macOS when the control reports
+disabled right now.** The walk renders `(disabled)` from `AXEnabled`, but that value
+is as old as the snapshot, and a control can turn disabled before the action arrives.
+Acting anyway is worse than refusing, because AX answers success for a press that a
+disabled control ignores, and the model then reports a change that never happened.
+Measured on macOS 26.7 with a throwaway AppKit window: `AXPress` on a disabled
+`NSButton` returned success and its action never ran, and so did a press on a button
+that turned disabled after the walk. `AXPress` on a disabled WebKit button returned
+success and its click handler never ran. `AXIncrement` on a disabled `NSSlider`
+returned success and the value did not move. In Script Editor, `AXPress` on the
+disabled Stop button returned success both in the background and frontmost. So the
+macOS driver reads `AXEnabled` on the live element right before the accessibility
+click's press ladder and before a governed `computer_perform_action`, and refuses with
+`disabled_target.ERR_TARGET_DISABLED`, which says nothing was sent. The governed
+actions are `types.AX_ENABLED_GOVERNED_ACTIONS`, the ones that operate the control:
+the press ladder (`AXPress`, `AXConfirm`, `AXOpen`), `AXPick`, `AXIncrement` and
+`AXDecrement`. The left-button click names the verb its ladder would have sent first
+(the first of `AXPress`, `AXConfirm` and `AXOpen` the element advertises, else
+`AXPress`). The read is live, not `ElementRec.enabled`, so a control that turned
+enabled after the walk is pressed, not refused.
+
+**Every other action goes ahead on a disabled control,** because its enabled state
+does not govern them. Measured: a disabled WebKit button below the fold honoured
+`AXScrollToVisible` and scrolled into view, so refusing it would refuse work that
+succeeds. A right click (`AXShowMenu`) is a different gesture from a press. The probe
+could not show a context menu opening through `AXShowMenu` in a background AppKit
+window, enabled or disabled, so there is no evidence to refuse it on, and it goes
+ahead.
+
+**It fails open on purpose: only an explicit `AXEnabled` false refuses.** Many elements
+carry no `AXEnabled` at all (a window answers `-25205`), and an unreadable or
+non-boolean value says nothing about the control, so all of those go ahead, as the walk
+renders them enabled. `macos_driver._reports_disabled` makes that read, and
+`_refuses_while_disabled` adds the action rule on top of it. The click ladder's last
+rung applies the same rule to every ancestor it climbs through, framed or not, so it
+stops at a disabled enclosing control instead of pressing it or a larger container,
+and the click returns the same refusal. The page-area scroll uses the read alone to
+refuse on a disabled scroll bar, and sends its page-area `AXPress` with no read of its
+own, because its result rests on the bar's position read before and after the press,
+not on the press's answer. A governed action through the click or
+`computer_perform_action` costs one AX read, plus one for each ancestor the last rung
+climbs through, and any other action costs none.
+The other direction is an app that reports a stale `false` for a control that would
+work. Measured in Script Editor: every one of the 30 elements in a document window
+read the same `AXEnabled` in the background and frontmost, so none would be refused
+only for being in the background. Other apps were not measured. The refusal
+still names that case and asks for the app to be brought to the front, because the
+driver never raises a window on its own. The wording lives in `disabled_target.py`, so
+another driver that makes the same check refuses in the same words.
 
 ### Threading
 
@@ -3119,6 +3177,7 @@ computer use.
 | `computer_use/permissions.py` | Advisory TCC probe + `responsible_hint` |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
 | `computer_use/macos_driver.py` | `MacOSBackend` glue |
+| `computer_use/disabled_target.py` | The refusal when an action would operate a control that reports disabled right now, platform-free, so every driver that makes the live check refuses in the same words |
 | `computer_use/cli.py` | `kirocrew computer doctor [--json] \| apps \| call` |
 | `mcp_computer.py` | The thin stdio shim (`kirocrew mcp-computer`) |
 | `testing/fake_computer_use.py` | `FakeComputerUseBackend`, shipped in the wheel |

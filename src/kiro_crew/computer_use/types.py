@@ -468,6 +468,18 @@ AX_PRESS_LADDER: tuple[str, ...] = (AX_PRESS_ACTION, AX_CONFIRM_ACTION, AX_OPEN_
 #: it. Never fall back to ``AXPress`` for it — that would silently turn "open the
 #: context menu" into "activate the control", which is the wrong action entirely.
 AX_MENU_LADDER: tuple[str, ...] = (AX_SHOW_MENU_ACTION,)
+AX_PICK_ACTION = "AXPick"
+AX_INCREMENT_ACTION = "AXIncrement"
+AX_DECREMENT_ACTION = "AXDecrement"
+#: The actions that OPERATE a control, which is what its ``AXEnabled`` governs. A
+#: disabled control ignores them while AX still answers success (seen on a real Mac
+#: for ``AXPress`` on AppKit and WebKit buttons and ``AXIncrement`` on an AppKit
+#: slider), so the macOS driver refuses them on a live ``false``. Every other action
+#: goes ahead: a disabled WebKit button still scrolls into view on
+#: ``AXScrollToVisible``, and ``AXShowMenu`` is a different gesture from a press.
+AX_ENABLED_GOVERNED_ACTIONS: frozenset[str] = frozenset(
+    {*AX_PRESS_LADDER, AX_PICK_ACTION, AX_INCREMENT_ACTION, AX_DECREMENT_ACTION}
+)
 AX_PARENT = "AXParent"
 #: How many ancestors the click ladder walks up looking for a pressable container.
 #: Web content routinely renders a clickable row as a plain unactionable text node

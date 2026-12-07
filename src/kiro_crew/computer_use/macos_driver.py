@@ -46,6 +46,7 @@ from kiro_crew.computer_use import (
     apps_macos,
     capture_macos,
     cursor_motion,
+    disabled_target,
     keymap,
     launch_macos,
     macos_ffi,
@@ -55,6 +56,8 @@ from kiro_crew.computer_use import (
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
 from kiro_crew.computer_use.types import (
+    AX_ENABLED,
+    AX_ENABLED_GOVERNED_ACTIONS,
     AX_MENU_LADDER,
     AX_PRESS_ACTION,
     AX_PRESS_LADDER,
@@ -474,6 +477,13 @@ class MacOSBackend(ComputerUseBackend):
 
         The winning action is NAMED in the result, so a model that sees ``AXOpen``
         learns what this element responds to instead of re-deriving it next turn.
+
+        A left click on a control that reports disabled right now is refused before
+        any verb is tried (see :func:`_refuses_while_disabled`), and the refusal
+        names the verb that would have gone first. When the last rung stops at a
+        disabled enclosing control, the click returns the same refusal, naming the
+        ``AXPress`` it held back. A right click is not refused, because
+        ``AXShowMenu`` does not operate the control.
         """
         if rec is None:
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
@@ -486,6 +496,9 @@ class MacOSBackend(ComputerUseBackend):
             # round-trip — but an advertised action can still fail, so the result
             # code is what decides, not the advertisement.
             advertised = set(rec.actions or ())
+            first = _first_ladder_action(ladder, advertised)
+            if _refuses_while_disabled(element, first):
+                return disabled_target.refusal(app, rec, first)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
                 if advertised and action not in advertised:
@@ -523,9 +536,16 @@ class MacOSBackend(ComputerUseBackend):
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
             ):
-                pressed = _ancestor_press(element, rec)
-                if pressed:
+                outcome = _ancestor_press(element, rec)
+                if outcome == _ANCESTOR_PRESSED:
                     return DriverResult(ok=True, text=_ancestor_pressed_text(rec.index), app=app)
+                if outcome == _ANCESTOR_DISABLED:
+                    # Not the generic failure: that reads as "wrong element" and
+                    # sends the model on to a parent or to coordinates, while the
+                    # control it meant is disabled and needs enabling first. Every
+                    # verb tried on the element itself was unsupported, so nothing
+                    # reached a control.
+                    return disabled_target.refusal(app, rec, AX_PRESS_ACTION)
         return _action_failed(app, rec, last_action, last_err)
 
     def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
@@ -680,6 +700,8 @@ class MacOSBackend(ComputerUseBackend):
             with _addressed(app, rec) as element:
                 if element is None:
                     return _missing_element(app, rec)
+                if _refuses_while_disabled(element, action):
+                    return disabled_target.refusal(app, rec, action)
                 err = macos_ffi.ax_perform(element, action)
             if err != macos_ffi.AX_ERR_SUCCESS:
                 return _action_failed(app, rec, action, err)
@@ -734,7 +756,13 @@ def _addressed(app: AppRef, rec: ElementRec) -> "Iterator[object | None]":
         yield element
 
 
-def _ancestor_press(element: object, rec: ElementRec) -> bool:
+#: What :func:`_ancestor_press` did: pressed an enclosing control, or stopped at one
+#: that reports disabled. ``None`` means it found nothing it could press.
+_ANCESTOR_PRESSED = "pressed"
+_ANCESTOR_DISABLED = "disabled"
+
+
+def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
     """Press the nearest ancestor that plausibly IS the control *rec* names.
 
     The last rung of the click ladder, and the one that recovers web content. A
@@ -754,6 +782,13 @@ def _ancestor_press(element: object, rec: ElementRec) -> bool:
       body is orders of magnitude larger. Without the target's own frame there is
       nothing to compare against, so the fallback declines rather than guessing.
 
+    It also stops at any ancestor it climbs through that reports disabled
+    (:func:`_refuses_while_disabled`), including one with no frame that it would
+    otherwise climb past: that ancestor encloses the control the model meant, a press
+    on it would be ignored, and a press further up would act past it. That stop
+    returns :data:`_ANCESTOR_DISABLED`, which is distinct from ``None`` (nothing
+    pressable), so the caller can tell the model the control is disabled.
+
     Only ``AXPress`` is attempted, not the full ladder: ``AXOpen`` on a container
     can mean something quite different from activating the row inside it
     (open the folder vs. select the file), and this rung is already a heuristic —
@@ -762,36 +797,76 @@ def _ancestor_press(element: object, rec: ElementRec) -> bool:
     Every ancestor reference is released, including on the success path.
     """
     if rec.frame is None:
-        return False
+        return None
     target_area = _area(rec.frame)
     if target_area <= 0:
         # A zero-area target makes the ratio test meaningless (everything is
         # infinitely larger), so there is no way to bound the walk. Decline.
-        return False
+        return None
     current = element
     owned: list = []
     try:
         for _ in range(MAX_ANCESTOR_PRESS_HOPS):
             parent = macos_ffi.ax_parent(current)
             if parent is None:
-                return False
+                return None
             owned.append(parent)
             current = parent
             frame = macos_ffi.ax_frame(parent)
+            if frame is not None and _area(frame) > target_area * MAX_ANCESTOR_AREA_RATIO:
+                # Too big to be the control the model addressed, and every further
+                # ancestor is bigger still: stop, do not keep climbing.
+                return None
+            if _refuses_while_disabled(parent, AX_PRESS_ACTION):
+                # Checked on every ancestor the rung climbs through, framed or not:
+                # a disabled one encloses the control the model meant, so neither it
+                # nor a larger container further up is pressed.
+                return _ANCESTOR_DISABLED
             if frame is None:
                 # No geometry to judge by: keep climbing rather than pressing
                 # blind. A wrapper with no frame is common in web content and its
                 # own parent may well have one.
                 continue
-            if _area(frame) > target_area * MAX_ANCESTOR_AREA_RATIO:
-                # Too big to be the control the model addressed, and every further
-                # ancestor is bigger still — stop, do not keep climbing.
-                return False
             if macos_ffi.ax_perform(parent, AX_PRESS_ACTION) == macos_ffi.AX_ERR_SUCCESS:
-                return True
-        return False
+                return _ANCESTOR_PRESSED
+        return None
     finally:
         macos_ffi.release_all(owned)
+
+
+def _first_ladder_action(ladder: "tuple[str, ...]", advertised: "set[str]") -> str:
+    """The verb the click ladder sends first: the first one *advertised*, else the primary.
+
+    Mirrors the ladder's own order in :meth:`MacOSBackend._click_accessibility`, where
+    an empty advertisement, or one that lists no verb of the ladder, sends the primary
+    verb blind. The disabled refusal names this verb, so it says what was held back.
+    """
+    return next((a for a in ladder if not advertised or a in advertised), ladder[0])
+
+
+def _refuses_while_disabled(element: object, action: str) -> bool:
+    """True when *action* operates the control and the live *element* reports disabled.
+
+    Only the actions in :data:`AX_ENABLED_GOVERNED_ACTIONS` are refused: a disabled
+    control ignores those while AX answers success. Any other action is performed,
+    because the control's enabled state does not govern it (a disabled web button
+    still scrolls into view), and the membership test comes first so such an action
+    costs no extra AX read.
+    """
+    return action in AX_ENABLED_GOVERNED_ACTIONS and _reports_disabled(element)
+
+
+def _reports_disabled(element: object) -> bool:
+    """True only when the live *element* answers ``AXEnabled`` with an explicit false.
+
+    Read on the live element right before the action, never taken from
+    ``ElementRec.enabled``: the walk's value can be stale either way, and a stale false
+    would refuse a control that has since turned enabled. Missing and unreadable both
+    read as enabled, as the walk renders them. Many elements carry no ``AXEnabled``
+    (a window answers -25205), so refusing on anything but a false would refuse
+    controls that work.
+    """
+    return macos_ffi.ax_bool_opt(element, AX_ENABLED) is False
 
 
 def _area(frame: tuple[float, float, float, float]) -> float:
@@ -976,7 +1051,7 @@ def _scroll_by_page_area(
         return None
     end = _SCROLL_ENDS[direction]
     try:
-        if not macos_ffi.ax_bool(bar, "AXEnabled", default=True):
+        if _reports_disabled(bar):
             return DriverResult(
                 ok=False,
                 text=(
