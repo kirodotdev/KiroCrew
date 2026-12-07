@@ -144,10 +144,11 @@ export const MEMORY_FOCUS_LESSONS = 'lessons'
 export const MEMORY_FOCUS_FAILURES = 'failures'
 /** `?focus=` value that opens the memory page on its Graph tab. */
 export const MEMORY_FOCUS_GRAPH = 'graph'
+/** `?focus=` value that opens the global Memory view on its Settings tab: the
+ *  link Settings > All settings gives the memory keys that tab saves. */
+export const MEMORY_FOCUS_SETTINGS = 'settings'
 /** The Lessons card, the landing spot for that focus when vector memory is off. */
 export const LESSONS_CARD_ID = 'memory-lessons-card'
-
-/** Settings > Developer > Memory: the memory graph and internals. */
 
 /** `requestRefresh`'s id for the turn-end store-list read, and its gap: the
  *  gateway sends at most one turn-end frame per 1.5 s. */
@@ -294,7 +295,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
           }}>{i18nT('pages.kiroCrewAgentsPage.open_crew_manager')}</Btn>
         </div>
       </>}
-    </Card></div> : <GlobalMemoryTab switcher={switcher} switcherLine={switcherLine} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} />}
+    </Card></div> : <GlobalMemoryTab switcher={switcher} switcherLine={switcherLine} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusSettings={focus === MEMORY_FOCUS_SETTINGS} />}
     {pendingStore !== null && <Modal open title={i18nT('memoryV2.discard_title')} onClose={() => setPendingStore(null)}><div className="flex flex-col gap-3">
       <p className="text-[13px]">{i18nT('memoryV2.discard_explanation')}</p>
       <div className="flex flex-wrap gap-2">
@@ -305,7 +306,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   </MemoryCopyView></MemoryStoreOpenContext.Provider>
 }
 
-function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean }) {
+function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false, focusSettings = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean; focusSettings?: boolean }) {
   const queryClient = useQueryClient()
   // The failed-session link leaves this tab; through the same guard as the
   // outer tab's exits, since the drafts held here are what the guard protects.
@@ -797,7 +798,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

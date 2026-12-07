@@ -93,7 +93,8 @@ def test_a_security_or_channel_key_is_never_edited_here(path: str) -> None:
         ("agent.sandbox", {"tab": "developer", "sub": "config"}),
         ("slack.show_thinking", {"tab": "channels", "sub": "slack"}),
         ("slack.command", {"tab": "channels", "sub": "slack"}),
-        ("memory.embedding_dim", {"tab": "developer", "sub": "memory"}),
+        ("memory.embedding_dim", {"tab": "memory", "params": {"focus": "settings"}}),
+        ("memory.embed_model_path", {"tab": "memory", "params": {"focus": "settings"}}),
         ("stt.transcribe_region", {"tab": "voice", "highlight": "voice.aws-region-transcribe"}),
     ],
 )
@@ -106,8 +107,8 @@ _PANEL_WRITTEN_LINKS = {
     # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
     "agent.strands_provider": {"tab": "agent"},
     "agent.strands_model": {"tab": "agent"},
-    # Settings -> Overview -> Memory, the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    # Settings -> Memory -> Failures, the repeated-failures card's toggle.
+    "memory.repeated_failures_notice": {"tab": "memory", "params": {"focus": "failures"}},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -179,7 +180,7 @@ def test_every_owning_page_link_names_a_real_tab_and_control() -> None:
 
     registry = Path(kiro_crew.__file__).parent / "docs" / "settings-registry.generated.json"
     rows = json.loads(registry.read_text(encoding="utf-8"))["settings"]
-    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "overview"}
+    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "memory"}
     ids = {r["id"] for r in rows}
     for path, page in all_settings._OWNING_PAGES.items():
         assert path in _BY_PATH, path
@@ -739,8 +740,8 @@ async def test_patch_refuses_a_key_whose_control_lives_on_another_page(tmp_confi
 #: that route's control. A generic write here would skip the route's rule.
 _ROUTE_OWNED_LINKS = {
     # PUT /api/memory/settings floors these at 7 days and 0.5 hours.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
     # POST /api/logs/level, from Settings -> Developer -> Logs.
     "agent.log_level": {"tab": "developer", "sub": "logs"},
 }
