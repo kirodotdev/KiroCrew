@@ -445,7 +445,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -483,6 +483,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The chat the person had open: with `dashboard.new_chat_previous_project` on,
         // the server opens this one in that chat's working directory.
         ...(previous_slot ? { previous_slot } : {}),
+        // The Sessions New row the person picked: the server may record it so the
+        // app hears the session's first automatic title (`on_session_title_ready`).
+        ...(session_create_item ? { session_create_item } : {}),
       }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside

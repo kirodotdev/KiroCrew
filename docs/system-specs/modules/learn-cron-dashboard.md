@@ -2984,7 +2984,8 @@ specified compatibility change.
     streak, and end-wait;
   - `prompt_queue` — the queued-prompt routes: cancel, edit and reorder;
   - `slot_create` — slot create (`api_chat_slot_create`), the app-agent owner record
-    it persists, and the default-template stamp;
+    it persists, the title notice record a Sessions New row's create keeps
+    (`app_title_notice`, app-kit-platform §18m), and the default-template stamp;
   - `slot_birth_project` — where a new slot's project comes from: a create's own
     `project` (`_resolved_birth_project`), the default project, and the previous
     chat's directory a New chat carries (`dashboard.new_chat_previous_project`);
