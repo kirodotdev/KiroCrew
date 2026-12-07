@@ -215,5 +215,7 @@
  * page only shows it and links there; a page gains no SDK export at that level.
  * Level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable`; the
  * dashboard gains nothing at that level.
+ * Level 61 adds the backend SDK's names for the classes the backend's AWS CLI and
+ * artifact library seams raise; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 60
+export const APP_SDK_LEVEL = 61

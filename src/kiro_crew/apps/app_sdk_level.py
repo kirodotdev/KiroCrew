@@ -360,6 +360,11 @@ Level 60 adds two backend SDK names by reference, neither gated: ``is_sensitive_
 the write-side sensitive-path gate the agent's file-edit tool asks, answered as a bool; and
 ``aws_executable``, the ``aws`` CLI the gateway's own spawns of it run, answered as an
 absolute path or ``None``. Both only answer.
+
+Level 61 adds backend SDK names, one batch, each the gateway's own class by reference:
+``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
+and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
+them in code that runs before a hook has handed it a context. They grant nothing.
 """
 
-APP_SDK_LEVEL = 60
+APP_SDK_LEVEL = 61
