@@ -196,6 +196,7 @@
       "text-size.js",
       "instance-guard.js",
       "singleton-lock.js",
+      "sign-in-again.js",
       "linux-desktop-integration.js",
       "context-menu.js",
       "find-bin.js",
