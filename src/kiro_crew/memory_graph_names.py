@@ -17,6 +17,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import AbstractSet, Callable, Iterable, Mapping, Sequence
 
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
+
 #: A term must be carried by at least this share of a cluster's rows (and by
 #: two rows) to name it: a term one memory carries names that memory.
 MIN_SHARE = 0.05
@@ -40,7 +42,12 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z0-9'_-]*[A-Za-z0-9]|[A-Za-z]")
 _MENTION = re.compile(r"(?<![\w.])@([A-Za-z][\w.-]{1,30})")
 _DIGIT = re.compile(r"\d")
 _VOWEL = re.compile(r"[aeiouy]", re.IGNORECASE)
-_CLAUSE = re.compile(r"(?<=[.;:!?])\s+|\s[\u2014\u2013-]\s|,\s")
+#: A clause ends at a sentence mark, a colon or semicolon before whitespace, at a
+#: spaceless mark whatever follows, at a spaced dash or at a comma.
+_CLAUSE = re.compile(
+    rf"(?<=[.;:!?{SPACED_SENTENCE_ENDS}])\s+|(?<=[{SPACELESS_SENTENCE_ENDS}])\s*(?=\S)"
+    r"|\s[\u2014\u2013-]\s|,\s"
+)
 _LEADING_STAMP = re.compile(
     r"^(?:\d[\d\-/:.,T ]*(?:\s?(?:[AP]M|UTC|GMT|Z|[A-Z][DS]T))?\s*[:\u2014\u2013-]?\s+)+"
 )

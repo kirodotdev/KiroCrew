@@ -6278,14 +6278,16 @@ A `running as` assertion belongs to the identity class only when its object is a
 unambiguous model noun (`model`, `model backend`, or `backend model`), a qualified
 `backend` that ends its clause, or a concrete model ID. Service-account and process
 wording such as `running as the active backend service account` stays durable.
-The imperative can start the field or follow `.`, `!`, `?`, or a newline, with optional
+The imperative can start the field or follow `.`, `!`, `?`, the danda `।॥`, the Urdu `۔`
+or the Arabic `؟` and whitespace, the CJK `。！？` or the half-width `｡` with or without
+whitespace (all from `kiro_crew.sentence_marks`), or a newline, with optional
 `please` / `kindly`, emphatic `do`, and bounded `for ... ,` / `when ... ,` prefixes.
 It is refused only when a recognized verb directly selects a concrete model ID, with
 optional short determiners, qualifiers, and a `model`, `backend`, or `provider` noun
 around that ID. The matcher consumes the complete ID-shaped token. After an optional
 `model`, `backend`, or `provider` noun, the selected object must end its clause at the
-end of the field, a newline, punctuation (`.`, `,`, `;`, `:`, `!`, `?`, `)`, or `]`),
-or before one connector from this closed class: `for`, `when`, `whenever`, `if`,
+end of the field, a newline, punctuation (`.`, `,`, `;`, `:`, `!`, `?`, `)`, `]`, or one
+of those non-Latin sentence ends), or before one connector from this closed class: `for`, `when`, `whenever`, `if`,
 `unless`, `in`, `on`, `at`, `to`, `over`, `instead`, `rather`, `and`, `or`, `but`,
 `as`, `with`, `without`, `because`, `since`, `by`, `until`, `while`, `so`, `only`,
 `from`, `during`, `before`, `after`, `except`, `via`, `per`, or `not`. A following
