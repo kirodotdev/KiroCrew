@@ -266,8 +266,6 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     # and 0.5 hours. A generic 0 days would prune every past day's history.
     "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
     "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
-    # Settings -> Memory -> Failures: the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "memory", "params": {"focus": "failures"}},
     # Settings -> Developer -> Logs: the level picker (POST /api/logs/level).
     "agent.log_level": {"tab": "developer", "sub": "logs"},
     # Settings -> Agent Harness, the KAS row's engine choice.

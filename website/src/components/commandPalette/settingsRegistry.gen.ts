@@ -3669,6 +3669,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one."
   },
   {
+    "id": "memory.weekly-note-in-the-bell",
+    "label": "Weekly note in the bell",
+    "labelKey": "pages.overview.memoryFailuresCard.notice_label",
+    "description": "Once a week, when a tool failure keeps coming back, the bell tells you. Off by default.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "failures"
+    },
+    "configKey": "memory.repeated_failures_notice"
+  },
+  {
     "id": "notifications.sound-category-approval",
     "params": {
       "sub": "percategory"
