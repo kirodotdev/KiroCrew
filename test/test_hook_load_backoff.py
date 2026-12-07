@@ -87,9 +87,9 @@ class _App:
 
 
 @pytest.fixture(autouse=True)
-def _isolate(tmp_path, monkeypatch):
+def _isolate(tmp_path, _floor_monkeypatch):
     """A throwaway data home and an empty loaded-signature registry per test."""
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     hi._loaded_hook_signatures.clear()
     hi._loaded_hook_manifests.clear()
     hr._inflight_app_tasks.clear()
