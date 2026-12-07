@@ -458,7 +458,11 @@ raises one `mcp.project_server` card per held server
 shows the file, the launch and, for a changed server, the change; Apply posts
 `/api/mcp/project-servers/approve` (owner only, a change-card hooked route), which
 records the launch only while the file still holds the one the card showed (409
-otherwise), then restarts every open chat (`reset_sessions`). Decline
+otherwise), then restarts every open chat (`reset_sessions`). The approve and the
+boot scan start from a strict read of the record: only a missing record starts
+empty, and one that exists but cannot be read (a read fault, not damaged content)
+is left as it is, so the approve answers 503 `record_unreadable` and restarts no
+chat; a session check still reads such a record as approving nothing. Decline
 cancels the card and writes no approval, so the next session in that folder raises it
 again. Once the chat holds `MAX_LIVE_CARDS_PER_SLOT` open
 cards, the offer stops and shows one notice per file with the count of servers still
