@@ -68,16 +68,21 @@ function Row({ label, children, testId }: { label: string; children: React.React
  *
  * Reads the shared setup document once; the dialog it opens does the polling.
  * The macOS grant rows read `permissions`, the config payload's out-of-process
- * probe, which the panel's config query re-polls while a grant is missing.
+ * probe, which the panel's config query re-polls on macOS until both grants
+ * settle or its bound runs out.
  */
 export function ComputerUseSetupStatus({
   onOpenSetup,
+  onOpenSystemSettings,
   permissions,
   locked = false,
   part = 'all',
   handoff = false,
 }: {
   onOpenSetup: () => void
+  /** Called after an Open … Settings click, so the panel can restart its grant
+   *  poll's bound while the user is in System Settings. */
+  onOpenSystemSettings?: () => void
   permissions: ComputerUsePermissions
   /** The page is locked by policy: no setup step can help, so no primary button. */
   locked?: boolean
@@ -202,7 +207,14 @@ export function ComputerUseSetupStatus({
                       {(['accessibility', 'screen_recording'] as SetupPane[])
                         .filter(p => permissions[p] === 'missing')
                         .map(p => (
-                          <Btn key={p} onClick={() => openSystemSettings(p)} data-testid={`cu-status-open-${p}`}>
+                          <Btn
+                            key={p}
+                            onClick={() => {
+                              openSystemSettings(p)
+                              onOpenSystemSettings?.()
+                            }}
+                            data-testid={`cu-status-open-${p}`}
+                          >
                             {i18nT(p === 'accessibility' ? 'pages.settings.computerUseSetup.open_accessibility' : 'pages.settings.computerUseSetup.open_screen_recording')}
                             <ExternalLink size={13} aria-hidden="true" />
                           </Btn>

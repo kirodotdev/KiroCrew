@@ -322,8 +322,9 @@ async def _probe_permissions(platform_id: str) -> dict[str, str]:
         # same degraded block but SKIPS THE KILL, leaking one stalled child per
         # Settings poll.
         # Kill the child before giving up: leaving a stalled probe running would
-        # accumulate one process per Settings poll (the panel polls every 5s while
-        # a grant is missing).
+        # accumulate one process per Settings poll (on a supported Mac the panel
+        # polls every 5s while a grant is missing or unknown, and a timeout is
+        # exactly what reads unknown).
         logger.debug("computer-use permission probe timed out after %ss", PROBE_TIMEOUT_SECS)
         if proc is not None:
             try:
