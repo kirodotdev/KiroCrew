@@ -451,6 +451,13 @@ class _Chat(SimpleNamespace):
             "_pending_reset_history_key": None,
             "_pending_discard_conversation_key": None,
             "agent": "",
+            "model": "",
+            "reasoning_effort": "",
+            "memory_store": "",
+            "agent_kind": "",
+            "app_agent_owner": "",
+            "_app": "",
+            "_effort_overlay_clear": False,
         }
         fields.update(extra)
         super().__init__(key="chat-1", project=project, rows=[], memory_mode="", **fields)
@@ -461,6 +468,9 @@ class _Chat(SimpleNamespace):
     def enqueue_or_run_prompt(self, *_args, **_kwargs) -> bool:
         raise AssertionError("a launch queues no turn")
 
+    def latch_crew_log_previous(self, *_args, **_kwargs) -> None:
+        pass
+
 
 class _Sessions:
     """The session registry: *provider* is the chat's live session, or there is none.
@@ -468,9 +478,20 @@ class _Sessions:
     ``first_turn`` is that session's first-turn observation (a pre-warm no turn
     claimed holds FRESH or RESUMED), and ``marks`` the session-start context
     marks left for the next turn; a launch leaves both to that turn's claim.
+    ``starts`` is the provider a claim of the key brings up (None: the agent does
+    not start), ``saved`` whether the chat has a saved session to resume, and
+    ``claims`` the keywords of each claim made.
     """
 
-    def __init__(self, provider=None, *, resumable: bool = False, first_turn: str = "") -> None:
+    def __init__(
+        self,
+        provider=None,
+        *,
+        resumable: bool = False,
+        first_turn: str = "",
+        saved: bool = False,
+        starts=None,
+    ) -> None:
         from kiro_crew.session_parts.record import FirstTurnState
 
         self.provider = provider
@@ -479,6 +500,35 @@ class _Sessions:
         self.reads = 0
         self.first_turn = FirstTurnState[first_turn or "NOTHING_ARMED"]
         self.marks: list[str] = []
+        self.saved = saved
+        self.starts = starts
+        self.claims: list[dict] = []
+        self.released = 0
+
+    async def get_or_create(self, key, **kwargs):
+        """A claim answered as the session manager answers a speculative one.
+
+        A speculative resume of a chat with no saved session is refused, and so is a
+        speculative fresh start of one that has a saved session
+        (``session_allocation_parts/get_or_create.py``, the speculative refusals).
+        """
+        from kiro_crew.session import SpeculativeResumeRefused
+
+        self.claims.append(kwargs)
+        resume = bool(kwargs.get("speculative_resume"))
+        if kwargs.get("speculative") and resume != self.saved:
+            raise SpeculativeResumeRefused(key)
+        if self.starts is None:
+            raise RuntimeError("the agent did not start")
+        self.starts.cwd = kwargs.get("cwd")
+        self.provider = self.starts
+        return self.starts, True, resume
+
+    def release(self, _key) -> None:
+        self.released += 1
+
+    def allocation_requested_model(self, _key) -> str:
+        return ""
 
     def get_provider(self, _key):
         self.reads += 1
@@ -664,31 +714,47 @@ async def test_a_launch_into_a_chat_pause_all_holds_is_refused_unsent(kas, tmp_p
     assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
-def _background_start(monkeypatch, sessions: _Sessions, provider) -> list[dict]:
-    """Make the chat's background start register *provider* as its session; its calls' kwargs."""
+def _own_start(monkeypatch) -> list[bool]:
+    """Resolve a chat's session start with no config read; the resume each start was asked for.
+
+    The resolution itself is the background start's, tested with it; the launch
+    route's claim is built from what this answers, as for any chat on the default
+    agent.
+    """
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.state_parts.slot_session import CrewLogPrevious
 
-    calls: list[dict] = []
+    asked: list[bool] = []
 
-    def schedule(_state, _slot, **kwargs):
-        calls.append(kwargs)
+    async def start(_state, slot, _key, *, allow_resume):
+        asked.append(allow_resume)
+        return chat_runner._SlotSessionStart(
+            chat_runner._slot_binding(slot), "kirocrew", "", "", "default"
+        )
 
-        async def start() -> None:
-            sessions.provider = provider
+    async def no_predecessor(*_args):
+        return CrewLogPrevious(sid="", undecided=False)
 
-        return asyncio.get_running_loop().create_task(start())
+    monkeypatch.setattr(chat_runner, "_slot_session_start", start, raising=False)
+    monkeypatch.setattr(chat_runner, "_slot_predecessor_store", no_predecessor)
+    return asked
 
-    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", schedule)
-    return calls
+
+def _claimed(sessions: _Sessions) -> list[tuple[bool, bool, str]]:
+    """Each claim's ``speculative``, ``speculative_resume`` and folder."""
+    return [
+        (claim.get("speculative"), claim.get("speculative_resume"), claim.get("cwd"))
+        for claim in sessions.claims
+    ]
 
 
-async def test_a_launch_into_a_chat_with_no_session_awaits_its_background_start(
+async def test_a_launch_into_a_chat_with_no_session_resumes_its_saved_session_itself(
     kas, tmp_path, monkeypatch
 ):
-    # Given: an open chat whose process ended at the idle timeout, its session resumable
+    # Given: an open chat whose process ended at the idle timeout, its session saved
     rt, live = _kas_session()
-    sessions = _Sessions(resumable=True)
-    calls = _background_start(monkeypatch, sessions, live.provider)
+    sessions = _Sessions(resumable=True, saved=True, starts=live.provider)
+    _own_start(monkeypatch)
     chat = _Chat(str(tmp_path))
 
     # When: a run is launched in it
@@ -698,17 +764,18 @@ async def test_a_launch_into_a_chat_with_no_session_awaits_its_background_start(
         )
         assert resp.status == 200, await resp.text()
 
-    # Then: one background start resumed the session at once, and the run started on it
-    assert len(calls) == 1
-    assert (calls[0]["allow_resume"], calls[0]["debounce"]) == (True, 0.0)
+    # Then: the route resumed the saved session itself with one speculative claim it
+    # gave back, and the run started on it
+    assert _claimed(sessions) == [(True, True, str(tmp_path))]
+    assert sessions.released == 1
     assert _new_params(rt)[0]["parentSessionId"] == "acp-parent"
 
 
 async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_path, monkeypatch):
     # Given: an open chat with no session yet whose background start is in flight
     rt, live = _kas_session()
-    sessions = _Sessions()
-    calls = _background_start(monkeypatch, sessions, live.provider)
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
     gate = asyncio.Event()
 
     async def in_flight() -> None:
@@ -730,26 +797,28 @@ async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_pat
         resp = await post
         assert resp.status == 200, await resp.text()
 
-    # Then: no second start was made, and the run started on the session the first brought up
-    assert calls == []
+    # Then: the route made no claim of its own, and the run started on the session the
+    # start brought up
+    assert sessions.claims == []
     assert _new_params(rt)[0]["parentSessionId"] == "acp-parent"
 
 
 async def test_a_launch_where_no_session_comes_up_is_refused(kas, tmp_path, monkeypatch):
-    from kiro_crew.dashboard import chat_runner
-
-    # Given: an open chat with no session, whose background start stands down
-    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", lambda *_a, **_k: None)
+    # Given: an open chat with no session, whose agent fails to start
+    sessions = _Sessions()
+    _own_start(monkeypatch)
     chat = _Chat(str(tmp_path))
 
     # When: a run is launched in it
-    async with TestClient(TestServer(_app_with({"chat-1": chat}, _Sessions()))) as client:
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
         resp = await client.post(
             "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
         )
         body = await resp.json()
 
-    # Then: the refusal names the missing session and asks for a message first
+    # Then: the one claim failed, and the refusal names the missing session and asks
+    # for a message first
+    assert len(sessions.claims) == 1
     assert (resp.status, body["code"]) == (409, "kas_workflow_error")
     assert body["error"] == (
         "The workflow could not start: this chat has no running session. Send a message "
@@ -762,24 +831,22 @@ async def test_a_pause_that_lands_while_the_session_starts_refuses_the_launch(
     kas, tmp_path, monkeypatch
 ):
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import chat_runner
 
-    # Given: an open chat with no session, and Pause all pressed while its
-    # background start brings the session up
+    # Given: an open chat with no session, and Pause all pressed while the launch's
+    # claim brings the session up
     rt, live = _kas_session()
-    sessions = _Sessions()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
     held: list[object] = []
-
-    def schedule(_state, slot, **_kwargs):
-        async def start() -> None:
-            held.append(slot)
-            sessions.provider = live.provider
-
-        return asyncio.get_running_loop().create_task(start())
-
-    monkeypatch.setattr(chat_runner, "schedule_eager_spawn", schedule)
-    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
     chat = _Chat(str(tmp_path))
+    claim = sessions.get_or_create
+
+    async def claim_while_paused(key, **kwargs):
+        held.append(chat)
+        return await claim(key, **kwargs)
+
+    sessions.get_or_create = claim_while_paused
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
 
     # When: a run is launched in it
     async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
@@ -915,10 +982,11 @@ async def test_an_idle_chats_owed_reset_lands_before_the_run_starts(kas, tmp_pat
     from kiro_crew.dashboard import chat_runner
 
     # Given: an idle chat whose live session owes a project-change reset, and
-    # whose background start brings up the session in the new project
+    # whose next claim brings up the session in the new project
     old_rt, sessions = _kas_session()
     new_rt, started = _kas_session()
-    _background_start(monkeypatch, sessions, started.provider)
+    sessions.starts = started.provider
+    _own_start(monkeypatch)
     chat = _Chat(str(tmp_path), _pending_reset_history_key="dashboard:chat-1")
     consumed = []
 
@@ -970,6 +1038,234 @@ async def test_a_launch_on_a_session_left_on_a_previous_account_is_refused_unsen
     assert checks == [sessions]
     assert (resp.status, body["code"]) == (409, "kas_workflow_error"), body
     assert rt.calls == [] and chat.rows == []
+
+
+async def _launch(chat: _Chat, sessions) -> tuple[int, dict]:
+    """POST one launch in *chat* on *sessions*; its status and JSON body."""
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        return resp.status, await resp.json()
+
+
+async def test_a_new_chat_whose_project_was_picked_during_its_first_start_runs_there(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a new chat with no session, whose project was picked while its first
+    # start ran; the pick replaced that start, so the reset it owes has nothing
+    # registered to land on and stays owed
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    monkeypatch.setattr(chat_runner, "_consume_pending_reset", AsyncMock(return_value=False))
+    chat = _Chat(
+        str(tmp_path),
+        _pending_reset_history_key="dashboard:chat-1",
+        _pending_reset_project_only=True,
+    )
+
+    # When: /workflow-run is posted in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: the route started a fresh session in the picked folder and the run on it,
+    # and the owed reset stops nothing on that session
+    assert status == 200, body
+    assert _claimed(sessions) == [(True, False, str(tmp_path))]
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+    assert not chat_runner._owed_teardown_stops_session(SimpleNamespace(sessions=sessions), chat)
+
+
+async def test_a_new_chat_whose_project_was_picked_after_its_first_start_starts_fresh(
+    kas, tmp_path, monkeypatch
+):
+    # Given: a new chat whose first session the project pick tore down; the resume
+    # hint the teardown left names no saved session, so the resume start the
+    # composer's focus asked for was refused
+    rt, live = _kas_session()
+    sessions = _Sessions(resumable=True, starts=live.provider)
+    asked = _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+
+    # When: /workflow-run is posted in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: the route's resume was refused once, its fresh start in the picked folder
+    # came up, and the run started on it
+    assert status == 200, body
+    assert asked == [True]
+    assert _claimed(sessions) == [(True, True, str(tmp_path)), (True, False, str(tmp_path))]
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+
+
+async def test_the_first_message_after_a_launch_that_started_the_session_is_its_first_claim(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.session import SessionManager
+
+    # Given: a new chat with no session, on a real session manager whose agent
+    # process is a Kiro Agent session
+    rt, _live = _kas_session()
+    cfg = KiroCrewConfig()
+    cfg.agent.provider = "acp"
+    cfg.session.pool_size = 0
+
+    def factory(session_key=None, agent=None, channel_id=None, **_kwargs):
+        provider = AsyncMock()
+        provider.client = ChatProvider(rt).client
+        provider.context_usage_pct = lambda: 0.0
+        provider.is_alive.return_value = True
+        provider.is_process_alive = lambda: True
+        return provider
+
+    sessions = SessionManager(cfg, provider_factory=factory)
+    _own_start(monkeypatch)
+    monkeypatch.setattr(chat_runner, "_retire_sessions_on_identity_change", AsyncMock())
+    chat = _Chat(str(tmp_path))
+
+    # When: a run is launched in it, and the chat's first message then claims the session
+    try:
+        status, body = await _launch(chat, sessions)
+        _provider, is_new, resumed = await asyncio.wait_for(
+            sessions.get_or_create("dashboard:chat-1"), FALLBACK_TIMEOUT_SECS
+        )
+        sessions.release("dashboard:chat-1")
+    finally:
+        await sessions.close_all()
+
+    # Then: the run started on the session the launch brought up, and the message's
+    # claim is that session's first, the observation its first-claim rows are written on
+    assert status == 200, body
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+    assert (is_new, resumed) == (True, False)
+
+
+def _shared_crew_admission(monkeypatch, _chat) -> None:
+    from kiro_crew.shared_crew import turn_gate
+
+    monkeypatch.setattr(turn_gate, "admission_on", AsyncMock(return_value=True))
+
+
+def _session_environment(monkeypatch, _chat) -> None:
+    from kiro_crew import session_environment
+
+    monkeypatch.setattr(session_environment, "session_environments_enabled", lambda: True)
+    monkeypatch.setattr(
+        session_environment, "_choices", lambda: SimpleNamespace(get=lambda _key: "coder")
+    )
+
+
+def _app_binding(_monkeypatch, chat) -> None:
+    chat.app_agent_owner = "notes/helper"
+    chat.agent = "helper"
+
+
+@pytest.mark.parametrize(
+    "hold",
+    [_shared_crew_admission, _session_environment, _app_binding],
+    ids=["shared-crew-admission", "session-environment", "app-binding"],
+)
+async def test_a_launch_that_a_turn_would_hold_before_its_claim_starts_nothing(
+    kas, tmp_path, monkeypatch, hold
+):
+    # Given: a chat with no session in a state where a turn waits or sets something up
+    # before its claim: fair admission on, a session environment bound, an app binding
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    asked = _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+    hold(monkeypatch, chat)
+
+    # When: a run is launched in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: today's no-session refusal, and nothing was resolved, started or sent
+    assert (status, body["code"]) == (409, "kas_workflow_error"), body
+    assert body["error"].startswith("The workflow could not start: this chat has no running")
+    assert asked == [] and sessions.claims == []
+    assert rt.calls == [] and chat.rows == []
+
+
+async def test_a_new_chat_owing_a_reset_besides_a_project_pick_is_refused_unsent(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a chat with no session that owes a reset a model change set, which lands
+    # on the next session registered under its key
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    monkeypatch.setattr(chat_runner, "_consume_pending_reset", AsyncMock(return_value=False))
+    chat = _Chat(str(tmp_path), _pending_reset_history_key="dashboard:chat-1")
+
+    # When: a run is launched in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: the no-session refusal, and no session was started for that reset to stop
+    assert (status, body["code"]) == (409, "kas_workflow_error"), body
+    assert sessions.claims == [] and rt.calls == [] and chat.rows == []
+
+
+async def test_a_launch_starts_the_chats_session_with_background_starts_off_as_the_persons_own_act(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew.config import live as live_config
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    # Given: a chat with no session, on a gateway whose config turns background starts
+    # off (session.eager_spawn); every other test here runs with the config watcher
+    # not primed, which the background start reads the same way
+    cfg = KiroCrewConfig(agents={"default": KiroCrewAgentConfig()})
+    cfg.session.eager_spawn = False
+    live_config.watch().prime(cfg)
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+
+    # When: the person launches a run in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: the launch, the person's own act and not a speculative start, started the
+    # chat's session as a turn would, and the run started on it
+    assert status == 200, body
+    assert _claimed(sessions) == [(True, False, str(tmp_path))]
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+
+
+@pytest.mark.parametrize("stand_down", ["start-cap", "backoff"])
+async def test_a_launch_starts_the_session_where_only_the_background_start_stands_down(
+    kas, tmp_path, monkeypatch, stand_down
+):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: a chat with no session in a state only the background start stands down
+    # for: its handshake cap taken, or its failed starts backing it off
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+    if stand_down == "start-cap":
+        taken = asyncio.Semaphore(1)
+        await taken.acquire()
+        monkeypatch.setattr(chat_runner, "_eager_spawn_sem", taken)
+    elif stand_down == "backoff":
+        chat._eager_spawn_failures = chat_runner._EAGER_SPAWN_FAILURE_CAP
+
+    # When: a run is launched in it
+    status, body = await _launch(chat, sessions)
+
+    # Then: the route started the session as a turn would, the run started on it, and
+    # the failed starts are forgotten
+    assert status == 200, body
+    assert len(sessions.claims) == 1
+    assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+    assert getattr(chat, "_eager_spawn_failures", 0) == 0
 
 
 class _ColdChat(_Chat):

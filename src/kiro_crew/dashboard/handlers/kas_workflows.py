@@ -745,59 +745,177 @@ def _paused_refusal(slot: Any) -> web.Response | None:
     return _error(paused_text(slot, "send"), "crew_paused", 409)
 
 
+def _owed_teardown_stops_launch(state: Any, slot: Any, key: str) -> bool:
+    """Whether a teardown *slot* owes would stop the session a run starts on now.
+
+    ``_owed_teardown_stops_session`` for a session registered under *key*. With none
+    registered, a reset only project changes set stops nothing: the launch starts
+    the session in the chat's project, where the next consume spends that reset
+    with no teardown, as after a turn's own claim. Every other owed teardown would
+    stop the session the launch starts.
+    """
+    from kiro_crew.dashboard.chat_runner import _owed_teardown_stops_session
+
+    if not _owed_teardown_stops_session(state, slot):
+        return False
+    if (
+        state.sessions.get_provider(key) is not None
+        or state.sessions.is_retiring(key) is True
+        or slot._pending_discard_conversation_key
+    ):
+        return True
+    return not getattr(slot, "_pending_reset_project_only", False)
+
+
+async def _launch_start_refused(slot: Any, key: str) -> bool:
+    """Whether the route must not start *slot*'s session, where a turn first waits or sets up.
+
+    Shared Crew fair admission is on (a turn waits to be admitted,
+    ``turn_gate.gate_turn``), the session is bound to a session environment (a
+    billed remote workspace stays started by the turn's own claim), or an app
+    binding applies (a turn runs the per-turn ownership check first). The
+    background start stands down in each of these states too.
+    """
+    from kiro_crew.dashboard.chat_runner import (
+        _runs_on_a_session_environment,
+        app_agent_binding_applies,
+    )
+    from kiro_crew.shared_crew.turn_gate import admission_on
+
+    if await admission_on() or app_agent_binding_applies(slot):
+        return True
+    return await _runs_on_a_session_environment(key)
+
+
+async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: str) -> Any:
+    """*slot*'s session, claimed by the route the way the background start claims it; None for none.
+
+    The arguments are the background start's (``_slot_session_start``,
+    ``_slot_claim``), and the claim is speculative, so the session's first-turn
+    observation stays armed for the chat's next turn, whose claim writes the
+    session-start context and the first-claim rows. It resumes the chat's saved
+    session when the resume hint names one, and once more fresh when the resume is
+    refused because nothing is saved; a chat whose saved session cannot be loaded
+    this way is refused again. The claim is given back at once, as no turn
+    follows. None when the bindings leave the start to the first turn, or the
+    start is refused or fails.
+    """
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
+    from kiro_crew.dashboard.chat_runner import (
+        SessionBusyError,
+        SpeculativeResumeRefused,
+        _clear_eager_spawn_failures,
+        _slot_claim,
+        _slot_session_start,
+    )
+    from kiro_crew.dashboard.effort_overlay_mark import settle_effort_overlay_clear
+    from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
+    from kiro_crew.dashboard.request_priority import owner_start_priority
+    from kiro_crew.session_idle_clock import releasing_without_a_turn
+
+    sessions = state.sessions
+    resume = bool(sessions.resumable_hint(key))
+    try:
+        start = await _slot_session_start(state, slot, key, allow_resume=resume)
+        if start is None:
+            return None
+        claim = await _slot_claim(
+            sessions,
+            slot,
+            key,
+            kiro_agent=start.kiro_agent,
+            crew_alias=start.crew_alias,
+            agent_model=start.agent_model,
+        )
+        claimed = None
+        for speculative_resume in (True, False) if resume else (False,):
+            try:
+                # The chat's next turn is its person's, as for the background start.
+                with person_turn_claim(True):
+                    claimed = await sessions.get_or_create(
+                        key,
+                        speculative=True,
+                        speculative_resume=speculative_resume,
+                        wait_if_busy=False,
+                        start_priority=owner_start_priority(request),
+                        **claim.kwargs,
+                    )
+                break
+            except SpeculativeResumeRefused:
+                continue
+        if claimed is None:
+            return None
+        provider, is_new, resumed = claimed
+    except SessionBusyError:
+        # A session registered under the key while this claim ran holds its lease:
+        # it is the chat's live session.
+        return await _inspect_live_provider(state, key)
+    except Exception:  # noqa: BLE001 -- a failed start answers as no session
+        logger.warning("Kiro Workflows launch: the chat's session did not start", exc_info=True)
+        return None
+    if not is_new:
+        with releasing_without_a_turn():
+            sessions.release(key)
+        return provider
+    sessions.release(key)
+    settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=provider)
+    if not resumed:
+        slot._session_requested_model = (
+            sessions.allocation_requested_model(key) or claim.requested_model
+        )
+    _clear_eager_spawn_failures(slot)
+    return provider
+
+
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
-    """*slot*'s live session provider, brought up by the chat's background start when it has none.
+    """*slot*'s live session provider, or the session the route brings up the way a turn does.
 
-    First what a chat turn runs before it claims its session, so the run starts
-    on a session with the chat's current project, agent and Kiro account: a
-    session reset the chat owes lands when no turn holds the chat, and a session
-    left on a previous account is retired. A session that still owes a teardown
-    (``_owed_teardown_stops_session``: a retirement, a conversation discard, or a
-    reset that would tear it down) is not used, since that teardown would stop a
-    run started on it; the background start stands down for it the same way.
+    Under the chat's switch lock, as a turn's cold start holds it, so no project,
+    agent or model switch lands between the bindings read and the claim. First
+    what a chat turn runs before its claim, so the run starts on a session with the
+    chat's current project, agent and Kiro account: a session reset the chat owes
+    lands when no turn holds the chat, and a session left on a previous account is
+    retired. A teardown still owed that would stop the session is a refusal
+    (:func:`_owed_teardown_stops_launch`).
 
-    A chat whose turn runs, or whose process is up while it is idle, has one,
-    read without a claim as the KAS local commands read it. Otherwise the
-    background start the slot create, the project set and the focus signal use
-    brings the session up: one still in flight is awaited, else one is started
-    at once, resuming the chat's saved session when it has one. None when no
-    session came up (the background start stood down or failed).
+    A chat whose turn runs, or whose process is up while it is idle, has a live
+    session, read without a claim as the KAS local commands read it; a background
+    start already in flight is awaited first, as a turn's claim joins it.
+    Otherwise the route claims the session itself (:func:`_claim_chat_session`),
+    unless a turn would first wait or set something up (:func:`_launch_start_refused`).
+    None when no session can be had.
     """
     from kiro_crew.dashboard.chat_runner import (
         _consume_pending_reset,
-        _owed_teardown_stops_session,
         _retire_sessions_on_identity_change,
-        schedule_eager_spawn,
+        slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
-    from kiro_crew.dashboard.request_priority import owner_start_priority
 
     key = effective_session_key(slot)
-    if not slot.running:
-        await _consume_pending_reset(state, slot)
-    await _retire_sessions_on_identity_change(state)
-    if _owed_teardown_stops_session(state, slot):
-        return None
-    provider = await _inspect_live_provider(state, key)
-    if provider is not None:
-        return provider
-    start = getattr(slot, "_eager_spawn_task", None)
-    if start is None or start.done():
-        start = schedule_eager_spawn(
-            state,
-            slot,
-            allow_resume=state.sessions.resumable_hint(key),
-            start_priority=owner_start_priority(request),
-            debounce=0.0,
-        )
-    if start is not None:
-        try:
-            await asyncio.shield(start)
-        except asyncio.CancelledError:
-            if not start.cancelled():
-                raise  # this request was cancelled, not the start
-    return await _inspect_live_provider(state, key)
+    async with slot_switch_session_lock(key):
+        if not slot.running:
+            await _consume_pending_reset(state, slot)
+        await _retire_sessions_on_identity_change(state)
+        if _owed_teardown_stops_launch(state, slot, key):
+            return None
+        provider = await _inspect_live_provider(state, key)
+        if provider is not None:
+            return provider
+        start = getattr(slot, "_eager_spawn_task", None)
+        if start is not None and not start.done():
+            try:
+                await asyncio.shield(start)
+            except asyncio.CancelledError:
+                if not start.cancelled():
+                    raise  # this request was cancelled, not the start
+            provider = await _inspect_live_provider(state, key)
+            if provider is not None:
+                return provider
+        if await _launch_start_refused(slot, key):
+            return None
+        return await _claim_chat_session(request, state, slot, key)
 
 
 async def api_kas_run_start(request: web.Request) -> web.Response:
