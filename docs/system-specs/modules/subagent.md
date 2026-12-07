@@ -3605,8 +3605,14 @@ session actually served, read via the provider's public `served_model` accessor
 = unknown). `resolved_model` is captured at spawn (ACP reports it immediately),
 refreshed on a text chunk while it is still `""` (covers the CC path), and rewritten
 when Crew's own fallback ladder swaps the session's model (`_record_fallback_model`).
-Only two writers set a known value back to `""`. One is that swap, when it lands on a
-model the session cannot name (`auto`). The other is a run-time `agent.acp_failover` hop
+Each prompt's end names the model that prompt ran on (the engine's fallback when
+kiro-cli moved it, else the session's served model, `""` on `auto`), where the run
+settles the prompt's usage (`_RunCreditAccounting.settle`). Every ending settles the
+run's last prompt, a stop, an error, a limit and a reap included, so the run's
+finished write records that prompt's model with the result flag.
+Three writers set a known value back to `""`. One is that swap, when it lands on a
+model the session cannot name (`auto`). One is a prompt's end, when that prompt ran on
+`auto` after a switch back from kiro-cli's fallback. The other is a run-time `agent.acp_failover` hop
 (`take_runtime_hop`). The model the refused backend served is not the successor's, so the
 successor's spawn read or first text chunk fills in its own.
 

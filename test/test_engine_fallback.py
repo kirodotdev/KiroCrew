@@ -37,7 +37,6 @@ from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
     engine_served_model,
-    follow_engine_promotion,
     normalize_kas,
     normalize_kiro_v2,
     parse_model_id,
@@ -298,23 +297,34 @@ def test_a_switch_onto_the_hop_target_is_not_undone() -> None:
     assert owner._resolved_model_id == B
 
 
-def test_promotion_moves_a_pinned_session_for_good() -> None:
-    owner, tracker = _owner(model=A), EngineFallbackTracker()
+@pytest.mark.parametrize("intent", [A, "", "auto"])
+def test_a_promotion_names_its_target_and_records_the_owner_from_before(intent: str) -> None:
+    # The session runs B until the restore moves it back; the restore then puts
+    # back the owner's own pick, pinned or not.
+    owner, tracker = _owner(model=intent), EngineFallbackTracker()
+    owner.inherited_model, owner.model_pin_refused = "", ""
     tracker.apply(
         owner, normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"})
     )
     tracker.begin_prompt(owner)
     assert (owner._model, owner._resolved_model_id) == (B, B)
+    assert tracker.promotion == (A, B)
+    assert tracker.promoted_from_state == (intent, "", "")
+    tracker.note_model_set()
+    assert (tracker.promotion, tracker.promoted_from_state) == (None, ())
 
 
-@pytest.mark.parametrize("intent", ["", "auto"])
-def test_promotion_leaves_an_unpinned_session_unpinned(intent: str) -> None:
-    owner, tracker = _owner(model=intent), EngineFallbackTracker()
-    tracker.apply(
-        owner, normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"})
-    )
-    tracker.begin_prompt(owner)
-    assert (owner._model, owner._resolved_model_id) == (intent, B)
+def test_a_second_promotion_keeps_the_owner_fields_from_before_the_first() -> None:
+    # A promotion still stands (its switch back failed) when an agent switch moves
+    # the session to C without set_model, and the engine then moves C to B. The
+    # owner's `_model` names the first target by then, so it is not read again.
+    owner, tracker = _owner(model=""), EngineFallbackTracker()
+    owner.inherited_model, owner.model_pin_refused = A, ""
+    tracker.apply(owner, [ModelFallbackNotice(A, B, "refused", promoted=True)])
+    owner._resolved_model_id = C
+    tracker.apply(owner, [ModelFallbackNotice(C, B, "refused", promoted=True)])
+    assert tracker.promotion == (C, B)
+    assert tracker.promoted_from_state == ("", A, "")
 
 
 def test_decline_and_same_id_retry_move_nothing() -> None:
@@ -352,12 +362,9 @@ def test_turn_hop_answered() -> None:
     )
 
 
-def test_promoted_hop_answered() -> None:
+def test_promoted_hop_answered_for_this_turn() -> None:
     walk = _walk(_hop(), ModelFallbackNotice(A, B, "refused", promoted=True))
-    assert (
-        walk.line("answered")
-        == "model-a refused; answered by model-b, now this conversation's model."
-    )
+    assert walk.line("answered") == "model-a refused; answered by model-b for this turn."
 
 
 def test_decline_names_no_answer_and_where_to_go() -> None:
@@ -372,17 +379,14 @@ def test_faulted_after_one_hop_and_after_two() -> None:
     assert two.line("faulted") == "model-a refused; model-b yielded; model-c produced no answer."
 
 
-def test_cancelled_still_names_a_promotion() -> None:
+def test_cancelled_names_no_promotion() -> None:
     walk = _walk(_hop(), ModelFallbackNotice(A, B, "refused", promoted=True))
-    assert (
-        walk.line("cancelled")
-        == "model-a refused; cancelled. model-b is now this conversation's model."
-    )
+    assert walk.line("cancelled") == "model-a refused; cancelled."
 
 
 def test_the_last_model_is_the_last_hop_not_an_earlier_promotion() -> None:
     # A promotion to B, then a turn-scoped hop to C: C ran last and is what the
-    # usage rows and the chip name, while the conversation's model stays B.
+    # usage rows and the chip name, while the session stays on B until the restore.
     walk = _walk(
         _hop(engine="kas"),
         ModelFallbackNotice(A, B, "refused", promoted=True, engine="kas"),
@@ -595,17 +599,14 @@ def test_unattended_kas_refusal_terminal_reads_as_no_answer() -> None:
     out = annotate_model_fallback(
         "canned", _provider_with(*_kas_promotion()), stop_reason=STOP_REASON_REFUSAL
     )
-    assert out == (
-        "⚠ model-a refused. No model answered. model-b is now this conversation's model."
-        "\n\ncanned"
-    )
+    assert out == "⚠ model-a refused. No model answered.\n\ncanned"
 
 
 def test_unattended_kas_recovery_reads_as_answered() -> None:
     out = annotate_model_fallback(
         "ok", _provider_with(*_kas_promotion()), stop_reason=STOP_REASON_END_TURN
     )
-    assert out == "⚠ model-a refused; answered by model-b, now this conversation's model.\n\nok"
+    assert out == "⚠ model-a refused; answered by model-b for this turn.\n\nok"
 
 
 def test_unattended_v2_recovery_reads_as_answered() -> None:
@@ -613,7 +614,7 @@ def test_unattended_v2_recovery_reads_as_answered() -> None:
     # is end_turn by the time it is delivered.
     provider = _provider_with(_hop(), ModelFallbackNotice(A, B, "refused", promoted=True))
     out = annotate_model_fallback("ok", provider, stop_reason=STOP_REASON_END_TURN)
-    assert out == "⚠ model-a refused; answered by model-b, now this conversation's model.\n\nok"
+    assert out == "⚠ model-a refused; answered by model-b for this turn.\n\nok"
 
 
 def test_unattended_without_a_terminal_keeps_the_answered_wording() -> None:
@@ -741,62 +742,6 @@ def test_nothing_else_unfolds_a_recorded_refusal(notices: list) -> None:
     )
 
 
-def test_a_pinned_channel_pick_follows_a_promotion() -> None:
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", _provider_with(*_kas_promotion())) is True
-    assert prefs == {"route": B}
-
-
-@pytest.mark.parametrize("pick", ["", "auto"])
-def test_an_auto_channel_pick_stays_auto(pick: str) -> None:
-    prefs = {"route": pick}
-    provider = _provider_with(*_kas_promotion())
-    assert follow_engine_promotion(prefs, "route", provider) is False
-    # Read once even when skipped: a pinned pick made later is not overwritten.
-    prefs["route"] = C
-    assert follow_engine_promotion(prefs, "route", provider) is False
-    assert prefs == {"route": C}
-
-
-def test_a_second_promotion_after_a_followed_one_moves_the_pick_again() -> None:
-    owner, tracker = _owner(model=A), EngineFallbackTracker()
-    provider = SimpleNamespace(**{TRACKER_ATTR: tracker})
-    prefs = {"route": A}
-    tracker.apply(owner, [ModelFallbackNotice(A, B, "refused", promoted=True)])
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is True
-    tracker.begin_prompt(owner)
-    tracker.apply(owner, [ModelFallbackNotice(B, C, "refused", promoted=True)])
-    assert follow_engine_promotion(prefs, "route", provider, before=B) is True
-    assert prefs == {"route": C}
-
-
-def test_a_promotion_is_followed_after_a_later_prompt_resets_the_walk() -> None:
-    # Post-turn compaction prompts again before the channel follows.
-    owner, tracker = _owner(model=A), EngineFallbackTracker()
-    provider = SimpleNamespace(**{TRACKER_ATTR: tracker})
-    tracker.apply(owner, list(_kas_promotion()))
-    tracker.begin_prompt(owner)
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is True
-    assert prefs == {"route": B}
-
-
-def test_a_turn_scoped_hop_leaves_the_channel_pick_alone() -> None:
-    prefs = {"route": A}
-    provider = _provider_with(_hop(cause="unavailable"))
-    assert follow_engine_promotion(prefs, "route", provider) is False
-    assert prefs == {"route": A}
-
-
-def test_a_pick_stored_for_the_next_session_is_not_overwritten() -> None:
-    # `/model C` stored for the next session while the live one still ran A:
-    # the engine's A -> B promotion replaced A, not the user's C.
-    prefs = {"route": C}
-    provider = _provider_with(*_kas_promotion())
-    assert follow_engine_promotion(prefs, "route", provider, before=C) is False
-    assert prefs == {"route": C}
-
-
 def _chained_promotions() -> list[ModelFallbackNotice]:
     """KAS session-scoped moves A -> B, then B -> C, in one prompt."""
     return [
@@ -805,12 +750,6 @@ def _chained_promotions() -> list[ModelFallbackNotice]:
         _hop(B, C, engine="kas"),
         ModelFallbackNotice(B, C, "refused", promoted=True, engine="kas"),
     ]
-
-
-def test_a_chained_promotion_moves_the_channel_pick_to_the_last_target() -> None:
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", _provider_with(*_chained_promotions())) is True
-    assert prefs == {"route": C}
 
 
 @pytest.mark.asyncio
@@ -831,7 +770,9 @@ async def test_an_unattended_restore_survives_promotions_across_a_failed_restore
     tracker.apply(provider._client, [ModelFallbackNotice(A, B, "refused", promoted=True)])
     provider.set_model.side_effect = RuntimeError("primary still unavailable")
     await probe_fallback_restore(provider)
-    assert getattr(provider, TURN_FALLBACK_ATTR) == ("primary", B)
+    # Both records stay as they were for the next try.
+    assert getattr(provider, TURN_FALLBACK_ATTR) == ("primary", A)
+    assert tracker.promotion == (A, B)
     provider.set_model.side_effect = provider._switch
     provider.set_model.reset_mock()
     tracker.apply(provider._client, [ModelFallbackNotice(B, C, "refused", promoted=True)])
@@ -851,50 +792,56 @@ async def test_an_unattended_promotion_back_onto_the_primary_ends_the_fallback()
     assert getattr(provider, TURN_FALLBACK_ATTR) is None
 
 
-def test_the_served_model_outlives_the_walk_until_a_model_switch() -> None:
-    # A recovery prompt on the same session starts a new walk; the session is
-    # still on the promoted model, so usage and the chip must still name it.
+def test_a_prompt_on_a_standing_promotion_is_credited_to_its_target() -> None:
+    # A prompt that starts while the session still runs the promoted model runs on
+    # it, so its walk names that model even once a switch lands, until the next
+    # prompt starts on the model the switch put the session on.
     owner, tracker = _owner(model=A), EngineFallbackTracker()
     provider = SimpleNamespace(**{TRACKER_ATTR: tracker})
     tracker.apply(owner, list(_kas_promotion()))
     tracker.begin_prompt(owner)
     assert engine_served_model(provider) == B
     assert engine_attributed_model(A, provider) == B
+    owner._resolved_model_id = A
     tracker.note_model_set()
+    assert engine_served_model(provider) == B
+    tracker.begin_prompt(owner)
     assert engine_served_model(provider) == ""
 
 
 def test_a_promotion_the_session_has_since_left_is_not_read() -> None:
-    # An agent switch activates its own model without set_model.
+    from kiro_crew.acp.engine_fallback import standing_promotion
+
+    # An agent switch activates its own model without set_model, before the next
+    # prompt starts.
     provider = _provider_with(*_kas_promotion())
-    getattr(provider, TRACKER_ATTR).begin_prompt(provider)
     provider._resolved_model_id = C
+    getattr(provider, TRACKER_ATTR).begin_prompt(provider)
     assert engine_served_model(provider) == ""
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is False
-    assert prefs == {"route": A}
+    assert standing_promotion(provider) is None
 
 
-def test_a_turn_scoped_hop_after_a_promotion_still_moves_the_channel_pick() -> None:
-    # KAS promotes A -> B, then hops B -> C for the rest of the prompt. The next
-    # prompt starts on B, so the pick and the next cold start must name B.
+def test_a_turn_scoped_hop_after_a_promotion_still_stands_for_the_restore() -> None:
+    from kiro_crew.acp.engine_fallback import standing_promotion
+
+    # KAS promotes A -> B, then hops B -> C for the rest of the prompt. The engine
+    # starts the next prompt on B, so the promotion still stands and the restore
+    # still moves the session back to A.
     provider = _provider_with(*_kas_promotion(), _hop(B, C, cause="unavailable", engine="kas"))
     assert provider._resolved_model_id == C
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is True
-    assert prefs == {"route": B}
+    assert standing_promotion(provider)[2] == (A, B)  # type: ignore[index]
     getattr(provider, TRACKER_ATTR).begin_prompt(provider)
     assert provider._resolved_model_id == B
     assert engine_served_model(provider) == B
 
 
 def test_a_session_moved_off_a_hop_after_a_promotion_is_not_read() -> None:
+    from kiro_crew.acp.engine_fallback import standing_promotion
+
     # Something other than the engine moved the session, so the hop's restore does not apply.
     provider = _provider_with(*_kas_promotion(), _hop(B, C, cause="unavailable", engine="kas"))
     provider._resolved_model_id = "model-d"
-    prefs = {"route": A}
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is False
-    assert prefs == {"route": A}
+    assert standing_promotion(provider) is None
     from kiro_crew.llm_helpers import _annotate_engine_fallback
 
     provider = _provider_with(*_kas_promotion())
@@ -912,18 +859,6 @@ def test_the_app_agent_launch_check_reads_a_real_provider_stack() -> None:
     provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle, _runtime=runtime))
     assert _runs_app_agent_launch(provider, "app-copy") is True
     assert _runs_app_agent_launch(provider, "other-copy") is False
-
-
-def test_a_follow_before_the_promotion_arrives_leaves_it_for_the_turn() -> None:
-    # A BUSY channel call reaches the walk of a prompt still in flight.
-    prefs = {"route": A}
-    tracker = EngineFallbackTracker()
-    provider = SimpleNamespace(**{TRACKER_ATTR: tracker})
-    tracker.apply(_owner(model=A), [_hop()])
-    assert follow_engine_promotion(prefs, "route", provider) is False
-    tracker.apply(_owner(model=A), [ModelFallbackNotice(A, B, "refused", promoted=True)])
-    assert follow_engine_promotion(prefs, "route", provider) is True
-    assert prefs == {"route": B}
 
 
 class _UnattendedProvider:
@@ -967,38 +902,21 @@ async def test_an_unattended_switch_off_the_fallback_still_drops_the_record() ->
     assert getattr(provider, TURN_FALLBACK_ATTR) is None
 
 
-def test_a_missing_channel_pick_or_tracker_is_a_no_op() -> None:
-    prefs: dict[str, str] = {}
-    assert follow_engine_promotion(prefs, "route", _provider_with(*_kas_promotion())) is False
-    assert prefs == {}
-    pinned = {"route": A}
-    assert follow_engine_promotion(pinned, "route", SimpleNamespace()) is False
-    assert pinned == {"route": A}
-
-
 # ── dashboard ────────────────────────────────────────────────────────────────
 
 
-def _slot(model: str = "") -> MagicMock:
-    slot = MagicMock()
-    slot.model = model
-    slot._model_pick_gen = 0
-    slot._active_fallback_model = ""
-    slot._refusal_fallback_primary = ""
-    return slot
-
-
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pick", [A, "", "auto"], ids=["pinned", "inherits", "auto"])
 @pytest.mark.parametrize("promoted", [True, False], ids=["promotion", "turn-hop"])
-async def test_the_next_cold_start_requests_the_model_the_engine_promoted(
-    tmp_path, promoted: bool
+async def test_the_next_cold_start_requests_the_slots_own_pick(
+    tmp_path, promoted: bool, pick: str
 ) -> None:
-    # The decision this pins: once kiro-cli promotes B in place of the pinned A,
-    # the session stays on B. A cold start re-applies the session's model from
-    # the slot, so without the follow it would request A, the model that refused.
+    # A cold start (a respawn, an eviction, a gateway restart) re-applies the
+    # session's model from the slot. The engine's fallback answered the refused
+    # turn only, so the slot keeps the pick it had and the next start asks for it.
     state, client = _runner_state(tmp_path)
     slot = _runner_slot()
-    slot.model = A
+    slot.model = pick
     notices = [ModelFallbackNotice(A, B, "refused", engine="v2")]
     if promoted:
         notices.append(ModelFallbackNotice(A, B, "refused", promoted=True, engine="v2"))
@@ -1007,88 +925,16 @@ async def test_the_next_cold_start_requests_the_model_the_engine_promoted(
         [AcpEvent(kind=EVENT_MODEL_FALLBACK, model_fallback=n) for n in notices] + [_complete()],
     )
     await _drive(state, slot)
-    assert state.sessions.get_or_create.await_args.kwargs["model"] == A
-    assert slot.model == (B if promoted else A)
-    # The session is gone (respawn, eviction); the next turn starts a new one.
+    first = state.sessions.get_or_create.await_args.kwargs["model"]
+    assert (slot.model, slot._model_pick_gen, slot._engine_promoted_model) == (pick, 0, "")
     state.sessions.get_or_create.reset_mock()
     await _drive(state, slot)
-    assert state.sessions.get_or_create.await_args.kwargs["model"] == (B if promoted else A)
-
-
-def test_dashboard_promotion_follows_a_pin_in_another_spelling() -> None:
-    # The pin is the engine's model in another spelling; it was not withheld.
-    slot, state = _slot(model="global.vendor.model-a[1m]"), MagicMock()
-    client = SimpleNamespace(served_model=B, _explicit_pick_epoch=0, model_pin_refused="")
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(state, slot, client, walk, notice)
-    assert slot.model == B
-
-
-def test_dashboard_promotion_moves_a_pinned_slot_and_stales_restores() -> None:
-    slot, state = _slot(model=A), MagicMock()
-    client = SimpleNamespace(served_model=B, _explicit_pick_epoch=0)
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(state, slot, client, walk, notice)
-    assert slot.model == B
-    assert slot._model_pick_gen == 1 and client._explicit_pick_epoch == 1
-    # A runtime write, not a person's pick: crew readers must not hold on it.
-    assert slot._model_runtime_pick_gen == slot._model_pick_gen
-    slot.record_served_model.assert_called_once_with(B)
-    state.push_slots_update.assert_called_once()
-
-
-def test_dashboard_promotion_leaves_a_pick_made_during_the_turn() -> None:
-    # The user picked C mid-turn; the boundary applies it, so B answers this turn only.
-    slot, state = _slot(model=C), MagicMock()
-    slot._deferred_model_switch_key = "s1"
-    client = SimpleNamespace(served_model=B, _explicit_pick_epoch=0)
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(state, slot, client, walk, notice)
-    assert slot.model == C
-    assert slot._model_pick_gen == 0 and client._explicit_pick_epoch == 0
-    assert walk.line("answered") == "model-a refused; answered by model-b for this turn."
-
-
-def test_dashboard_turn_hop_leaves_the_slot_alone() -> None:
-    slot, state = _slot(model=A), MagicMock()
-    dash.record_engine_fallback(
-        state, slot, SimpleNamespace(), EngineFallbackWalk(), _hop(cause="unavailable")
-    )
-    assert slot.model == A and slot._model_pick_gen == 0
-    state.push_slots_update.assert_not_called()
-
-
-@pytest.mark.parametrize("pick", ["", "auto"])
-def test_dashboard_promotion_leaves_an_unpinned_slot_unpinned(pick: str) -> None:
-    slot, state = _slot(model=pick), MagicMock()
-    client = SimpleNamespace(served_model=B, _explicit_pick_epoch=0)
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": A, "to": B, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(state, slot, client, walk, notice)
-    assert slot.model == pick
-    # The chip still names the served model, as the engine's promotion.
-    slot.record_served_model.assert_called_once_with(B)
-    assert slot._engine_promoted_model == B
+    assert state.sessions.get_or_create.await_args.kwargs["model"] == first
 
 
 # Crew's own fallback serves the session: P is the user's pin, F Crew's candidate,
 # and the engine then moves F to G.
 P, F, G = "model-p", "model-f", "model-g"
-
-
-def test_dashboard_promotion_leaves_a_withheld_pin_alone() -> None:
-    # Startup withheld pin A and served C; the engine then promoted C -> B.
-    slot, state = _slot(model=A), MagicMock()
-    client = SimpleNamespace(served_model=B, _explicit_pick_epoch=0, model_pin_refused=A)
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": C, "to": B, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(state, slot, client, walk, notice)
-    assert slot.model == A
-    assert slot._model_pick_gen == 0 and client._explicit_pick_epoch == 0
-    slot.record_served_model.assert_called_with(B)
 
 
 def _crew_fallback_slot(kind: str) -> SimpleNamespace:
@@ -1116,85 +962,226 @@ def _crew_fallback_slot(kind: str) -> SimpleNamespace:
     return slot
 
 
-def _engine_promotes_f_to_g(slot: SimpleNamespace, client: object) -> EngineFallbackWalk:
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": F, "to": G, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(MagicMock(), slot, client, walk, notice)
-    return walk
-
-
+@pytest.mark.parametrize("to", [G, P], ids=["onto-another-model", "onto-the-primary"])
 @pytest.mark.parametrize("kind", ["throttle", "refusal"])
-def test_a_promotion_during_crew_fallback_keeps_the_pin_and_moves_crews_record(
-    kind: str,
-) -> None:
-    from kiro_crew.llm_helpers import TURN_FALLBACK_ATTR
+def test_a_promotion_during_crews_fallback_leaves_crews_record_alone(kind: str, to: str) -> None:
+    # The session goes back to Crew's candidate F once the prompt ends, so Crew's
+    # record still matches it and Crew's own restore returns the session to P.
+    from kiro_crew.dashboard.chat_turn import session_events
 
     slot = _crew_fallback_slot(kind)
-    client = SimpleNamespace(served_model=G, _explicit_pick_epoch=0)
+    client = SimpleNamespace(served_model=to, _explicit_pick_epoch=0)
+    setattr(client, TURN_FALLBACK_ATTR, (P, F) if kind == "throttle" else None)
+    turn = SimpleNamespace(
+        state=MagicMock(),
+        slot=slot,
+        client=client,
+        _engine_fallback_walk=EngineFallbackWalk(),
+        has_assistant_text=False,
+    )
+    for notice in normalize_kas({"from": F, "to": to, "trigger": "refusal", "scope": "session"}):
+        session_events._on_model_fallback(
+            turn, SimpleNamespace(kind=EVENT_MODEL_FALLBACK, model_fallback=notice)
+        )
+    assert (slot.model, slot._model_pick_gen, client._explicit_pick_epoch) == (P, 0, 0)
     if kind == "throttle":
-        setattr(client, TURN_FALLBACK_ATTR, (P, F))
-    walk = _engine_promotes_f_to_g(slot, client)
-    # The user's pin and the pick generation are untouched.
-    assert slot.model == P
-    assert slot._model_pick_gen == 0 and client._explicit_pick_epoch == 0
-    # Crew's record follows the engine, so its restore still targets P.
-    if kind == "throttle":
-        assert slot._active_fallback_model == G
-        assert getattr(client, TURN_FALLBACK_ATTR) == (P, G)
+        assert (slot._active_fallback_model, slot._fallback_primary_model) == (F, P)
+        assert getattr(client, TURN_FALLBACK_ATTR) == (P, F)
     else:
-        assert slot._refusal_fallback_candidate == G
-    # Said as a move for this turn: Crew will take the session back to P.
-    assert walk.line("answered") == "model-f refused; answered by model-g for this turn."
-    slot.record_served_model.assert_called_once_with(G)
-
-
-@pytest.mark.parametrize("kind", ["throttle", "refusal"])
-def test_a_promotion_back_onto_the_primary_ends_crews_fallback(kind: str) -> None:
-    from kiro_crew.llm_helpers import TURN_FALLBACK_ATTR
-
-    slot = _crew_fallback_slot(kind)
-    client = SimpleNamespace(served_model=P, _explicit_pick_epoch=0)
-    if kind == "throttle":
-        setattr(client, TURN_FALLBACK_ATTR, (P, F))
-    walk = EngineFallbackWalk()
-    for notice in normalize_kas({"from": F, "to": P, "trigger": "refusal", "scope": "session"}):
-        dash.record_engine_fallback(MagicMock(), slot, client, walk, notice)
-    # Nothing is left for Crew's restore to do, and the pin is already P.
-    assert slot.model == P
-    assert not slot._active_fallback_model and not slot._refusal_fallback_primary
-    assert getattr(client, TURN_FALLBACK_ATTR, None) is None
-    assert walk.line("answered") == (
-        "model-f refused; answered by model-p, now this conversation's model."
+        assert (slot._refusal_fallback_primary, slot._refusal_fallback_candidate) == (P, F)
+    slot.record_served_model.assert_not_called()
+    assert turn._engine_fallback_walk.line("answered") == (
+        f"model-f refused; answered by {to} for this turn."
     )
 
 
 @pytest.mark.asyncio
-async def test_crews_throttle_restore_still_returns_the_session_to_the_pin() -> None:
+async def test_crews_throttle_restore_returns_the_session_to_the_pin_after_the_switch_back() -> (
+    None
+):
     from kiro_crew.dashboard import chat_runner as crew
-    from kiro_crew.llm_helpers import TURN_FALLBACK_ATTR
+    from kiro_crew.llm_helpers import restore_engine_promotion
 
     class _Client:
         def __init__(self) -> None:
-            self._model = self.served_model = G
+            self._model = self.served_model = F
+            self._resolved_model_id = F
             self._explicit_pick_epoch = 0
+            self._engine_fallback = EngineFallbackTracker()
             setattr(self, TURN_FALLBACK_ATTR, (P, F))
 
         async def set_model(self, model: str) -> None:
-            self._model = self.served_model = model
+            self._model = self.served_model = self._resolved_model_id = model
+            self._engine_fallback.note_model_set()
 
     slot, client = _crew_fallback_slot("throttle"), _Client()
-    _engine_promotes_f_to_g(slot, client)
+    client._engine_fallback.apply(
+        client, normalize_kas({"from": F, "to": G, "trigger": "refusal", "scope": "session"})
+    )
+    client.served_model = client._model
+    await restore_engine_promotion(client, surface="dashboard")
+    assert client._model == F
     await crew._probe_fallback_restore_for_slot(slot, client)
     assert client._model == P
     assert slot.model == P and slot._active_fallback_model == ""
 
 
-@pytest.mark.asyncio
-async def test_without_the_retarget_the_restore_drops_the_record_instead() -> None:
-    # Control for the test above: left on F, the probe reads the engine's move
-    # as the session leaving the fallback and restores nothing.
+def _client_on_crews_fallback_with_a_pending_promotion() -> Any:
+    """Crew's fallback moved P to F, F refused, and kiro-cli kept the session on G.
+
+    Crew's swap went through ``set_model(F)``, which names F as the session's pick and
+    clears its inherited default and withheld pin, so the engine's promotion records
+    that state as the one from before it.
+    """
+
+    class _Client:
+        def __init__(self) -> None:
+            self._model = self._resolved_model_id = self.served_model = F
+            self.inherited_model = ""
+            self.model_pin_refused = ""
+            self._explicit_pick_epoch = 0
+            self._engine_fallback = EngineFallbackTracker()
+            self.set_model = AsyncMock(side_effect=self._switch)
+
+        async def _switch(self, model: str) -> None:
+            self._model = self._resolved_model_id = self.served_model = model
+            self.inherited_model = self.model_pin_refused = ""
+            self._engine_fallback.note_model_set()
+
+        async def _refuse(self, model: str) -> None:
+            self.model_pin_refused = model
+
+        async def _no_op(self, model: str) -> None:
+            return None
+
+    client = _Client()
+    client._engine_fallback.apply(client, [ModelFallbackNotice(F, G, "refused", promoted=True)])
+    client.served_model = G
+    return client
+
+
+async def _leave_engine_restore_pending(client: Any) -> None:
+    from kiro_crew.llm_helpers import restore_engine_promotion
+
+    busy = RuntimeError("process busy")
+    client.set_model.side_effect = [busy, busy]
+    await restore_engine_promotion(client, surface="dashboard")
+    await restore_engine_promotion(client, surface="dashboard")
+    assert client._engine_fallback.promotion == (F, G)
+    client.set_model.reset_mock()
+    client.set_model.side_effect = client._switch
+
+
+def _failing(client: Any, failure: str) -> Any:
+    if failure == "raises":
+        return RuntimeError("primary still unavailable")
+    return client._refuse if failure == "refused" else client._no_op
+
+
+async def _crews_restore(kind: str, slot: Any, client: Any) -> None:
     from kiro_crew.dashboard import chat_runner as crew
-    from kiro_crew.llm_helpers import TURN_FALLBACK_ATTR
+
+    if kind == "throttle":
+        await crew._probe_fallback_restore_for_slot(slot, client)
+    elif kind == "refusal":
+        await crew._restore_refusal_fallback(slot, client)
+    else:
+        await probe_fallback_restore(client)
+
+
+def _crews_record(kind: str, slot: Any, client: Any) -> Any:
+    if kind == "throttle":
+        return (slot._active_fallback_model, slot._fallback_primary_model)
+    if kind == "refusal":
+        return (slot._refusal_fallback_primary, slot._refusal_fallback_candidate)
+    return getattr(client, TURN_FALLBACK_ATTR)
+
+
+CREW_KINDS = ["throttle", "refusal", "marker"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", CREW_KINDS)
+async def test_crews_restore_reconciling_a_pending_promotion_lands_on_the_primary(
+    kind: str,
+) -> None:
+    slot = _crew_fallback_slot(kind)
+    client = _client_on_crews_fallback_with_a_pending_promotion()
+    if kind != "refusal":
+        setattr(client, TURN_FALLBACK_ATTR, (P, F))
+    await _leave_engine_restore_pending(client)
+
+    await _crews_restore(kind, slot, client)
+
+    client.set_model.assert_awaited_once_with(P)
+    assert (client._model, client._resolved_model_id, client.served_model) == (P, P, P)
+    assert client._engine_fallback.promotion is None
+    assert client._engine_fallback.promoted_from_state == ()
+    assert _crews_record(kind, slot, client) in (("", ""), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["raises", "refused", "no-op"])
+@pytest.mark.parametrize("kind", CREW_KINDS)
+async def test_crews_restore_that_does_not_land_keeps_the_promotion_and_its_own_record(
+    kind: str, failure: str
+) -> None:
+    from kiro_crew.llm_helpers import restore_engine_promotion
+
+    slot = _crew_fallback_slot(kind)
+    client = _client_on_crews_fallback_with_a_pending_promotion()
+    if kind != "refusal":
+        setattr(client, TURN_FALLBACK_ATTR, (P, F))
+    await _leave_engine_restore_pending(client)
+    kept = _crews_record(kind, slot, client)
+    client.set_model.side_effect = _failing(client, failure)
+
+    await _crews_restore(kind, slot, client)
+
+    assert (client._model, client.served_model) == (G, G)
+    assert client._engine_fallback.promotion == (F, G)
+    assert client._engine_fallback.promoted_from_state == (F, "", "")
+    assert _crews_record(kind, slot, client) == kept
+
+    # The engine's switch back returns the session to Crew's candidate, whose
+    # record still matches, and Crew's next restore lands on its primary.
+    client.set_model.reset_mock()
+    client.set_model.side_effect = client._switch
+    await restore_engine_promotion(client, surface="dashboard", before_prompt=True)
+    assert (client._model, client.served_model) == (F, F)
+    assert _crews_record(kind, slot, client) == kept
+    await _crews_restore(kind, slot, client)
+    assert (client._model, client.served_model) == (P, P)
+    assert client._engine_fallback.promotion is None
+    assert _crews_record(kind, slot, client) in (("", ""), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", CREW_KINDS)
+async def test_crews_restore_with_the_engine_already_on_the_primary_writes_nothing(
+    kind: str,
+) -> None:
+    # kiro-cli moved Crew's candidate F back onto Crew's primary P and kept it there.
+    slot = _crew_fallback_slot(kind)
+    client = _client_on_crews_fallback_with_a_pending_promotion()
+    client._engine_fallback.promotion = (F, P)
+    client._model = client._resolved_model_id = client.served_model = P
+    if kind != "refusal":
+        setattr(client, TURN_FALLBACK_ATTR, (P, F))
+
+    await _crews_restore(kind, slot, client)
+
+    client.set_model.assert_not_called()
+    assert (client._model, client._resolved_model_id, client.served_model) == (P, P, P)
+    assert client._engine_fallback.promotion is None
+    assert _crews_record(kind, slot, client) in (("", ""), None)
+
+
+@pytest.mark.asyncio
+async def test_without_the_switch_back_crews_restore_drops_its_record_instead() -> None:
+    # Control: with no pending engine promotion, a session found off Crew's
+    # fallback still drops the record and restores nothing.
+    from kiro_crew.dashboard import chat_runner as crew
 
     client = SimpleNamespace(_model=G, served_model=G, set_model=AsyncMock())
     setattr(client, TURN_FALLBACK_ATTR, (P, F))
@@ -1246,12 +1233,7 @@ def test_a_promotion_with_a_refusal_terminal_reads_as_no_answer(engine: str) -> 
         ModelFallbackNotice(A, B, "refused", promoted=True, engine=engine),  # type: ignore[arg-type]
     )
     dash.finish_engine_fallback(slot, walk, stop_reason=STOP_REASON_REFUSAL, cancelled=False)
-    assert _notice_rows(slot) == [
-        (
-            "model-a refused. No model answered. model-b is now this conversation's model.",
-            "msg msg-info",
-        )
-    ]
+    assert _notice_rows(slot) == [("model-a refused. No model answered.", "msg msg-info")]
 
 
 @pytest.mark.parametrize("engine", ["kas", "v2"])
@@ -1264,7 +1246,7 @@ def test_a_recovered_turn_reads_as_answered(engine: str) -> None:
     )
     dash.finish_engine_fallback(slot, walk, stop_reason=STOP_REASON_END_TURN, cancelled=False)
     assert _notice_rows(slot) == [
-        ("model-a refused; answered by model-b, now this conversation's model.", "msg msg-info")
+        ("model-a refused; answered by model-b for this turn.", "msg msg-info")
     ]
 
 
@@ -1279,25 +1261,3 @@ def test_provider_passthrough_preserves_the_fallback_payload() -> None:
     out = AcpProvider._to_llm_event(AcpEvent(kind=EVENT_MODEL_FALLBACK, model_fallback=notice))
     assert out.kind == EVENT_MODEL_FALLBACK
     assert out.model_fallback == notice
-
-
-def test_a_pick_changed_during_the_turn_is_not_overwritten() -> None:
-    # `/model C` sent mid-turn is the user's newer choice; the promotion of the
-    # turn that was already running does not replace it, now or on a later
-    # turn that never prompts.
-    prefs = {"route": C}
-    provider = _provider_with(*_kas_promotion())
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is False
-    assert follow_engine_promotion(prefs, "route", provider, before=C) is False
-    assert prefs == {"route": C}
-
-
-def test_a_promotion_is_followed_once() -> None:
-    # A later turn that never prompts leaves the last walk in place; reading it
-    # again would undo a pick made since.
-    prefs = {"route": A}
-    provider = _provider_with(*_kas_promotion())
-    assert follow_engine_promotion(prefs, "route", provider, before=A) is True
-    prefs["route"] = C
-    assert follow_engine_promotion(prefs, "route", provider, before=C) is False
-    assert prefs == {"route": C}

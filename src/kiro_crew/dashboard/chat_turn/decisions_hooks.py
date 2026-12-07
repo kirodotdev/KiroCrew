@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING, Any, Callable
 from kiro_crew.llm_helpers import (
     ROUTE_BASELINE_ATTR,
     TURN_FALLBACK_ATTR,
+    engine_return_model,
     latch_route_baseline,
     pick_epoch_host,
     provider_advertised_ids,
     provider_fallback_active,
+    provider_return_model,
     resolve_substitute_set_model,
     route_baseline_latch,
 )
@@ -254,8 +256,11 @@ def _jev_route_baseline(slot: Any, client: Any) -> tuple[str, str, int]:
     of ``0``, so a first pick counts), a different id is a pooled host serving a new
     session, no record is the first turn. While a substitution serves the session
     the latch takes what it substituted FOR (:func:`_active_fallback`), and takes
-    nothing at all when that is unnameable. ``""`` is a real latch: the backend
-    named no model, so there is nothing to go back to.
+    nothing at all when that is unnameable. While kiro-cli keeps the session on a
+    fallback of its own until a switch back lands, it takes the model that switch
+    goes back to (:func:`provider_return_model`, which reads an owner on Auto as
+    ``""``, as an Auto session's live model reads). ``""`` is a real latch: the
+    backend named no model, so there is nothing to go back to.
     """
     host = pick_epoch_host(client)
     epoch = getattr(host, "_explicit_pick_epoch", 0)
@@ -267,7 +272,8 @@ def _jev_route_baseline(slot: Any, client: Any) -> tuple[str, str, int]:
     latched = route_baseline_latch(host)
     if latched is not None:
         return live_model, latched, epoch
-    baseline = _fallback_primary or live_model
+    own_model = provider_return_model(client) if engine_return_model(client) else live_model
+    baseline = _fallback_primary or own_model
     if _fallback_on and not _fallback_primary:
         # A fallback serves the session and nothing names what it left, so there is
         # no record to take: latching the substitute is the defect this branch
@@ -435,7 +441,9 @@ async def _route_model_for_turn(
     What it does NOT do is leave the session wherever an earlier turn's tier put
     it, nor wherever a model substitution left it -- a throttle or refusal fallback
     is undone by its own restore, so :func:`_active_fallback` decides what the
-    baseline names and whether a restore is attempted at all. A tier map is PARTIALLY pinned on the way to a full one -- every install
+    baseline names and whether a restore is attempted at all; under a fallback
+    kiro-cli keeps the session on, the baseline names the model its switch back
+    returns to (:func:`_jev_route_baseline`). A tier map is PARTIALLY pinned on the way to a full one -- every install
     starts with all three unpinned -- so leaving the model alone lets the first
     answered pinned tier capture the session for the rest of its life: a one-line
     rename answered ``simple`` moves it to the cheap pin, and a redesign answered

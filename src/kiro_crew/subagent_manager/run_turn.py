@@ -837,8 +837,8 @@ async def _run_inner_impl(
         _fb_state = FallbackState(configured_fallback_chain())
 
         async def _record_fallback_model() -> None:
-            # The model chip and ``subagent_done`` read ``info.resolved_model``; the
-            # ending refreshes it only for an engine move, never for a swap made here.
+            # The model chip and ``subagent_done`` read ``info.resolved_model``, which
+            # each prompt's settle names in memory; a swap is recorded as it lands.
             # A swap onto a model the session cannot name (``auto``) records ``""``,
             # unknown, rather than keep naming the model that refused.
             _now = _resolved_model_of(client)
@@ -1555,7 +1555,7 @@ async def _run_inner_impl(
         elif event.kind == EVENT_MODEL_FALLBACK:
             # The engine moved this run onto another model. Persisted now,
             # while the run is live and holds its conversation, as the refined
-            # model above is; the ending only mirrors it in memory.
+            # model above is; the prompt's settle only names it again in memory.
             _moved_to = engine_served_model(client)
             if _moved_to and _moved_to != info.resolved_model:
                 info.resolved_model = _moved_to
@@ -1775,17 +1775,6 @@ async def _run_inner_impl(
 
         cleaned, _ = redact_exfiltration_urls(cleaned)
         cleaned, _ = redact_credentials(cleaned)
-    # The engine may have moved this run onto another model inside its last
-    # prompt (acp/engine_fallback.py). The panel's model chip, the
-    # ``subagent_done`` frame and the completion card all read
-    # ``info.resolved_model``, set at spawn from the session's served model,
-    # so a fallback the engine made would otherwise leave them naming the
-    # model that refused. Set here without an await, so the ending below is
-    # still claimed first-arrival-wins. ``state.json`` already has it: the
-    # move was persisted when its notice arrived (``EVENT_MODEL_FALLBACK``).
-    _engine_model = engine_served_model(client)
-    if _engine_model and _engine_model != info.resolved_model:
-        info.resolved_model = _engine_model
     # Model-fallback visibility (agent.fallback_model): a run served by a
     # fallback model must say so in the delivered result — same contract as
     # the cron/heartbeat annotation and the dashboard notice card. One

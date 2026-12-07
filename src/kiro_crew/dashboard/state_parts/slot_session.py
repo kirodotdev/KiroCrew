@@ -202,7 +202,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     # `record_served_model`.
     self.served_model = ""
     # The served model an engine promotion moved this slot's session onto, for
-    # a slot with no pin of its own. "" = none. Written by `engine_fallback`.
+    # a slot with no pin of its own. "" = none. Nothing writes it: a promotion
+    # lasts one prompt (`llm_helpers.restore_engine_promotion`).
     self._engine_promoted_model = ""
     # Transcript fields can restore display state, never a new private
     # assignment. Only a protected binding or an explicit owner pick clears

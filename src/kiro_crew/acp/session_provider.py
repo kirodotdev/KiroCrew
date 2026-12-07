@@ -27,6 +27,7 @@ from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
+from kiro_crew.acp import session_provider_engine_fallback as _sp_engine_fallback
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
 from kiro_crew.acp import session_provider_mcp_consent as _sp_mcp_consent
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
@@ -826,27 +827,9 @@ class AcpSessionProvider(LLMProvider):
         """Resolve the immutable transport budget this ACP session supports."""
         return resolve_prompt_timeout_for_deadline(deadline)
 
-    async def stream(
-        self,
-        message: str,
-        timeout: float | None = None,
-        *,
-        allow_image: bool = True,
-        sign_in_ask: str = "",
-        prompt_gate: Callable[[], None] | None = None,
-    ) -> AsyncIterator[LLMEvent]:
-        """Send a prompt and yield LLMEvent objects until the turn completes."""
-        async with aclosing(
-            self._stream_turn(
-                message,
-                timeout,
-                allow_image=allow_image,
-                sign_in_ask=sign_in_ask,
-                prompt_gate=prompt_gate,
-            )
-        ) as events:
-            async for event in events:
-                yield event
+    # A prompt sent on this provider itself; its session goes back off a refusal
+    # fallback kiro-cli kept, as an AcpProvider above does for its own prompts.
+    stream = _sp_engine_fallback.stream
 
     async def _stream_turn(
         self,
@@ -1908,20 +1891,35 @@ class AcpSessionProvider(LLMProvider):
 
     # ── Streaming (AcpClient-compatible method name) ──
 
-    def stream_events(
-        self, message: str, timeout: float | None = None, *, allow_image: bool = True
-    ) -> AsyncIterator[LLMEvent]:
-        """Send a prompt and yield events. AcpClient-compatible name for stream().
+    async def stream_events(
+        self,
+        message: str,
+        timeout: float | None = None,
+        *,
+        allow_image: bool = True,
+        sign_in_ask: str = "",
+        prompt_gate: Callable[[], None] | None = None,
+    ) -> AsyncGenerator[LLMEvent, None]:
+        """Send a prompt and yield events: the AcpClient-compatible name ``AcpProvider`` sends by.
 
-        Delegates to stream() (NOT self._handle.prompt() directly) so it
-        inherits the AcpRuntimeDead -> AcpProcessDied / AcpAuthRequired
-        translation. Returning the raw handle iterator let AcpRuntimeDead (an
-        AcpRuntimeError, not an AcpError) escape chat_runner's handlers on a
-        runtime death at prompt start -> unhandled crash instead of retry/login.
+        The prompt and nothing else; ``AcpProvider`` makes the switch back off an
+        engine fallback itself, where :meth:`stream` makes it for a direct caller.
+        Runs :meth:`_stream_turn` (NOT self._handle.prompt() directly) so it carries
+        the AcpRuntimeDead -> AcpProcessDied / AcpAuthRequired translation: the raw
+        handle iterator let AcpRuntimeDead (an AcpRuntimeError, not an AcpError)
+        escape chat_runner's handlers on a runtime death at prompt start.
         """
-        if timeout is None:
-            return self.stream(message, allow_image=allow_image)
-        return self.stream(message, timeout=timeout, allow_image=allow_image)
+        async with aclosing(
+            self._stream_turn(
+                message,
+                timeout,
+                allow_image=allow_image,
+                sign_in_ask=sign_in_ask,
+                prompt_gate=prompt_gate,
+            )
+        ) as events:
+            async for event in events:
+                yield event
 
     @property
     def resumed(self) -> bool:

@@ -29,10 +29,16 @@ from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
     ModelFallbackNotice,
     RefusalHopText,
+    engine_return_model,
     engine_served_model,
-    follow_engine_promotion,
+    forget_stale_promotion,
     is_unpinned_pick,
+    keep_promotion_as_pick,
+    owner_model_state,
+    promotion_return_model,
+    put_owner_model_state,
     same_model,
+    standing_promotion,
     tracker_of,
     walk_outcome,
 )
@@ -159,15 +165,23 @@ __all__ = [
     "classify_stop_reason",
     # The engine's own in-prompt model fallback (``acp/engine_fallback.py``): the
     # per-turn walk a surface ends with one line, the verdict it reads, the
-    # readers a surface that shows the model uses to follow the engine, and the
-    # cut a refusal hop makes in the text a turn loop collects.
+    # readers a surface that shows the model uses to follow the engine, the
+    # standing promotion the restore moves back (or forgets once stale, or keeps
+    # as a pick), the model it goes back to, and the cut a refusal hop makes in the
+    # text a turn loop collects.
     "EngineFallbackWalk",
     "ModelFallbackNotice",
     "RefusalHopText",
+    "engine_return_model",
     "engine_served_model",
-    "follow_engine_promotion",
+    "forget_stale_promotion",
     "is_unpinned_pick",
+    "keep_promotion_as_pick",
+    "owner_model_state",
+    "promotion_return_model",
+    "put_owner_model_state",
     "same_model",
+    "standing_promotion",
     "tracker_of",
     "walk_outcome",
     # A notice a harness reported for the person (``acp/harness_notices.py``):

@@ -796,6 +796,12 @@ async def switch_slot_model(
             if not wire:
                 return False
             if candidate.served_model == wire:
+                # The session can serve the pick because kiro-cli kept it on that
+                # model after a refusal; the pick ends that move, so no switch back
+                # undoes it.
+                from kiro_crew.agent_sdk.drivers.acp_vocab import keep_promotion_as_pick
+
+                keep_promotion_as_pick(candidate, wire)
                 return True
             if wire == "auto":
                 # AcpProvider.served_model collapses the "auto" sentinel to ""

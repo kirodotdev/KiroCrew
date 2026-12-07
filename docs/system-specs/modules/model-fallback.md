@@ -221,9 +221,11 @@ families — a different model routinely accepts what another's filter declined
   walk, records `(primary, candidate)` on the SLOT (deliberately not
   `TURN_FALLBACK_ATTR`, whose start-of-turn probe would restore the primary
   before the retry ran), snapshots `_model_pick_gen` so a later explicit pick
-  is detectable at restore, and refuses a candidate equal to the refusing
-  model; when a fallback IS configured but resolves to that same model
-  (`_refusal_fallback_is_same_model`), a separate `notice` row carrying the
+  is detectable at restore, and refuses a candidate equal to a model that
+  refused the prompt: the session's own, or the model kiro-cli ran it on last
+  (`engine_attributed_model`), which the switch back at the prompt's end has
+  already taken the session off. When a fallback IS configured but resolves to
+  the session's own model (`_refusal_fallback_is_same_model`), a separate `notice` row carrying the
   `refusal_fallback_same_model` gateway-notice token says the retry was skipped
   because the fallback is the same model and to pick a different one, rather
   than the `fallback_off` sentence that reads as no fallback set. When the session is unpinned (the automatic-routing sentinel, so the
@@ -376,7 +378,8 @@ families — a different model routinely accepts what another's filter declined
   the only path off the fallback. And when the moved-off model is explained
   by an ACTIVE throttle walk whose recorded restore target is the refusal
   candidate (the walk advanced off it mid-retry), the restore hands over
-  instead of dropping: it rewrites the walk's restore target to the refusal
+  instead of dropping, whichever model the walk landed on, the refusal primary
+  included: it rewrites the walk's restore target to the refusal
   primary, so the walk's own restore returns the session there rather than to
   the intermediate candidate.
 
@@ -425,63 +428,161 @@ State follows the engine, through `EngineFallbackTracker` on the handle and on
   the restore through `EngineFallbackTracker.note_model_set`, including a switch
   onto the hop's own target, which the value comparison alone cannot tell apart
   from the hop.
-- A promotion is the model kiro-cli is now on, and Crew reflects it.
-  `_resolved_model_id` takes the target, and so does `_model` when the session
-  was pinned; an unpinned session stays unpinned. On the dashboard
-  (`dashboard/engine_fallback.py`) a pinned slot's `slot.model` takes it (a pin
-  the session withheld at startup, `model_pin_refused`, which the engine never
-  ran, is left alone, and so is a pick the user made during the turn,
-  `_deferred_model_switch_key`, which the turn boundary applies; the line then
-  reads `for this turn`) and the promotion counts as a pick
-  (`_model_pick_gen` and the client pick epoch move),
-  so a re-apply (respawn, warm-pool claim, cold start) or a pending Crew restore
-  does not put the session back on the model kiro-cli left. Chained promotions
-  (A to B, then B to C) count as one move from A to C, unless a channel already
-  followed the first, which leaves its pick on B.
-  `test_engine_fallback.py::test_the_next_cold_start_requests_the_model_the_engine_promoted`
-  pins it. A Bot's thread with no pick of its own is unpinned here: `slot.model`
-  holds only a person's pick, never a copy of the Bot's model, so the promotion lasts
-  only as long as the live session and the thread's next fresh start asks for the
-  Bot's model again. A promotion stored in such a thread would outlive every later
-  change to the Bot's setting, and the Bot's composer offers no model control to
-  clear it. An unpinned slot records the promoted id as `engine_promoted_model`
-  instead, display only: the dashboard's teardown of the session drops it, an armed
-  reset hides it, and the composer chip names the promoted model while
-  `served_model` still equals it.
-  A person's own pick in the thread (on KAS, `/model <id>` typed there)
-  still wins and still takes the promotion.
-  `test_bot_thread_follows_bot_model.py` pins both.
-- A promotion while Crew's own throttle or refusal fallback serves the slot
-  (`_active_fallback_model` or `_refusal_fallback_primary` set) is the one
-  exception on the dashboard. The model the engine moved off is Crew's fallback
-  candidate, not the user's model, so `slot.model` keeps the user's primary and
-  neither the pick generation nor the epoch moves. Crew's record follows the
-  engine instead (`_retarget_crew_fallback` moves `_active_fallback_model`, the
-  turn marker and `_refusal_fallback_candidate` onto the target), so Crew's
-  restore still finds the session on its candidate and returns it to the
-  primary. The line reads `answered by <to> for this turn`, because Crew moves
-  the session off that model. The unattended surfaces hold only the provider's
-  marker, so `probe_fallback_restore` does the same at the next turn's start: when
-  the tracker's last promotion moved Crew's candidate to the model now serving,
-  the marker follows and the restore runs. The probe consumes that promotion,
-  so a later one chains from the new candidate even when the restore failed. A
-  promotion back onto the primary ends Crew's fallback on every surface: the
-  record is cleared, there is nothing to restore, and the line names the primary
-  as the conversation's model.
+- A promotion is a fallback that kiro-cli keeps after the prompt: on a refusal it
+  makes the target the session's model (`model-fallback-adoption.ts`,
+  `promote: trigger === 'refusal'`), and kiro-cli offers no client option to keep
+  the move to the prompt. Crew keeps it to the prompt itself. While the prompt
+  runs, `_model` and `_resolved_model_id` name the target, and
+  `EngineFallbackTracker.promotion` records the move with the owner's
+  `_model`, `inherited_model` and `model_pin_refused` from before it. When the
+  prompt ends, `llm_helpers.restore_engine_promotion` moves the session back to
+  the model it ran before the move through the one restore body,
+  `probe_fallback_restore` (its moved-off check, witness and never-raise rule),
+  then puts those three fields back, so a pinned session keeps its pin and an Auto
+  or unpinned one stays Auto or unpinned; an Auto session goes back to `auto` even
+  when the engine named the model Auto had routed the prompt to. However the
+  record ends (a witnessed switch, a moved-off or stale record, a cancel after the
+  switch lands) the fields are put back, and a switch back that fails or is
+  refused leaves them as they were before it, since the session still runs the
+  target. Chained promotions (A to B, then B to C)
+  go back to A, and so does a promotion after a turn-scoped hop in the same prompt
+  (A to C for availability, then C refused and B promoted): the hop's restore value
+  is the model the prompt started on. A promotion back onto that model (A to B,
+  then B to A) needs no switch, and a promotion the session left without
+  `set_model` is stale; both are forgotten with the three fields put back and
+  nothing switched. An agent switch (`set_mode`) ends the promotion when kiro-cli's
+  `agent/switched` frame names a model: the handle drops the record as it judges
+  the switch at the next prompt's start (`_served_default_after_set_mode`), and the
+  provider's retry before that prompt waits for the judgement. A switch whose frame
+  names no model leaves the session on the fallback, which that prompt's end
+  switches back. The fallback answers the refused prompt only: if the session's own
+  model refuses again on the next prompt, the engine may fall back again, for that
+  prompt only. `test/test_engine_fallback_turn_scoped.py` pins every case.
+- Every prompt `AcpProvider` sends restores there: `stream` and `stream_command`
+  restore when the terminal passes through, before it reaches a caller that stops
+  reading at it, and again when the stream closes (a cancel, an error, a caller
+  that stops early, a teardown step that raises), and `compact` restores when its
+  drain ends, a drain its caller cancels included. A sub-agent run on its own
+  process prompts through that `AcpProvider` too. A shared-runtime run streams on
+  its `AcpSessionProvider` itself, with no `AcpProvider` above it, so that
+  provider's own `stream` makes the same switch backs for every prompt of the run
+  (`acp/session_provider_engine_fallback.py`): before the prompt is written, its
+  `[ACTIVE MODEL]` line restated as above, at its terminal and when its stream
+  closes. An `AcpProvider` sends through the session's `stream_events`, which sends
+  the prompt and nothing else, so each prompt is switched back by one provider. The
+  run's teardown restores once more (`subagent_manager/run_lifecycle.py`) before it
+  keeps the transcript a continue loads: on every ending but a reap, a limit, a
+  cancel or an error included, and after the run's ending is claimed (with no await
+  after its complete event) and its last usage row is written, so that row bills the
+  model that ran. The switch back goes through the provider's `set_model`, so an
+  `AcpProvider` applies the slot's effort again; a shared run's
+  `AcpSessionProvider.set_model` switches the model only. A cancel during the switch
+  back (a Stop, a bounded wait) waits for it to finish, its effort write included,
+  for at most `_SWITCH_BACK_CANCEL_WAIT_SECS`, and then goes on with the owner's
+  fields put back. kiro-cli writes the switch to
+  its own session record, so a reload or a gateway restart starts on the session's
+  own model too. A model switch made since the move (a person's or an agent's pick,
+  Crew's own swap) goes through `set_model`, whose `note_model_set` drops the
+  record, so it is never undone. A switch back that fails or is unwitnessed keeps
+  the record, and the next prompt `stream`, `stream_command` or `compact` sends
+  tries again before it is written, so that prompt starts on the session's own
+  model whenever the switch can be made. The prompt was built on the fallback, so
+  when that retry moves the session `stream` restates the prompt's `[ACTIVE MODEL]`
+  line to the model it runs on. The dashboard turn makes the same retry itself,
+  after Crew's own turn-start restores and before its `model.route` baseline
+  (`_jev_route_baseline`) and the line are read (`chat_turn/turn_dispatch_gates.py`).
+  While no switch back has landed, that baseline, and the one a sub-agent start is
+  priced against (`model_route.inherited_baseline`), name the model the switch back
+  returns to (`provider_return_model`; an owner on Auto names none, as an Auto
+  session does), so a routed turn never puts the session back on the fallback.
+  Crew's own turn-start restores run before that retry. When a pending engine
+  promotion explains why the session moved off Crew's candidate, the shared probe
+  compares against the engine's live target and restores Crew's primary instead of
+  dropping Crew's record (see Crew's restores below). With no matching promotion, a session found off Crew's fallback still drops
+  Crew's record and restores nothing
+  (`test_engine_fallback.py::test_without_the_switch_back_crews_restore_drops_its_record_instead`).
+  A chat's switch back runs inside its turn's own lease, so no live pick can land
+  during its round trip: the dashboard defers a mid-turn pick to the turn
+  boundary, after the switch back, and a channel's `/model` needs the session's
+  `try_acquire`. The record is kept in memory only, so a gateway restart before a switch back
+  lands leaves an unpinned chat on kiro-cli's session record, which names the
+  fallback; a pinned chat's cold start asks for its pick. A session that replaces
+  one in the same process takes the model fields from before the promotion
+  (`fields_before_promotion`), never the fallback `_model` names until a switch back
+  lands: a fresh conversation (`session_provider_new_conversation.py`) re-applies the
+  chat's pick or inherited default, or nothing for an unpinned or Auto chat, and a
+  reload for an MCP change (`session_provider_mcp_reinject.py`) re-applies the pick.
+  That reload restores kiro-cli's record, which names the fallback, so the promotion
+  moves to the reloaded handle (`carry_promotion`) and the next switch back returns
+  an inherited, unpinned or Auto chat to its own model there too. The same in-memory
+  record also limits a shared-runtime sub-agent run whose teardown switch back
+  fails: it keeps the fallback transcript, so a continue of an unpinned run loads it.
+- A native slash command (`_kiro.dev/commands/execute`) sends no prompt, so
+  `AcpProvider.stream_command` starts its turn's walk itself
+  (`begin_turn_without_prompt`): its footer names the model the session runs, not
+  the last prompt's fallback.
+- The refused turn stays credited to the model that answered it after the switch
+  back: its footer and turn stats (`dashboard/handlers/usage.py:read_turn_model`)
+  and its usage row (`engine_attributed_model`, below) read the turn's walk
+  (`engine_served_model`) before the session's own fields, and the walk lasts until
+  the next prompt starts. A prompt that starts while a switch back is still
+  pending runs on the fallback, so its walk starts on the promotion's target
+  (`EngineFallbackTracker.begin_prompt`): its footer and usage row name that model
+  even once its own end switches the session back. The per-interaction telemetry event names the session's
+  model (`_model`), as it does for a turn-scoped hop.
+- No pick Crew stores takes the fallback: not the dashboard slot's `slot.model`,
+  its pick generation or the client pick epoch, not a channel's `_model_pref`
+  (Telegram, Discord, Webex), and not a Bot chat's model. The dashboard records
+  the notice on the turn's walk only (`chat_turn/session_events.py`), and the
+  channels read nothing after a turn. A pick a person makes during the refused
+  turn is applied at the turn boundary, after the switch back, and wins; kiro-cli
+  itself skips the promotion when the pick reaches it during the turn. A dashboard
+  pick of the model a failed switch back left the session on can succeed with no
+  switch, because the session already serves it (`slot_model._live_serves_target`);
+  that pick ends the promotion (`keep_promotion_as_pick`), so no switch back undoes it.
+  `test_engine_fallback.py::test_the_next_cold_start_requests_the_slots_own_pick`
+  and `test_bot_thread_follows_bot_model.py` pin the dashboard and the Bot thread.
+  `engine_promoted_model`, the display-only slot field the chip read after a
+  promotion, has no writer.
+- Crew's own throttle and refusal restores, the dashboard's and the unattended
+  marker's alike, pass their state through the shared probe. If the engine's switch
+  back succeeded, Crew's candidate matches again and the restore returns the session
+  to Crew's primary. If the promotion still stands, the probe compares against the
+  engine's current model and leaves the promotion, Crew's record and the marker as
+  they are: a primary switch that lands ends the promotion (`note_model_set`), so
+  the session's pick and served model name the primary; an engine already back on
+  Crew's primary ends both with no switch and no field write; and a raised, refused,
+  silent-no-op or cancelled restore leaves both for the provider's before-prompt
+  retry, which returns the session to Crew's candidate. The promotion's saved owner
+  fields are never written over Crew's primary: Crew's own swap set them to its
+  candidate. Crew's swaps themselves, the throttle walk (`advance_fallback_candidate`)
+  and the refusal swap, take the primary they record from the model the session goes
+  back to while a promotion stands (`engine_return_model`: the promotion's source,
+  `auto` for an Auto owner), not from the fallback it serves. Once the switch back
+  has landed, both also skip the model kiro-cli ran the failed prompt on
+  (`engine_attributed_model`) as well as the session's own, and the
+  poisoned-conversation canary probes that model (`chat_turn/turn_failures.py`). The engine's own
+  `state=(source, target)` restore never matches itself, because the probe matches
+  Crew's candidate against the promotion source, while that call's candidate is the
+  target.
 - Every usage row bills an engine move to the model the engine ran, through one
   rule, `llm_helpers.engine_attributed_model(pin, provider)`: the dashboard row
   (`dashboard/chat_turn/turn_stats.py`), cron sequential and isolated
-  (`slack/gateway_runtime/cron_turn_sequence.py`, `cron_turn.py`) and sub-agent rows
-  (`subagent_manager/usage_row.py`). A
+  (`slack/gateway_runtime/cron_turn_sequence.py`, `cron_turn.py`), sub-agent rows
+  (`subagent_manager/usage_row.py`), and a background turn's row and crew-log entry
+  (`llm_helpers_parts/background_turns.py:background_turn`). A background turn reads
+  it with the turn's billing, before its fresh conversation replaces the session and
+  the walk with it; the consolidation pass's warnings
+  (`history_consolidation_pass._call_llm`) name the same model. A
   turn-scoped hop leaves a pinned `slot.model` on the pin, so the row cannot
   read the pin; Crew's own fallback keeps its separate
   `provider_fallback_active` check.
 
-What the user sees is kiro-cli's end-of-turn line (`EngineFallbackWalk.line`):
+What the user sees is one end-of-turn line (`EngineFallbackWalk.line`):
 `"<from> refused|was unavailable|yielded"` per hop, then `answered by <to> for
-this turn`, `answered by <to>, now this conversation's model`, `<to> produced
-no answer` (a multi-hop walk that faulted), `No model answered`, or `cancelled`, with a promotion named on every line that does not
-already name it. Which ending it is comes from the turn's terminal stop reason,
+this turn`, `<to> produced no answer` (a multi-hop walk that faulted),
+`No model answered`, or `cancelled`. A promotion is not named, because Crew moves
+the session back once the prompt ends. Which ending it is comes from the turn's terminal stop reason,
 for both engines (`acp/engine_fallback.py:walk_outcome`): a cancel cancelled; a
 refusal, a timeout, a stale recovery, an `error:` reason or an empty one did not;
 any other reason (`end_turn` among them) answered. A promotion is NOT read as an answer: KAS pins its target at
@@ -534,8 +635,7 @@ notice, whatever path ended the turn. The unattended surfaces (cron sequential
 and isolated, heartbeat, sub-agent runs) prefix it to the delivered result
 through `annotate_model_fallback(..., stop_reason=)`, passing the terminal stop
 reason each already captures; a caller that saw no terminal passes `None` and the
-line reads as answered. While Crew's own fallback marker is set, a promotion is
-worded as a move for this turn, because Crew restores its primary next run.
+line reads as answered.
 Crew's refusal retry is dashboard-only, so there is no
 refusal card to suppress on those surfaces. Native Slack inbound runs its own
 turn loop (`slack/handler_runtime/turn.py:_run_turn`), which reads only the V2
@@ -561,17 +661,25 @@ the dashboard; the sub-agent's result and `result.txt`), as on Slack. The standa
 channel transports (Telegram, WhatsApp, Discord, Webex, Slack transport mode,
 and the autonudge wake turn) run through `messaging/driver.TurnDriver`, which
 prints no fallback line, the engine's or Crew's own; the session's model state
-still follows the engine there, because the session handle keeps it.
+still follows the engine there, because the session handle keeps it, and the
+provider moves the session back when the prompt ends.
 
 Where a surface SHOWS which model a conversation is on, it follows the engine
 rather than naming the model that refused:
 
 - The sub-agent tab's model chip, the `subagent_done` frame and the completion
   card all read `SubagentInfo.resolved_model`, set at spawn from the session's
-  served model. At the end of a run, `subagent_manager/run_turn.py` replaces it with
+  served model. At the end of each prompt, where the run settles that prompt's
+  usage (`_RunCreditAccounting.settle`), `engine_attributed_model` replaces it with
   `engine_served_model(client)` (the walk's last target, else the session's
   standing promotion, which outlives a recovery prompt's new walk) when the
-  engine moved the session. The run persists the model when the engine's
+  engine moved the session; a switch back leaves the walk alone. When the prompt
+  had no move, it takes the session's served model
+  instead (`""` on Auto, which names no model): the switch back after an earlier
+  prompt's move put the session back on the run's own model, which that prompt ran on.
+  Every ending settles the run's last prompt, a stop, an error, a limit and a reap
+  included, and the run's finished write records that prompt's model with the
+  result flag (`write_finished_result`'s fields). The run persists the model when the engine's
   notice arrives (`EVENT_MODEL_FALLBACK`), while it is live and holds its
   conversation, so every ending has it and no write lands after `done`, where
   it could roll back a continue's `keep`. The session's `served_model` cannot
@@ -583,27 +691,9 @@ rather than naming the model that refused:
   dashboard tab that was already open keeps the chip it last drew then: its
   store never clears a known model id to `""`.
 - The Telegram, Discord and Webex `/model` pickers show their own per-conversation
-  `_model_pref`, which is also what a cold start re-applies. After each turn,
-  `follow_engine_promotion` moves a pinned pick onto a model the engine promoted,
-  the same rule as a pinned dashboard slot. An Auto pick stays Auto, and a
-  turn-scoped hop changes nothing. The caller passes the pick it read when the
-  turn started, the same value it hands the cold start (`before=`), so a pick
-  the user changed during the turn is left alone, and so is a pick naming a model
-  other than the one the promotion replaced (a `/model` choice stored for the
-  next session while the live one still ran the earlier model). The follow
-  reads the session's standing promotion (`EngineFallbackTracker.promotion`),
-  not the turn's walk, because a prompt the channel runs after the answer
-  (post-turn compaction) starts a new walk. A promotion is read only while the
-  session still serves it: an agent switch that activates its own model
-  without `set_model` makes it stale for the served-model reader and the
-  follow alike. A turn-scoped hop after the promotion does not, since the
-  next prompt goes back to the promoted model (`next_prompt_model`). Each promotion is read once,
-  followed or skipped, so a later turn cannot apply it again. Discord follows only after a prompt the call
-  ran (`TurnOutcome.stop_reason` set), so a BUSY or refused monitor wake leaves
-  the running turn's promotion to that turn. Discord and Webex follow before
-  their post-turn attachment cleanup, the first await after the session is
-  released, so a prompt that starts there cannot reset the walk first. A resumed dashboard session on
-  Telegram or Discord is left alone, since its model is the dashboard slot's.
+  `_model_pref`, which is also what a cold start re-applies. A promotion never
+  moves it: the fallback answered one turn, and the provider moves the live
+  session back to the model the pick put it on when that turn's prompt ends.
 
 App code reaches all of this through `agent_sdk/drivers/acp_vocab.py`, which
 re-exports the engine-fallback names, so no consumer imports `kiro_crew.acp`
@@ -635,6 +725,13 @@ as `agent.fallback_model`.
 
 `test/test_engine_fallback.py` covers the engine notice decoders, the tracker,
 the end-of-turn wording, and the handle, dispatcher and dashboard seams.
+`test/test_engine_fallback_turn_scoped.py` drives a real `AcpProvider` over a
+session handle on both engines' model wire and pins that the engine's fallback
+answers its own prompt only, for every kind of chat pick.
+`test/test_engine_fallback_pending_switch_back.py` drives the same stack while a
+switch back has still to land: Crew's restores and swaps over it, the next prompt's
+footer, usage row and `[ACTIVE MODEL]` line, a cancel during the switch back, the
+dashboard turn and pick, and a shared-runtime run's later prompts.
 `test/test_refusal_hop_text.py` covers the refusal hop's cut on each turn loop
 that uses `RefusalHopText`, and the put-back and the transient and
 rejected-model replay guards through `stream_and_collect`.

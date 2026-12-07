@@ -30,6 +30,7 @@ from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
+from kiro_crew.llm_helpers import engine_attributed_model
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -334,8 +335,12 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # strict_model makes it a hard requirement (set_model failure
         # or rejection raises instead of degrading). No readable
         # model ⇒ the probe cannot be trusted ⇒ inconclusive ⇒ no
-        # discard.
-        _session_model = str(getattr(client, "served_model", "") or "").strip()
+        # discard. When kiro-cli moved the failing prompt onto another
+        # model, that model is the one that failed, although the switch
+        # back at the prompt's end has put the session on its own.
+        _session_model = engine_attributed_model(
+            str(getattr(client, "served_model", "") or "").strip(), client
+        )
         if _session_model:
             try:
                 _canary_text = await run_bg_oneliner(

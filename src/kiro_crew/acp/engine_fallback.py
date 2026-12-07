@@ -22,9 +22,14 @@ step with what the engine ran (:class:`EngineFallbackTracker`), builds the
 one transcript line a turn's walk ends with (:class:`EngineFallbackWalk`), and
 cuts a refused model's text from what a turn loop collects (:class:`RefusalHopText`).
 
-The rules and wording follow what kiro-cli's own terminal UI shows for the same
-notices, so a user sees the same account of a fallback whichever client drives
-the engine.
+A fallback answers only the prompt it happened in. A promotion keeps the
+engine on its target, so once that prompt ends Crew puts the session back on
+the model it ran before the move (``llm_helpers.restore_engine_promotion``),
+and no pick Crew stores ever names the fallback.
+
+The rules follow what kiro-cli's own terminal UI shows for the same notices;
+the line says the fallback answered for this turn, because Crew moves the
+session back.
 
 Crew's own fallback (``agent.fallback_model`` / ``agent.refusal_fallback_model``)
 is unchanged by this module: it still acts on a turn that ENDS in an error or a
@@ -136,8 +141,8 @@ def normalize_kas(kiro: dict[str, Any]) -> list[ModelFallbackNotice]:
     does not show it) or an unreadable one; the hop alone; or the hop followed
     by its promotion when ``scope`` is ``session``. An unrecognized ``trigger``
     is reported as cause ``unknown`` rather than guessed, and an unrecognized
-    ``scope`` keeps the hop without a promotion, since a wrongly applied
-    promotion would pin Crew to a model the session is not on.
+    ``scope`` keeps the hop without a promotion, since a promotion read wrongly
+    would make Crew switch the session's model after the prompt.
     """
     subtask = kiro.get("agentSubtaskId")
     if isinstance(subtask, str) and subtask:
@@ -325,40 +330,34 @@ class EngineFallbackWalk:
         """The model the engine ran last this turn, or ``None`` when it did not move.
 
         The last hop that found a target names it: a decline (no target) moves
-        nothing, so it does not count. A promotion is the conversation's model,
-        not necessarily the last one that ran, so it answers only when no hop
-        was recorded; the promotion readers use ``promoted_to`` itself.
+        nothing, so it does not count. A promotion names the model the engine
+        kept the session on, not necessarily the last one that ran, so it
+        answers only when no hop was recorded.
         """
         for hop in reversed(self.hops):
             if hop.to_model is not None:
                 return hop.to_model
         return self.promoted_to
 
-    def line(self, outcome: WalkOutcome, *, promoted: bool = True) -> str | None:
+    def line(self, outcome: WalkOutcome) -> str | None:
         """The transcript line for this turn's walk, or ``None`` when nothing moved.
 
-        *promoted* False words a promotion as a move for this turn: while Crew's
-        own fallback is active, Crew moves the session back to its primary.
+        A promotion is not named: Crew moves the session back once the prompt
+        ends, so the fallback answered this turn only.
         """
         if not self.hops:
             return None
         last = self.hops[-1]
         head = "; ".join(f"{_display(h.from_model)} {_verb(h.cause)}" for h in self.hops)
-        promoted_to = self.promoted_to if promoted else None
-        promotion = (
-            f" {_display(promoted_to)} is now this conversation's model." if promoted_to else ""
-        )
         if outcome == "cancelled":
-            return f"{head}; cancelled.{promotion}"
+            return f"{head}; cancelled."
         if last.to_model is None:
-            return f"{head}. No model answered. {_TRY_ANOTHER}{promotion}"
+            return f"{head}. No model answered. {_TRY_ANOTHER}"
         if outcome == "faulted":
             if len(self.hops) > 1:
-                return f"{head}; {_display(last.to_model)} produced no answer.{promotion}"
-            return f"{head}. No model answered.{promotion}"
-        if promoted_to == last.to_model:
-            return f"{head}; answered by {_display(last.to_model)}, now this conversation's model."
-        return f"{head}; answered by {_display(last.to_model)} for this turn.{promotion}"
+                return f"{head}; {_display(last.to_model)} produced no answer."
+            return f"{head}. No model answered."
+        return f"{head}; answered by {_display(last.to_model)} for this turn."
 
 
 def _drop_superseded_refusal(owner: Any) -> None:
@@ -423,6 +422,28 @@ class RefusalHopText:
         return text
 
 
+#: The owner fields a ``set_model`` rewrites and a promotion restore puts back:
+#: the pick (``_model``), kiro-cli's inherited default and a withheld pin.
+_OWNER_MODEL_FIELDS = ("_model", "inherited_model", "model_pin_refused")
+
+
+def owner_model_state(owner: Any) -> tuple[str, ...]:
+    """*owner*'s :data:`_OWNER_MODEL_FIELDS`, ``""`` for one it does not carry."""
+    values = (getattr(owner, name, "") for name in _OWNER_MODEL_FIELDS)
+    return tuple(value if isinstance(value, str) else "" for value in values)
+
+
+def put_owner_model_state(owner: Any, state: tuple[str, ...]) -> None:
+    """Write *state* (from :func:`owner_model_state`) back onto *owner*.
+
+    A field *owner* does not carry stays absent, so a stub or a client without
+    ``inherited_model`` gains no attribute.
+    """
+    for name, value in zip(_OWNER_MODEL_FIELDS, state):
+        if name == "_model" or hasattr(owner, name):
+            setattr(owner, name, value)
+
+
 @dataclass
 class EngineFallbackTracker:
     """Keeps a session's model fields in step with the engine's moves.
@@ -435,30 +456,40 @@ class EngineFallbackTracker:
       turn stats (``read_effective_model``) are credited to the model that
       answered. The next prompt puts the prior value back, because the engine
       starts that prompt on the user's model.
-    - A promotion is the model kiro-cli is now on: ``_resolved_model_id`` takes
-      it, and so does ``_model`` when pinned, so Crew reflects it. An unpinned
-      session stays unpinned.
+    - A promotion keeps kiro-cli on its target after the prompt. ``_model`` and
+      ``_resolved_model_id`` name the target while the session runs it, and
+      :attr:`promotion` records the move with the owner's model fields from
+      before it, so ``llm_helpers.restore_engine_promotion`` can put the session
+      back on its own model once the prompt ends.
     """
 
     #: This prompt's hops, for a surface that annotates a delivered result.
     walk: EngineFallbackWalk = field(default_factory=EngineFallbackWalk)
     _turn_restore: str | None = None
     _turn_override: str = ""
-    #: The engine's last promotion, ``(from, to)``. Outlives the walk so the
-    #: next turn's fallback restore can tell it from a user's switch, which clears it.
+    #: The engine's standing promotion, ``(from, to)``: the session runs ``to``
+    #: until the restore moves it back to ``from``. A model switch clears it.
     promotion: tuple[str, str] | None = None
-    #: Whether a channel's pick-follow already read :attr:`promotion`.
-    promotion_followed: bool = False
+    #: The owner's :func:`owner_model_state` from before :attr:`promotion`.
+    promoted_from_state: tuple[str, ...] = ()
 
     def begin_prompt(self, owner: Any) -> None:
-        """Start a prompt: forget the last walk, undo its turn-scoped hop. Idempotent."""
+        """Start a prompt: forget the last walk, undo its turn-scoped hop. Idempotent.
+
+        A promotion whose switch back has not landed yet still serves this prompt, so
+        the new walk starts on its target: the prompt's footer and usage row name the
+        model that answers it, even once its own end switches the session back.
+        """
         self.walk = EngineFallbackWalk()
-        if self._turn_restore is None:
-            return
-        if getattr(owner, "_resolved_model_id", "") == self._turn_override:
-            _serve(owner, self._turn_restore)
-        self._turn_restore = None
-        self._turn_override = ""
+        if self._turn_restore is not None:
+            if getattr(owner, "_resolved_model_id", "") == self._turn_override:
+                _serve(owner, self._turn_restore)
+            self._turn_restore = None
+            self._turn_override = ""
+        if self.promotion and same_model(
+            getattr(owner, "_resolved_model_id", ""), self.promotion[1]
+        ):
+            self.walk.promoted_to = self.promotion[1]
 
     def next_prompt_model(self, served: str) -> str:
         """The model the session's next prompt starts on, while it serves *served*.
@@ -481,7 +512,19 @@ class EngineFallbackTracker:
         self._turn_restore = None
         self._turn_override = ""
         self.promotion = None
-        self.promotion_followed = False
+        self.promoted_from_state = ()
+
+    def drop_promotion(self, owner: Any) -> None:
+        """Forget the promotion without a switch, putting *owner*'s fields back.
+
+        For a session that left the promotion's target some other way (an agent
+        switch): ``_model`` still names the target, so the fields go back to what
+        they were before the promotion.
+        """
+        if self.promotion and self.promoted_from_state:
+            put_owner_model_state(owner, self.promoted_from_state)
+        self.promotion = None
+        self.promoted_from_state = ()
 
     def apply(self, owner: Any, notices: list[ModelFallbackNotice]) -> list[ModelFallbackNotice]:
         """Apply *notices* to *owner* and return them for the event stream."""
@@ -495,22 +538,34 @@ class EngineFallbackTracker:
                 continue
             if notice.promoted:
                 # A chained promotion keeps the first source, across prompts too.
+                # The owner's fields are read only while no promotion stands:
+                # after one, its `_model` names that promotion's target.
                 prior = self.promotion
-                # A channel that already followed the prior one now holds its target.
-                chained = (
-                    prior is not None
-                    and not self.promotion_followed
-                    and same_model(notice.from_model, prior[1])
-                )
-                self.promotion = (prior[0] if prior and chained else notice.from_model, to)
-                self.promotion_followed = False
+                if prior is None:
+                    self.promoted_from_state = owner_model_state(owner)
+                # The model the prompt started on is the one to go back to. A
+                # turn-scoped hop earlier in this prompt recorded it. Without one it
+                # is what the session served before this move, which names `auto`
+                # where the engine names the model Auto routed to. A served value
+                # that is empty or already the target cannot be that start, so the
+                # engine's `from` stands then.
+                served = getattr(owner, "_resolved_model_id", "")
+                if (
+                    self._turn_restore is None
+                    and isinstance(served, str)
+                    and served
+                    and not same_model(served, to)
+                ):
+                    origin = served
+                else:
+                    origin = self._turn_restore or notice.from_model
+                chained = prior is not None and same_model(origin, prior[1])
+                source = prior[0] if prior is not None and chained else origin
+                self.promotion = (source, to)
                 _serve(owner, to)
-                if not is_unpinned_pick(getattr(owner, "_model", "")):
-                    owner._model = to
-                if getattr(owner, "inherited_model", ""):
-                    # The engine moved the session off the model it inherited, so a
-                    # fresh conversation must not put it back.
-                    owner.inherited_model = ""
+                # The session runs `to` now, pinned or not. The restore puts the
+                # owner's own fields back once it has moved the session off `to`.
+                owner._model = to
                 self._turn_restore = None
                 self._turn_override = ""
                 continue
@@ -558,29 +613,183 @@ def tracker_of(source: object) -> EngineFallbackTracker | None:
     return None
 
 
-def _standing_promotion(source: object) -> tuple[EngineFallbackTracker, tuple[str, str]] | None:
-    """The tracker and its promotion, while the session under *source* still serves it.
+PromotionState = Literal["serves", "stale", "pending"]
 
-    A model change that does not pass through ``set_model`` (an agent switch
-    activating its own model) leaves the promotion recorded but stale. A
-    turn-scoped hop after the promotion does not: the next prompt goes back to it.
+
+def begin_turn_without_prompt(source: object) -> None:
+    """Start the walk of a turn the session's own prompt path does not start.
+
+    A native slash command (``_kiro.dev/commands/execute``) sends no prompt, so the
+    engine moves no model for it, and without this the last prompt's walk, or a
+    turn-scoped hop's restore value, would name what ran it. Starting it again is
+    harmless where the command does go out as a prompt. Never raises.
     """
     try:
         for node in wrapper_chain(source):
             tracker = getattr(node, TRACKER_ATTR, None)
-            if not isinstance(tracker, EngineFallbackTracker):
-                continue
-            if not tracker.promotion:
-                return None
-            served = getattr(node, "_resolved_model_id", None)
-            if served is not None and not same_model(
-                tracker.next_prompt_model(str(served)), tracker.promotion[1]
-            ):
-                return None
-            return tracker, tracker.promotion
+            if isinstance(tracker, EngineFallbackTracker):
+                tracker.begin_prompt(node)
+                return
+    except Exception:  # noqa: BLE001 - best-effort reset on exotic wrappers
+        logger.debug("engine fallback walk reset failed", exc_info=True)
+
+
+def _promotion_holder(
+    source: object,
+) -> tuple[Any, EngineFallbackTracker, PromotionState] | None:
+    """The session owner and its tracker while a promotion is recorded, or ``None``.
+
+    The state says what the session does with the promotion's target: it still
+    ``serves`` it; it left it (``stale``), through a model change that did not
+    pass through ``set_model``; or an agent switch's model is still to be
+    judged (``pending``), which the handle does as its next prompt starts
+    (``_served_default_after_set_mode``, which ends the promotion when the
+    switch named a model). A turn-scoped hop after the promotion leaves it
+    serving: the next prompt goes back to it.
+    """
+    for node in wrapper_chain(source):
+        tracker = getattr(node, TRACKER_ATTR, None)
+        if not isinstance(tracker, EngineFallbackTracker):
+            continue
+        if not tracker.promotion:
+            return None
+        if getattr(node, "_mode_model_unjudged", False) is True:
+            return node, tracker, "pending"
+        served = getattr(node, "_resolved_model_id", None)
+        if served is None or same_model(
+            tracker.next_prompt_model(str(served)), tracker.promotion[1]
+        ):
+            return node, tracker, "serves"
+        return node, tracker, "stale"
+    return None
+
+
+def standing_promotion(
+    source: object, *, before_prompt: bool = False
+) -> tuple[Any, EngineFallbackTracker, tuple[str, str]] | None:
+    """The session owner, its tracker and its promotion, while the session still serves it.
+
+    *source* is the owner or any provider wrapper above it, as for
+    :func:`tracker_of`. A stale promotion (:func:`_promotion_holder`) is not
+    standing, and neither is a pending one *before_prompt*: the prompt's own
+    start judges the agent switch first. After a prompt a switch still pending
+    named no model, so the session still runs the target. Never raises.
+    """
+    try:
+        held = _promotion_holder(source)
+        if held is not None:
+            owner, tracker, state = held
+            promotion = tracker.promotion
+            serves = state == "serves" or (state == "pending" and not before_prompt)
+            if serves and promotion:
+                return owner, tracker, promotion
     except Exception:  # noqa: BLE001 - best-effort lookup on exotic wrappers
         logger.debug("engine fallback promotion lookup failed", exc_info=True)
     return None
+
+
+def forget_stale_promotion(source: object) -> None:
+    """Forget a promotion whose target the session has left, putting the owner's fields back.
+
+    Nothing is switched: the session already runs another model. The owner's
+    ``_model`` still names the promotion's target, so its fields go back to what
+    they were before the promotion, and a pinned session names its pin and an
+    unpinned one is unpinned again. Never raises.
+    """
+    try:
+        held = _promotion_holder(source)
+        if held is None:
+            return
+        owner, tracker, state = held
+        if state == "stale":
+            tracker.drop_promotion(owner)
+    except Exception:  # noqa: BLE001 - best-effort repair on exotic wrappers
+        logger.debug("engine fallback stale promotion repair failed", exc_info=True)
+
+
+def promotion_return_model(tracker: EngineFallbackTracker) -> str:
+    """The model *tracker*'s promotion goes back to, or ``""`` when it records none.
+
+    The promotion's source, the model its prompt started on, except that an owner on
+    Auto goes back to ``auto``, even when the engine named the model Auto had routed
+    the refused prompt to.
+    """
+    if not tracker.promotion:
+        return ""
+    before = tracker.promoted_from_state
+    if before and before[0].strip().lower() == "auto":
+        return "auto"
+    return tracker.promotion[0]
+
+
+def engine_return_model(source: object) -> str:
+    """The model the session under *source* goes back to while kiro-cli keeps it on a fallback.
+
+    The one answer for every restore that must not mistake that fallback for the
+    session's own model: the engine's own switch back, and Crew's throttle and
+    refusal swaps, which record it as the model to restore. ``""`` when no promotion
+    stands; such a caller then reads the model the session runs. Never raises.
+    """
+    try:
+        standing = standing_promotion(source)
+        return promotion_return_model(standing[1]) if standing else ""
+    except Exception:  # noqa: BLE001 - best-effort lookup on exotic wrappers
+        logger.debug("engine fallback return-model read failed", exc_info=True)
+        return ""
+
+
+def fields_before_promotion(owner: object) -> dict[str, str]:
+    """*owner*'s model fields from before a promotion it still records, else ``{}``.
+
+    Until a switch back lands, ``_model`` names the promotion's target, the fallback
+    kiro-cli kept the session on. A reader that hands the session's own model to the
+    session replacing it (a fresh conversation, a reload) takes these instead, so
+    that session is never pinned to the fallback. Keyed by field name. Never raises.
+    """
+    tracker = tracker_of(owner)
+    if tracker is None or not tracker.promotion or not tracker.promoted_from_state:
+        return {}
+    return dict(zip(_OWNER_MODEL_FIELDS, tracker.promoted_from_state))
+
+
+def carry_promotion(old: object, new: object) -> None:
+    """Move the promotion *old* records to *new*, a handle that reloads the same session.
+
+    A reload restores the model kiro-cli's session record names, which is the
+    fallback until a switch back lands. The promotion goes with the session, so the
+    next switch back runs on *new* and returns a pinned, inherited, unpinned or Auto
+    chat to its own model, and *new*'s ``_model`` names the target as *old*'s did.
+    Never raises.
+    """
+    try:
+        source, target = tracker_of(old), tracker_of(new)
+        if source is None or target is None or not source.promotion:
+            return
+        target.promotion = source.promotion
+        target.promoted_from_state = source.promoted_from_state
+        setattr(new, "_model", getattr(old, "_model", ""))
+    except Exception:  # noqa: BLE001 - best-effort carry on exotic handles
+        logger.debug("engine fallback promotion carry failed", exc_info=True)
+
+
+def keep_promotion_as_pick(source: object, model: str) -> None:
+    """End the promotion of a session a person picked *model* on, the model it already serves.
+
+    For a pick that sends no switch because the session serves the pick already:
+    without this, the next switch back would undo the pick. The session keeps the
+    target as an explicit pick, as a landed ``set_model`` records one. Never raises.
+    """
+    try:
+        held = _promotion_holder(source)
+        if held is None:
+            return
+        owner, tracker, _state = held
+        promotion = tracker.promotion
+        if promotion and same_model(promotion[1], model):
+            put_owner_model_state(owner, (promotion[1], "", ""))
+            tracker.note_model_set()
+    except Exception:  # noqa: BLE001 - best-effort repair on exotic wrappers
+        logger.debug("engine fallback pick adoption failed", exc_info=True)
 
 
 def engine_served_model(source: object) -> str:
@@ -589,57 +798,17 @@ def engine_served_model(source: object) -> str:
     For a surface that shows which model ran: when the engine fell back inside
     the prompt, the session's ``served_model`` can still name the pin (a
     turn-scoped hop leaves a pinned ``_model`` alone), so this reads the walk
-    instead, then the session's standing promotion, which outlives the walk (a
-    recovery prompt on the same session starts a new one). ``""`` means the
-    engine did not move the session, and the caller's own reading stands.
-    Never raises.
+    instead, then the session's standing promotion, which outlives the walk
+    until Crew moves the session back (a recovery prompt on the same session
+    starts a new walk). ``""`` means the engine did not move the session, and
+    the caller's own reading stands. Never raises.
     """
     tracker = tracker_of(source)
     if tracker is None:
         return ""
     try:
-        standing = _standing_promotion(source)
-        return tracker.walk.last_model() or (standing[1][1] if standing else "")
+        standing = standing_promotion(source)
+        return tracker.walk.last_model() or (standing[2][1] if standing else "")
     except Exception:  # noqa: BLE001 - a display read must not fail the run
         logger.debug("engine fallback served-model read failed", exc_info=True)
         return ""
-
-
-_NO_SNAPSHOT = object()
-
-
-def follow_engine_promotion(
-    prefs: dict[Any, str], key: Any, source: object, *, before: object = _NO_SNAPSHOT
-) -> bool:
-    """Move a pinned per-conversation model pick onto a model the engine promoted.
-
-    For the Telegram / Discord / Webex ``_model_pref``, so the picker and the
-    next cold start reflect the model kiro-cli is on, as a pinned dashboard slot
-    does. An Auto pick stays Auto; a turn-scoped hop changes nothing.
-
-    Reads the session's standing promotion, not the turn's walk: a prompt the
-    channel runs after the answer (post-turn compaction) starts a new walk.
-    Left alone: a pick that changed during the turn (*before* is the pick at its
-    start), and a pick naming a model other than the one the engine replaced.
-    Each promotion is read once. Returns whether the record moved. Never raises.
-    """
-    try:
-        standing = _standing_promotion(source)
-        if standing is None or standing[0].promotion_followed:
-            return False
-        tracker, (replaced, promoted) = standing
-        # Consumed before any check below: a promotion skipped for a changed or
-        # Auto pick must not stay armed for a later turn that never prompts.
-        tracker.promotion_followed = True
-        current = str(prefs.get(key) or "")
-        if before is not _NO_SNAPSHOT and current != str(before or ""):
-            return False
-        if is_unpinned_pick(current) or same_model(current, promoted):
-            return False
-        if not same_model(current, replaced):
-            return False
-        prefs[key] = promoted
-        return True
-    except Exception:  # noqa: BLE001 - bookkeeping after a turn must not fail it
-        logger.debug("engine fallback: pick-follow failed", exc_info=True)
-        return False

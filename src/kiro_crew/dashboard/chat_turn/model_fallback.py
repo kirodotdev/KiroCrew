@@ -21,11 +21,13 @@ from kiro_crew.llm_helpers import (
     TURN_FALLBACK_ATTR,
     FallbackState,
     configured_fallback_chain,
+    engine_attributed_model,
     pick_epoch_host,
     provider_active_model,
     provider_advertised_ids,
     provider_model_pin_refused,
     provider_raw_model,
+    provider_return_model,
     resolve_substitute_set_model,
 )
 from kiro_crew.platform import redact_log_via_context
@@ -487,10 +489,10 @@ def _refusal_fallback_is_same_model(client: Any, refusal: "RefusalInfo | None") 
     silently disabled even though a fallback looks set. It reads disabled, not
     misconfigured, so a separate ``notice`` row (the
     ``refusal_fallback_same_model`` gateway-notice token) can explain WHY no
-    retry ran and what to change. The equality mirrors the
-    swap's own guard exactly (``strip().lower()`` on the resolved candidate
-    and the active/refusing model) so the card never claims a same-model skip
-    the swap would not have made. An unresolvable candidate (empty, or
+    retry ran and what to change. The equality is the swap's guard on the
+    session's own model (``strip().lower()`` on the resolved candidate and the
+    active/refusing model) so the card never claims a same-model skip the swap
+    would not have made. An unresolvable candidate (empty, or
     ``auto`` with no recommendation) or an unknown active model is not this
     case — those are handled by the ``fallback_off`` hint or by the swap's
     own unprovable-primary branch.
@@ -542,7 +544,8 @@ async def _refusal_fallback_swap(
     _skey = session_key or effective_session_key(slot)
     _session_lock = slot_switch_session_lock(_skey)
     async with _session_lock, _pick_lock:
-        primary = provider_active_model(client)
+        # The model to restore, not a fallback kiro-cli still keeps the session on.
+        primary = provider_return_model(client)
         if not primary:
             # The session is unpinned (the "auto" sentinel) or the model is
             # unknown. The restore leg would have to set_model("auto"), and
@@ -558,7 +561,9 @@ async def _refusal_fallback_swap(
                 )
                 return None
             primary = "auto"
-        if candidate.strip().lower() == primary.strip().lower():
+        # kiro-cli's own fallback refused the prompt too; the session may have switched back off it.
+        refused_last = engine_attributed_model(primary, client)
+        if candidate.strip().lower() in {primary.strip().lower(), refused_last.strip().lower()}:
             return None
         set_model_fn = resolve_substitute_set_model(client)
         if set_model_fn is None:
@@ -721,23 +726,24 @@ async def _restore_refusal_fallback(slot: Any, client: Any) -> None:
                 slot._refusal_fallback_primary = ""
                 slot._refusal_fallback_candidate = ""
                 return
-            current = provider_active_model(client)
-            if current and candidate and current.strip().lower() != candidate.strip().lower():
+            if resolve_substitute_set_model(client) is None:
+                slot._refusal_fallback_primary = ""
+                slot._refusal_fallback_candidate = ""
+                return
+
+            def _clear_refusal_record() -> None:
+                current = provider_active_model(client)
                 _walk_from = (getattr(slot, "_fallback_primary_model", "") or "").strip().lower()
                 if (
-                    getattr(slot, "_active_fallback_model", "")
+                    current
+                    and candidate
+                    and current.strip().lower() != candidate.strip().lower()
+                    and getattr(slot, "_active_fallback_model", "")
                     and _walk_from == candidate.strip().lower()
                 ):
-                    # The divergence is the throttle walk advancing OFF our
-                    # candidate mid-retry: its restore target is the candidate,
-                    # a model this session only reached through the refusal
-                    # swap. Point the walk's restore at the true primary and
-                    # hand this record's job to it — the walk's live choice is
-                    # the one model currently known to serve, so moving the
-                    # wire model here would fight it.
+                    # The throttle walk advanced off the refusal candidate. It
+                    # owns the live model now, so hand it the true restore target.
                     slot._fallback_primary_model = primary
-                    slot._refusal_fallback_primary = ""
-                    slot._refusal_fallback_candidate = ""
                     logger.info(
                         "refusal fallback: throttle walk advanced off candidate %r; "
                         "redirected its restore target to primary %r, slot=%s",
@@ -745,51 +751,23 @@ async def _restore_refusal_fallback(slot: Any, client: Any) -> None:
                         primary,
                         slot.key,
                     )
-                    return
                 slot._refusal_fallback_primary = ""
                 slot._refusal_fallback_candidate = ""
-                return
-            set_model_fn = resolve_substitute_set_model(client)
-            if set_model_fn is None:
-                slot._refusal_fallback_primary = ""
-                slot._refusal_fallback_candidate = ""
-                return
-            _raw_before = provider_raw_model(client)
-            await set_model_fn(primary)
-            # Witness the restore exactly like the swap: a non-raising
-            # set_model can silently no-op, and clearing the record on one
-            # would leave the fallback active for the rest of the session
-            # with nothing left to retry from. Keep the record instead — the
-            # next turn's restore tries again.
-            _raw_after = provider_raw_model(client)
-            if (
-                _raw_before
-                and _raw_after == _raw_before
-                and _raw_after.strip().lower() != primary.strip().lower()
-            ):
-                logger.warning(
-                    "refusal fallback: restore set_model(%r) was a silent no-op "
-                    "(model still %r); keeping the record for the next turn",
-                    primary,
-                    _raw_after,
-                )
-                return
+
+            await probe_fallback_restore(
+                client,
+                surface="dashboard",
+                state=(primary, candidate),
+                clear=_clear_refusal_record,
+                on_restored=lambda: _sync_served_model(slot, client),
+                log_suffix=f", refusal fallback, slot={slot.key}",
+            )
         except Exception:
             logger.warning(
                 "refusal fallback: restore to %r failed; keeping fallback for this turn",
                 primary,
                 exc_info=True,
             )
-            return
-        slot._refusal_fallback_primary = ""
-        slot._refusal_fallback_candidate = ""
-        _sync_served_model(slot, client)
-        logger.info(
-            "refusal fallback: restored primary %r after single-message retry on %r, slot=%s",
-            primary,
-            candidate,
-            slot.key,
-        )
 
 
 async def _reassert_explicit_auto(slot: _ChatSlot, client: Any) -> None:

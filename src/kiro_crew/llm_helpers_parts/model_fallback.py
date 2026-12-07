@@ -23,8 +23,14 @@ from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_AT_LAUNCH
 from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import LLMProvider, advertised_model_ids
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    engine_return_model,
     engine_served_model,
+    forget_stale_promotion,
+    owner_model_state,
+    promotion_return_model,
+    put_owner_model_state,
     same_model,
+    standing_promotion,
     tracker_of,
     walk_outcome,
 )
@@ -233,8 +239,7 @@ def _annotate_engine_fallback(text: str, provider: Any, stop_reason: str | None)
         return text
     walk = tracker.walk
     outcome = "answered" if stop_reason is None else walk_outcome(stop_reason)
-    # Crew's own fallback restores its primary next run, so no promotion stands.
-    line = walk.line(outcome, promoted=not provider_fallback_active(provider))
+    line = walk.line(outcome)
     if not line:
         return text
     return f"⚠ {line}\n\n{text}" if text else f"⚠ {line}"
@@ -454,11 +459,16 @@ async def advance_fallback_candidate(
         _marker_primary = ""
         if isinstance(_marker, (tuple, list)) and _marker and isinstance(_marker[0], str):
             _marker_primary = _marker[0].strip()
-        fb_state.primary = _marker_primary or active
+        # While kiro-cli keeps the session on a fallback of its own, the model it
+        # serves is that fallback, not the primary Crew must restore.
+        fb_state.primary = _marker_primary or engine_return_model(provider) or active
     set_model_fn = resolve_substitute_set_model(provider)
     if set_model_fn is None:
         return None
     backend = provider_backend(provider)
+    # The model kiro-cli moved the failed prompt onto failed too, and the switch back
+    # at the prompt's end has already taken the session off it.
+    failing = {active.strip().lower(), engine_attributed_model(active, provider).strip().lower()}
     while True:
         cand = fb_state.next_candidate(fb_state.primary or active, advertised, backend=backend)
         if cand is None:
@@ -466,7 +476,7 @@ async def advance_fallback_candidate(
         # The chain's own spelling drove the walk bookkeeping; the wire and
         # every served-model comparison below use the advertised spelling.
         wire = _fallback_wire_spelling(cand, advertised, backend=backend)
-        if wire.strip().lower() == (active or "").strip().lower():
+        if wire.strip().lower() in failing:
             # With a marker-seeded primary, the chain can still name the
             # CURRENTLY-failing fallback the session sits on — retrying it is
             # what this walk exists to escape.
@@ -758,6 +768,20 @@ def provider_active_model(provider: Any) -> str:
     return ""
 
 
+def provider_return_model(provider: Any) -> str:
+    """The model a Crew fallback restores *provider*'s session to, ``""`` if unknown or Auto.
+
+    While kiro-cli keeps the session on a fallback it chose, the session's own model
+    is the one that fallback replaced (``engine_return_model``), not the one it
+    serves; otherwise it is :func:`provider_active_model`. ``auto`` reads as ``""``,
+    as there, so the caller's own Auto rule decides.
+    """
+    back = engine_return_model(provider)
+    if back:
+        return "" if back.strip().lower() == "auto" else back
+    return provider_active_model(provider)
+
+
 def provider_raw_model(provider: Any) -> str:
     """The provider's raw model attribute, ``"auto"`` INCLUDED, ``""`` if unknown.
 
@@ -839,25 +863,22 @@ class ActiveModelLine:
         return sent[: len(sent) - len(held)] + restated, restated
 
 
-def _consume_engine_promotion(provider: Any, candidate: str, current: str) -> bool:
-    """Whether kiro-cli's last promotion moved *provider* from *candidate* to *current*.
+def _engine_moved_candidate(provider: Any, candidate: str, current: str) -> Any:
+    """The tracker whose standing promotion moved *candidate* to *current*, or ``None``.
 
-    On a match the promotion is consumed: the caller moves its marker to
-    *current*, so a later promotion chains from there, not from *candidate*.
-    The unattended surfaces' counterpart of the dashboard's retarget
-    (``dashboard/engine_fallback.py``). Never raises.
+    Read only: the promotion ends when a switch lands (``note_model_set``) or when
+    the caller finds the engine already on its primary. Never raises.
     """
     try:
-        tracker = tracker_of(provider)
-        if tracker is None or not tracker.promotion:
-            return False
-        frm, to = tracker.promotion
-        if not (same_model(candidate, frm) and same_model(current, to)):
-            return False
-        tracker.promotion = None
-        return True
+        standing = standing_promotion(provider)
+        if standing is None:
+            return None
+        _owner, tracker, (frm, to) = standing
+        if same_model(candidate, frm) and same_model(current, to):
+            return tracker
     except Exception:
-        return False
+        logger.debug("fallback restore: unreadable engine promotion", exc_info=True)
+    return None
 
 
 async def probe_fallback_restore(
@@ -929,18 +950,22 @@ async def probe_fallback_restore(
 
     _clear = clear if clear is not None else _default_clear
     current = provider_active_model(provider)
-    if state is None and _consume_engine_promotion(provider, candidate, current):
+    engine_moved = _engine_moved_candidate(provider, candidate, current)
+    if engine_moved is not None:
         if same_model(current, primary):
-            # The engine moved back onto the primary: the fallback is over.
+            # The engine moved Crew's candidate back onto the primary: both
+            # fallbacks are over and the session's fields already name the primary.
+            engine_moved.promotion = None
+            engine_moved.promoted_from_state = ()
             _run_hook(_clear, "clear")
             return
-        # The engine, not the user, moved the session off Crew's fallback:
-        # the fallback still stands, so the marker follows and the restore runs.
+        # The engine, not the user, moved the session off Crew's candidate, so Crew's
+        # fallback still stands and this restore compares against the engine's
+        # target. The promotion and Crew's record stay as they are until the
+        # primary's switch lands, which ends the promotion (`note_model_set`): a
+        # restore that does not land leaves both for the engine's switch back,
+        # which returns the session to Crew's candidate before the next prompt.
         candidate = current
-        try:
-            setattr(provider, TURN_FALLBACK_ATTR, (primary, current))
-        except Exception:
-            logger.debug("fallback restore: could not move the marker", exc_info=True)
     if current and candidate and current.strip().lower() != candidate.strip().lower():
         # The session moved off our fallback by other means (explicit pick,
         # session reset). The sticky state is stale — drop it, restore nothing.
@@ -992,6 +1017,126 @@ async def probe_fallback_restore(
         surface,
         log_suffix,
     )
+
+
+#: How long a cancelled switch back is waited for before the cancel goes on: one
+#: model switch and one effort write, each bounded by its own reply timeout.
+_SWITCH_BACK_CANCEL_WAIT_SECS = 30.0
+#: Switches back a cancel stopped waiting for, kept referenced until they end.
+_SWITCHES_BACK: set[asyncio.Future[None]] = set()
+
+
+async def restore_engine_promotion(
+    provider: Any, *, surface: str, before_prompt: bool = False
+) -> None:
+    """Move a session kiro-cli kept on its fallback back to the session's own model.
+
+    kiro-cli answers a refused prompt on the next model of its chain and keeps
+    the session on it (``acp/engine_fallback.py``). That model answers the
+    refused prompt only: run once the prompt has ended, this puts the session
+    back on the model it ran before the move, through the one restore probe
+    (:func:`probe_fallback_restore`), so the next prompt, a reload and kiro-cli's
+    own session record all start there. The owner's pick, the default it
+    inherited and a withheld pin are then put back as they were, so an Auto or
+    unpinned session stays Auto or unpinned.
+
+    Nothing happens without a standing promotion. Every model switch since the
+    move (an explicit pick, Crew's own fallback swap) clears it in ``set_model``,
+    so a later pick is never undone. A promotion the session left without
+    ``set_model`` (an agent switch) is forgotten with the owner's fields put back,
+    and nothing is switched; one whose agent switch the handle has still to adopt
+    waits for it. A failed or unwitnessed switch keeps it, with the fields as they
+    were before the attempt, and the next prompt tries again before it is written.
+    However the record ends, the owner's fields are put back. A cancel waits for
+    the switch back to finish, its effort write included, before it goes on.
+    *before_prompt* is the retry a prompt makes before it is written. Never
+    raises but for that cancel.
+    """
+    standing = standing_promotion(provider, before_prompt=before_prompt)
+    if standing is None:
+        forget_stale_promotion(provider)
+        return
+    # shortcut: the promotion is kept in memory only, so a gateway restart before
+    # a switch back lands leaves an unpinned chat on kiro-cli's session record,
+    # which names the fallback (a pinned chat's cold start asks for its pick).
+    # Persist it with the session if such a restart is seen in practice.
+    owner, tracker, (source, target) = standing
+    before = tracker.promoted_from_state
+    # set_model rewrites the owner's fields before it can fail or be refused, and
+    # the session still runs the target when it does.
+    during = owner_model_state(owner)
+    put_back = False
+
+    def _put_back() -> None:
+        nonlocal put_back
+        if not put_back:
+            put_back = True
+            if before:
+                put_owner_model_state(owner, before)
+
+    def _forget() -> None:
+        _put_back()
+        tracker.promotion = None
+        tracker.promoted_from_state = ()
+
+    def _settle() -> None:
+        # A landed switch drops the record (`note_model_set`); one that did not
+        # land leaves the session on the target, with the fields it had.
+        if tracker.promotion is None:
+            _put_back()
+        else:
+            put_owner_model_state(owner, during)
+
+    if same_model(source, target):
+        # The engine moved back onto the model the session ran before and kept it
+        # there: there is nothing to switch, only the owner's fields to put back.
+        _forget()
+        return
+    switch_back = asyncio.ensure_future(
+        probe_fallback_restore(
+            provider,
+            surface=surface,
+            state=(promotion_return_model(tracker), target),
+            clear=_forget,
+            on_restored=_put_back,
+            log_suffix=", engine refusal fallback",
+        )
+    )
+    try:
+        await asyncio.shield(switch_back)
+    except asyncio.CancelledError:
+        # A cancel (a Stop, a bounded wait) does not cut the switch back short: once
+        # its model has landed, the switch's own effort write is what keeps the
+        # session's effort, and nothing would retry it. The wait is bounded; a
+        # switch still running past it finishes by itself.
+        _SWITCHES_BACK.add(switch_back)
+        switch_back.add_done_callback(_SWITCHES_BACK.discard)
+        try:
+            await asyncio.wait({switch_back}, timeout=_SWITCH_BACK_CANCEL_WAIT_SECS)
+        finally:
+            _settle()
+        raise
+    _settle()
+
+
+async def switch_back_before_prompt(provider: Any, message: Any, *, surface: str) -> Any:
+    """Try a failed switch back again before *message* is written; *message* as it goes out.
+
+    The retry a provider makes before each prompt (:func:`restore_engine_promotion`
+    with *before_prompt*). The prompt was built on the model the session served
+    before this retry, so when the retry moves the session, the prompt's
+    ``[ACTIVE MODEL]`` line is restated to name the model the prompt runs on. Never
+    raises but for a cancel.
+    """
+    stated = getattr(provider, "served_model", "")
+    await restore_engine_promotion(provider, surface=surface, before_prompt=True)
+    served = getattr(provider, "served_model", "")
+    if not isinstance(stated, str) or not isinstance(served, str) or served == stated:
+        return message
+    # Imported here: context assembly is above this layer.
+    from kiro_crew.context_assembly.sections import restate_active_model
+
+    return restate_active_model(message, stated, served)
 
 
 def configured_fallback_chain() -> tuple[str, ...]:

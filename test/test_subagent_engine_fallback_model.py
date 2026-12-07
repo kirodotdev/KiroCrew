@@ -11,8 +11,11 @@ A refusal hop's refused text leaves the delivered result unless nothing answered
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from subagent_stop_reason_helpers import (
@@ -24,6 +27,7 @@ from subagent_stop_reason_helpers import (
     _spawn_and_wait,
     _spy_events,
     _text,
+    _wait_writers_landed,
 )
 
 import kiro_crew.subagent_persistence as sp
@@ -36,6 +40,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_REFUSAL,
 )
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
@@ -99,6 +104,270 @@ async def test_a_promotion_with_a_refusal_terminal_is_still_a_refused_run():
     assert info.stop_class == STOP_CLASS_FAILED and info.partial is True
     assert info.resolved_model == "model-b"
     assert _done_event(events)["model"] == "model-b"
+
+
+@pytest.mark.asyncio
+async def test_a_runs_ending_and_last_usage_row_come_before_the_switch_back():
+    # The switch back is the session's (AcpProvider's stream per prompt, a shared
+    # run's teardown), never the run body's: the run claims its ending with no
+    # await after the complete event, and its last row bills the model that ran
+    # its last prompt, here the engine's fallback for both prompts of the run.
+    from kiro_crew.acp.engine_fallback import (
+        TRACKER_ATTR,
+        EngineFallbackTracker,
+        ModelFallbackNotice,
+    )
+    from kiro_crew.dashboard.handlers import usage as usage_mod
+
+    notices = [
+        ModelFallbackNotice("model-a", "model-b", "refused", engine="kas"),
+        ModelFallbackNotice("model-a", "model-b", "refused", promoted=True, engine="kas"),
+    ]
+    calls: list[str] = []
+    started_on: list[str] = []
+    tracker = EngineFallbackTracker()
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            # Every prompt starts a new walk, as the session handle's prompt does.
+            tracker.begin_prompt(provider)
+            started_on.append(provider._resolved_model_id)
+            if len(calls) == 1:
+                for notice in tracker.apply(provider, list(notices)):
+                    yield SimpleNamespace(
+                        kind=EVENT_MODEL_FALLBACK, model_fallback=notice, runtime_global=False
+                    )
+                yield _text("Partial answer. ")
+                raise _TransientError("backend hiccup")
+            yield _text("the rest.")
+            yield _complete(STOP_REASON_END_TURN)
+
+        return _gen()
+
+    sessions = _mock_sessions(stream_factory)
+    provider = sessions._provider
+    provider._model = provider._resolved_model_id = "model-a"
+    setattr(provider, TRACKER_ATTR, tracker)
+    provider.set_model = AsyncMock()
+    record = AsyncMock()
+    with (
+        patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
+        patch.object(usage_mod, "persist_token_record_async", record),
+    ):
+        info = await _spawn_and_wait(_manager(sessions))
+    assert calls[1] == _TRANSIENT_CONTINUE_MSG
+    assert started_on == ["model-a", "model-b"]
+    provider.set_model.assert_not_awaited()
+    assert info.resolved_model == "model-b"
+    billed = [c.args[1] for c in record.call_args_list]
+    assert billed and billed[-1] == "model-b", billed
+
+
+def _moved_then_switched_back(own: str, later: Callable[[Any], AsyncIterator[Any]]):
+    """A run whose first prompt kiro-cli moves from model-a to model-b, then a transient
+    error ends; *later* streams each prompt after it.
+
+    The provider switches back as AcpProvider.stream does: before each prompt, at its
+    terminal (*later*'s to make) and when its stream closes. Returns the sessions, the
+    prompts sent and the model each one started on.
+    """
+    from kiro_crew.acp.engine_fallback import (
+        TRACKER_ATTR,
+        EngineFallbackTracker,
+        ModelFallbackNotice,
+    )
+    from kiro_crew.llm_helpers import restore_engine_promotion, switch_back_before_prompt
+
+    notices = [
+        ModelFallbackNotice("model-a", "model-b", "refused", engine="kas"),
+        ModelFallbackNotice("model-a", "model-b", "refused", promoted=True, engine="kas"),
+    ]
+    calls: list[str] = []
+    started_on: list[str] = []
+    tracker = EngineFallbackTracker()
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            await switch_back_before_prompt(provider, msg, surface="provider")
+            try:
+                tracker.begin_prompt(provider)
+                started_on.append(provider._resolved_model_id)
+                if len(calls) == 1:
+                    for notice in tracker.apply(provider, list(notices)):
+                        yield SimpleNamespace(
+                            kind=EVENT_MODEL_FALLBACK, model_fallback=notice, runtime_global=False
+                        )
+                    yield _text("Partial answer. ")
+                    raise _TransientError("backend hiccup")
+                async for event in later(provider):
+                    yield event
+            finally:
+                await restore_engine_promotion(provider, surface="provider")
+
+        return _gen()
+
+    sessions = _mock_sessions(stream_factory)
+    provider = sessions._provider
+    provider._model, provider._resolved_model_id = own, "model-a"
+    type(provider).served_model = property(lambda self: self._model or self._resolved_model_id)
+    setattr(provider, TRACKER_ATTR, tracker)
+
+    async def _switch(model: str) -> None:
+        provider._model = provider._resolved_model_id = model
+        tracker.note_model_set()
+
+    provider.set_model = AsyncMock(side_effect=_switch)
+    return sessions, calls, started_on
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("own", "named"), [("model-a", "model-a"), ("auto", "")], ids=["pinned", "auto"]
+)
+async def test_a_runs_later_prompt_after_the_switch_back_names_the_runs_own_model(
+    own: str, named: str
+):
+    # The run's second prompt runs on the run's own model, and the chip, the done
+    # frame and the state record name it (an Auto run names no model, as its
+    # session reads none).
+    from kiro_crew.llm_helpers import restore_engine_promotion
+
+    async def _answered(provider):
+        yield _text("the rest.")
+        await restore_engine_promotion(provider, surface="provider")
+        yield _complete(STOP_REASON_END_TURN)
+
+    sessions, calls, started_on = _moved_then_switched_back(own, _answered)
+    mgr = _manager(sessions)
+    events = _spy_events(mgr)
+    with patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0):
+        info = await _spawn_and_wait(mgr)
+    assert calls[1] == _TRANSIENT_CONTINUE_MSG
+    assert started_on == ["model-a", own]
+    assert info.resolved_model == named
+    assert _done_event(events)["model"] == named
+    assert (sp.read_state(info.id) or {}).get("resolved_model") == named
+
+
+class _BackendFailure(Exception):
+    """An error no adapter calls transient: the run fails on it, with no retry."""
+
+
+_LATER_TEXT = "Working on it. "
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending", ["stopped_mid_prompt", "stopped_mid_frame", "failed", "turn_limit"]
+)
+async def test_a_run_that_ends_on_a_later_prompt_names_the_model_that_prompt_ran_on(
+    ending: str,
+):
+    # None of these exits reaches the run's ending: a Stop while the later prompt
+    # streams, a Stop while the run hands that prompt's text to its card, an error
+    # the run does not retry, and its turn limit. The later prompt ran on model-a, so
+    # the record and the done frame name it, not the first prompt's fallback.
+    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
+
+    started = asyncio.Event()
+    hold = asyncio.Event()
+
+    async def _later(provider):
+        if ending == "failed":
+            raise _BackendFailure("backend broke")
+        if ending == "turn_limit":
+            yield LLMEvent(
+                kind=EVENT_PERMISSION_REQUEST,
+                title="echo 1",
+                request_id=1,
+                tool_name="execute_bash",
+                is_shell=True,
+                shell_classified=True,
+                raw_params_trusted=True,
+                raw_tool_params={"command": "echo 1"},
+            )
+        elif ending == "stopped_mid_frame":
+            yield _text(_LATER_TEXT)
+        else:
+            started.set()
+        await await_until(hold, what="the Stop that ends the later prompt")
+
+    sessions, calls, started_on = _moved_then_switched_back("model-a", _later)
+    mgr = _manager(sessions)
+    events = _spy_events(mgr)
+    if ending == "turn_limit":
+        mgr._effective_turn_limit = MagicMock(return_value=0)  # type: ignore[method-assign]
+    if ending == "stopped_mid_frame":
+        spied = mgr._fire_event
+
+        async def _held_frame(etype, info, extra=None):
+            if etype == "subagent_chunk" and "Working" in str((extra or {}).get("text", "")):
+                started.set()
+                await await_until(hold, what="the Stop that ends the later prompt")
+            await spied(etype, info, extra)
+
+        mgr._fire_event = _held_frame  # type: ignore[method-assign]
+    with (
+        patch("kiro_crew.subagent.Stats"),
+        patch("kiro_crew.subagent.sel"),
+        patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
+    ):
+        info = mgr.spawn("do work")
+        assert info is not None
+        run = mgr._tasks[info.id]
+        if ending.startswith("stopped"):
+            await await_until(started, what="the later prompt starting")
+            assert await mgr.cancel(info.id) is True
+        await await_until(
+            asyncio.gather(run, return_exceptions=True), what=f"run {info.id} finishing"
+        )
+    hold.set()
+    await _wait_writers_landed(mgr, info)
+    assert calls[1] == _TRANSIENT_CONTINUE_MSG
+    assert started_on == ["model-a", "model-a"]
+    assert info.resolved_model == "model-a"
+    assert (sp.read_state(info.id) or {}).get("resolved_model") == "model-a"
+    assert _done_event(events)["model"] == "model-a"
+
+
+@pytest.mark.asyncio
+async def test_a_shared_run_goes_back_before_its_transcript_is_kept():
+    # Every ending of a shared-runtime run (a turn limit, a cancel, an error)
+    # passes through its teardown, and the transcript kept there is what a
+    # continue loads, so it must not name the engine's fallback.
+    from kiro_crew.acp.engine_fallback import (
+        TRACKER_ATTR,
+        EngineFallbackTracker,
+        ModelFallbackNotice,
+    )
+    from kiro_crew.subagent import SubagentInfo
+
+    steps: list[str] = []
+    provider = SimpleNamespace(_model="model-a", _resolved_model_id="model-a")
+    tracker = EngineFallbackTracker()
+    notice = ModelFallbackNotice("model-a", "model-b", "refused", promoted=True, engine="kas")
+    tracker.apply(provider, [notice])
+    setattr(provider, TRACKER_ATTR, tracker)
+
+    async def _switch(model: str) -> None:
+        steps.append(f"switch {model}")
+        provider._model = provider._resolved_model_id = model
+        tracker.note_model_set()
+
+    provider.set_model = AsyncMock(side_effect=_switch)
+    provider.set_keep_transcript = MagicMock(side_effect=lambda keep: steps.append("keep"))
+    provider.shutdown = AsyncMock(side_effect=lambda: steps.append("close"))
+    info = SubagentInfo(id="shared-run", task="t", parent_session_key="dashboard:parent")
+    info._session_sharing = True
+    info._shared_provider = provider
+    mgr = _manager(_mock_sessions(_single_turn(STOP_REASON_END_TURN)[0]))
+    await mgr._teardown_run_session(info, "subagent:shared-run")
+    assert steps == ["switch model-a", "keep", "close"]
+    assert tracker.promotion is None
 
 
 def _moved_turn(stop_reason: str):

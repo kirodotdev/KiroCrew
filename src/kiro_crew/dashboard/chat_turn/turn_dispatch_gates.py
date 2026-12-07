@@ -434,7 +434,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # routing below, and either can move the session; its [ACTIVE MODEL] line is
     # restated after both, before the prompt is attributed. Only build_message's
     # own segments can carry the line.
-    from kiro_crew.llm_helpers import ActiveModelLine
+    from kiro_crew.llm_helpers import ActiveModelLine, restore_engine_promotion
     from kiro_crew.prompt_segments import SegmentedPrompt, segments_of
 
     _assembled = getattr(turn, "_prompt_segments", ())
@@ -457,6 +457,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and message not in _SYNTHETIC_RECOVERY_MSGS
     ):
         await _probe_fallback_restore_for_slot(slot, client)
+    if _sends_prompt:
+        # A switch back kiro-cli's fallback still waits for is tried again here, after
+        # Crew's own restores and before the routing below reads its baseline, so the
+        # route and the prompt's [ACTIVE MODEL] line name the model the prompt runs on.
+        await restore_engine_promotion(client, surface="dashboard", before_prompt=True)
 
     # ── Jev model routing (decisions/points/model_route.py) ──
     # For a slot the owner chose not to pin -- the owner picked "Auto (decision model)", or

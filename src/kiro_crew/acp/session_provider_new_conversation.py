@@ -18,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError, AcpProcessDied
+from kiro_crew.acp.engine_fallback import fields_before_promotion
 from kiro_crew.acp.session_provider_shared import teardown_confirmed
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKENDS_SESSION_EVICTION
 from kiro_crew.kas_registry_loopback import host_is_registry_governed
@@ -127,7 +128,12 @@ async def new_conversation(
     # the default model. Tear the fresh session down and raise so the caller
     # (WorkerPool) performs its hard-reset fallback and the old, correctly
     # configured handle is not destroyed below.
-    prior_model = getattr(old, "model", "")
+    #
+    # A fallback kiro-cli kept the old session on, with no switch back landed yet, is
+    # that session's only: the fresh one gets the fields from before the move.
+    own = fields_before_promotion(old)
+    prior_model = own.get("_model", getattr(old, "model", ""))
+    inherited = own.get("inherited_model", getattr(old, "inherited_model", ""))
     if isinstance(prior_model, str) and prior_model and prior_model != DEFAULT_MODEL:
         try:
             await new_handle.set_model(prior_model)
@@ -165,7 +171,7 @@ async def new_conversation(
                         exc_info=True,
                     )
             raise AcpError(f"failed to re-apply model {prior_model} to fresh session") from exc
-    elif isinstance(inherited := getattr(old, "inherited_model", ""), str) and inherited:
+    elif isinstance(inherited, str) and inherited:
         # An unpinned KAS session inherits kiro-cli's chat.defaultModel; the
         # fresh session/new is back on KAS's own default, so re-apply it the
         # same way. Not a pin, so a refusal leaves the default and is not fatal.

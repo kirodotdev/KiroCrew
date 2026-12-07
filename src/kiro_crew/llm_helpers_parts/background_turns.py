@@ -31,7 +31,10 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers_parts.backend_errors import is_context_overflow_error
-from kiro_crew.llm_helpers_parts.model_fallback import reactive_model_candidate
+from kiro_crew.llm_helpers_parts.model_fallback import (
+    engine_attributed_model,
+    reactive_model_candidate,
+)
 from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _billing_stat_holders,
@@ -1014,6 +1017,11 @@ async def background_turn(
             # after release attributes that waiter's spend to this task, or loses
             # the row entirely.
             usage = provider_last_turn_usage(client, since=stats_before)
+            # The model kiro-cli moved this prompt onto, if it moved it, read now:
+            # the fresh conversation below replaces the session and its record of
+            # the move, and the switch back at the prompt's end has already taken
+            # that model off ``served_model``.
+            engine_model = engine_attributed_model("", client)
             # On a backend with no shared runtime, ``_bg``'s one-liners wait on
             # this very entry (``_ProviderBgSession``) and the reset fallback would
             # pop it under them, so such a ``_bg`` turn recycles instead.
@@ -1054,7 +1062,8 @@ async def background_turn(
                         _crew_log_owner,
                         crew_log_kind,
                         usage,
-                        model=str(getattr(client, "served_model", "") or "").strip(),
+                        model=engine_model
+                        or str(getattr(client, "served_model", "") or "").strip(),
                         provider=_provider_label(client),
                         elapsed_ms=turn_elapsed_ms,
                         sessions=sessions,
@@ -1062,7 +1071,7 @@ async def background_turn(
                     )
                     await persist_token_record_async(
                         key,
-                        "",
+                        engine_model,
                         usage,
                         _provider_label(client),
                         surface=f"bg:{task}",

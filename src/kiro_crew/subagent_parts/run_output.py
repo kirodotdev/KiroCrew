@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         MAX_ERROR_DETAIL_LEN,
         SubagentInfo,
         _billing_stats,
+        _resolved_model_of,
         _sum_usage,
         redact_and_truncate,
         redact_credentials,
@@ -174,7 +175,12 @@ ORPHAN_NOTICE_OWED = "owed"
 
 @dataclass
 class _RunCreditAccounting:
-    """Settle each attempted turn once, including consumer-side interruptions."""
+    """Settle each attempted turn once, including consumer-side interruptions.
+
+    Settling a turn also names the model it ran on in ``info.resolved_model``, which
+    the panel's chip, ``subagent_done`` and the run's finished write read: every
+    ending, a stop, an error, a limit and a reap included, settles the run's last turn.
+    """
 
     info: SubagentInfo
     provider: object | None = None
@@ -205,6 +211,14 @@ class _RunCreditAccounting:
         if not self.pending:
             return
         self.pending = False
+        # The move kiro-cli made inside the turn, else the session's served model
+        # (``""`` on Auto), which a switch back after an earlier turn's move put back
+        # on the run's own. Imported here: this body runs on kiro_crew.subagent's globals.
+        from kiro_crew.llm_helpers import engine_attributed_model
+
+        self.info.resolved_model = engine_attributed_model(
+            _resolved_model_of(self.provider), self.provider
+        )
         event_usage = getattr(completion, "usage", None)
         usage = event_usage
         if usage is None or not hasattr(usage, "credits"):

@@ -358,12 +358,12 @@ class _GatedResultWrite:
         self.texts: list[str | None] = []
         real = sp.write_finished_result
 
-        def _gated(agent_id, text, state_writer, /):
+        def _gated(agent_id, text, state_writer, /, **kw):
             self.texts.append(text)
             if len(self.texts) == 1 and (text is not None or not whole_only):
                 self._loop.call_soon_threadsafe(self.entered.set)
                 assert self._release.wait(15), "the test never released the result write"
-            return real(agent_id, text, state_writer)
+            return real(agent_id, text, state_writer, **kw)
 
         monkeypatch.setattr(subagent, "write_finished_result", _gated)
 
@@ -414,10 +414,10 @@ async def test_the_finished_result_is_written_after_post_processing_from_memory(
     jobs: list[tuple] = []
     real_job = sp.write_finished_result
 
-    def _spy_job(agent_id, text, state_writer, /):
+    def _spy_job(agent_id, text, state_writer, /, **kw):
         order.append("result write")
         jobs.append((agent_id, text, state_writer))
-        return real_job(agent_id, text, state_writer)
+        return real_job(agent_id, text, state_writer, **kw)
 
     real_keep = subagent.apply_completion_keep
 

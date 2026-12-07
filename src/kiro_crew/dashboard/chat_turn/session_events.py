@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Literal
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import NOTICE_KIND_ADAPTER
 from kiro_crew.crew_mode import slot_is_crew_mode_root as crew_mode_is_root
-from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard.chat_utils import (
     _broadcast_compaction_result,
     drained_to_thread,
@@ -611,9 +610,10 @@ async def _on_todo_update(turn: _ChatTurn, event) -> None:
 def _on_model_fallback(turn: _ChatTurn, event) -> None:
     """kiro-cli moved this turn onto another model, or could not.
 
-    The handle already moved the resolved model; the slot follows a promotion, and
-    ``_run_chat``'s finally ends the walk with one notice. On a content-filter refusal
-    kiro-cli streams the refused model's text, then a ``model_fallback`` hop
+    The handle already moved the resolved model, and the turn's walk records the
+    move; no pick follows it, because the session goes back to its own model once
+    the prompt ends. ``_run_chat``'s finally ends the walk with one notice. On a
+    content-filter refusal kiro-cli streams the refused model's text, then a ``model_fallback`` hop
     (``cause: refused``), then the fallback's answer
     (``test/fixtures/acp_frames/kiro/refusal-fallback-live.jsonl``). The refused text
     is not the answer: it leaves the open segment, its chunk rows and the live tail,
@@ -624,9 +624,7 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
     notice = event.model_fallback
     if notice is None:
         return
-    _engine_fallback.record_engine_fallback(
-        turn.state, turn.slot, turn.client, turn._engine_fallback_walk, notice
-    )
+    turn._engine_fallback_walk.record(notice)
     if notice.promoted or notice.cause != "refused" or not turn.has_assistant_text:
         return
     slot = turn.slot

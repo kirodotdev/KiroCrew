@@ -139,11 +139,20 @@ async def _teardown_run_session_impl(
             # deletes them with the run folder (~1h after delivery)
             # unless the conversation is promoted (continued / keep).
             if info._shared_provider and not info.reaped:
+                # The kept transcript is what a continue loads, so a refusal
+                # fallback kiro-cli kept goes back first, however the run ended
+                # (a limit, a cancel, an error). Imported here: this body runs on
+                # kiro_crew.subagent's globals.
+                from kiro_crew.llm_helpers import restore_engine_promotion
+
                 try:
-                    info._shared_provider.set_keep_transcript(True)
-                except Exception:
-                    logger.debug("set_keep_transcript failed", exc_info=True)
-                await info._shared_provider.shutdown()
+                    await restore_engine_promotion(info._shared_provider, surface="subagent")
+                finally:
+                    try:
+                        info._shared_provider.set_keep_transcript(True)
+                    except Exception:
+                        logger.debug("set_keep_transcript failed", exc_info=True)
+                    await info._shared_provider.shutdown()
         else:
             # Retain-by-default: never delete session files at teardown.
             # The reset() below still expires the process, so an idle

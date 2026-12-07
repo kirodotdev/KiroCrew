@@ -236,16 +236,18 @@ async def test_an_unbound_effort_binds_to_the_inherited_model() -> None:
     provider.change_effort.assert_awaited_once_with("high")
 
 
-def test_an_engine_promotion_drops_the_inherited_mark() -> None:
-    """The engine moved the session off the inherited model for good: a fresh
-    conversation must not put it back."""
+def test_an_engine_promotion_keeps_the_inherited_mark() -> None:
+    """The engine's fallback answers one turn: a fresh conversation still starts on
+    the inherited model, and the restore puts the unpinned session back on it."""
     from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 
     handle = _kas_handle()
     handle.inherited_model = MODEL
     notice = MagicMock(promoted=True, from_model=MODEL, to_model="claude-sonnet-4.5")
     notice.engine = "v3"
-    EngineFallbackTracker().apply(handle, [notice])
+    tracker = EngineFallbackTracker()
+    tracker.apply(handle, [notice])
 
-    assert handle.inherited_model == ""
-    assert handle.model == ""
+    assert handle.inherited_model == MODEL
+    assert handle.model == "claude-sonnet-4.5"
+    assert tracker.promoted_from_state == ("", MODEL, "")

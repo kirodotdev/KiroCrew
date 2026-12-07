@@ -1085,20 +1085,6 @@ class DiscordDispatcher:
                 # Only an option press carries a tag; its label goes as written.
                 quick_prompts=not origin_tag,
             )
-            if resumed_key is None and outcome.stop_reason is not None:
-                # The pick is what `!model` shows and a cold start re-applies, so
-                # it follows a promotion from a prompt this call ran (a BUSY or
-                # refused wake may be reading another turn's walk), before any
-                # await lets the next prompt reset the walk. Imported here because
-                # this facade's bound names are pinned (composition test).
-                from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
-
-                follow_engine_promotion(
-                    self._model_pref,
-                    scope_id,
-                    self.sessions.get_provider(session_key),
-                    before=_pick_before,
-                )
         finally:
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:

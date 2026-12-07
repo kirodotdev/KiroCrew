@@ -940,14 +940,16 @@ def inherited_baseline(provider: Any) -> str | None:
     the chat runner's latch is read first, while it still names this session and
     pick epoch; then, while a fallback substitute serves the session, the primary
     it substituted for, and ``None`` when that is unnamed (the substitute is not
-    a baseline); and only then the served model. Never raises.
+    a baseline); and only then the served model, or, while kiro-cli keeps the
+    session on a fallback of its own until a switch back lands, the model that
+    switch goes back to (``provider_return_model``). Never raises.
     """
     try:
         from kiro_crew.llm_helpers import (
             TURN_FALLBACK_ATTR,
             pick_epoch_host,
-            provider_active_model,
             provider_fallback_active,
+            provider_return_model,
             route_baseline_latch,
         )
 
@@ -958,7 +960,7 @@ def inherited_baseline(provider: Any) -> str | None:
             marker = getattr(provider, TURN_FALLBACK_ATTR, None)
             primary = str(marker[0] or "") if isinstance(marker, (tuple, list)) and marker else ""
             return primary or None
-        return provider_active_model(provider)
+        return provider_return_model(provider)
     except Exception:
         logger.debug("model.route: no nameable baseline for a sub-agent start", exc_info=True)
         return None
