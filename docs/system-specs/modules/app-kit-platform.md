@@ -10583,6 +10583,19 @@ the repository's list adopts with no widening (`widening_refusal` against
 `deleted_copy_baseline` answers None), one path more or a bare `/api/chat` is
 `permission_widening`, and the frozen entries reach every path the page calls and none
 beside them. Agent Worlds declares the host paths its page calls the same way (§18j).
+AWS Control declares `=/api/aws/consent`: its page's consent card reads, records and
+withdraws the person's confirmation of a paid service there (`GET`, `POST` and `DELETE`
+on the one path), which the built-in page calls as dashboard code. The exact entry admits
+that path alone, no child of it and no other `/api/aws` route. The page's request carries
+the owner's session, and the handler refuses every app token and every caller but the
+owner (`dashboard/handlers/aws_consent.py`, `dashboard_owner_required`), so the backend
+token gains no reach. The route serves every paid service `aws_consent.GATED_SERVICES`
+names and an entry cannot name a query value; the built-in page asks it only for `s3` and
+`ce` (`AwsControlPage.tsx`, `ConsoleView.tsx`), and the repository's page sends nothing
+for any other service. The pinned commit, which declares only the app's own namespace and
+forwards the card through it, still adopts; a bare or wildcard consent entry is
+`permission_widening`. Pinned by `test/test_aws_control_permission_parity.py` and
+`test/test_builtin_permission_parity.py`.
 
 Design Tweak (`design-tweak`) ships no wheel copy and keeps only its pin row
 (`apps/adoption-pins.json`) at `KiroCrewCaptain/kirocrew-app-design-tweak` with
