@@ -453,7 +453,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AWSError": 61,
     "ArtifactNotFoundError": 61,
     "ArtifactValidationError": 61,
-    "copy_file_nofollow": 63,
+    "copy_file_nofollow": 62,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

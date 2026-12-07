@@ -1,6 +1,6 @@
-"""The backend SDK's ``copy_file_nofollow`` (seam level 63).
+"""The backend SDK's ``copy_file_nofollow`` (seam level 62).
 
-What is pinned: the name is exported at level 63 and bound lazily; it is the gateway's own
+What is pinned: the name is exported at level 62 and bound lazily; it is the gateway's own
 ``hooks.safe_copy_file_nolink`` looked up at call time, so nothing is a copy; an ordinary
 file is copied into a new owner-only file in the folder the caller names, with its
 extension, and the original is left alone; a link is followed and its real target is
@@ -25,10 +25,10 @@ from kiro_crew.testing.links import make_dir_link
 _POSIX_MODES = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 
 
-def test_the_name_is_exported_at_seam_level_sixty_three() -> None:
+def test_the_name_is_exported_at_seam_level_sixty_two() -> None:
     assert "copy_file_nofollow" in sdk.__all__ and "copy_file_nofollow" in dir(sdk)
     assert sdk._LAZY_EXPORTS["copy_file_nofollow"] == "files"
-    assert sdk._EXPORT_LEVELS["copy_file_nofollow"] == 63 <= sdk.SDK_LEVEL
+    assert sdk._EXPORT_LEVELS["copy_file_nofollow"] == 62 <= sdk.SDK_LEVEL
     assert callable(sdk.copy_file_nofollow)
 
 

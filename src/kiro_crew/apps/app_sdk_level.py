@@ -366,11 +366,11 @@ Level 61 adds backend SDK names, one batch, each the gateway's own class by refe
 and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
 them in code that runs before a hook has handed it a context. They grant nothing.
 
-Level 63 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
+Level 62 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
 gateway's descriptor-pinned copy of a file into a new owner-only file in a directory the
 app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
 link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
 without holding it in memory.
 """
 
-APP_SDK_LEVEL = 63
+APP_SDK_LEVEL = 62

@@ -8989,10 +8989,10 @@ level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable` (
 level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 `ArtifactValidationError`, the classes `ctx.aws_cli` and `ctx.artifact_library` raise
 (§40, §51, §55);
-level 63 adds the backend SDK's `copy_file_nofollow` (§40).
+level 62 adds the backend SDK's `copy_file_nofollow` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 63 have one name each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12020,7 +12020,7 @@ that wants one helper does not pay for the security stack.
 | Files (level 22) | `mkdirs_owner_only(path)`, `owner_only_opener_for(path)`, `prepare_owner_only_sqlite(db_path)`, `read_json_or(path, default, *, logger, what)` | the `owner_only_files` names of the same spelling; `atomic_write.read_json_or` |
 | Files (level 27) | `atomic_write(..., parent_dir_fd)`, `pinned_parent_replace_supported()` | `atomic_write.atomic_write`'s `parent_dir_fd`, forwarded as given; `atomic_write.pinned_parent_replace_supported` |
 | Files (level 46) | `read_prefix_nofollow(path, n, *, within_root, within_root_is_canonical)` | `hooks.safe_read_file_bytes_nolink` with `max_bytes=n` and `allow_truncate=True`, after a type check of `n` |
-| Files (level 63) | `copy_file_nofollow(path, dest_dir)` | `hooks.safe_copy_file_nolink`, its answer kept only when it is a `str` |
+| Files (level 62) | `copy_file_nofollow(path, dest_dir)` | `hooks.safe_copy_file_nolink`, its answer kept only when it is a `str` |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
@@ -12359,7 +12359,7 @@ answer is `None`, never `"aws"`, so the app reports "not installed" instead of h
 bare name to `execvp`. Neither name adds reach: one reads the caller's `PATH` and a fixed
 set of directories, the other answers about a path the caller holds. Pinned by
 `test/test_app_backend_sdk_write_gate_and_aws.py`.
-`copy_file_nofollow(path, dest_dir)` (level 63, ungated) is the gateway's copy of a file a
+`copy_file_nofollow(path, dest_dir)` (level 62, ungated) is the gateway's copy of a file a
 person named into a new owner-only file the caller's tools then read by name, for media
 too large to hold in memory. It refuses what `read_bytes_nofollow` refuses, with the
 sensitive-path check made on the OPENED descriptor's real path, so a folder swapped for a
@@ -12935,7 +12935,7 @@ raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` 
 plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
-`ArtifactNotFoundError` and `ArtifactValidationError`. Level 63 adds `copy_file_nofollow`.
+`ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its

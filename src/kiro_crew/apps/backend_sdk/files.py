@@ -5,7 +5,7 @@ are here too (seam level 21), its owner-only creation helpers (an opener, a
 directory chain, a SQLite database) and its tolerant JSON read (seam level 22),
 the atomic write through a pinned parent (seam level 27), the no-follow read of a
 file's first bytes (seam level 46), and the no-follow copy of a file into a private one
-(seam level 63).
+(seam level 62).
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def read_prefix_nofollow(
 def copy_file_nofollow(path: str, dest_dir: str) -> str | None:
     """Copy *path* into a new private file in *dest_dir*; its path, or ``None`` when refused.
 
-    ``kiro_crew.hooks.safe_copy_file_nolink``, looked up at call time (seam level 63). It
+    ``kiro_crew.hooks.safe_copy_file_nolink``, looked up at call time (seam level 62). It
     refuses what :func:`read_bytes_nofollow` refuses: the path is resolved once, every link
     followed, and its real target is what is judged and copied; the open then refuses a
     link swapped in at the last component after that check, the opened descriptor must be
