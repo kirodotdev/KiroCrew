@@ -50,8 +50,10 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
   const age = i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })
   const value = bar === null ? undefined : Math.round(Math.max(0, Math.min(1, bar)) * 100)
   const named = catchUp ? (catchUp.count ? `${catchUp.label} ${catchUp.count}` : catchUp.label) : ''
-  // One group that wraps whole: the age and Refresh on one line, a read's bar under them.
-  return <span className="inline-flex min-w-0 grow flex-col gap-1 text-sm font-normal" data-testid="memory-graph-age">
+  // One group: the age and Refresh on one line, a read's bar under them. Below the phone
+  // breakpoint the group always takes its own row under the title, so a longer age never
+  // moves it to a row of its own and the controls under it never jump.
+  return <span className="inline-flex min-w-0 grow flex-col gap-1 text-sm font-normal max-md:basis-full" data-testid="memory-graph-age">
     <span className="flex items-center gap-2 whitespace-nowrap">
       {catchUp
         ? <span id={id} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-label={named} title={named}

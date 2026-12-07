@@ -49,4 +49,18 @@ describe('GraphAge: the server\'s catch-up takes the age\'s place in the title r
     expect(screen.getByText(/^Updated/)).toBeTruthy()
     expect(screen.getByTestId('memory-graph-build')).toBeTruthy()
   })
+
+  it('takes its own row under the title on a phone in every state, so the controls under it never move', () => {
+    const ROW = 'max-md:basis-full'
+    const { rerender } = render(age({ savedAt: SAVED_AT }))
+    const group = screen.getByTestId('memory-graph-age')
+    expect(group.className.split(' ')).toContain(ROW)
+    // An older picture ("Updated 1 min. ago") and a catch-up in the age's place keep the same row.
+    rerender(age({ savedAt: SAVED_AT - 90_000 }))
+    expect(screen.getByTestId('memory-graph-age')).toBe(group)
+    expect(group.className.split(' ')).toContain(ROW)
+    rerender(age({ steps: catchUp('512 of 99,999'), bar: 0.01 }))
+    expect(screen.getByTestId('memory-graph-age')).toBe(group)
+    expect(group.className.split(' ')).toContain(ROW)
+  })
 })

@@ -2906,8 +2906,9 @@ it; it never moves the camera (a search read again updates what is lit), and a
 selection on the same build is counted again at the new layout. The title line shows how old
 the drawn picture is (`Updated …`, the product's own `fmtRelative`, short style:
 `now`, then seconds under a minute, then minutes, hours, days) and Refresh; the
-title never breaks, the age and Refresh wrap below it as one group on a narrow
-screen with Refresh at the row's end, and while an asked read runs the bar sits under them. Nothing is drawn under the dots: a
+title never breaks, the age and Refresh stay one group with Refresh at the row's end,
+and below the phone breakpoint (`md`) that group always takes its own row under the
+title, so a longer age or a catch-up never moves the controls under it, and while an asked read runs the bar sits under them. Nothing is drawn under the dots: a
 topic shows as its dots and its name alone. A row that gains a vector is placed
 again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
