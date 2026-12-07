@@ -436,7 +436,8 @@ def project_subagent_targets(
     """The entries to append to *parent*'s batch, and the notice for what is left out.
 
     *refused_out* gains each named target Crew found and refused to register
-    (:func:`_denied_when_refused`). Leaving it out of the batch does not stop the
+    (:func:`_denied_when_refused`), and each target left out past
+    :data:`MAX_SUBAGENT_TARGETS` or a full batch. Leaving it out of the batch does not stop the
     engine: its on-disk loader keeps a profile that carries a ``permissions``
     block (AIM-installed specs carry one beside their kiro-cli keys), and runs
     it inside this turn without the target's own hooks or gate-only limits. The
@@ -582,6 +583,8 @@ def project_subagent_targets(
     entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
+    if refused_out is not None:
+        refused_out.update(pattern_only[MAX_SUBAGENT_TARGETS:], full)
     notice = _notice(parent, missed, overflow, untried, full, whole_folder=every_agent)
     return entries, "\n\n".join(n for n in (*notices, notice) if n)
 

@@ -4009,7 +4009,8 @@ spec the same way kiro-cli v2 does where the wire allows it:
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
   naming the parent and the denied targets. The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
-  its own limits. A target past either limit is not denied.
+  its own limits. A target past either limit is denied the same way, since the
+  engine's loader would run it just as it runs a refused one.
   With no `availableAgents` nothing is registered and the engine's own roster
   answers. When the session's own entry leaves out a built-in tool
   (`_narrows_tools`: its `tools` is neither `"*"` nor a list holding `@builtin`,
