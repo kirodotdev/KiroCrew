@@ -168,8 +168,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const boxOn = useRef<{ shifts?: Float64Array; layout?: string } | null>(null)
   /** Marks held or moving between two pictures: a box drawn now would mean neither. */
   const marksMove = () => !!holdRef.current || motionRef.current.running
-  /** The one writer of a count's answer: taken only when nothing cleared or
-   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
+  /** The one check of a count's generation: nothing cleared or replaced the
+   *  selection since the count was asked (`gen` was `selectGen` then). */
+  const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])
+  /** The one writer of a count's answer: a stale answer does nothing and returns
+   *  false; a current one ends the count and writes the selection. */
   const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
     if (!countIsCurrent(gen)) return false
     setSelectPending(false)
@@ -191,14 +194,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       const stamp = picRef.current.forgetStamp()
       setSelectPending(true)
       void api.memoryGraphSelect(store, kept.boxes, kept.kinds, kept.q, kept.mode).then(r => {
-        if (gen !== selectGen.current) return
-        // Counted before a forget: the count may hold the memory; count again.
-        if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
-        setSelectPending(false)
+        // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
+        if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
         // The same rule as a fresh box: any placement of this build is the same box.
-        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); liveFns.current.relayout(r.layout); return }
-        takeSelection(gen, r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-      }, error => { if (gen === selectGen.current) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
+        const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
+        if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
+        if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
+        // A failed recount keeps the kept box shown, with its notice.
+      }, error => { if (countIsCurrent(gen)) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, countIsCurrent, store, takeSelection])
@@ -1228,16 +1231,15 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           setSelectPending(true)
           const stamp = picRef.current.forgetStamp()
           void api.memoryGraphSelect(store, boxes, askKinds, askSearch || undefined, askMode).then(r => {
-            if (gen !== selectGen.current) return
-            // Counted before a forget: the count may hold the memory; count again.
-            if (picRef.current.startedBeforeForget(stamp)) { select(); return }
-            setSelectPending(false)
-            // Counted on another build: the box means other memories now; only Refresh brings that build.
-            if (!sameBuild(r.layout, drawnLayout)) { clearSelection(); liveFns.current.relayout(r.layout); return }
+            // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
+            if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) select(); return }
             // Under one build every other memory kept its place, so a count from a newer
             // placement (a memory written elsewhere since) is the same box: it is taken at
             // the layout the server counted under, which the hand-off names (`memory_edit` checks it).
-            takeSelection(gen, r.count && r.layout ? { boxes, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
+            const same = sameBuild(r.layout, drawnLayout)
+            if (!takeSelection(gen, same && r.count && r.layout ? { boxes, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
+            // Counted on another build: the box means other memories now; only Refresh brings that build.
+            if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
           })
             .catch(error => {
               if (!takeSelection(gen, null)) return
