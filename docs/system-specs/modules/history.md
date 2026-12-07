@@ -3079,7 +3079,9 @@ archived instead of being permanently deleted:
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'
-  stat signature.
+  stat signature. It holds at most 8 keys and drops an entry unread for
+  `_TRANSCRIPT_CACHE_IDLE_TTL`, as `_msg_cache` does, so a chat's parsed archive
+  rows (tens of MB for a long chat) leave memory once nothing has read them.
 - **A page in the live rows does not read the archive.** A paged slot-detail
   read whose page lies wholly in the live rows needs only how many archived rows
   come before them (`dashboard/archived_prefix.py`). Each chat keeps a record
