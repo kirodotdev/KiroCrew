@@ -228,13 +228,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A box counted under a placement newer than the overview's: counted once more
    *  when the overview read it asked for lands. */
   const retrySelect = useRef<{ gen: number; run: () => void } | null>(null)
-  /** The one writer of a count's answer: taken only when nothing cleared or
-   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
+  /** The one check of a count's generation: nothing cleared or replaced the
+   *  selection since the count was asked (`gen` was `selectGen` then). */
+  const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])
+  /** The one writer of a count's answer: a stale answer does nothing and returns
+   *  false; a current one ends the count and writes the selection. */
   const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
-    if (gen !== selectGen.current) return false
+    if (!countIsCurrent(gen)) return false
+    setSelectPending(false)
     setPicked(pick)
     return true
-  }, [])
+  }, [countIsCurrent])
   /** The one way to clear the selection: every gesture that clears or replaces it
    *  comes here, so a count asked before is dropped (`takeSelection`). */
   const clearSelection = useCallback(() => {
@@ -1026,11 +1030,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // A box counted under a newer placement waits on this read: it is counted once
     // more after it, unless the read cleared the selection (another build) or asked
     // the server again (the reconcile backstop), which the box then waits on.
-    const retry = retrySelect.current?.gen === selectGen.current ? retrySelect.current : null
+    const retry = retrySelect.current && countIsCurrent(retrySelect.current.gen) ? retrySelect.current : null
     retrySelect.current = null
     let readAgain = false
     try { readAgain = read() } finally {
-      if (retry && retry.gen === selectGen.current) { if (readAgain) retrySelect.current = retry; else retry.run() }
+      if (retry && countIsCurrent(retry.gen)) { if (readAgain) retrySelect.current = retry; else retry.run() }
     }
     /** Take this overview; true when it asked the server again before drawing. */
     function read(): boolean {
@@ -1094,7 +1098,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       }
       return false
     }
-  }, [clearSelection, forgotten, holdPicture, mountedAt, overview, overviewRead.dataUpdatedAt, refetch])
+  }, [clearSelection, countIsCurrent, forgotten, holdPicture, mountedAt, overview, overviewRead.dataUpdatedAt, refetch])
 
   // ---- the canvas ---------------------------------------------------------
 
@@ -1279,7 +1283,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const bbox = b.join(','), drawn = drawnLayoutRef.current, askSearch = searchRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
         const select = (again: boolean) => {
-          if (gen !== selectGen.current) return
           // A box drawn over another build's held picture means that build's memories.
           if (!sameBuild(layoutRef.current, drawn)) { clearSelection(); return }
           // Under one build every other memory kept its place: the box is counted
@@ -1287,24 +1290,23 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           const drawnLayout = layoutRef.current
           setSelectPending(true)
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined).then(r => {
-            if (gen !== selectGen.current) return
             // The hand-off names the exact layout (`memory_edit` checks it).
-            if (r.layout !== drawnLayout) {
-              // Counted on another build: the box means other memories now.
-              if (!sameBuild(r.layout, drawnLayout)) { clearSelection(); liveFns.current.relayout(); return }
-              // A memory placed since: read the overview again and count the same box
-              // once more when it lands, so the person does not drag twice.
-              if (!again) {
-                retrySelect.current = { gen, run: () => select(true) }
-                void liveFns.current.refetch().then(q => { if (!q.isSuccess && retrySelect.current?.gen === gen) { retrySelect.current = null; clearSelection() } })
-                return
-              }
-              clearSelection(); return
+            const same = r.layout === drawnLayout
+            // A memory placed since, under the same build: read the overview again and
+            // count the same box once more when it lands, so the person does not drag
+            // twice. The count is still running, so nothing is written yet.
+            if (!same && !again && sameBuild(r.layout, drawnLayout)) {
+              if (!countIsCurrent(gen)) return
+              retrySelect.current = { gen, run: () => select(true) }
+              void liveFns.current.refetch().then(q => { if (!q.isSuccess && retrySelect.current?.gen === gen) { retrySelect.current = null; clearSelection() } })
+              return
             }
-            setSelectPending(false)
-            takeSelection(gen, r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
+            if (!takeSelection(gen, same && r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)) return
+            // Counted on another build, or a second newer placement: the box goes.
+            if (!same) { clearSelection(); if (!sameBuild(r.layout, drawnLayout)) liveFns.current.relayout() }
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); takeSelection(gen, null); setLiveError({ error, retry: () => select(again) }) })
+            // Retry asks again only while this box is the selection.
+            .catch(error => { if (takeSelection(gen, null)) setLiveError({ error, retry: () => { if (takeSelection(gen, null)) select(again) } }) })
         }
         select(false)
       },
