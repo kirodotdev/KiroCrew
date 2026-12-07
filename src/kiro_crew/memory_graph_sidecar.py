@@ -1231,7 +1231,10 @@ class LayoutSidecar:
                 found = db.execute("SELECT value FROM meta WHERE key = 'removals'").fetchone()
                 base = int(found[0]) if found else 0
                 leaving = [
-                    r[0] for r in db.execute(f"SELECT id FROM nodes WHERE id {in_gone} ORDER BY id", (gone,))
+                    r[0]
+                    for r in db.execute(
+                        f"SELECT id FROM nodes WHERE id {in_gone} ORDER BY id", (gone,)
+                    )
                 ]
                 db.executemany(
                     "INSERT INTO removed (seq, id) VALUES (?, ?)",
