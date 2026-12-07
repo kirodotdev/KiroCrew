@@ -1214,6 +1214,9 @@ async def execute_task(
                     if _own_fault
                     else f"The runtime this task shares died {_death_attempts} times — giving up"
                 )
+                # The death that ends the step is sent like the ones before it, so
+                # the run's chat does not last read "Recovering" for a failed step.
+                await on_notify(f"Error: Task {task.index}: process died", task.error, run=run)
                 return False
 
             if partial:
