@@ -797,25 +797,21 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
     session when the resume hint names one, and once more fresh when the resume is
     refused because nothing is saved; a chat whose saved session cannot be loaded
     this way is refused again. The claim is given back at once, as no turn
-    follows. None when the bindings leave the start to the first turn, the start
-    is refused or fails, or the chat was closed or its bindings changed while the
-    session it created started (that session is removed, as the background start
-    removes it).
+    follows, by the background start's own ending (``_keep_claimed_session``).
+    None when the bindings leave the start to the first turn, the start is refused
+    or fails, or the chat was closed or its bindings changed while the session it
+    created started (that session is removed, as the background start removes it).
     """
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.dashboard.chat_runner import (
         SessionBusyError,
         SpeculativeResumeRefused,
-        _clear_eager_spawn_failures,
-        _remove_if_bindings_changed,
-        _remove_if_slot_closed,
+        _keep_claimed_session,
         _slot_claim,
         _slot_session_start,
     )
-    from kiro_crew.dashboard.effort_overlay_mark import settle_effort_overlay_clear
     from kiro_crew.dashboard.kas_local_commands import _inspect_live_provider
     from kiro_crew.dashboard.request_priority import owner_start_priority
-    from kiro_crew.session_idle_clock import releasing_without_a_turn
 
     sessions = state.sessions
     resume = bool(sessions.resumable_hint(key))
@@ -849,7 +845,6 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
                 continue
         if claimed is None:
             return None
-        provider, is_new, resumed = claimed
     except SessionBusyError:
         # A session registered under the key while this claim ran holds its lease:
         # it is the chat's live session.
@@ -857,22 +852,8 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
     except Exception:  # noqa: BLE001 -- a failed start answers as no session
         logger.warning("Kiro Workflows launch: the chat's session did not start", exc_info=True)
         return None
-    if not is_new:
-        with releasing_without_a_turn():
-            sessions.release(key)
-        return provider
-    if await _remove_if_slot_closed(state, slot, sessions, key):
-        return None
-    if await _remove_if_bindings_changed(slot, sessions, key, start.bound):
-        return None
-    sessions.release(key)
-    settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=provider)
-    if not resumed:
-        slot._session_requested_model = (
-            sessions.allocation_requested_model(key) or claim.requested_model
-        )
-    _clear_eager_spawn_failures(slot)
-    return provider
+    kept = await _keep_claimed_session(state, slot, sessions, key, claim, claimed, start.bound)
+    return claimed[0] if kept else None
 
 
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:

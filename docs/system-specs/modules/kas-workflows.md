@@ -557,7 +557,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   first-turn observation to the chat's next turn, at the owner's start priority and
   without waiting on a busy session. It resumes the saved session when the resume
   hint names one, starts fresh once more when that resume is refused because
-  nothing was saved, and gives the claim back at once. A chat closed while that
+  nothing was saved, and gives the claim back at once through the background
+  start's own ending (`_keep_claimed_session`). A chat closed while that
   claim starts its session gets the same 400 `invalid_slot`, and the session the
   claim registered is removed as the background start removes one
   (`_remove_if_slot_closed`), so no run starts on it. A chat whose bindings change

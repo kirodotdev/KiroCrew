@@ -1138,6 +1138,64 @@ async def _remove_if_bindings_changed(
     return True
 
 
+async def _keep_claimed_session(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    sessions: Any,
+    session_key: str,
+    claim: _SlotClaim,
+    claimed: tuple[Any, bool, bool],
+    bound: tuple[str, str, str, str, str, str],
+) -> bool:
+    """Give back a claim of *slot*'s session made outside a turn; whether the session stays.
+
+    *claimed* is ``get_or_create``'s answer to *claim* (provider, ``is_new``,
+    ``resumed``) and *bound* the ``_slot_binding`` snapshot taken before it. No turn
+    follows, so the claim is given back here. A session another creator registered
+    is left alone. One this claim created is removed when its chat was closed or
+    rebound while it started (False); otherwise its effort overlay is settled, the
+    model it was asked for stamped on a fresh session and the slot's failed
+    starts forgotten.
+    """
+    provider, is_new, resumed = claimed
+    # Each path that keeps the session releases its permit. The two stale arms
+    # leave it held for ``remove``, which releases it in the lock hold that pops
+    # the session, so a claimant parked on it cannot take the stale session.
+    #
+    # The cleanup below may only tear down a session THIS claim created.
+    # is_new=False means another creator won the same-key race (or the
+    # claim attached to an already-registered session): a real turn
+    # owns that runtime, may have finished its turn already, and may
+    # have background work (subagents) still attached — removing it
+    # here would terminate the winner's session out from under it. The
+    # winner registered with its own current bindings, so the stale-
+    # bindings hazard these guards exist for does not apply to it.
+    if not is_new:
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
+        logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
+        return True
+    if await _remove_if_slot_closed(state, slot, sessions, session_key):
+        return False
+    if await _remove_if_bindings_changed(slot, sessions, session_key, bound):
+        return False
+    sessions.release(session_key)
+    settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=provider)
+    if not resumed:
+        # Stamp first, matching the turn site. This call IS the allocation, so the
+        # two agree whenever a tier resolved one, and the stamp additionally carries
+        # the id `get_or_create` resolved for itself when every tier deferred. One
+        # order at both sites, because two orders on one field is what invites a
+        # reader to think they name different things.
+        slot._session_requested_model = (
+            sessions.allocation_requested_model(session_key) or claim.requested_model
+        )
+    _clear_eager_spawn_failures(slot)
+    return True
+
+
 async def _spawn_admitted_prefetch(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -1242,41 +1300,11 @@ async def _spawn_admitted_prefetch(
             warm = asyncio.create_task(_warm_history())
             state._background_tasks.add(warm)
             warm.add_done_callback(state._background_tasks.discard)
-    # Each path that keeps the session releases its permit. The two stale arms
-    # leave it held for ``remove``, which releases it in the lock hold that pops
-    # the session, so a claimant parked on it cannot take the stale session.
-    #
-    # The cleanup below may only tear down a session THIS task created.
-    # is_new=False means another creator won the same-key race (or the
-    # claim attached to an already-registered session): a real turn
-    # owns that runtime, may have finished its turn already, and may
-    # have background work (subagents) still attached — removing it
-    # here would terminate the winner's session out from under it. The
-    # winner registered with its own current bindings, so the stale-
-    # bindings hazard these guards exist for does not apply to it.
-    if not is_new:
-        # No turn ran here, so the idle-timeout mark stays as the winner's last
-        # turn set it (``session.automated_idle_timeout_secs``).
-        with releasing_without_a_turn():
-            sessions.release(session_key)
-        logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
+    kept = await _keep_claimed_session(
+        state, slot, sessions, session_key, claim, (_provider, is_new, resumed), _bound
+    )
+    if not kept or not is_new:
         return
-    if await _remove_if_slot_closed(state, slot, sessions, session_key):
-        return
-    if await _remove_if_bindings_changed(slot, sessions, session_key, _bound):
-        return
-    sessions.release(session_key)
-    settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=_provider)
-    if not resumed:
-        # Stamp first, matching the turn site. This call IS the allocation, so the
-        # two agree whenever a tier resolved one, and the stamp additionally carries
-        # the id `get_or_create` resolved for itself when every tier deferred. One
-        # order at both sites, because two orders on one field is what invites a
-        # reader to think they name different things.
-        slot._session_requested_model = (
-            sessions.allocation_requested_model(session_key) or claim.requested_model
-        )
-    _clear_eager_spawn_failures(slot)
     logger.info(
         "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)",
         session_key,

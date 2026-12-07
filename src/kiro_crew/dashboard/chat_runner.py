@@ -174,9 +174,7 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
-    _clear_eager_spawn_failures,
-    _remove_if_bindings_changed,
-    _remove_if_slot_closed,
+    _keep_claimed_session,
     _runs_on_a_session_environment,
     _slot_claim,
     _slot_session_start,
