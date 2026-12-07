@@ -238,7 +238,12 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
-            job.record_failure()
+            if not result.get("shell_refusal_cached"):
+                # A shell refusal from a probe failure this job already counted
+                # is not counted again: each job counts each failure once, so a
+                # job firing faster than the retry interval reaches the
+                # re-probe unpaused.
+                job.record_failure()
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",
