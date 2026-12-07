@@ -598,6 +598,18 @@ is not refused with ``option_action_stale``; the backend gains nothing at that l
 Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
 card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
 gains nothing at that level.
+
+Level 88 adds ``ctx.request_actor(request)``: an in-process route reads who made its
+request, in the public shape (``{"id", "kind", "display": {"name"}, "is_host_owner"}``),
+from what the token middleware published (``identity.actor_of``) and never from a header,
+query field or body. A teammate reads as their own principal with ``is_host_owner`` false,
+the machine owner as theirs with it true, and an app token, an internal caller or an
+uncovered request as the fixed Unknown value. It costs no audit row; a non-request argument
+raises ``TypeError`` and writes one ``<app>.request_actor`` denial row. Level 88 also adds
+``on_behalf_of`` on ``ctx.chat_slots.send``: a message a person sent through the app carries
+that person as the row's author (immediate and queued paths), while an app token or internal
+caller names no person, and ``send`` now discards any ``author`` key the app itself put in
+``meta`` whether or not ``on_behalf_of`` is given (the author is the server's to name).
 """
 
-APP_SDK_LEVEL = 86
+APP_SDK_LEVEL = 88

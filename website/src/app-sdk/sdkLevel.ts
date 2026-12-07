@@ -282,5 +282,9 @@
  * row whose `content` is not a string or whose `variants` is not an array.
  * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
  * `/chat?sid=<key>` link as a session key and shows that chat itself.
+ * Level 88 adds the backend's `ctx.request_actor(request)`, the gateway's own verdict on
+ * who made an in-process route's request, in the public shape, and `on_behalf_of` on
+ * `ctx.chat_slots.send`, which carries a person as the sent row's author. The dashboard
+ * client gains no name at that level.
  */
-export const APP_SDK_LEVEL = 86
+export const APP_SDK_LEVEL = 88

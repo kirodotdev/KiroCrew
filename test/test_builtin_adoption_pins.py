@@ -808,6 +808,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
             {"ctx.members": 36},
         ),
+        (
+            {},
+            {"backend/routes.py": "def f(r, ctx):\n    return ctx.request_actor(r)\n"},
+            {"ctx.request_actor": 88},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         (
             {},

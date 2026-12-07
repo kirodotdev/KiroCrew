@@ -188,6 +188,25 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
     return kept or None
 
 
+def _without_caller_author(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*meta* without any ``author`` key a caller put in it.
+
+    The message author is the server's to name: ``POST /api/chat`` discards a
+    client-supplied author at ingress (``chat_api.chat_send``), and this seam does
+    the same for an app, so an app cannot stamp a row with a person it is not. The
+    author, when one is owed, is written here by ``on_behalf_of`` or by
+    ``attribution.with_request_author`` on the user row, never carried in by the app.
+    """
+    if not isinstance(meta, dict):
+        return meta
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+    if MESSAGE_AUTHOR_META_KEY not in meta:
+        return meta
+    kept = {key: value for key, value in meta.items() if key != MESSAGE_AUTHOR_META_KEY}
+    return kept or None
+
+
 class ChatSlotSDK:
     """Create and drive chat slots for one app, under that app's own key prefix."""
 
@@ -671,6 +690,7 @@ class ChatSlotSDK:
         on_consumed: Callable[[bool], None] | None = None,
         on_irreversibly_consumed: Callable[[], Awaitable[None] | None] | None = None,
         reservation: asyncio.Task[Any] | None = None,
+        on_behalf_of: Any = None,
     ) -> asyncio.Task[Any] | None:
         """Start a turn on this app's *slot*, or queue *message* behind the one running.
 
@@ -704,9 +724,30 @@ class ChatSlotSDK:
         treats it as absent. It is persisted and pushed without the outbound
         redaction the message text gets, so it is never rewritten, only kept or
         dropped.
+
+        *on_behalf_of* (seam level 88) is the aiohttp request this app's route is
+        answering, for a message a person sent through the app. When it names a
+        person's own dashboard session, the user row and, on a busy slot, the queue
+        entry carry that person as author (``attribution.author_meta``), so the stored
+        row and its ``chat_message`` echo name the teammate who sent it, and the drain
+        preserves it when the queued entry becomes a row. An app token or an internal
+        caller names no person: the send is the same as one without ``on_behalf_of``
+        (the request's own server-stamped author, if any, stands) plus one
+        ``<app>.request_actor_on_behalf_of`` denial row; anything but an aiohttp
+        request raises ``TypeError``. An ``author`` an app itself put in *meta* is
+        always discarded (``POST /api/chat`` does the same): the author is the
+        server's to name, never the caller's.
         """
         self._require_live(state, slot)
         meta = _with_usable_send_id(meta)
+        meta = _without_caller_author(meta)
+        if on_behalf_of is not None:
+            from kiro_crew.apps.request_actor_sdk import person_author_meta
+            from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+            author = person_author_meta(self._app, on_behalf_of)
+            if author is not None:
+                meta = {**(meta or {}), MESSAGE_AUTHOR_META_KEY: author}
         if getattr(slot, "window_pending", False) is True:
             raise RuntimeError("open() the slot first: its rows are not read in yet")
         if reservation is not None and getattr(slot, "task", None) is reservation:

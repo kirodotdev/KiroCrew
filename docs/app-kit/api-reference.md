@@ -1761,6 +1761,71 @@ helps an honest app; it is not a security boundary, because your page runs in th
 dashboard. Reading, clicking and typing from your backend are `ctx.browser`, with their own
 checks in the gateway.
 
+## Request actor and message author
+
+An in-gateway app (`backend.hooks`) runs behind the full dashboard middleware chain, so a
+Shared Crew teammate reaches its routes the same way the owner does and `ctx.require_owner`
+tells a route only that the caller may enter. To learn *who* made the request, a route on a
+host at level 88 or above calls `ctx.request_actor(request)`.
+
+```python
+async def whoami(ctx, request):
+    if getattr(ctx, "sdk_level", 0) < 88:
+        return web.json_response({"id": "", "kind": "unknown"})  # older host
+    actor = ctx.request_actor(request)
+    # {"id": "p_...", "kind": "human", "display": {"name": "Sam"}, "is_host_owner": False}
+    return web.json_response(actor)
+```
+
+| Field | Value |
+|---|---|
+| `id` | the person's opaque principal id, stable across their devices and tabs; `""` for Unknown |
+| `kind` | `"human"` for a person, `"unknown"` otherwise |
+| `display.name` | the person's label, or `""` |
+| `is_host_owner` | `true` only for the machine owner; `false` for a teammate or Unknown |
+
+The value is read only from what the gateway verified — a header, a query field or an
+`author` in the body never changes it. An app token, an internal caller (an agent's tool),
+and a request no middleware covered all read as the Unknown value, never your app's or
+Crew's own identity, so the call never leaks a person's identity out of a non-person
+request. It returns no issuer, subject, login or email, and costs no audit row; passing
+anything but the aiohttp request your route is answering raises `TypeError`. An older host
+has no such attribute, so feature-detect with `ctx.sdk_level >= 88` and fall back.
+
+### Sending a message as the person
+
+`ctx.chat_slots.send(..., on_behalf_of=request)` stamps the sent row with the person who
+made `request`, so a message your app relays on their behalf is attributed to them, not to
+your app, on both an idle slot and a busy one (the queued entry keeps the author when it
+becomes a row).
+
+```python
+slots.send(state, slot, text, on_behalf_of=request)
+```
+
+An app token or internal caller passed as `on_behalf_of` names no person (the send is
+the same as omitting it); anything but an aiohttp request raises `TypeError`. The author is the
+server's to name: `send` discards any `author` key your app puts in `meta`, with or
+without `on_behalf_of`, exactly as `POST /api/chat` discards a client's. The turn is still
+admitted and charged as your app's automation; `on_behalf_of` changes the row's byline, not
+who the turn runs as.
+
+### Reading the author of a stored row
+
+`ctx.chat_slots.transcript(state, key)` returns the slot's raw rows. A user row a person
+sent carries the author under `meta["author"]`, in the same public shape
+`request_actor` returns, with a `captured_at` timestamp:
+
+```python
+rows = await slots.transcript(state, slot_key)
+author = (rows[-1].get("meta") or {}).get("author")
+# {"id": "p_...", "kind": "human", "display": {"name": "Sam", "login": "", "captured_at": 1764...}}
+```
+
+An absent `author` means the row was written by the system, by automation, or before
+message authors existed — read it as Unknown, not as the owner. Only the server writes
+this field, so a value present on a row is one the gateway stamped, never one an app chose.
+
 ## Chat Marker Protocol
 
 An agent encodes UI affordances inline in the prose it streams. A surface that renders a transcript
@@ -4485,6 +4550,8 @@ and level 84 adds the `chat.turn.completed` [WebSocket](#websocket-events) frame
 once for every turn that started in a chat your app sees;
 and level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
 the gateway takes;
+and level 88 adds [`ctx.request_actor`](#request-actor-and-message-author) and `on_behalf_of` on the
+[chat slots'](#chat-slots-ctxchat_slots) `send`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
