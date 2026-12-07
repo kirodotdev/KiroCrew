@@ -464,9 +464,7 @@ class TestRetentionRequiresReadableManifestAndAbsentFiles:
             manifest.size = len(raw)
             tf.addfile(manifest, io.BytesIO(raw))
             if carried:
-                grants = (
-                    b'{"version": 1, "grants": {"tag": {"policy": "add-only", "status": true}}}'
-                )
+                grants = b'{"version": 1, "grants": {"tag": {"policy": "add-only"}}}'
                 member = tarfile.TarInfo("snapshot/tag-grants-carried.json")
                 member.size = len(grants)
                 tf.addfile(member, io.BytesIO(grants))

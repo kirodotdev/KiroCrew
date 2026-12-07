@@ -4,7 +4,8 @@ Each row of the protected grant store (``tag-grants/agent-tag-policy.json``) is
 signed with a key certified by the source install's own secret, so the file
 cannot be copied to another host and no restore may sign it there: that would
 mint agent authority from a bundle's bytes. Instead a snapshot carries each
-custom grant's CONTENT, unsigned, in :data:`CARRIED_TAG_GRANTS` at the bundle
+custom grant's POLICY only (``{"policy": ...}`` per tag, no status bit),
+unsigned, in :data:`CARRIED_TAG_GRANTS` at the bundle
 root, and a restore writes it to the pending list inside the same protected
 leaf (:func:`kiro_crew.dashboard.chat_tag_grants.add_pending_grants`). Every
 restored custom tag stays human-only until the dashboard owner confirms its
@@ -51,8 +52,8 @@ def stage_carried_grants(mc: Path, stage: Path, record_skip: Callable[[str, str]
     )
 
 
-def read_carried_grants(snap: Path) -> dict[str, tuple[str, bool]]:
-    """The bundle's carried grants, validated; ``{}`` when it carries none.
+def read_carried_grants(snap: Path) -> dict[str, str]:
+    """The bundle's carried grants, validated, as ``{tag_id: policy}``; ``{}`` when none.
 
     Raises ``ValueError`` for a copy that is not a document this component writes,
     which the restore reports instead of recording any of it.
@@ -107,7 +108,7 @@ def restore_pending_grants(snap: Path) -> None:
             f"  ↩️  tag-grants: {len(dropped)} agent permission(s) not restored: "
             "no such tag on this computer"
         )
-        carried = {tag_id: row for tag_id, row in carried.items() if tag_id in known}
+        carried = {tag_id: policy for tag_id, policy in carried.items() if tag_id in known}
     # A tag this computer already settled has a grant row: the tag manager never
     # offers a pending entry for it, so one would only linger, unconfirmable.
     chat_tag_grants.refresh_cache()
@@ -118,7 +119,7 @@ def restore_pending_grants(snap: Path) -> None:
             f"  ↩  tag-grants: {len(settled)} agent permission(s) not restored: "
             "the tag already has a permission on this computer"
         )
-        carried = {tag_id: row for tag_id, row in carried.items() if tag_id not in settled}
+        carried = {tag_id: policy for tag_id, policy in carried.items() if tag_id not in settled}
     try:
         # Always, even with nothing left to add: this is what prunes pending
         # entries for tags that left the list without the delete route, or

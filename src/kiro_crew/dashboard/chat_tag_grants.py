@@ -938,8 +938,9 @@ def seed_status_identity_rows(default_status_tag_ids: list[str]) -> bool:
 
 # ── Grants a restore carried: pending until the owner confirms them ──────────
 #
-# A snapshot carries each custom tag's grant CONTENT (policy and status bit),
-# never its MAC: the MAC is under the source install's own store key, which is
+# A snapshot carries each custom tag's grant POLICY only, never its status bit
+# (the confirm mints with the tag's current status) and never its MAC: the MAC
+# is under the source install's own store key, which is
 # certified by a secret that stays on that host. A restore writes what the
 # bundle carried to the pending list below, inside this same protected leaf,
 # and signs nothing in the grant store. A pending entry authorizes NOTHING: the
@@ -973,27 +974,26 @@ def _pending_mac(entries: dict[str, Any]) -> str:
     return hmac.new(token_secret.get_persisted_secret(), payload, hashlib.sha256).hexdigest()
 
 
-def _carried_entries(raw: Any) -> dict[str, tuple[str, bool]]:
-    """Strictly parse ``{tag_id: {"policy", "status"}}``; raise on anything else.
+def _carried_entries(raw: Any) -> dict[str, str]:
+    """Strictly parse ``{tag_id: {"policy"}}`` into ``{tag_id: policy}``; raise on anything else.
 
     One bad entry refuses the whole document: this is either a list this module
     wrote or one it did not, and a partial reading of the latter is still a
-    reading of something nobody signed.
+    reading of something nobody signed. A row carrying any key besides
+    ``policy`` is refused like any other malformed row.
     """
     if not isinstance(raw, dict) or len(raw) > _MAX_GRANT_ROWS:
         raise GrantStoreUnreadable("carried grants are not an object under the row cap")
-    entries: dict[str, tuple[str, bool]] = {}
+    entries: dict[str, str] = {}
     for tag_id, row in raw.items():
         if not is_grantable_tag_id(tag_id) or tag_id in DEFAULT_TAG_IDS:
             raise GrantStoreUnreadable("carried grant names a tag id that cannot carry one")
-        if not isinstance(row, dict) or set(row) != {"policy", "status"}:
+        if not isinstance(row, dict) or set(row) != {"policy"}:
             raise GrantStoreUnreadable("carried grant row has the wrong shape")
-        policy, status = row["policy"], row["status"]
+        policy = row["policy"]
         if not isinstance(policy, str) or policy not in _CARRIED_POLICIES:
-            raise GrantStoreUnreadable("carried grant row has an invalid policy or status")
-        if not isinstance(status, bool):
-            raise GrantStoreUnreadable("carried grant row has an invalid policy or status")
-        entries[tag_id] = (policy, status)
+            raise GrantStoreUnreadable("carried grant row has an invalid policy")
+        entries[tag_id] = policy
     return entries
 
 
@@ -1048,8 +1048,8 @@ def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
             raise
         raise GrantStoreUnreadable("the store does not verify") from exc
     carried = {
-        tag_id: {"policy": policy, "status": status}
-        for tag_id, (policy, status) in rows.items()
+        tag_id: {"policy": policy}
+        for tag_id, (policy, _status) in rows.items()
         if policy in _CARRIED_POLICIES
         and is_grantable_tag_id(tag_id)
         and tag_id not in DEFAULT_TAG_IDS
@@ -1057,28 +1057,31 @@ def carried_grants_from_store(home: Path) -> dict[str, dict[str, Any]]:
     return carried
 
 
-def parse_carried_grants(raw: Any) -> dict[str, tuple[str, bool]]:
-    """Validate a bundle's carried-grants document; raise :class:`GrantStoreUnreadable`."""
+def parse_carried_grants(raw: Any) -> dict[str, str]:
+    """Validate a bundle's carried-grants document into ``{tag_id: policy}``.
+
+    Raises :class:`GrantStoreUnreadable` for anything else.
+    """
     if not isinstance(raw, dict) or raw.get("version") != _SCHEMA_VERSION:
         raise GrantStoreUnreadable("unrecognized carried-grants schema")
     return _carried_entries(raw.get("grants"))
 
 
-def _write_pending(entries: dict[str, tuple[str, bool]]) -> None:
+def _write_pending(entries: dict[str, str]) -> None:
     path = _pending_path()
     if not entries:
         path.unlink(missing_ok=True)
         return
     _store_dir()
-    rows = {t: {"policy": p, "status": s} for t, (p, s) in sorted(entries.items())}
+    rows = {t: {"policy": p} for t, p in sorted(entries.items())}
     document = {"version": _SCHEMA_VERSION, "grants": rows, "mac": _pending_mac(rows)}
     atomic_write(
         path, json.dumps(document, indent=2, sort_keys=True) + "\n", restrict_to_owner=True
     )
 
 
-def _read_pending_or_raise() -> dict[str, tuple[str, bool]]:
-    """The verified pending list; ``{}`` when absent or it does not verify.
+def _read_pending_or_raise() -> dict[str, str]:
+    """The verified pending list, ``{tag_id: policy}``; ``{}`` when absent or it does not verify.
 
     Raises when the list could not be READ (an I/O error, no secret to check
     it with): that says nothing about its contents, so a writer removing an
@@ -1105,8 +1108,8 @@ def _read_pending_or_raise() -> dict[str, tuple[str, bool]]:
         return {}
 
 
-def read_pending_grants() -> dict[str, tuple[str, bool]]:
-    """The verified pending list, ``{tag_id: (policy, status)}``; ``{}`` when absent or refused.
+def read_pending_grants() -> dict[str, str]:
+    """The verified pending list, ``{tag_id: policy}``; ``{}`` when absent or refused.
 
     A document that does not verify is refused WHOLE and logged: nothing from
     it is shown to the owner or confirmable.
@@ -1143,9 +1146,7 @@ def vocabulary_tag_ids() -> set[str]:
     }
 
 
-def add_pending_grants(
-    carried: dict[str, tuple[str, bool]], *, keep: set[str] | None = None
-) -> int:
+def add_pending_grants(carried: dict[str, str], *, keep: set[str] | None = None) -> int:
     """Add a restore's carried grants to the pending list; returns how many it holds.
 
     The restore's only write in this leaf. Entries already pending stay unless
@@ -1164,10 +1165,10 @@ def add_pending_grants(
     return len(entries)
 
 
-def drop_pending_grant(tag_id: str) -> tuple[str, bool] | None:
+def drop_pending_grant(tag_id: str) -> str | None:
     """Remove *tag_id* from the pending list (the owner confirmed, declined or deleted it).
 
-    Returns the entry it removed, or ``None`` when there was none, from the same
+    Returns the policy it removed, or ``None`` when there was none, from the same
     read the removal used, so a caller that may need to put it back holds exactly
     what left the list. Raises when the list could not be read or rewritten, so a
     caller never reports the entry gone while it is still there.

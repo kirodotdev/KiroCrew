@@ -74,7 +74,7 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_tags")
 def _project_agent_tag(
     tag: dict[str, Any],
     degraded: str | None,
-    pending: dict[str, tuple[str, bool]] | None = None,
+    pending: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Copy one vocabulary row and attach protected-store policy metadata.
 
@@ -89,8 +89,7 @@ def _project_agent_tag(
     row["agent"] = policy
     row["agent_provenanced"] = provenanced
     row["agent_store_degraded"] = degraded is not None
-    carried = None if provenanced or not pending else pending.get(tag_id)
-    row["agent_carried"] = carried[0] if carried else None
+    row["agent_carried"] = None if provenanced or not pending else pending.get(tag_id)
     return row
 
 
@@ -419,7 +418,7 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
         if carried_policy is not None:
             # Both decisions bind the policy shown to a tag with no row. A
             # settled row or a replaced pending policy requires another review.
-            if pending is None or row_exists or pending[0] != carried_policy:
+            if pending is None or row_exists or pending != carried_policy:
                 _audit_refused("carried grant gone or changed since it was shown")
                 return web.json_response(
                     {
@@ -429,7 +428,7 @@ async def api_chat_tag_adopt(request: web.Request) -> web.Response:
                     status=409,
                 )
             if confirm_carried:
-                mint_policy = pending[0]
+                mint_policy = pending
         if not row_exists:
             try:
                 await asyncio.to_thread(mint_grant, tid, policy=mint_policy, status=status)
