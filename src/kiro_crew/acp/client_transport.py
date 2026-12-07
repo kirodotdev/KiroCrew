@@ -911,7 +911,7 @@ async def _read_message(
                 detail = f" — {stderr_tail}" if stderr_tail else ""
                 code = self._process.returncode
                 origin = _exit_origin(code, self._kill_sent)
-                raise AcpError(f"ACP process exited (code={code}{origin}){detail}")
+                raise AcpProcessDied(f"ACP process exited (code={code}{origin}){detail}")
             await asyncio.sleep(0.1)
             return None
 
