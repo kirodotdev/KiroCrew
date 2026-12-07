@@ -9,6 +9,7 @@
  * gateway's own catalog and card store from a synthetic bot's memory.
  *
  * Scene from the query string: ?scene=all|unticked|applied|refused|notice&theme=dark|light&width=720|360&lang=en|zh-CN
+ * (`&outcome=failed|stopped|unread` with `scene=applied`: a failure under Details)
  * `&rows=37` repeats the card's rows to that many (a long card, paged five at a
  * time). `&chat=1` puts the card inside a scroller as tall as the window, between other
  * rows, the way the chat holds it, to show its rows scroll with the chat.
@@ -76,13 +77,21 @@ if (scene === 'refused') {
   })
 }
 // After Send, Details reads the copy job the Send started: it finished, all copied.
+// `&outcome=failed|stopped|unread`: the copy failed two rows, was stopped by a
+// restore of the receiver's memory, or could not be read at all.
+const outcome = params.get('outcome') || ''
 if (scene === 'applied') {
   const step = (undoPlan ?? [])[0]?.body as { store: string; job_id: string }
   const sent = all.changes.length
-  window.fetch = async () => new Response(JSON.stringify({ epoch: 'e', jobs: [{
-    job_id: step.job_id, target_store: step.store, source_store: 'member-bob', phase: 'done', state: 'done', reason: null,
-    copied: sent, existing: 0, kept_own: 0, deleted: 0, failed: 0,
-  }] }), { headers: { 'Content-Type': 'application/json' } })
+  const failed = outcome === 'failed' ? 2 : 0
+  const stopped = outcome === 'stopped'
+  window.fetch = async () => outcome === 'unread'
+    ? new Response(JSON.stringify({ error: 'store_unavailable' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+    : new Response(JSON.stringify({ epoch: 'e', jobs: [{
+      job_id: step.job_id, run: 1, target_store: step.store, source_store: 'member-bob',
+      phase: stopped ? 'ended' : 'done', state: stopped ? 'ended' : 'done', reason: stopped ? 'restored' : null,
+      copied: stopped ? 2 : sent - failed, existing: 0, kept_own: 0, deleted: 0, failed,
+    }] }), { headers: { 'Content-Type': 'application/json' } })
 }
 const notices = [records.notice, records.notice_global] as unknown as ChatMessage[]
 

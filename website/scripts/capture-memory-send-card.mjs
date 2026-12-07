@@ -50,6 +50,18 @@ for (const lang of ['en', 'zh-CN']) {
           console.log(open)
         }
       }
+      // The failures Details can show, each with its close control.
+      for (const outcome of ['failed', 'stopped', 'unread']) {
+        await page.goto(`${BASE}/capture/memory-send-card.html?scene=applied&outcome=${outcome}&theme=${theme}&width=${width}&lang=${lang}`, { waitUntil: 'networkidle' })
+        await page.waitForSelector('[data-capture-root] > *', { timeout: 60000 })
+        await page.getByTestId('change-card-details').click()
+        const notice = { failed: 'change-card-send-failed', stopped: 'change-card-send-stopped', unread: 'change-card-send-read-error' }[outcome]
+        await page.waitForSelector(`[data-testid="${notice}"]`, { timeout: 30000 })
+        await page.waitForTimeout(300)
+        const file = `${OUT}/details-${outcome}-${device}-${theme}-${lang}.png`
+        await page.locator('[data-capture-root]').screenshot({ path: file })
+        console.log(file)
+      }
       // A 37-row card, paged five at a time: page 1, then a middle page (4 of 8),
       // pending and under the applied card's Details.
       for (const scene of ['all', 'applied']) {
