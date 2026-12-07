@@ -16,7 +16,7 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks) otherwise looks
+asks, the write-side sensitive-path gate and the ``aws`` CLI's location) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -138,6 +138,7 @@ if TYPE_CHECKING:
         WINDOWS_DEVICE_STEMS,
         contains_sensitive_path,
         is_sensitive_path,
+        is_sensitive_write_path,
     )
     from kiro_crew.apps.backend_sdk.pinned import (  # noqa: F401
         PinnedPathRefusal,
@@ -192,6 +193,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
         apply_session_bus_address,
+        aws_executable,
         find_node_tool,
         isolated_python_argv,
         node_bin_dirs,
@@ -278,6 +280,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "WINDOWS_DEVICE_STEMS": "paths",
     "contains_sensitive_path": "paths",
     "is_sensitive_path": "paths",
+    "is_sensitive_write_path": "paths",
     "PinnedPathRefusal": "pinned",
     "copy_file_pinned": "pinned",
     "fd_real_path": "pinned",
@@ -316,6 +319,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
     "apply_session_bus_address": "tools",
+    "aws_executable": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
     "node_bin_dirs": "tools",
@@ -431,6 +435,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "installed_package_origin": 55,
     "locked_console_scripts": 55,
     "venv_not_mapped_to": 55,
+    "aws_executable": 60,
+    "is_sensitive_write_path": 60,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
