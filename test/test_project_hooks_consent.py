@@ -984,11 +984,59 @@ async def test_writer_refuses_an_unknown_tier_with_400(layout):
     )
     assert resp.status == 400
     assert consent.crew_choice(checkout) is None  # nothing recorded
-    # Absent tier still records (all tiers), so a no-tier client is unchanged.
+    # An absent tier still records (now KAS only), so a no-tier client still works.
     ok = await api_project_hooks_consent_put(
         _request(body={"folder": str(checkout), "enabled": True})
     )
     assert ok.status == 200
+
+
+@pytest.mark.asyncio
+async def test_an_absent_tier_put_approves_kas_only_never_harness(layout, tmp_path):
+    """A PUT with no tier -- a legacy client, or a stale dashboard tab from before the
+    harness tier shipped -- records the folder's KAS choice but must NOT approve its
+    opencode / MiMo project config, which that client never displayed. An absent tier
+    means KAS only, exactly as it did before the harness tier existed."""
+    from kiro_crew.agent_sdk import project_config_gate as gate
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, _checkout = layout
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    resp = await api_project_hooks_consent_put(
+        _request(body={"folder": str(repo), "enabled": True})  # no tier
+    )
+    assert resp.status == 200
+    assert consent.crew_choice(repo) == consent.ON  # the KAS choice is recorded
+    # The harness project config is NOT approved: the folder stays held for opencode.
+    assert gate.project_config_held(str(repo), "opencode") is True
+
+
+@pytest.mark.asyncio
+async def test_a_harness_put_without_a_valid_backend_is_refused(layout):
+    """A harness-tier write speaks for ONE gated backend; a harness PUT that names no
+    backend, or an unknown one, is a client/gateway mismatch -- refuse it with a 400
+    rather than fall through to a write that would approve every gated backend's config
+    at once (none of which any single card showed)."""
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+    no_backend = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True, "tier": "harness"})
+    )
+    assert no_backend.status == 400
+    bad_backend = await api_project_hooks_consent_put(
+        _request(
+            body={
+                "folder": str(checkout),
+                "enabled": True,
+                "tier": "harness",
+                "backend": "not-a-backend",
+            }
+        )
+    )
+    assert bad_backend.status == 400
 
 
 @pytest.mark.asyncio

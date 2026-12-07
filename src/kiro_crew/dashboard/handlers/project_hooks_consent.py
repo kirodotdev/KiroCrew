@@ -190,12 +190,12 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
     # below instead.
     shown = body.get("fingerprint") if isinstance(body, dict) else None
     # ``tier`` scopes the choice to the card the owner clicked: ``kas`` the folder's own
-    # agent hooks, ``harness`` its opencode / MiMo project config. ABSENT means all tiers
-    # -- an old client that sends no tier keeps today's behaviour. A tier that is PRESENT
-    # but not one this gateway knows is a client/gateway mismatch -- refuse it with a 400
-    # rather than silently fall through to all tiers. Every dashboard card (the KAS card
-    # included) now sends its own tier, so only an old non-dashboard caller relies on the
-    # absent-means-all path.
+    # agent hooks, ``harness`` its opencode / MiMo project config. Every dashboard card
+    # (the KAS card included) sends its own tier. ABSENT defaults to ``kas`` -- exactly
+    # what an absent tier meant before the harness tier existed -- so a legacy or
+    # stale-tab client that sends no tier approves ONLY the folder's KAS hooks, never its
+    # opencode / MiMo project config (which it was never shown). A tier that is PRESENT
+    # but not one this gateway knows is a client/gateway mismatch -- refuse it with a 400.
     tier_raw = body.get("tier") if isinstance(body, dict) else None
     # A non-string tier (``[]``, a number) is as malformed as an unknown string -- 400,
     # never a 500 from a membership test on an unhashable value.
@@ -204,7 +204,9 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
             {"error": f"tier must be one of {sorted(_KNOWN_TIERS)}", "code": _CODE_INVALID_BODY},
             status=400,
         )
-    tier = tier_raw  # None (absent) = all tiers; else the named tier
+    tier = (
+        tier_raw if tier_raw is not None else "kas"
+    )  # absent = KAS only, as before the harness tier
     # ``backend`` scopes a harness-tier choice to the one backend the card showed, so its
     # Turn on does not approve a sibling backend's unseen config; validated against the
     # gated set, and ignored unless the tier is ``harness``. The ``isinstance`` guard keeps
@@ -218,6 +220,18 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         if (tier == "harness" and isinstance(backend_raw, str) and is_gated_backend(backend_raw))
         else None
     )
+    # A harness-tier write speaks for exactly ONE gated backend and records only that
+    # backend's digest. Refuse a harness write that names no valid backend (400) rather
+    # than letting it fall through to a write that would approve every gated backend's
+    # config at once -- a card only ever showed one backend's files.
+    if tier == "harness" and backend is None:
+        return web.json_response(
+            {
+                "error": "a harness-tier choice must name a gated backend",
+                "code": _CODE_INVALID_BODY,
+            },
+            status=400,
+        )
     # The digest the card showed rides in ``prints`` -- the shared "digests its row
     # showed" field (a Claude turn-on names its settings-file digests the same way). For
     # the harness tier it is a single ``{backend: digest}`` entry, mirroring the stored

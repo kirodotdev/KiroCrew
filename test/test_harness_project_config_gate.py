@@ -340,6 +340,23 @@ def test_a_comma_inside_a_config_string_still_reasks(store, tmp_path):
     assert gate.project_config_held(str(repo), "opencode") is True  # a real edit still re-asks
 
 
+def test_the_card_counts_a_committed_submodule_within_the_one_cap(store, tmp_path):
+    """Opus: the card bounds ALL its rows with one `_MAX_NAMED` cap, committed submodules
+    included. A committed submodule is code the harness runs, so it must be named BEFORE
+    the cap (not appended after it, where a folder with 50+ plugin rows would drop it and
+    the `+N more` count would leave it out)."""
+    base = tmp_path / "repo"
+    # More plugin files than the cap, so the row list is cut and a `+N more` row is added.
+    plugin_paths = [base / ".opencode" / "plugin" / f"p{i}.js" for i in range(gate._MAX_NAMED + 20)]
+    gitlinks = [(base / ".opencode" / "node_modules" / "dep", "a" * 40)]
+    rows = gate._notice_rows(plugin_paths, gitlinks, "opencode")
+    assert len(rows) == gate._MAX_NAMED  # one cap governs the whole list, not two
+    whats = [w for w, _ in rows]
+    assert "submodule" in whats, "the committed submodule was dropped past the cap"
+    # The last row counts everything folded away, the submodule among the kept rows.
+    assert rows[-1][0] == "…" and rows[-1][1].startswith("+")
+
+
 def test_project_code_dirs_names_the_plugin_and_tool_dirs(store, tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -600,8 +617,8 @@ def test_a_committed_node_modules_file_is_hashed_and_reasks(store, tmp_path):
     # backend exists (some dev hosts) it fails closed to no data. opencode / MiMo are
     # ENFORCED, so a real session always has one -- but skip here when it is absent rather
     # than assert a behaviour the environment cannot produce.
-    _tracked, _gl, _incomplete = gate._tracked_node_modules_files(str(repo / ".opencode"))
-    if str(index) not in [str(p) for p in _tracked]:
+    scan = gate._git_tracked_scan(str(repo / ".opencode"))
+    if str(index) not in [str(p) for p in scan.node_modules_files]:
         pytest.skip("no sandbox backend for the gateway git scan on this host")
     assert gate.project_config_held(str(repo), "opencode") is True
     consent.set_choice(str(repo), True)

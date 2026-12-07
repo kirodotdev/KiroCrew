@@ -890,8 +890,10 @@ def set_choice(
     An ``on`` records the fingerprints of the tiers *tier* selects (an ``off`` drops
     them), so the owner approves only the code the card they clicked actually showed:
 
-    * ``tier=None`` -- both tiers, today's behaviour. An old client that sends no tier
-      keeps covering a folder's KAS hooks AND its harness project config in one choice.
+    * ``tier=None`` -- both tiers. No HTTP caller reaches this: the PUT handler maps an
+      absent tier to ``kas`` (an absent tier approves only the KAS hooks, as it did
+      before the harness tier existed), so this all-tiers shorthand is for in-process
+      callers only.
     * ``tier="kas"`` -- only the KAS folder-hooks fingerprint
       (:func:`hooks_fingerprint`).
     * ``tier="harness"`` -- the opencode / MiMo project-config fingerprints
@@ -909,13 +911,12 @@ def set_choice(
     folder kiro-cli trusts keeps its KAS hooks and a KAS turn-off does not drop a harness
     ``on``. A no-tier call still writes both.
 
-    Additive on purpose (keyword-only, defaulting to the old all-tiers behaviour), so
-    every caller that shares this writer keeps compiling and behaving as before until it
-    opts into a tier (the dashboard PUT sends one; a no-tier caller keeps all-tiers).
-    Each
-    tier still gates on its OWN fingerprint, so setting the shared folder choice ``on``
-    for one tier does not let the other load: the other's fingerprint is absent and its
-    consent check fails closed.
+    Additive on purpose (keyword-only), so every in-process caller that shares this
+    writer keeps compiling until it opts into a tier. Every HTTP PUT names a tier (the
+    handler defaults an absent one to ``kas``), so the all-tiers shorthand is never
+    reached from the trust boundary. Each tier still gates on its OWN fingerprint, so
+    setting the shared folder choice ``on`` for one tier does not let the other load: the
+    other's fingerprint is absent and its consent check fails closed.
 
     Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
     and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.

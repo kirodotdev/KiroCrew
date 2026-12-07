@@ -51,10 +51,16 @@ def _command_rows(rows: list[tuple[str, str]], redact: Any) -> list[dict[str, st
     """The read-only ``{when, command}`` rows for the card's "Show commands".
 
     Each command is redacted WHOLE before it is cut: a cut first could split a
-    credential so the redactor cannot recognise what is left of it.
+    credential so the redactor cannot recognise what is left of it. The row list is
+    sliced with the SAME :data:`~kiro_crew.agent_sdk.project_config_gate._MAX_NAMED`
+    bound that :func:`_notice_rows` capped on, not a separate literal: a second, larger
+    literal here would let rows the ``+N more`` summary already folded away reappear, or
+    rows it counted drop out.
     """
+    from kiro_crew.agent_sdk.project_config_gate import _MAX_NAMED
+
     out: list[dict[str, str]] = []
-    for what, detail in rows[:50]:
+    for what, detail in rows[:_MAX_NAMED]:
         shown = redact(detail)
         if len(shown) > _ROW_COMMAND_CHARS:
             shown = f"{shown[:_ROW_COMMAND_CHARS]}… (cut, {len(shown)} chars)"

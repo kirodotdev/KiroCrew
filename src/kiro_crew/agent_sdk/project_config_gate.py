@@ -287,16 +287,6 @@ def _git_tracked_scan(config_dir: str) -> _GitScan:
     return _GitScan(tracked, node_modules_files, gitlinks, False, True)
 
 
-def _tracked_node_modules_files(config_dir: str) -> tuple[list[Path], list[tuple[Path, str]], bool]:
-    """Git-TRACKED ``node_modules`` files, gitlinks and the incomplete flag for a config dir.
-
-    A thin view over :func:`_git_tracked_scan` for the committed-``node_modules`` set;
-    the scan also carries the full tracked set the caller uses to spot a local tool write.
-    """
-    scan = _git_tracked_scan(config_dir)
-    return scan.node_modules_files, scan.gitlinks, scan.incomplete
-
-
 def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[Path, str]], bool]:
     """Every present project config piece for *backend*: ``(files, gitlinks, cut)``.
 
@@ -834,14 +824,19 @@ class HeldHarnessConfig:
         return f"{text} (+{extra} more)" if extra > 0 else text
 
 
-def _notice_rows(paths: list[Path], backend: str) -> list[tuple[str, str]]:
+def _notice_rows(
+    paths: list[Path], gitlinks: list[tuple[Path, str]], backend: str
+) -> list[tuple[str, str]]:
     """Read-only ``(what, detail)`` rows naming what the held config would run.
 
-    Best-effort: each MCP server command parsed from a present ``*.json`` config, AND the
-    plugin files by path. The MCP-server rows come FIRST and the cap keeps room for them,
-    so a folder with many plugin files cannot push the server commands -- the highest-risk
-    thing the owner approves -- out of the notice. When the cap cuts the list, a final
-    ``(+N more)`` row says so, rather than silently hiding rows.
+    Best-effort: each MCP server command parsed from a present ``*.json`` config, each
+    committed submodule under a ``node_modules`` tree (code the harness runs, named with
+    its short recorded sha so a pull that moves it re-asks), AND the plugin files by path.
+    The MCP-server rows come FIRST and the submodule rows next, so the cap keeps room for
+    them and a folder with many plugin files cannot push the highest-risk things the owner
+    approves out of the notice. The ``(what, detail)`` rows -- submodules included -- are
+    counted BEFORE the single :data:`_MAX_NAMED` cap, so the final ``(+N more)`` row
+    counts everything it hides rather than leaving later-appended rows out of its number.
     """
     proj_dir = _PROJECT_DIR.get(backend, "")
     config_names = _PROJECT_FILES.get(backend, ())
@@ -871,7 +866,10 @@ def _notice_rows(paths: list[Path], backend: str) -> list[tuple[str, str]]:
                     server_rows.append(("mcp server", f"{name}: {detail}"))
             else:
                 server_rows.append(("config", str(p)))
-    rows = server_rows + plugin_rows
+    # A committed submodule under node_modules is code the harness would run; name it
+    # with its short recorded sha. Counted with the other rows BEFORE the cap below.
+    submodule_rows = [("submodule", f"{gp} @ {sha[:12]}") for gp, sha in gitlinks]
+    rows = server_rows + submodule_rows + plugin_rows
     if len(rows) > _MAX_NAMED:
         extra = len(rows) - (_MAX_NAMED - 1)
         rows = rows[: _MAX_NAMED - 1] + [("…", f"+{extra} more")]
@@ -905,14 +903,13 @@ def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
         and project_hooks_consent.harness_project_consented(work_dir, backend, digest)
     ):
         return None
-    # Name a committed submodule too, with its short recorded sha: it is code the harness
-    # would run, and a pull that moves it re-asks.
-    submodule_rows = [("submodule", f"{gp} @ {sha[:12]}") for gp, sha in gitlinks]
+    # Committed submodules are named inside _notice_rows (before its cap), so the card's
+    # "+N more" row counts them instead of leaving later-appended rows uncounted.
     return HeldHarnessConfig(
         folder=key,
         backend=backend,
         paths=[str(p) for p in paths] + [str(gp) for gp, _sha in gitlinks],
-        rows=_notice_rows(paths, backend) + submodule_rows,
+        rows=_notice_rows(paths, gitlinks, backend),
         blocked=blocked,
         digest=digest or "",
     )
