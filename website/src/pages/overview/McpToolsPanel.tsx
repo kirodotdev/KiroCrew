@@ -2,6 +2,15 @@ import type { ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
 import McpToolAlwaysAllow, { McpToolGrantsCount, McpToolGrantsNote } from './McpToolAlwaysAllow'
+import { offToolCount } from '../../lib/mcpToolOff'
+
+/** The `(N off)` note on a server's collapsed `N tools` button: the listed tools
+ *  its saved config turns off. Nothing when none is off. */
+export function McpToolsOffCount({ tools, disabledTools }: { tools: string[]; disabledTools: unknown }) {
+  const count = offToolCount(tools, disabledTools)
+  if (count === 0) return null
+  return <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count })}</span>
+}
 
 /** A server's open tool list: the full-width row under that server's row in the
  *  MCP Servers table, its tools in as many columns as the table is wide (one on
