@@ -1958,6 +1958,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A line can carry a text label, written as the standard JSON Canvas edge
+  `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
+  read, and an untouched label is written back as the file has it. The editor
+  starts one from the line's toolbar, Enter on a selected line, or a double-click
+  on the line, draws it as
+  a pill on the line, and the whole typed edit is one undo step.
+- The arrow keys nudge the selected, unlocked shapes to the next grid snap point
+  (half a grid cell) in that direction; a section carries the shapes it holds, as
+  in a drag. A nudge is ignored while a pointer drag is active or a modifier key
+  (Ctrl/Cmd, Alt, Shift) is held.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
