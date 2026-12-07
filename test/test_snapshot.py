@@ -1472,3 +1472,74 @@ class TestMergeRestoreLocksBeforePublish:
         monkeypatch.setattr(snapshot_mod.os, "close", _close)
         snapshot_mod._do_merge(snap, home, ["security"], allow_unpinned=bool(unpinnable_argv()))
         assert not (home / "telemetry_salt").exists()
+
+
+# ── Same-stamp publishes and a file as the output path ───────────────────────
+
+
+class TestPublishCollisions:
+    def test_two_runs_with_one_stamp_each_publish_a_whole_bundle(self, env, monkeypatch):
+        """Two snapshots in the same second each get their own bundle.
+
+        The temp file is unique per run and the final name is claimed with an
+        exclusive create, so the second run publishes under a ``-2`` suffix
+        instead of renaming over — or renaming away — the first run's work."""
+        _, _, _, tmp_path = env
+        out = tmp_path / "same-second"
+
+        class _OneSecond:
+            @staticmethod
+            def now(tz):
+                return datetime(2026, 12, 7, 3, 0, 0, tzinfo=tz)
+
+        monkeypatch.setattr(snapshot_mod, "datetime", _OneSecond)
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 0
+        assert snapshot_main([str(out)] + unpinnable_argv()) == 0
+
+        names = {p.name for p in out.glob("kirocrew-snapshot-*.tar.gz")}
+        assert names == {
+            "kirocrew-snapshot-20261207T030000Z.tar.gz",
+            "kirocrew-snapshot-20261207T030000Z-2.tar.gz",
+        }
+        for p in out.glob("kirocrew-snapshot-*.tar.gz"):
+            with tarfile.open(str(p)) as tar:
+                assert any(m.endswith("MANIFEST.json") for m in tar.getnames()), p.name
+        assert not list(out.glob(".kirocrew-snapshot-*")), "an in-flight temp survived"
+
+    def test_an_abandoned_empty_reservation_neither_takes_a_keep_slot_nor_is_pruned(
+        self, env, monkeypatch
+    ):
+        """A zero-byte claim left by an unclean death is not a backup: with
+        ``--keep 2`` the older REAL bundle survives in its slot, and the claim
+        itself is left alone — a live run mid-publish may still own it."""
+        _, _, _, tmp_path = env
+        out = tmp_path / "retention"
+        out.mkdir()
+        real_old = out / "kirocrew-snapshot-20201231T000000Z.tar.gz"
+        real_old.write_bytes(b"\x1f\x8b" + b"x" * 64)  # an old, non-empty bundle
+        reservation = out / "kirocrew-snapshot-20991231T235959Z.tar.gz"
+        reservation.touch()  # an abandoned claim, newest by its name stamp
+
+        assert snapshot_main([str(out), "--keep", "2"] + unpinnable_argv()) == 0
+
+        assert real_old.exists(), "retention pruned a restorable bundle in favor of a claim"
+        assert reservation.exists(), "retention deleted a claim a live run may own"
+        assert reservation.stat().st_size == 0
+
+    def test_an_output_path_that_is_a_file_is_refused_before_staging(
+        self, env, capsys, monkeypatch
+    ):
+        """A file as the output path is one printed line, not a staged tree
+        ending in a FileExistsError traceback."""
+        _, _, _, tmp_path = env
+        target = tmp_path / "bundle.tar.gz"
+        target.write_text("existing file")
+        staged: list[int] = []
+        monkeypatch.setattr(snapshot_mod, "_build_snapshot", lambda *a, **k: staged.append(1))
+
+        rc = snapshot_main([str(target)] + unpinnable_argv())
+
+        assert rc == 1
+        assert "is a file, not a directory" in capsys.readouterr().out
+        assert staged == [], "staging ran for a refused output path"
+        assert target.read_text() == "existing file"
