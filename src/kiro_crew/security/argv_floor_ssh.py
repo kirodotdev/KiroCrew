@@ -491,18 +491,12 @@ def _frame_verb_choices(
     matching, while the same glob as an operand, or a lone ``*``, is a file name.
     That test reads *run_globs*, *executed* plus the glued-split run positions.
     A ``case`` arm's pattern word (*case_patterns*) is never a verb.
-    An extglob that is an argument comes as the plain name it expands to, in place of
-    its token: the frame's words are never joined and split again.
     """
-    # Where bash runs an extglob, read on the UNMASKED tokens: inside a folded payload a
-    # separator rides as a control byte (``true\\x00``), which hides the program word after it.
-    extglob_run: "set[int] | None" = None
     for i, token in enumerate(tokens):
         if i in case_patterns:
             yield i, token, None, False
             continue
         verbs = _ssh_family_verbs(token)
-        glued_hit = as_plain_name = False
         # A live extglob (``@(ss|s\\))h``) lost its ``\\)`` at tokenization, so
         # ``_ssh_family_verbs`` cannot see the group that matches ``ssh``.  The
         # gate read the escape off the frame source into dequoted token-forms; a
@@ -522,31 +516,10 @@ def _frame_verb_choices(
                     hit = extglob_verb_tokens.get(_dequote_unquoted(word))
                     if hit:
                         verbs = hit
-                        glued_hit = True
                         break
-            # A command-word extglob (or the word a wrapper ``_executed_program_indices``
-            # steps over runs) keeps its verbs and its token. In any other position the
-            # walk reads this word as each ssh-family name it can expand to, at this index
-            # of these same tokens: ``ls @(ss|x)h 0`` reads as ``ls ssh 0`` and passes;
-            # ``find . -exec @(ss|x)h localhost`` reads as ``find . -exec ssh localhost``
-            # and is refused, as the plain spelling is. The words are never joined and
-            # split again, so a quoted separator in another word (``-name 'x ; echo'``)
-            # stays inside its word. A verb glued to a separator inside one token cannot
-            # be put back as one word, so it keeps counting as written (fail closed).
-            if verbs and not glued_hit and i not in run_globs:
-                if extglob_run is None:
-                    plain = [_unmask_separators(t) for t in tokens]
-                    extglob_run = _argv_rules._executed_program_indices(
-                        plain, None, glue_split=True
-                    )
-                as_plain_name = i not in extglob_run
         globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
         if globbed and i not in executed and token.endswith((";", "|")):
             verbs = ()
-        if as_plain_name and verbs:
-            for name in verbs:
-                yield i, name, name, False
-            continue
         glob_verb = (
             bool(verbs)
             and globbed
@@ -1230,18 +1203,7 @@ def _judge_ssh_to_self(
             # ``echo ssh localhost`` prints two words; it connects to nothing.
             if disqualified is None:
                 disqualified = _shell_normalizer._data_consumer_command_disqualified(tokens)
-            words, words_disqualified = tokens, disqualified
-            consumer = programs[i] in _shell_normalizer._DATA_CONSUMER_PROGRAMS
-            if disqualified and consumer and token != tokens[i]:
-                # An argument extglob read as the plain name it expands to. The group's own
-                # ``|`` may be what the frame's guards met, so they read the frame's words
-                # again with the name at this index. A frame they pass as written passes
-                # with the name too: the name adds no pipe and no script construct.
-                words = [*tokens[:i], token, *tokens[i + 1 :]]
-                words_disqualified = _shell_normalizer._data_consumer_command_disqualified(words)
-            if _data_consumer_exempt(
-                i, token, programs, words, command_disqualified=words_disqualified
-            ):
+            if _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified):
                 continue
             # Launched through xargs, the verb's REAL argv
             # arrives on stdin -- and a here-string puts that stdin in the
