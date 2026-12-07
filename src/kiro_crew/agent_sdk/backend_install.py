@@ -55,7 +55,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_SELF_SERVED_ACP,
-    COPILOT_VERIFIED_VERSION,
     POLICY_ID_BY_BACKEND,
     STRANDS_VERIFIED_VERSION,
     host_unservable_reason,
@@ -174,7 +173,7 @@ class BackendInstallState:
 
     ``found_version`` is non-empty only on a ``MISSING`` verdict whose binary DOES
     resolve but runs a release other than the one Crew verified (Copilot CLI's
-    pin): what is missing is that release, so the row names the release it found,
+    pin, OpenCode's major line): what is missing is that release, so the row names the release it found,
     and ``install_command`` installs the verified one.
 
     ``install_instructions`` is prose for an install no one-line command performs
@@ -384,8 +383,8 @@ def _probe_self_served(backend: str) -> BackendInstallState:
     launch = launch_for(backend)
     policy_id = _policy_id(backend)
     if acp_driver.self_served_resolves(backend):
-        # A release the handshake refuses is not installed in any sense that helps:
-        # every session would end at ``initialize``. So the row says MISSING, names
+        # A release the session start refuses is not installed in any sense that
+        # helps: every session would end before its first prompt. So the row says MISSING, names
         # the verified release as the absent component and carries the command that
         # installs it -- the same remedy a missing binary gets.
         found = acp_driver.self_served_wrong_version(backend)
@@ -394,7 +393,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
                 backend,
                 policy_id,
                 MISSING,
-                (f"{launch.binary} {COPILOT_VERIFIED_VERSION}",),
+                (f"{launch.binary} {acp_driver.self_served_verified_release(backend)}",),
                 acp_driver.self_served_install_command(backend),
                 found_version=found,
             )
