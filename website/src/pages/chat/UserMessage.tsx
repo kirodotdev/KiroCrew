@@ -34,6 +34,7 @@ import QuoteCard from './QuoteCard'
 import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import MessageActionMenuItems, { NO_ACTIONS, useMessageActionsFor } from '../../messageActions/MessageActionMenuItems'
 import { prependQuote, quoteBlock, readMessageQuote, stripQuoteBlock, type MessageQuote } from '../../chat-core/composer/messageQuote'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
@@ -203,6 +204,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // this bubble follows it, as AssistantMessage does.
   const timestamp = useChatSetting('showTimestamps') ? timestampProp : undefined
   const [editing, setEditing] = useState(false)
+  const moreLayer = useMenuOpensDialog()
   const ime = useImeGuard()
   const returnInsertsNewline = useReturnInsertsNewline()
   const [draft, setDraft] = useState(content)
@@ -800,7 +802,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const appActions = compactRow && !standIn && quotableContent.trim().length > 0 ? userRoleActions : NO_ACTIONS
   const moreHasItems = quoteInMore || canCopyLink || canPin || editInMore || appActions.length > 0
   const menuItems: MessageMenuItem[] = onQuoteMessage ? [
-    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown }] : []),
+    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown, movesFocus: true }] : []),
     // "Copy text", the words the reply's menus use, so the same action reads
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
@@ -1156,9 +1158,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 <MoreHorizontal size={14} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[210px]">
+            <DropdownMenuContent align="end" className="min-w-[210px]" onCloseAutoFocus={moreLayer.onCloseAutoFocus}>
               {quoteInMore && (
-                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={quoteShown}>
+                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={() => moreLayer.openLayer(quoteShown)}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     <Quote className="lucide-inline shrink-0" /><span>{i18nT('pages.chat.userMessage.quote_message')}</span>

@@ -6,6 +6,7 @@ import QuotedMark, { QUOTED_BTN_CLS } from './QuotedMark'
 import PinnedMark from './PinnedMark'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import MessageActionMenuItems, { useMessageActionsFor, useMessageActionsLoadFailed } from '../../messageActions/MessageActionMenuItems'
 import { copyRichToClipboard, copyToClipboard } from '../../utils/clipboard'
 import { markdownToCleanHtml, rangeToCleanHtml } from '../../components/markdown/richTextClipboard'
@@ -160,6 +161,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   const [rowCopiedRich, setRowCopiedRich] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const [overflowOpen, setOverflowOpen] = useState(false)
+  const overflowLayer = useMenuOpensDialog()
   const flashCopy = (set: (v: CopyOutcome) => void) => (ok: boolean) => {
     set(ok ? 'ok' : 'failed')
     setTimeout(() => set('idle'), 1500)
@@ -580,12 +582,12 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
             <MoreHorizontal size={14} />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" collisionPadding={forkWithHistory ? 8 : undefined} className={forkWithHistory ? 'min-w-[210px] max-w-[min(20rem,calc(100vw_-_1rem))]' : 'min-w-[210px]'}>
+        <DropdownMenuContent align="end" collisionPadding={forkWithHistory ? 8 : undefined} className={forkWithHistory ? 'min-w-[210px] max-w-[min(20rem,calc(100vw_-_1rem))]' : 'min-w-[210px]'} onCloseAutoFocus={overflowLayer.onCloseAutoFocus}>
           {/* Only when the row does not show Quote: More lists what the row
               lacks. The right-click menu is a separate surface with no row
               beside it, so it keeps Quote first on every reply. */}
           {quoteOffered && !quoteRow && (
-            <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="quote-message-menu-item" onSelect={quoteShown}>
+            <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="quote-message-menu-item" onSelect={() => overflowLayer.openLayer(quoteShown)}>
               <span className="flex items-center gap-2">
                 <Quote className="lucide-inline shrink-0" />
                 <span>{i18nT('pages.chat.assistantMessage.quote_message')}</span>
@@ -781,7 +783,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // (`yieldToSelection`). (A touch device never draws this menu: see
   // MessageContextMenu.)
   const quoteContextItems: MessageMenuItem[] = quoteOffered ? [
-    { id: 'quote', label: i18nT('pages.chat.assistantMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown },
+    { id: 'quote', label: i18nT('pages.chat.assistantMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown, movesFocus: true },
     // A refused write from a menu that has closed leaves no icon to flip, so it
     // also raises the row's ErrorNotice (the same surface Copy uses).
     ...(messageTs && slotKey ? [{ id: 'copy-link', label: i18nT('pages.chat.assistantMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: () => { copySessionLink(slotKey, slotTitle, messageTs, mode).then(ok => { flashCopy(setLinkCopied)(ok); if (!ok) setCopyFailed(true) }, () => { flashCopy(setLinkCopied)(false); setCopyFailed(true) }) } }] : []),

@@ -60,6 +60,7 @@ import { isHiddenReplyAt } from '../../../app-sdk/turnPolicyBlock'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
+import { revealComposerIn } from '../composerFocus'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated, wantsDictationNote, withDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type AnnouncementTail } from '../../../hooks/useTranscriptAnnouncement'
@@ -210,7 +211,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const [rewindTs, setRewindTs] = useState<string | null>(null)
   // Quote, as in the local chat: a staged whole message rides the next send
   // as its block plus `meta.quote`. Text only, so it works on the peer.
-  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key) })
+  const rootRef = useRef<HTMLDivElement>(null)
+  const revealCrewComposer = useCallback(() => revealComposerIn(rootRef.current), [])
+  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key), revealComposer: revealCrewComposer })
   // The two editors' voice keys, as the Composer below names them, so the
   // dictation record (`dictationProvenance`) follows the box it was spoken into.
   const draftVoiceKey = crewWindowSlot(instanceId, key)
@@ -540,7 +543,6 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     instanceId, slotKey: crewWindowSlot(instanceId, key), slotPath, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle,
   })
   const agentMode = useCrewWindowAgentMode({ instanceId, slotKey: key, slotPath, name, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle })
-  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const root = rootRef.current
     const cover = root?.closest('[data-crew-cover]')
