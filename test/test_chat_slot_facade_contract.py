@@ -81,6 +81,7 @@ _TO_DICT_KEYS = (
     "unread_ts",
     "unread_failed",
     "waiting_for_input",
+    "last_conv_role",
     "needs_input",
     "needs_full_chat",
     "interrupted",

@@ -1003,6 +1003,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "continuations discarded. Approved links' token values are redacted too.",
     ),
     (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "

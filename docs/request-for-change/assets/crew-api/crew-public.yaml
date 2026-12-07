@@ -3,8 +3,8 @@ info:
   title: Crew API · Public
   version: 1.0.0-draft
   description: |
-    Public tier of the Crew API: third-party apps call it with a delegated credential. 48 operations:
-    18 in phase 1a, 13 in phase 1b, 14 in phase 2 and 3 in phase 3.
+    Public tier of the Crew API: third-party apps call it with a delegated credential. 49 operations:
+    18 in phase 1a, 14 in phase 1b, 14 in phase 2 and 3 in phase 3.
     Design and rationale: docs/request-for-change/rfc-crew-api.md.
 
     - Versioning: the major version is in the path (/v1). The minor version is the Crew-API-Version
@@ -18,7 +18,8 @@ info:
       firstPartySession (the user) may call every Public operation and holds every scope.
     - Ownership: a delegated credential sees and changes only the conversations, artifacts, files,
       schedules and workflow runs tagged with its own grant. Anything else is 404, so the app cannot
-      learn that it exists.
+      learn that it exists. Two scopes read something of the user's that no grant created: bots:read
+      reads the Bots the user ticked, and chats:list lists the user's chats as metadata.
     - Quota: every response to a delegated-credential request, success or failure, carries
       X-Crew-Quota-*. Operations that spend credits share one grant quota and are watched by the
       gateway's monitor. The embed-only /v1/crew/approvals/{id}/decision carries no quota headers.
@@ -39,7 +40,7 @@ info:
       in the RFC).
     - Streaming: for text/event-stream, x-crew-sse-data gives the shape of each data line and
       x-crew-sse-events lists the event types (OpenAPI 3.1 has no item schema for SSE).
-    - Gateway routes outside these 48 (control plane, embed page, site connection, approval page,
+    - Gateway routes outside these 49 (control plane, embed page, site connection, approval page,
       local authorization) are listed in the RFC.
   license:
     name: Apache-2.0
@@ -71,6 +72,8 @@ tags:
   description: Knowledge base
 - name: bots
   description: Bot
+- name: chats
+  description: The user's chats
 - name: memory
   description: Memory
 - name: models
@@ -2142,6 +2145,203 @@ paths:
         or grant_wakes in the error body. A Bot outside the grant''s Bot range is 404. The turn''s usage is in the
         bot.turn.completed event.'
       x-crew-stability: preview
+  /v1/crew/chats:
+    get:
+      operationId: get_v1_crew_chats
+      summary: List the user's chats, metadata only
+      tags:
+      - chats
+      security:
+      - delegatedCredential:
+        - chats:list
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: after
+        in: query
+        required: false
+        description: Not supported in this version. Supplying after returns 400 invalid_request.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Not supported in this version. The whole list is returned; supplying limit returns 400
+          invalid_request.
+        schema:
+          type: integer
+      - name: order
+        in: query
+        required: false
+        description: 'desc (default): newest first by created_at, then id. asc: oldest first.'
+        schema:
+          enum:
+          - asc
+          - desc
+      - name: instance
+        in: query
+        required: false
+        description: Only the chats of these Kiro Crews, each an id from the answer's instances. May repeat. An id
+          outside the list is 404 instance_not_found.
+        schema:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        style: form
+        explode: true
+      - name: If-None-Match
+        in: header
+        required: false
+        description: The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            ETag:
+              description: A weak validator of the whole list the caller may see, after every filter.
+              schema:
+                type: string
+            Cache-Control:
+              description: private, no-cache
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatList
+        '304':
+          description: Not modified. The If-None-Match header names this answer's ETag; no body.
+          headers:
+            ETag:
+              description: The same validator.
+              schema:
+                type: string
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified
+            app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard
+            caller. Carries X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                insufficient_scope:
+                  summary: Missing scope; the message names it.
+                  value:
+                    error:
+                      type: permission_error
+                      code: insufficient_scope
+                      message: Missing scope; the message names it.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                grant_paused:
+                  summary: This grant is paused and the user has to resume it; do not retry automatically.
+                  value:
+                    error:
+                      type: permission_error
+                      code: grant_paused
+                      message: This grant is paused and the user has to resume it; do not retry automatically.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                owner_only:
+                  summary: The caller is neither an app credential that holds chats:list nor the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is neither an app credential that holds chats:list nor the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          description: '404: instance_not_found, an instance value that names no Kiro Crew of this list. Carries
+            X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                instance_not_found:
+                  summary: No Kiro Crew of this list has that id.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: instance_not_found
+                      message: No Kiro Crew of this list has that id.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: chats:list
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/slot_list_pass.py (shared_slot_list; the sidebar's slot rows, of which a row keeps only
+        the ChatSummary fields)
+      x-crew-coverage: done
+      description: 'The user''s live dashboard chats as metadata: never a message, a preview, an option, a tool''s
+        label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user''s
+        live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or
+        temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a
+        POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed
+        chat''s transcript are never listed. On a Kiro Crew where Shared Crew runs, only
+        the chats whose recorded creator is the person who approved the grant. (3) A chat''s title is written from
+        its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while
+        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) The whole
+        list is returned, newest first by default, by created_at, then id; has_more is always false. Paging is not
+        supported in this version: after and limit return 400 invalid_request. (5) One weak ETag covers the whole
+        list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant.
+        (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET
+        /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope''s terms
+        were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403
+        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app.'
+      x-crew-stability: preview
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts
@@ -3855,6 +4055,8 @@ x-crew-scopes:
   bots:create: Create helper Bots such as a secretary or a reviewer (POST /v1/crew/bots). The prompt and tools come
     from a template in the manifest and the owner picks the model; needs the entitlement bots.create (unchecked
     by default)
+  chats:list: List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps'
+    chats and channel chats are never listed (unchecked by default)
   artifacts:read: Read this grant's artifacts and comments
   artifacts:write: Write this grant's artifacts and comments
   notifications:send: Notify the user (dashboard bell only; 10 per hour per grant by default)
