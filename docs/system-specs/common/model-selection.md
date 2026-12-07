@@ -151,13 +151,17 @@ model, engine catalog). After its drain, KAS's managed-MCP start step
 `settle_kas_model_select`: on an engine known to send the select late
 (`kas_engine_features.engine_sends_model_select_late`: the bundle route at 0.66.117
 or later; the relay route's engine version is unknown), while the select is still
-missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s) until the select
-is in, then runs the pooled check below on it, whether the drain or this wait read
-it, before any prompt. The pooled check asks that select
-one question: is the session on an `auto` the select does not list? If so it moves
-to a listed id. The select never becomes the session's advertised list, so the
-picker's entitlement narrowing and the explicit-pick guard are unchanged for KAS,
-and a concrete model the session already runs is never moved off.
+missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s, or the caller's
+`wait_secs`) until the select is in, then runs the pooled check below on it, whether
+the drain or this wait read it, before any prompt. The engine builds the select from
+its own model-list call, so behind a slow list call it comes seconds later, past
+that bound (measured on 0.66.117 with the list answered after 6 s: no select in the
+`session/new` answer, the full one in a `config_option_update` at 6 s). The pooled
+check asks that select one question: is the session on an `auto` the select does
+not list? If so it moves to a listed id. The select never becomes the session's
+advertised list, so the picker's entitlement narrowing and the explicit-pick guard
+are unchanged for KAS, and a concrete model the session already runs is never moved
+off.
 
 The select answers one more question, at the wire: is the pin `set_model` is about
 to send listed? KAS accepts any id on `session/set_config_option` and then fails
@@ -209,7 +213,15 @@ select (`select_lists_only_its_current_model`: one entry, not `auto`, equal to i
 earlier response gave and `record_catalog` does not record it, as for a response
 with no select. A reopened chat therefore judges no pin before the turn: a pin the
 engine does not serve fails that turn with `InvalidModelError`, and every other pick
-switches the live session.
+switches the live session. The bundled engine gives a reopened chat one more such
+answer: a `session/load` on an engine process whose model list has not landed yet
+(behind a slow list call) answers with `auto` alone, and the full list follows in a
+`config_option_update`. So an `auto`-only select never replaces rows recorded for the
+same account that name a concrete model (`kas_model_catalog.rows_name_a_model`); on a
+cold catalog, or for another account, it records as before, and the picker reads such
+rows again (the cold-read bullet below). An account whose served list really shrinks
+to `auto` alone keeps the earlier rows until the gateway restarts; a pick of one of
+them then fails at the wire.
 
 Auto is a value KAS takes like any other, though it advertises no list to find it
 in. `AcpSessionHandle.set_model("auto")` on KAS sends it through
@@ -808,11 +820,17 @@ its own once the cache refreshes with a list that carries it.
   configured default until that backend advertises its choices.
 - A cold read does not wait for a chat. When `/api/models` answers cold for the
   configured harness (an advertised-selection backend with nothing cached, or the
-  KAS bundle route with no recording for the signed-in account),
+  KAS bundle route with no recording for the signed-in account, or one whose rows
+  name `auto` alone, `kas_model_catalog.rows_name_a_model`: served as they are, and
+  read again because a reopened chat's answer from before the engine's list landed
+  looks the same),
   `dashboard/handlers/models_cold_probe.start_cold_model_probe` opens one
   throwaway background session on the shared runtime (`get_bg_session`, then
   `destroy`) in a background task, and the request answers at once. Its
-  `session/new` fills the list through the same capture a chat session uses, and
+  `session/new` fills the list through the same capture a chat session uses (on
+  KAS's bundle route it first waits, `COLD_PROBE_SELECT_WAIT_SECS`, the engine's own
+  30 s model-list bound, for a select the engine sends after the answer, since a
+  session destroyed before it lands records nothing), and
   a `models_changed` frame (tier 0, empty payload) makes every dashboard re-read
   `['available-models']`. Nothing persistent is registered, so a later harness
   switch finds no leftover background entry. One probe runs at a time, at most

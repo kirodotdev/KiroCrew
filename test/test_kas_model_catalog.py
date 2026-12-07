@@ -238,6 +238,20 @@ class TestRecording:
         assert catalog.record_catalog({"sessionId": "s"}, ACP_BACKEND_KAS, identity=_ID) is False
         assert _recorded() is not None
 
+    def test_an_auto_only_select_does_not_replace_the_accounts_models(self):
+        """A reopened chat on an engine whose model list has not landed answers
+        ``session/load`` with ``auto`` alone; the account's recorded list stays, and
+        an ``auto``-only select still records on a cold catalog or for another account."""
+        full = _select([_option("auto"), _option("m-1")])
+        auto_only = _select([_option("auto")])
+        assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity=_ID) is False
+        assert [r["model_name"] for r in _recorded() or []] == ["auto", "m-1"]
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity="account-b") is True
+        assert catalog.recorded_catalog_snapshot("account-b") == [
+            {"model_id": "auto", "model_name": "auto", "display_name": "auto", "description": ""}
+        ]
+
     def test_the_reader_gets_a_copy(self):
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
         first = _recorded()
