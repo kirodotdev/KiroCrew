@@ -218,7 +218,7 @@ from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
     _copy_notifications,
     _do_merge,
 )
-from kiro_crew.snapshot_order import newest_first
+from kiro_crew.snapshot_order import local_bundles, newest_first
 from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     NamedStoresInUse,
     RollbackIncomplete,
@@ -761,7 +761,7 @@ def snapshot_main(
         if not out.is_dir():
             print(f"No snapshots found in {out}")
             return 0
-        snaps = newest_first(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+        snaps = newest_first(local_bundles(out))
         for s in snaps:
             print(s)
         if not snaps:
@@ -965,7 +965,7 @@ def snapshot_main(
     # from off-host storage is not newer than the one this run just wrote. That
     # bundle holds the first slot whatever the others say, so a clock set back
     # after a future-stamped run cannot prune it either.
-    others = [p for p in out.glob("kirocrew-snapshot-*.tar.gz") if p.name != outfile.name]
+    others = [p for p in local_bundles(out) if p.name != outfile.name]
     snaps = [outfile, *newest_first(others)]
     # A run that could not carry something it was asked to does not prune by age alone:
     # with `--keep 1` an incomplete bundle would delete the last complete one. An older
@@ -997,7 +997,7 @@ def snapshot_main(
             + ", ".join(_safe_name(p.name) for p in held)
         )
 
-    remaining = len(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+    remaining = len(local_bundles(out))
     print(f"📦 Snapshots in {out}: {remaining} (keep={args.keep})")
     # Opt-in only. The same predicate that held the prune decides the exit, so a caller
     # never has to re-classify `skipped` reasons itself.

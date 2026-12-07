@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import io
+import os
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -221,3 +222,55 @@ def test_a_symlink_planted_at_the_bundle_name_is_neither_replaced_nor_followed(
     assert published == out / "kirocrew-snapshot-x-2.tar.gz"
     assert published.read_bytes() == b"bundle"
     assert planted.is_symlink() and victim.read_bytes() == b"kept"
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="root ignores directory modes")
+@pytest.mark.parametrize("tier", ["default", "hard-link", "claimed-rename"])
+def test_an_output_folder_without_read_permission_still_gets_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    out = tmp_path / "drop-box"
+    out.mkdir()
+    tmp = out / ".kirocrew-snapshot-x.tmp"
+    tmp.write_bytes(b"bundle")
+    _take_publish_tier(monkeypatch, tier)
+    out.chmod(0o300)  # write and search only, as a drop box is
+    try:
+        published = snapshot_build._publish_without_replacing(tmp, out, "kirocrew-snapshot-x")
+    finally:
+        out.chmod(0o700)
+
+    assert published == out / "kirocrew-snapshot-x.tar.gz"
+    assert published.read_bytes() == b"bundle"
+    assert not tmp.exists()
+
+
+def test_an_empty_claim_left_by_a_killed_run_is_not_counted_as_a_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / "workspace").mkdir(parents=True)
+    (home / "workspace" / "note.md").write_text("note\n", encoding="utf-8")
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    out = tmp_path / "snapshots"
+    out.mkdir()
+    older = out / "kirocrew-snapshot-20261201T030000Z.tar.gz"
+    with tarfile.open(older, "w:gz"):
+        pass
+    # What a run killed between its exclusive claim and its rename leaves behind.
+    claim = out / "kirocrew-snapshot-20261206T030000Z.tar.gz"
+    claim.touch()
+    monkeypatch.setattr(snapshot, "datetime", _SameSecond)
+
+    assert _main(monkeypatch, "snapshot", str(out), "--keep", "2") == 0
+
+    # The new bundle and the older real one fill the two slots; the claim takes none.
+    assert older.exists()
+    assert claim.exists() and claim.stat().st_size == 0
+    listed = io.StringIO()
+    monkeypatch.setattr(cli.sys, "argv", ["kirocrew", "snapshot", str(out), "--list"])
+    with contextlib.redirect_stdout(listed):
+        with contextlib.suppress(SystemExit):
+            cli.main()
+    assert claim.name not in listed.getvalue()
+    assert older.name in listed.getvalue()

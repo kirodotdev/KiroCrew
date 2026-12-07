@@ -33,3 +33,21 @@ def newest_first(paths: list[Path]) -> list[Path]:
         return (made.replace(tzinfo=timezone.utc).timestamp(), mtime)
 
     return sorted(paths, key=age, reverse=True)
+
+
+def local_bundles(out: Path) -> list[Path]:
+    """The bundles in *out* that ``--list`` and ``--keep`` count, in no set order.
+
+    A zero-byte ``.tar.gz`` is never a bundle: it is the name a publish claimed on a
+    filesystem with neither a no-replace rename nor hard links, left behind when the
+    run was killed before its rename. Counting it would let ``--keep`` prune a real
+    restore point in its place.
+    """
+    bundles = []
+    for path in out.glob("kirocrew-snapshot-*.tar.gz"):
+        try:
+            if path.lstat().st_size > 0:
+                bundles.append(path)
+        except FileNotFoundError:
+            continue
+    return bundles

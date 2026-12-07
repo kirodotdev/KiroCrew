@@ -12,6 +12,7 @@ The pinned copy, the consistent SQLite capture and the bundle format live in
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -505,16 +506,22 @@ def _build_snapshot(
         # file, and the first to publish would publish the other's half-written bytes.
         out.mkdir(parents=True, exist_ok=True)
         tmp_tar = out / f".{name}.{uuid4().hex}.tar.gz.tmp"
+        # The archive can hold sel_hmac.key, so it is created empty and owner-only and
+        # locked down BEFORE its first byte. restrict_to_owner fails loud (chmod_safe
+        # would swallow OSError), so a failure publishes nothing. A same-directory link
+        # or rename keeps the Windows owner-only ACE.
+        create = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp_tar, create | getattr(os, "O_BINARY", 0), 0o600)
         try:
-            with tarfile.open(str(tmp_tar), "w:gz") as tar:
-                tar.add(str(stage), arcname=arcname, filter=_data_filter)
-            # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
-            # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
-            # would swallow OSError), so a failure publishes nothing. A same-directory
-            # link or rename keeps the Windows owner-only ACE.
             platform_compat.restrict_to_owner(str(tmp_tar))
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                with tarfile.open(fileobj=handle, mode="w:gz") as tar:
+                    tar.add(str(stage), arcname=arcname, filter=_data_filter)
             outfile = _publish_without_replacing(tmp_tar, out, name)
         except BaseException:
+            if fd >= 0:
+                os.close(fd)
             tmp_tar.unlink(missing_ok=True)
             raise
     return outfile
@@ -549,10 +556,17 @@ def _move_to_absent_name(tmp: Path, target: Path) -> None:
     if platform_compat.IS_WINDOWS:
         os.rename(tmp, target)
         return
+    parent_fd = -1
     if platform_compat.RENAME_NOREPLACE_AVAILABLE:
         # The folder may be a symlink the user chose (a backup disk); only the entry
-        # names inside it are never followed.
-        parent_fd = os.open(os.fspath(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        # names inside it are never followed. A folder the user may write but not list
+        # (mode 0300, a drop box) cannot be opened for reading: the hard link below
+        # needs only write and search permission.
+        with contextlib.suppress(PermissionError):
+            parent_fd = os.open(
+                os.fspath(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+    if parent_fd >= 0:
         try:
             platform_compat.rename_noreplace(
                 tmp.name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd

@@ -320,7 +320,7 @@ def test_a_workspace_dir_that_cannot_place_does_not_end_the_snapshot(tmp_path, m
     out = tmp_path / "out"
     older = out / "kirocrew-snapshot-20200101T000000Z.tar.gz"
     out.mkdir()
-    older.write_bytes(b"")
+    older.write_bytes(b"bundle")  # a zero-byte file is not a bundle
     gone = "~kirocrew-no-such-user/project"
     (home / "config.json").write_text(json.dumps({"workspaces": {"gone": {"dir": gone}}}))
     # Windows guesses a profile folder for an unknown `~user` instead of raising, so the

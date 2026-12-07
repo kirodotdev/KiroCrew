@@ -21,7 +21,7 @@ _OLD = "kirocrew-snapshot-20200101T000000Z.tar.gz"
 
 
 def _touch(path: Path, mtime: float) -> Path:
-    path.write_bytes(b"")
+    path.write_bytes(b"bundle")  # a zero-byte file is not a bundle
     os.utime(path, (mtime, mtime))
     return path
 
