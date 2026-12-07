@@ -6,7 +6,7 @@
  * A teammate gets an owner-only notice in place of the "off" card's switch.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { screen, waitFor, cleanup } from '@testing-library/react'
+import { screen, waitFor, within, cleanup } from '@testing-library/react'
 import { api, ApiError } from '../api/client'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { renderWithProviders } from './helpers'
@@ -42,6 +42,30 @@ describe('RemoteCrewPanel with remote crew management off', () => {
     expect(await screen.findByText('Remote Crew is off')).toBeInTheDocument()
     expect(await screen.findByTestId('shared-crews-card')).toBeInTheDocument()
     expect(screen.getByTestId('shared-crew-row')).toHaveTextContent('Platform team')
+  })
+
+  it('lists the person\'s own relay Crews under My Crews, not under Shared with me', async () => {
+    managementOff()
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(async () => ({ ok: true })) }
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [
+        {
+          endpointId: 'ep-1', name: 'Platform team', crewType: 'TEAM', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-1.relay.example',
+        },
+        {
+          endpointId: 'ep-2', name: 'Dev box', crewType: 'PERSONAL', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-2.relay.example',
+        },
+      ],
+    })
+    renderWithProviders(<RemoteCrewPanel />)
+    expect(await screen.findByText('Remote Crew is off')).toBeInTheDocument()
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    expect(within(mine).getByText('Dev box')).toBeInTheDocument()
+    const shared = screen.getByRole('region', { name: 'Shared with me' })
+    expect(within(shared).getByText('Platform team')).toBeInTheDocument()
+    expect(within(shared).queryByText('Dev box')).not.toBeInTheDocument()
   })
 
   it('leaves the Shared Crews card hidden while the relay viewer is off (the route 404s)', async () => {

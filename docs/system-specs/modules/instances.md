@@ -1332,10 +1332,15 @@ modal:
 
 - **My Crews** — every crew this gateway added or launched, and a launch still
   creating its machine. The header carries the count, Refresh and **+ Add Crew**.
-- **Shared with me** — the Shared Crews this person can open over the relay
+  The person's own relay Crews are rows here too (`MyRelayCrewsList`): a
+  `PERSONAL` Crew is one of their machines hosting on their own Kiro sign-in, so
+  no admin shared it. The count includes them.
+- **Shared with me** — the Team Crews this person can open over the relay
   (`SharedCrewsCards`, the list behind the header switcher's Remote Crews
   group, in the desktop app and a browser alike); hidden while the relay viewer
-  is off.
+  is off. While remote crew management is off the page draws no My Crews
+  section, so `SharedCrewsCards` draws a My Crews section of its own above this
+  one for the `PERSONAL` Crews, shown only when there is one.
 - **Settings** — **Auto-connect crews** and the default destination crew.
   The personal **Remote Control** card (Turn off) sits below it, at the foot
   of the page: Settings > Advanced is not routed, so it cannot move there.

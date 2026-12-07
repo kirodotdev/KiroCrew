@@ -2351,8 +2351,9 @@ the source from the `transport` its window relays with each tab (`HostTab`); a
 window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
-shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The relay rows leave out the personal Crew this gateway
+shows its raw value with no icon. The relay rows on Remote Crew read the
+same two type strings: its My Crews section lists the `PERSONAL` ones and its
+"Shared with me" section every other one. The relay rows leave out the personal Crew this gateway
 itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
 endpoint ID is the one this Crew's lease named
 (`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,

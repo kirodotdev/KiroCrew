@@ -5,7 +5,7 @@
  * through the desktop bridge with the endpoint ID only, and the console link.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { act, screen, waitFor, cleanup } from '@testing-library/react'
+import { act, screen, waitFor, within, cleanup } from '@testing-library/react'
 import { RELAY_VIEWER_CREWS_KEY } from '../hooks/useRelayViewerCrews'
 import userEvent from '@testing-library/user-event'
 import { api, ApiError, type RelayCrewEntry } from '../api/client'
@@ -122,20 +122,60 @@ describe('SharedCrewsCards', () => {
       ],
     })
     renderWithProviders(<SharedCrewsCards />)
-    expect(await screen.findByRole('region', { name: 'Shared with me' })).toBeInTheDocument()
-    expect(screen.getByText('Shared Crews are managed by your admin in the AWS Management Console.')).toBeInTheDocument()
-    const rows = screen.getAllByTestId('shared-crew-row')
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toHaveTextContent('Platform team')
-    expect(rows[0]).toHaveTextContent('Shared')
-    expect(rows[1]).toHaveTextContent('Private')
-    expect(rows[1]).toHaveAttribute('aria-disabled', 'true')
+    const shared = await screen.findByRole('region', { name: 'Shared with me' })
+    expect(within(shared).getByText('Shared Crews are managed by your admin in the AWS Management Console.')).toBeInTheDocument()
+    const sharedRows = within(shared).getAllByTestId('shared-crew-row')
+    expect(sharedRows).toHaveLength(1)
+    expect(sharedRows[0]).toHaveTextContent('Platform team')
+    expect(sharedRows[0]).toHaveTextContent('Shared')
+    const mine = screen.getByRole('region', { name: 'My Crews' })
+    const myRows = within(mine).getAllByTestId('shared-crew-row')
+    expect(myRows).toHaveLength(1)
+    expect(myRows[0]).toHaveTextContent('Quiet shift')
+    expect(myRows[0]).toHaveTextContent('Private')
+    expect(myRows[0]).toHaveAttribute('aria-disabled', 'true')
 
     const u = userEvent.setup()
     await u.click(screen.getByRole('button', { name: 'Open Quiet shift' }))
     expect(open).not.toHaveBeenCalled()
     await u.click(screen.getByRole('button', { name: 'Open Platform team' }))
     expect(open).toHaveBeenCalledWith('ep-1')
+  })
+
+  it('lists the person\'s own Crews under My Crews, not under Shared with me', async () => {
+    const open = withBridge()
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({ endpointId: 'ep-9', name: 'Dev box', crewType: 'PERSONAL' })],
+    })
+    renderWithProviders(<SharedCrewsCards />)
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    expect(within(mine).getByTestId('shared-crew-row')).toHaveTextContent('Dev box')
+    // My Crews carries no admin note: nobody shared these.
+    expect(within(mine).queryByText(/managed by your admin/)).not.toBeInTheDocument()
+    const shared = screen.getByRole('region', { name: 'Shared with me' })
+    expect(within(shared).queryByText('Dev box')).not.toBeInTheDocument()
+    expect(within(shared).getByTestId('shared-crews-empty')).toBeInTheDocument()
+
+    await userEvent.setup().click(within(mine).getByRole('button', { name: 'Open Dev box' }))
+    expect(open).toHaveBeenCalledWith('ep-9')
+  })
+
+  it('shows no My Crews section when no Crew is the person\'s own', async () => {
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({})] })
+    renderWithProviders(<SharedCrewsCards />)
+    expect(await screen.findByRole('region', { name: 'Shared with me' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'My Crews' })).not.toBeInTheDocument()
+  })
+
+  it('leaves the person\'s own Crews to the page when it lists them in its own My Crews', async () => {
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({}), crew({ endpointId: 'ep-9', name: 'Dev box', crewType: 'PERSONAL' })],
+    })
+    renderWithProviders(<SharedCrewsCards withMyCrews={false} />)
+    const shared = await screen.findByRole('region', { name: 'Shared with me' })
+    expect(within(shared).getAllByTestId('shared-crew-row')).toHaveLength(1)
+    expect(screen.queryByRole('region', { name: 'My Crews' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Dev box')).not.toBeInTheDocument()
   })
 
   it('records an opened Crew as seen and clears its New mark from the shared list', async () => {

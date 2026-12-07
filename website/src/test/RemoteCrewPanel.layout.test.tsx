@@ -134,6 +134,31 @@ describe('Remote Crew sections', () => {
     expect(within(settings).getByTestId('default-destination-crew')).toBeInTheDocument()
     expect(within(mine).queryByTestId('default-destination-crew')).not.toBeInTheDocument()
   })
+
+  it('lists the person\'s own relay Crews in the one My Crews section, and Team Crews under Shared with me', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(async () => ({ ok: true })) }
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [
+        {
+          endpointId: 'ep-1', name: 'Platform Team', crewType: 'TEAM', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-1.relay.example',
+        },
+        {
+          endpointId: 'ep-2', name: 'Dev box', crewType: 'PERSONAL', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-2.relay.example',
+        },
+      ],
+    } as never)
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    expect(await within(mine).findByText('Dev box')).toBeInTheDocument()
+    expect(within(mine).getByText('build-farm')).toBeInTheDocument()
+    expect(screen.getAllByRole('region', { name: 'My Crews' })).toHaveLength(1)
+    const shared = screen.getByRole('region', { name: 'Shared with me' })
+    expect(within(shared).getByText('Platform Team')).toBeInTheDocument()
+    expect(within(shared).queryByText('Dev box')).not.toBeInTheDocument()
+  })
 })
 
 describe('Add Crew modal', () => {

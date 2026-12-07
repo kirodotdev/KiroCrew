@@ -7,9 +7,11 @@
  *      gateway job, drawn as a "Setting up" row). Cloud-launched crews are told
  *      apart from hand-added ones by correlating each SSM instance's target id
  *      with a launch job's `instance_id`, so cloud rows can offer the cloud
- *      lifecycle (Stop / Delete-by-tag) that a plain tunnel row cannot.
+ *      lifecycle (Stop / Delete-by-tag) that a plain tunnel row cannot. The
+ *      person's own relay Crews (`PERSONAL`, their machines on their own Kiro
+ *      sign-in) are listed here too (`MyRelayCrewsList`).
  *   2. "Shared with me" — the Shared Crews this person can open over the relay
- *      (`SharedCrewsCards`).
+ *      (`SharedCrewsCards`), Team Crews only.
  *   3. "Settings" — Auto-connect crews and the default destination crew.
  *
  * "+ Add Crew" opens a modal with two choices: "Set up a new Crew" (an AWS
@@ -31,7 +33,9 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import SharedCrewsCards from '../../components/SharedCrewsCards'
+import SharedCrewsCards, { MyRelayCrewsList, isPersonalRelayCrew } from '../../components/SharedCrewsCards'
+import { useRelayViewerCrews } from '../../hooks/useRelayViewerCrews'
+import { isEmbeddedPane } from '../../lib/embedded'
 import { subscribeRemoteCrewPanelAdd } from '../../components/remoteCrewsWindowStore'
 import {
   Server,
@@ -411,6 +415,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   }, [openAdd, disabled, addOpen, onAddClosed])
   // The relay answers every remote caller `instances_disabled`, and the switch is the host's own config.
   const { notOwner } = useViewerIsNotOwner()
+  // The person's own relay Crews (PERSONAL) are rows of My Crews, not of Shared
+  // with me: the same cached list SharedCrewsCards reads.
+  const relayCrews = useRelayViewerCrews(!isEmbeddedPane())
+  const relayMine = relayCrews.hidden ? 0 : relayCrews.crews.filter(isPersonalRelayCrew).length
   // Any OTHER failure is a load error, not "you have no crews": rendering the
   // empty state over it would tell the user their crews are gone.
   // Both queries gate the crew list: a row's cloud-vs-manual identity comes from the
@@ -1498,7 +1506,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
 
       <CrewSection
         label={i18nT('pages.settings.remoteCrewPanel.my_crews')}
-        count={instances.length + launchRows.length}
+        count={instances.length + launchRows.length + relayMine}
         testId="remote-crew-my-crews"
         trailing={(
           <span className="flex items-center gap-2">
@@ -1666,17 +1674,19 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   />
                 )
               })}
-              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && (
+              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && relayMine === 0 && (
                 <div className="text-[13px] text-muted py-1">{i18nT('pages.settings.remoteCrewPanel.no_crews')}</div>
               )}
             </div>
           )}
           {confirmDeleteTag !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.delete_warning')}</p>}
           {confirmRemoveId !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.remove_warning')}</p>}
+          {/* The person's own machines hosting on the relay, which open over it. */}
+          <MyRelayCrewsList />
         </Card>
       </CrewSection>
 
-      <SharedCrewsCards />
+      <SharedCrewsCards withMyCrews={false} />
 
       <RemoteCrewSettingsSection instances={instances} defaultDestination={instancesQuery.data?.default_destination ?? ''} />
 
