@@ -568,9 +568,10 @@ HTTP/1.1. The client refuses cookies, follows no redirect, reads no `.netrc`
 system trust the gateway installs). Each `ask` and `warm` looks the proxy up off
 the loop with `http_proxy.resolve_proxy` (`HTTPS_PROXY` / `HTTP_PROXY`, the OS
 settings, `NO_PROXY`) and passes it explicitly, a bare `host:port` value read as
-an HTTP proxy as httpx reads the environment; only an HTTP or HTTPS proxy is
-passed (httpx needs an extra the product does not ship for SOCKS), so another
-scheme connects directly. A loopback endpoint (a literal address or a name such
+an HTTP proxy as httpx reads the environment. Only HTTP and HTTPS schemes are
+usable because the product does not ship httpx's SOCKS extra; a configured
+unsupported scheme raises a credential-redacted `ProviderProtocolError` instead
+of connecting around it. A loopback endpoint (a literal address or a name such
 as `localhost`, with or without the root dot) is never proxied, since a remote
 proxy cannot reach it and the request carries the key and the state. A credential is
 attached per request, never to the connection. `warm()` sends one bodiless `HEAD`

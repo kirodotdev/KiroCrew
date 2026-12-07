@@ -436,8 +436,8 @@ async def _jira_get_json(
     Redirects are not followed, so the credential is only ever sent to *host*.
     """
     timeout = aiohttp.ClientTimeout(total=_JIRA_FETCH_TIMEOUT)
-    proxy = await asyncio.to_thread(resolve_proxy, url)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
             async with session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status == 401:

@@ -192,8 +192,8 @@ class _Client:
         """
         host = self.ref.host
         _require_listed(host)
-        proxy = await asyncio.to_thread(resolve_proxy, url)
         try:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
             async with self.session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status in {401, 403}:
                     # Every remedy here names the token's vault entry, so it also

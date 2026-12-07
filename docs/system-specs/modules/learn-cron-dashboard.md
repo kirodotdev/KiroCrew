@@ -6313,10 +6313,15 @@ The lifetimes and limits are proposals to be confirmed: a request waits 10 minut
 **Work ledger route owners**: `dashboard/handlers/work_ledger.py` is the facade its callers (among them the deferred route binder `server_runtime/mcp_routes._deferred_work_ledger`, session control, the Crew board reader `work_ledger_board.py`, `chat_folders_records` and `slot_retention`; the list is not exhaustive) and tests import and patch. It is a `_facade_mirror` facade over sibling `work_ledger_<role>.py` owners and keeps no code of its own; the handlers package still does not import it at boot. Every owner logs under the facade's name. New work goes to the owner of its responsibility: `work_ledger_refusals.py` (the store-code status map, the route's own codes, the literal per-status sinks, the audit row and the request plumbing), `work_ledger_caller.py` (the entry gate: the internal-secret principal, recognition, restricted and channel containment, the caller's binding or conductor record), `work_ledger_recording.py` (the fit probe, the `work/recorded` entry and its baseline, the board lock and drain, the dirty-cache refusal and the undo of an unrecorded write), `work_ledger_worker.py` (the brief and the report), `work_ledger_read.py` (the conductor's read and the flags a row derives), `work_ledger_conductor.py` (the record and rebuild writes, bootstrap and the bind ownership checks) and `work_ledger_handback.py` (the hand-back a delivered `session_send` stamps).
 
 The update check's release-feed fetch and official MCP registry share
-`http_proxy.resolve_proxy(url)`, which resolves the HTTPS proxy, falling back to
-the HTTP proxy, through `urllib.request.getproxies()` on each request. A host
-matched by `urllib.request.proxy_bypass()` (`NO_PROXY` or the OS bypass list),
-by bare host or by `host:port` with the scheme's default port, is fetched directly. The selected proxy is passed explicitly to aiohttp; the session keeps
+`http_proxy.resolve_proxy(url)`: the environment's HTTPS, HTTP or ALL
+entry, else, when no proxy variable is set, the Windows or macOS system settings,
+read on every request; a lone `NO_PROXY` keeps the fetch direct. A host
+matched by the environment or OS bypass list, by bare host or by `host:port`
+with the scheme's default port, is fetched directly. No configured proxy also
+means direct. A configured route whose scheme is not HTTP or HTTPS raises a
+credential-redacted `ProxyUnavailable`; the feed keeps its existing transport
+failure and the MCP registry translates it to `ProviderUnavailableError`.
+The selected proxy is passed explicitly to aiohttp; the session keeps
 `trust_env=False` so feed requests do not read `.netrc` credentials. The bounded
 response read and update-check timeout apply on both proxied and direct requests.
 `handlers/_update_feed.py` owns the transport; `updates._fetch_feed_bytes` is
