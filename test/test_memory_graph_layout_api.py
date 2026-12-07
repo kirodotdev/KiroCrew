@@ -450,6 +450,33 @@ async def test_the_overview_revision_moves_when_a_node_page_can_differ(
 
 
 @pytest.mark.asyncio
+async def test_the_overview_names_the_revision_read_before_its_bounds(env, monkeypatch):
+    """A row placed while the overview reads its bounds leaves the older revision
+    on the reply, so the next poll sees the newer one and reads again."""
+    name = "default"
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    summary, nodes_revision = graph.sidecar.summary, graph.sidecar.nodes_revision
+    placed = {"done": False}
+
+    def summary_then_place():
+        out = summary()
+        placed["done"] = True
+        return out
+
+    def revision_after_place():
+        return nodes_revision() + (".placed" if placed["done"] else "")
+
+    monkeypatch.setattr(graph.sidecar, "summary", summary_then_place)
+    monkeypatch.setattr(graph.sidecar, "nodes_revision", revision_after_place)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["revision"] == first
+    assert await _revision(env, name) != first
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", STORES)
 @pytest.mark.parametrize("change", ["exemption", "process"])
 async def test_the_overview_revision_moves_when_redaction_or_the_process_changes(

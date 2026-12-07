@@ -20860,6 +20860,8 @@
     "facet_tags": "タグ",
     "field_created": "作成日時",
     "field_updated": "更新日時",
+    "field_topic": "トピック",
+    "topic_memories_other": "{{formatted}} 件のメモリ",
     "filters": "フィルター",
     "for_experiences": "{{group}} · 経験",
     "for_facts_lessons": "{{group}} · 事実、レッスン",

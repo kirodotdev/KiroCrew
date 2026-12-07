@@ -294,9 +294,10 @@ describe('the box selection: one clear, one writer', () => {
     // A reply that set the selection elsewhere would skip the generation check.
     const writes = tabSource.split('\n').filter(line => line.includes('setPicked('))
     expect(writes.map(line => line.trim())).toEqual(['setPicked(pick)', 'setSelectPending(false); setPicked(null); setBox(null)'])
-    expect(tabSource).toMatch(/const takeSelection = useCallback\(\(gen: number, pick: GraphBoxPick \| null\) => \{\n    if \(gen !== selectGen.current\) return false\n    setSelectPending\(false\)\n    setPicked\(pick\)/)
-    // The writer is the one place that compares a count's generation.
-    expect(tabSource.match(/[!=]==\s*selectGen\.current|selectGen\.current\s*[!=]==/g)).toHaveLength(1)
+    expect(tabSource).toMatch(/const takeSelection = useCallback\(\(gen: number, pick: GraphBoxPick \| null\) => \{\n    if \(!countIsCurrent\(gen\)\) return false\n    setSelectPending\(false\)\n    setPicked\(pick\)/)
+    // One place compares a count's generation; the writer and the newer-placement wait ask it.
+    expect(tabSource.match(/[!=]==\s*selectGen\.current|selectGen\.current\s*[!=]==/g)).toEqual(['=== selectGen.current'])
+    expect(tabSource).toContain('const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])')
     expect(tabSource).toMatch(/const clearSelection = useCallback\(\(\) => \{\n    cancelGesture.current\?\.\(\)\n    selectGen.current\+\+\n    setSelectPending\(false\); setPicked\(null\); setBox\(null\)/)
   })
 })
