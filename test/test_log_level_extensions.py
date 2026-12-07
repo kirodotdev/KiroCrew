@@ -143,6 +143,10 @@ def test_installed_app_packages_track_log_level_and_reset_on_unload(monkeypatch,
     )
 
     app_name = "sample_app"
+    # The hook binds these names itself; registering them first lets monkeypatch
+    # drop whatever unload leaves behind on teardown.
+    monkeypatch.setitem(sys.modules, "sample_app_pkg", None)
+    monkeypatch.setitem(sys.modules, "sample_app_pkg.helper", None)
     try:
         fn = load_app_module(app_name, app_dir, "hooks:on_start")
         assert fn() == logging.INFO
@@ -154,8 +158,5 @@ def test_installed_app_packages_track_log_level_and_reset_on_unload(monkeypatch,
         assert logging.getLogger("sample_app_pkg.helper").getEffectiveLevel() == logging.DEBUG
     finally:
         unload_app_modules(app_name)
-        for key in list(sys.modules):
-            if key == "sample_app_pkg" or key.startswith("sample_app_pkg."):
-                sys.modules.pop(key, None)
 
     assert logging.getLogger("sample_app_pkg.helper").getEffectiveLevel() == logging.WARNING
