@@ -6905,7 +6905,10 @@ host that mounts before any shell exists (the main page's welcome hero) or
 replaces its shell on the same stable ref observes exactly the mounted element.
 Cache-scope updates settle for 200ms, and only on a width the table width has
 already been published at, re-checked every settle interval until it is (a held
-panel slide publishes once, at its end); each measurement
+panel slide publishes once, at its end), and never while a phone/desktop form
+switch waits for its view transition's update (`layoutFormChangePending`): the
+old form laid out at the new viewport is a width the pane leaves when the update
+lands, so the whole switch stays one width transition; each measurement
 write checks that the live pane width and the published table width both match
 that scope; with no bound scroller every write is rejected. Observer callbacks, ref seeds and farm records reject transition
 measurements rather than flushing new-width heights into the old-width cache.
