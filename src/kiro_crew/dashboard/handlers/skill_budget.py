@@ -309,13 +309,23 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
     session the same way, which the log already names).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports handlers
-    from kiro_crew.context_assembly.budget import skill_allowances
+    from kiro_crew.config.loader import resolve_effective_model
+    from kiro_crew.context_assembly.budget import resolve_model_window, skill_allowances
     from kiro_crew.skills import SkillContextCapacityError
 
     cfg = ctx.KiroCrewConfig.load()
-    caps = ctx._resolve_caps(None)
+    # The model a new default-agent session starts with, from the one resolver the
+    # model chip and the provider factory share; its window sizes both allowances.
+    # An unpinned or unknown model keeps the 1M reference window. A live session
+    # can still learn a smaller served window after its first turn; this cannot.
+    try:
+        model = resolve_effective_model(cfg)
+    except Exception:
+        model = ""
+    window = resolve_model_window(model if isinstance(model, str) and model else None)
+    caps = ctx._resolve_caps(window)
     budget = caps.skills
-    index_allowance, project_allowance = skill_allowances(None)
+    index_allowance, project_allowance = skill_allowances(window)
     allowances = {
         "index_budget_chars": budget,
         "index_budget_source": index_allowance.source,

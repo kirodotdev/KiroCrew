@@ -1,5 +1,5 @@
 """Operator skill allowances: ``skills.index_budget_chars``, ``skills.project_always_budget_chars``
-and the security policy's ``skill_budgets`` (#48767).
+and the security policy's ``skill_budgets``.
 
 Unset keeps the built-in 24,750 on every window; a config value replaces it; a
 policy value replaces the config's; each is clamped to 5% of the model window
@@ -245,6 +245,40 @@ class TestSessionStartUsesTheAllowances:
         assert (result["index_budget_chars"], result["index_budget_source"]) == (30_000, "config")
         assert result["project_always_budget_chars"] == 45_000
         assert result["project_always_budget_source"] == "policy"
+
+    def _panel(self, tmp_path, monkeypatch, effective_model: str) -> dict:
+        from kiro_crew.config import loader as config_loader
+        from kiro_crew.dashboard.handlers.skill_budget import _startup_index
+        from kiro_crew.skills import SkillsLoader
+
+        skills_root = tmp_path / "skills"
+        self._seed(skills_root, 3)
+        loader = _settled(SkillsLoader(skills_path=skills_root, install_builtins=False))
+        _no_policy(monkeypatch)
+        _use_config(monkeypatch, index_budget_chars=200_000, project_always_budget_chars=200_000)
+        monkeypatch.setattr(config_loader, "resolve_effective_model", lambda cfg: effective_model)
+        monkeypatch.setattr(
+            budget,
+            "resolve_model_window",
+            lambda model: 200_000 if model == "pinned-small-window" else None,
+        )
+        return _startup_index(loader)
+
+    def test_the_panel_clamps_to_the_effective_models_window(self, tmp_path, monkeypatch):
+        result = self._panel(tmp_path, monkeypatch, "pinned-small-window")
+
+        ceiling = 40_000  # 5% of a 200K-token window at four characters a token
+        assert result["index_budget_chars"] == ceiling
+        assert result["project_always_budget_chars"] == ceiling
+        assert result["index_budget_source"] == "config"
+
+    def test_the_panel_keeps_the_reference_window_when_no_model_is_pinned(
+        self, tmp_path, monkeypatch
+    ):
+        result = self._panel(tmp_path, monkeypatch, "")
+
+        assert result["index_budget_chars"] == 200_000
+        assert result["project_always_budget_chars"] == 200_000
 
     def test_skill_parts_hands_the_loader_both_allowances(self, monkeypatch):
         from kiro_crew.context_assembly import inclusion

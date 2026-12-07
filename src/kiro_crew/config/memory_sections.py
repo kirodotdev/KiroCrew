@@ -1363,7 +1363,8 @@ class SkillsConfig:
             "Project Always-On Skill Budget",
             "Characters a trusted project's always: true skill bodies share at session "
             "start. 0 (the default) keeps the built-in 24,750; a body that does not "
-            "fit is left out and named with a pointer. Clamped like "
+            "fit is left out and named with a pointer. Each body is still read up to "
+            "24,750 bytes, so a larger one is left out at any value. Clamped like "
             "index_budget_chars. The security policy's "
             "skill_budgets.project_always_budget_chars wins over this.",
         ),
