@@ -37,8 +37,7 @@ _SUCCESSOR_PROBE = (
 @pytest.fixture(scope="module")
 def ps7_module_path() -> str:
     """The ``PSModulePath`` a PowerShell 7 session hands the processes it starts."""
-    program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-    pwsh = program_files / "PowerShell" / "7" / "pwsh.exe"
+    pwsh = Path(r"C:\Program Files\PowerShell\7\pwsh.exe")
     if not pwsh.is_file():
         pytest.skip(f"PowerShell 7 is not installed at {pwsh}")
     proc = subprocess.run(
