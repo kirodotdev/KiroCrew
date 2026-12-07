@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
+        _settle_unwritten,
     )
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
         _arm_mirror_stream_renewal,
@@ -970,8 +971,11 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             # names one call.
             _refined_writer = _tcid_identity_key(event.tool_call_id)
             if _refined_writer in _failed_write_calls and _refined_writer not in _tcid_collapsed:
-                for _held in _failed_write_entries(slot, _refined_writer):
+                _refined_failed = _failed_write_entries(slot, _refined_writer)
+                for _held in _refined_failed:
                     _held["unverified_write"] = True
+                # kiro-cli v3 sends a failed call's whole-file block after its result.
+                await _settle_unwritten(slot, _refined_failed)
         # Refresh the toolLog entry (sseToolActivity merges by id).
         state.broadcast_ws(
             "tool_call",
