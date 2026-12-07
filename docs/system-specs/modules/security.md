@@ -374,7 +374,9 @@ class and no internal whitespace. Explicit relative roots (`./`, `../` and their
 backslash forms), folder placeholders, and `.` / `..` / `~` still take precedence.
 Positional arguments, other flags' values, command lines and all env values keep the
 usual path rule. For example, `java -cp lib/* com.example.McpServer` stays per chat
-because `lib/*` is relative to the chat's folder.
+because `lib/*` is relative to the chat's folder. The one command line read word by
+word is `sh` or `dash` running `-c 'exec <fixed path> ...'`, in the exact shape
+`mcp-shareability.md` states.
 A per-server share that restarts the broker resets open chats even with
 **Restart open chats to use it** unchecked: subscribed stubs cannot reconnect.
 The reset defers busy chats until their turn ends and reports `sessions_reset`.
