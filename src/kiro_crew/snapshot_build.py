@@ -24,7 +24,7 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew import atomic_write, pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -554,7 +554,8 @@ def _move_to_absent_name(tmp: Path, target: Path) -> None:
     a rename over an exclusive claim of the name.
     """
     if platform_compat.IS_WINDOWS:
-        os.rename(tmp, target)
+        # Refuses an existing target, and retries a scanner briefly holding the temp.
+        atomic_write.rename_with_retry(tmp, target)
         return
     parent_fd = -1
     if platform_compat.RENAME_NOREPLACE_AVAILABLE:
@@ -587,7 +588,7 @@ def _move_to_absent_name(tmp: Path, target: Path) -> None:
         claim = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         os.close(os.open(target, claim, 0o600))
         try:
-            os.rename(tmp, target)
+            atomic_write.rename_with_retry(tmp, target)
         except BaseException:
             os.unlink(target)
             raise
