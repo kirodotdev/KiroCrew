@@ -2912,9 +2912,11 @@ and your text can carry only the task. Your agent's `tools` list is read only fo
 servers it selects: the Bot's worker keeps its own built-in tools, so an agent that lists
 fewer built-in tools does not narrow the Bot. Any agent but your own is `not_own_agent`, and no Bot is
 made. An add the Bot's worker cannot carry exactly, one on a harness that applies none of
-those fields, and one that would let a tool run without a prompt (an agent whose
-`allowedTools` the Bot does not already hold) are `agent_uncarried`, and the Bot made for it
-is deleted again. Read `ctx.sdk_level` first: an older host has no `agent` keyword.
+those fields, and one that would grant anything (an approval the Bot does not already
+hold, in `allowedTools`, a server's `autoApprove` or a `permissions` allow, even on a tool
+the Bot already has, or a tool setting that lets a tool run unasked) are `agent_uncarried`,
+and the Bot made for it is deleted again. A create cut off by a cancellation finishes
+first: you get a whole Bot on your agent or none. Read `ctx.sdk_level` first: an older host has no `agent` keyword.
 
 ```python
 async def ensure_scout(ctx, known_id: str | None) -> str:

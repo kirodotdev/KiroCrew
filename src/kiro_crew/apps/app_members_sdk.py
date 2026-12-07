@@ -101,7 +101,7 @@ WRITE_FAILED = "write_failed"
 #: The ``agent`` a create names is not one of the app's own agents.
 NOT_OWN_AGENT = "not_own_agent"
 #: The Bot's worker cannot carry the agent's abilities as Add abilities would add them,
-#: or the add would let a tool run without a prompt; the Bot made for it is not kept.
+#: or the add would grant anything; the Bot made for it is not kept.
 AGENT_UNCARRIED = "agent_uncarried"
 
 #: Most Bots one app may own at a time. A proposal, to be confirmed.
@@ -571,12 +571,13 @@ class AppMembersSDK:
         servers, skills, resources and directions on the Bot's own file, its limits
         joined to the file's, and its hooks, permissions and tool settings on the Bot's
         worker, never the Bot's chat. An add the worker cannot carry exactly, on a harness
-        that applies none of them, or that would let any tool run without a prompt is
-        ``agent_uncarried``, and the Bot made for it is deleted again. Raises
-        :class:`AppMemberRefused`.
+        that applies none of them, or that would grant anything (an approval, or a tool
+        setting that lets a tool run without a prompt) is ``agent_uncarried``, and the
+        Bot made for it is deleted again. The make, the add or its undo, and the audit
+        row are one step a cancellation waits for, so a create cut off is either a
+        whole Bot on its agent or no Bot. Raises :class:`AppMemberRefused`.
         """
-        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
-        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+        from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
         from kiro_crew.members import SelfUpdateError, clean_description
 
         operation = "app_member_create"
@@ -595,6 +596,13 @@ class AppMembersSDK:
             # Asked before anything is made: the common refusal leaves no Bot to undo.
             if not await asyncio.to_thread(is_own_agent, self._app, agent):
                 raise self._refuse(operation, NOT_OWN_AGENT)
+        return await run_to_completion(self._make(name, description, agent, operation))
+
+    async def _make(self, name: str, description: str, agent: str, operation: str) -> AppMember:
+        """:meth:`create` past its up-front checks: the make, the add and the audit row."""
+        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
         try:
             # The dashboard create's lock, so the count, the keying and the publish see
             # one roster; the grant is read again inside it.
@@ -621,19 +629,25 @@ class AppMembersSDK:
         The add runs as the Bot editor's does: under the MCP overlay refresh and the
         dashboard's config lock (``save_and_refresh_overlays``), so a gateway-routed
         server it copies reaches the Bot's overlay, then announced as a write into the
-        agents folder. A refused or failed add, or one cut off, deletes the Bot through
+        agents folder. A refused or failed add deletes the Bot through
         :meth:`_undo_create`, so no Bot is left without the agent it was made for.
         """
-        from kiro_crew.apps.app_members_agent import AgentAbilitiesRefused, add_agent_abilities
+        from kiro_crew.apps.app_members_agent import (
+            MEMBER_CHANGED,
+            AgentAbilitiesRefused,
+            add_agent_abilities,
+        )
         from kiro_crew.dashboard.handlers.agent_capabilities import save_and_refresh_overlays
 
         try:
             await save_and_refresh_overlays(
-                lambda: add_agent_abilities(self._app, member.name, agent)
+                lambda: add_agent_abilities(self._app, member.name, member.member_id, agent)
             )
         except AgentAbilitiesRefused as exc:
             await self._undo_create(member)
-            code = NOT_OWN_AGENT if exc.code == "not_own_agent" else AGENT_UNCARRIED
+            code = {"not_own_agent": NOT_OWN_AGENT, MEMBER_CHANGED: WRITE_FAILED}.get(
+                exc.code, AGENT_UNCARRIED
+            )
             detail = f"{exc.code}: {exc.detail}" if exc.detail else exc.code
             _audit(
                 self._app,

@@ -15377,18 +15377,29 @@ check, so no harness is named by its absence; and `run` still holds the Bot's wo
   held to). A person's agent, another app's, Kiro Crew's own, a padded name and a name no
   file declares are `not_own_agent`, asked before anything is made, so no Bot is made for
   it. Ownership is asked again in the thread that reads the agent for the add.
-- *No tool newly unasked.* A person sees the preview's `runs_unasked` and decides; nobody
-  sees an app's add, so an add that would let any tool run without a prompt (a selected
-  tool an approval the worker holds would cover, a new `permissions` allow) is refused, and
-  so is every choice the editor leaves to the owner (`without_write_fallback` is never
-  sent, decision 2026-11-25).
-- *All or nothing.* The preview's revision binds the apply (`stale_revision` otherwise).
+- *No grant.* A person sees the preview's approvals and `runs_unasked` and decides; nobody
+  sees an app's add, so an add that would grant anything is refused (`runs_unasked`, the
+  grants named in the denial row): an approval the Bot's file did not hold (`allowedTools`,
+  a server's `autoApprove`, an `mcp` or built-in `permissions` allow), including one on a
+  tool the worker already selects, an allow of a shape no approval names, a newly selected
+  tool an approval reaches, and a tool setting that only grants
+  (`mate_restriction_carry._GRANT_ONLY_SETTINGS`); and so is every choice the editor leaves
+  to the owner (`without_write_fallback` is never sent, decision 2026-11-25).
+- *Only the Bot this create made.* Under the config lock the add holds, the roster row
+  must still carry the id the create made and the app as its source (`member_changed`,
+  reported as `write_failed`), so a Bot deleted and made again under the same name in
+  between is never written to.
+- *All or nothing.* The add is planned once (`mate_worker_kit._plan`), judged on that plan,
+  and applied bound to that plan's revision (`stale_revision` otherwise), so nothing the
+  judgment did not see is applied. The make, the add or its undo and the audit row are one
+  step a cancellation waits for (`run_to_completion`), so a create cut off leaves a whole
+  Bot on its agent or none.
   The add runs under the overlay refresh and the config lock, as the route's does
   (`agent_capabilities.save_and_refresh_overlays`), and its Security Event Log row
   (`member_worker_kit.add`) names `app:<name>` and `app_context` rather than the owner. An
   add the worker kit refuses is `agent_uncarried` (the kit's own code and the field in the
-  denial row's `resources`); an add that raised is `write_failed`; and in both, and when
-  the call is cut off, the Bot just made is deleted again through the delete a retire runs
+  denial row's `resources`); an add that raised is `write_failed`; and in both the Bot
+  just made is deleted again through the delete a retire runs
   (`_undo_create`, armed with its id, source and store, the grant not asked again, the
   session defaults rebuilt), so no Bot stays without the agent it was made for. A delete
   that cannot finish is logged and leaves a Bot the app can still retire.

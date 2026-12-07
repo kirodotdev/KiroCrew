@@ -11,11 +11,13 @@ Log row naming the app, and the add's own row names the app, not the owner.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
 from test_app_members_sdk import (  # noqa: F401 - the shared fixtures, by their names
+    _BOUND,
     APP,
     OTHER_APP,
     _denials,
@@ -154,15 +156,11 @@ def test_the_grant_is_read_before_the_agent(granted, rows, own_agent) -> None:
 # ── all or nothing ──────────────────────────────────────────────────────────
 
 
-def test_an_add_that_would_let_a_tool_run_unasked_leaves_no_bot(
+def test_an_add_that_would_grant_anything_leaves_no_bot(
     granted, rows, own_agent, monkeypatch
 ) -> None:
     applied: list[str] = []
-    monkeypatch.setattr(
-        mate_worker_kit,
-        "preview",
-        lambda member, body: {"revision": "r", "runs_unasked": True},
-    )
+    monkeypatch.setattr(app_members_agent, "_grants_added", lambda before, after, base: ["@x/y"])
     monkeypatch.setattr(
         mate_worker_kit, "apply_reporting", lambda member, body, **kw: applied.append(member)
     )
@@ -171,7 +169,67 @@ def test_an_add_that_would_let_a_tool_run_unasked_leaves_no_bot(
     assert _made() == set()
     denied = [r for r in rows if r["operation"] == "app_member_create" and r["outcome"] == "denied"]
     assert [r["error"] for r in denied] == [members_sdk.AGENT_UNCARRIED]
-    assert app_members_agent.RUNS_UNASKED in denied[0]["resources"]
+    assert f"{app_members_agent.RUNS_UNASKED}: @x/y" in denied[0]["resources"]
+
+
+@pytest.mark.parametrize(
+    "before, after, granted_names",
+    [
+        # An approval on a tool the Bot already selects: not a new tool, still a grant.
+        (
+            {"tools": ["@notes/write"]},
+            {"tools": ["@notes/write"], "allowedTools": ["@notes/write"]},
+            ["@notes/write"],
+        ),
+        # A server's own auto-approve.
+        (
+            {"mcpServers": {"notes": {"command": "n"}}},
+            {"mcpServers": {"notes": {"command": "n", "autoApprove": ["write"]}}},
+            ["@notes/write"],
+        ),
+        # A tool setting that only grants.
+        (
+            {},
+            {"toolsSettings": {"shell": {"autoAllowReadonly": True}}},
+            ["toolsSettings.shell.autoAllowReadonly"],
+        ),
+        # Restrictions grant nothing.
+        (
+            {},
+            {"excludedTools": ["fs_write"], "toolsSettings": {"shell": {"deniedCommands": ["rm"]}}},
+            [],
+        ),
+        # A grant the Bot already held is not a new one.
+        (
+            {"allowedTools": ["@notes/write"]},
+            {"allowedTools": ["@notes/write"]},
+            [],
+        ),
+    ],
+)
+def test_every_grant_the_add_would_write_is_named(before, after, granted_names) -> None:
+    assert app_members_agent._grants_added(before, after, None) == granted_names
+
+
+def test_the_add_is_applied_on_the_plan_it_was_judged_on(granted, own_agent, monkeypatch) -> None:
+    judged: list[Any] = []
+    real = app_members_agent._grants_added
+
+    def _judge(before: Any, after: Any, base: Any) -> list[str]:
+        judged.append(mate_worker_kit._plan_revision(before, after))
+        return real(before, after, base)
+
+    sent: list[str] = []
+    real_apply = mate_worker_kit.apply_reporting
+
+    def _apply(member: str, body: Any, **kwargs: Any) -> Any:
+        sent.append(body["revision"])
+        return real_apply(member, body, **kwargs)
+
+    monkeypatch.setattr(app_members_agent, "_grants_added", _judge)
+    monkeypatch.setattr(mate_worker_kit, "apply_reporting", _apply)
+    _create_on(own_agent)
+    assert sent == judged and len(sent) == 1
 
 
 def test_an_add_the_worker_kit_refuses_leaves_no_bot_and_names_the_field(
@@ -196,7 +254,7 @@ def test_an_add_that_raised_leaves_no_bot_and_is_recorded_as_failed(
     def _broken(member: str, body: Any) -> Any:
         raise OSError("disk full")
 
-    monkeypatch.setattr(mate_worker_kit, "preview", _broken)
+    monkeypatch.setattr(mate_worker_kit, "_plan", _broken)
     assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.WRITE_FAILED
     assert _made() == set()
     outcomes = [(r["outcome"], r["error"]) for r in rows if r["operation"] == "app_member_create"]
@@ -209,7 +267,7 @@ def test_the_undo_does_not_ask_the_grant_again(granted, rows, own_agent, monkeyp
         granted["enabled"] = False
         raise WorkerKitError("template_unreadable")
 
-    monkeypatch.setattr(mate_worker_kit, "preview", _revoke_then_refuse)
+    monkeypatch.setattr(mate_worker_kit, "_plan", _revoke_then_refuse)
     assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.AGENT_UNCARRIED
     assert _made() == set()
 
@@ -218,7 +276,7 @@ def test_an_undone_create_rebuilds_the_session_defaults(granted, own_agent, monk
     def _refuse(member: str, body: Any) -> Any:
         raise WorkerKitError("template_unreadable")
 
-    monkeypatch.setattr(mate_worker_kit, "preview", _refuse)
+    monkeypatch.setattr(mate_worker_kit, "_plan", _refuse)
     sessions = _Manager()
     with pytest.raises(members_sdk.AppMemberRefused):
         _create_on(own_agent, sessions=sessions)
@@ -240,3 +298,59 @@ def test_ownership_is_asked_again_where_the_agent_is_read(
     assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.NOT_OWN_AGENT
     assert asked == [AGENT, AGENT]
     assert _made() == set()
+
+
+# ── the Bot the create made, and only it ────────────────────────────────────
+
+
+def test_the_add_asks_again_that_the_row_is_the_bot_this_create_made(
+    granted, rows, own_agent, monkeypatch
+) -> None:
+    applied: list[str] = []
+    monkeypatch.setattr(app_members_agent, "_still_the_apps", lambda app, member, member_id: False)
+    monkeypatch.setattr(
+        mate_worker_kit, "apply_reporting", lambda member, body, **kw: applied.append(member)
+    )
+    assert _refused(_sdk().create("Scout", agent=own_agent)) == members_sdk.WRITE_FAILED
+    assert applied == []
+    assert _made() == set()
+    denied = [r for r in rows if r["operation"] == "app_member_create" and r["outcome"] == "denied"]
+    assert app_members_agent.MEMBER_CHANGED in denied[0]["resources"]
+
+
+def test_a_row_is_the_apps_bot_only_by_its_id_and_the_app(granted, own_agent) -> None:
+    member = _run(_sdk().create("Scout", description="finds work"))
+    assert app_members_agent._still_the_apps(APP, member.name, member.member_id)
+    assert not app_members_agent._still_the_apps(APP, member.name, "another-id")
+    assert not app_members_agent._still_the_apps(OTHER_APP, member.name, member.member_id)
+    assert not app_members_agent._still_the_apps(APP, "no-such-bot", member.member_id)
+
+
+# ── a create cut off ────────────────────────────────────────────────────────
+
+
+def test_a_create_cancelled_while_it_makes_the_bot_still_gives_it_its_agent(
+    granted, rows, own_agent, monkeypatch
+) -> None:
+    real = members_sdk._create_blocking
+    caller: list[asyncio.Task[Any]] = []
+
+    async def _scenario() -> None:
+        loop = asyncio.get_running_loop()
+
+        def _make_then_cancel(*args: Any) -> Any:
+            made = real(*args)
+            # The caller is cancelled once the Bot is published, before the add.
+            loop.call_soon_threadsafe(caller[0].cancel)
+            return made
+
+        monkeypatch.setattr(members_sdk, "_create_blocking", _make_then_cancel)
+        caller.append(asyncio.ensure_future(_sdk().create("Scout", agent=own_agent)))
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(caller[0], _BOUND)
+
+    asyncio.run(_scenario())
+    (name,) = _made()
+    assert _bot_file(name)["prompt"] == _SCOUT["prompt"]
+    outcomes = [r["outcome"] for r in rows if r["operation"] == "app_member_create"]
+    assert outcomes == ["allowed"]
