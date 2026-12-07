@@ -96,16 +96,20 @@ async def test_a_member_runs_its_own_job_and_not_another(env) -> None:  # noqa: 
 
 
 @pytest.mark.parametrize(
-    "error, code",
-    [(CronStoreBusy("held"), "cron_store_busy"), (CronStoreUnreadable("bad"), None)],
+    "error, code, retryable",
+    [
+        (CronStoreBusy("held"), "cron_store_busy", True),
+        (CronStoreUnreadable("bad"), "cron_store_unreadable", False),
+    ],
 )
 async def test_a_store_that_cannot_confirm_the_owner_never_admits(
-    env, error: Exception, code: str | None  # noqa: F811
+    env, error: Exception, code: str, retryable: bool  # noqa: F811
 ) -> None:
     lookup = AsyncMock(side_effect=error)
     env.state.crons = _crons(lookup)
     response = await cron.api_cron_history(_history_request(env, "own"))
     assert response.status == 409, response.text
-    if code is not None:
-        assert json.loads(response.text)["code"] == code
+    body = json.loads(response.text)
+    assert body["code"] == code
+    assert body["retryable"] is retryable
     assert lookup.await_args.kwargs == {"strict": True}

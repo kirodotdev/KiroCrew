@@ -144,6 +144,10 @@ async def test_an_unreadable_store_gets_the_unreadable_answer_not_an_admit() -> 
     assert json.loads(answer.body)["code"] == "cron_store_unreadable"
 
 
+async def test_the_session_admit_is_limited_to_run_and_history() -> None:
+    assert cron_shared._OWN_SESSION_OPERATIONS == {"crons.run", "crons.history"}
+
+
 @pytest.mark.parametrize("operation", ["crons.run", "crons.history"])
 async def test_the_session_admit_covers_the_operations_that_name_a_session(
     operation: str,
