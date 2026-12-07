@@ -2836,6 +2836,15 @@ adding a parallel watcher (see `kiro_crew.knowledge.artifact_ingest`):
     backlog from a long off-window drains across successive starts with the most
     recent artifacts first, instead of arriving as one unbounded burst of billed
     extraction calls. Unchanged artifacts do not consume budget.
+  - **A harness refusal ends the pass's ingests.** When the extraction pool
+    refuses (`KnowledgeHarnessUnavailable`, a signed-out Kiro CLI or KAS
+    included, or `KnowledgeSpecUnconfirmed`), no artifact can be extracted
+    until the harness is fixed. The pass logs one warning and counts every
+    later eligible artifact as deferred. The refused artifact's ingest job
+    fails with the refusal's text, as any refused ingest does, and no
+    `artifact_item_state` row is written for it, so the next start or Sync
+    tries them all again.
+    Any other failed ingest is logged and the pass goes on.
 - **Security.** Ingested text *and* the LLM-originated artifact name (used as
   the source/item title) are passed through `redact_credentials()` and
   `redact_exfiltration_urls()` before landing in the Knowledge store (per
