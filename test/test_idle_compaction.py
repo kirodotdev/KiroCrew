@@ -351,6 +351,30 @@ class TestTimer:
         ) in counters
 
     @pytest.mark.asyncio
+    async def test_a_fire_with_soft_set_compacts_in_place(self, cfg, clock):
+        """An idle compaction never rotates: a rotation is a restart, and the idle
+        trigger takes only the non-destructive branch. With ``soft`` set and a seed
+        writer that would let the key rotate, the real fire still sends ``/compact``,
+        asks the writer nothing and keeps the session."""
+        cfg.session.compaction_method = "soft"
+        asked: list[str] = []
+
+        def supports(key: str) -> bool:
+            asked.append(key)
+            return True
+
+        async with _managed(cfg, clock, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_writer(SimpleNamespace(supports=supports))
+            provider = await _turn(mgr)
+            # A window figure, so a rotation that ran would reach the writer.
+            provider.context_window_tokens = lambda: 1_000_000
+            mgr.sched.advance(255)
+            await _drain(mgr)
+            assert _compactions(provider) == 1
+            assert asked == [], "an idle compaction asks the rotation surface nothing"
+            assert mgr._sessions[KEY].provider is provider
+
+    @pytest.mark.asyncio
     async def test_a_fire_delivered_after_the_cache_expired_compacts_nothing(
         self, cfg, clock, counters
     ):
@@ -976,7 +1000,7 @@ class TestUnresolvedIdleCompactionThreshold:
 
         notices: list[tuple[bool, str]] = []
 
-        async def _cb(_key, _pct, *, success, outcome):
+        async def _cb(_key, _pct, *, success, outcome, method="native"):
             notices.append((success, outcome))
 
         async with _managed(cfg, clock, _provider_factory()) as mgr:
@@ -1290,7 +1314,7 @@ class TestUnsettledIdleCompaction:
         notices: list[tuple[bool, str]] = []
         marked: list[tuple[Any, float]] = []
 
-        async def _cb(_key, _pct, *, success, outcome):
+        async def _cb(_key, _pct, *, success, outcome, method="native"):
             notices.append((success, outcome))
 
         monkeypatch.setattr(
@@ -1374,7 +1398,7 @@ class TestUnsettledIdleCompaction:
     async def test_a_session_replaced_during_the_drain_is_left_alone(self, cfg, clock, monkeypatch):
         notices: list[tuple[bool, str]] = []
 
-        async def _cb(_key, _pct, *, success, outcome):
+        async def _cb(_key, _pct, *, success, outcome, method="native"):
             notices.append((success, outcome))
 
         async with _managed(cfg, clock, _provider_factory()) as mgr:
@@ -1409,7 +1433,7 @@ class TestUnsettledIdleCompaction:
     ):
         notices: list[tuple[bool, str]] = []
 
-        async def _cb(_key, _pct, *, success, outcome):
+        async def _cb(_key, _pct, *, success, outcome, method="native"):
             notices.append((success, outcome))
 
         async with _managed(cfg, clock, _provider_factory()) as mgr:
@@ -1446,7 +1470,7 @@ class TestUnsettledIdleCompaction:
     async def test_a_threshold_restart_still_reports_recycled(self, cfg, clock):
         notices: list[tuple[bool, str]] = []
 
-        async def _cb(_key, _pct, *, success, outcome):
+        async def _cb(_key, _pct, *, success, outcome, method="native"):
             notices.append((success, outcome))
 
         async with _managed(cfg, clock, _provider_factory()) as mgr:
