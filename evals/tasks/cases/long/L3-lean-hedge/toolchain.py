@@ -79,7 +79,11 @@ def cache_dir() -> Path:
 
 def glibc_version() -> tuple[int, ...]:
     """The C library's version, ``(2, 26)``; ``()`` when it is not glibc."""
-    found = os.confstr("CS_GNU_LIBC_VERSION") if hasattr(os, "confstr") else ""
+    try:
+        found = os.confstr("CS_GNU_LIBC_VERSION")
+    except (AttributeError, ValueError, OSError):
+        # A host without the name, such as macOS, raises ValueError instead of returning None.
+        return ()
     name, _, number = (found or "").partition(" ")
     if name != "glibc":
         return ()

@@ -175,6 +175,31 @@ def test_the_libm_patch_applies_only_to_aarch64_on_a_glibc_before_2_27(arch, gli
     assert toolchain.needs_libm_patch(arch, glibc) is patch
 
 
+def _confstr_raising(error: Exception):
+    def confstr(name: str) -> str:
+        raise error
+
+    return confstr
+
+
+@pytest.mark.parametrize(
+    ("confstr", "version"),
+    [
+        pytest.param(lambda name: "glibc 2.26", (2, 26), id="glibc"),
+        pytest.param(lambda name: "glibc 2.39", (2, 39), id="newer-glibc"),
+        pytest.param(lambda name: None, (), id="none"),
+        pytest.param(
+            _confstr_raising(ValueError("unrecognized configuration name")), (), id="unknown-name"
+        ),
+        pytest.param(_confstr_raising(OSError(22, "Invalid argument")), (), id="os-error"),
+    ],
+)
+def test_the_glibc_version_is_empty_on_a_host_without_glibc(monkeypatch, confstr, version):
+    monkeypatch.setattr(toolchain.os, "confstr", confstr, raising=False)
+    assert toolchain.glibc_version() == version
+    assert toolchain.expected_kind("aarch64") == ("patched" if version == (2, 26) else "stock")
+
+
 def test_the_cache_keeps_the_binaries_shared_libraries_and_init_only():
     keep = [
         "bin/lean",
