@@ -90,6 +90,19 @@ def _still_the_apps(app_name: str, member: str, member_id: str) -> bool:
     )
 
 
+def _setting_grants(value: Any, held: Any) -> bool:
+    """Whether grant-only tool setting *value* grants anything *held* did not.
+
+    A list grants each item *held* does not list; any other value grants when it is
+    set and differs from *held*. So a ``false``, an empty list and a setting the file
+    already holds grant nothing.
+    """
+    if isinstance(value, list):
+        had = held if isinstance(held, list) else []
+        return any(item not in had for item in value)
+    return bool(value) and value != held
+
+
 def _grants_added(before: dict[str, Any], after: dict[str, Any], base: Any) -> list[str]:
     """What the add from Bot file *before* to *after* would grant, by name; ``[]`` for none.
 
@@ -97,7 +110,8 @@ def _grants_added(before: dict[str, Any], after: dict[str, Any], base: Any) -> l
     ``allowedTools``, a server's ``autoApprove``, an ``mcp`` or built-in ``permissions``
     allow), whether or not the tool it names is newly selected; an allow of a shape no
     approval names; the editor's ``runs_unasked``; and every grant-only tool setting
-    (``mate_restriction_carry._GRANT_ONLY_SETTINGS``) *after* sets differently.
+    (``mate_restriction_carry._GRANT_ONLY_SETTINGS``) of *after* that grants more than
+    *before*'s (:func:`_setting_grants`).
     """
     from kiro_crew import mate_worker_kit as kit
     from kiro_crew.mate_restriction_carry import _GRANT_ONLY_SETTINGS
@@ -115,11 +129,12 @@ def _grants_added(before: dict[str, Any], after: dict[str, Any], base: Any) -> l
     for tool, entry in sorted(_settings(after).items()):
         if not isinstance(entry, dict):
             continue
-        old = held.get(tool) if isinstance(held.get(tool), dict) else {}
+        old = held.get(tool)
+        old_entry: dict[str, Any] = old if isinstance(old, dict) else {}
         found += [
             f"toolsSettings.{tool}.{key}"
             for key in sorted(_GRANT_ONLY_SETTINGS & set(entry))
-            if entry[key] != old.get(key)
+            if _setting_grants(entry[key], old_entry.get(key))
         ]
     return found
 

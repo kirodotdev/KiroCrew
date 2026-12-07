@@ -4,9 +4,11 @@ What is pinned: the Bot is made as every Bot is, on its own file, and
 then given the agent's abilities through the Bot editor's Add abilities, so the binding never
 names the agent and the startup crewmate move finds nothing to move. Only the app's own
 agent is taken (``<app>--<name>.json`` in the user agents folder); any other is refused
-before a Bot is made. An add the worker kit refuses, an add that would let a tool run
-without a prompt and an add that raised each leave no Bot behind, with one Security Event
-Log row naming the app, and the add's own row names the app, not the owner.
+before a Bot is made. An add the worker kit refuses, an add that would grant anything (an
+approval, or a tool setting that lets a tool run without a prompt) and an add that raised
+each leave no Bot behind, with one Security Event Log row naming the app, and the add's own
+row names the app, not the owner. The add is made only on the Bot the create made, and a
+cancellation waits for it.
 """
 
 from __future__ import annotations
@@ -205,6 +207,31 @@ def test_an_add_that_would_grant_anything_leaves_no_bot(
                 }
             },
             ["toolsSettings.execute_bash.allowedCommands"],
+        ),
+        # A disabled switch and empty grant lists grant nothing, on any tool name.
+        (
+            {},
+            {
+                "toolsSettings": {
+                    "shell": {"denyByDefault": True, "autoAllowReadonly": False},
+                    "execute_bash": {"allowedCommands": []},
+                    "fs_write": {"allowedPaths": []},
+                    "use_aws": {"allowedServices": []},
+                    "use_subagent": {"trustedAgents": []},
+                }
+            },
+            [],
+        ),
+        # A grant list grants only the items the file did not already list.
+        (
+            {"toolsSettings": {"fs_read": {"allowedPaths": ["/a"]}}},
+            {"toolsSettings": {"fs_read": {"allowedPaths": ["/a"]}}},
+            [],
+        ),
+        (
+            {"toolsSettings": {"fs_read": {"allowedPaths": ["/a"]}}},
+            {"toolsSettings": {"fs_read": {"allowedPaths": ["/a", "/b"]}}},
+            ["toolsSettings.fs_read.allowedPaths"],
         ),
         # Restrictions grant nothing.
         (

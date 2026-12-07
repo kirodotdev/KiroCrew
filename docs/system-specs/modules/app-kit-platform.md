@@ -15383,8 +15383,10 @@ check, so no harness is named by its absence; and `run` still holds the Bot's wo
   a server's `autoApprove`, an `mcp` or built-in `permissions` allow), including one on a
   tool the worker already selects, an allow of a shape no approval names, a newly selected
   tool an approval reaches, and a tool setting that only grants
-  (`mate_restriction_carry._GRANT_ONLY_SETTINGS`); and so is every choice the editor leaves
-  to the owner (`without_write_fallback` is never sent, decision 2026-11-25).
+  (`mate_restriction_carry._GRANT_ONLY_SETTINGS`) set to grant more than the file held
+  (`_setting_grants`: a list item the file did not list, or any other value that is set and
+  differs, so a `false` or an empty list grants nothing); and so is every choice the editor
+  leaves to the owner (`without_write_fallback` is never sent, decision 2026-11-25).
 - *Only the Bot this create made.* Under the config lock the add holds, the roster row
   must still carry the id the create made and the app as its source (`member_changed`,
   reported as `write_failed`), so a Bot deleted and made again under the same name in
