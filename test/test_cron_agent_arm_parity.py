@@ -9,7 +9,7 @@ status, error kind, bell notes, failure count and pause. The single-agent outcom
 is pinned too, so the two cannot drift together either. Both arms also tell every
 turn the items its owner acknowledged.
 
-Five behaviours differ by design, and each has its own test at the end:
+Four behaviours differ by design, and each has its own test at the end:
 
 - A sequence re-runs only the failed step, never the steps before it, because a
   step that already ran may have used tools. A single-agent run re-runs its turn.
@@ -18,9 +18,6 @@ Five behaviours differ by design, and each has its own test at the end:
 - A step that a closing gateway refuses after a prompt of the run went out ends
   the run as an error that is neither deferred nor charged. Deferring would send
   that prompt again on the next fire.
-- After a step's re-run lands, a later error in the step's cleanup or the run's
-  delivery is reported and charged as itself, as it is when nothing died. The
-  single-agent arm's re-run is a nested call, so it reports the death instead.
 - A sequence step sends the job's prompt alone and carries the acknowledged items
   ahead of it as fenced reference data, as the previous run's result travels, on
   every path that builds the step's prompt. A single-agent run still appends them
@@ -37,6 +34,7 @@ import asyncio
 import contextlib
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -64,6 +62,8 @@ _JOB_ID = "7c2e91d4"
 _RESULT = "done"
 #: A stream step that never answers, so only the run's deadline ends it.
 _NEVER_ANSWERS = object()
+#: A stream step the engine ends at the model's output cap, which fails the run.
+_STOPS_AT_THE_OUTPUT_CAP = object()
 #: A claim whose runtime has other tenants and dies under the step's prompt.
 _SHARED_RUNTIME_DIES = object()
 _SINGLE: list[str] = []
@@ -219,11 +219,14 @@ class _Arm:
         self.backoff_began.set()
         return self.backoff_secs
 
-    async def _stream(self, client: Any, *_args: Any, **_kwargs: Any) -> Any:
+    async def _stream(self, client: Any, *_args: Any, **kwargs: Any) -> Any:
         if any(client is doomed for doomed in self.doomed):
             runtime_death.announce(client, reason="exit", expected=False, leases=2, acp_sessions=2)
             raise _process_exited()
         reply = self.replies.pop(0)
+        if reply is _STOPS_AT_THE_OUTPUT_CAP:
+            kwargs["on_complete"](SimpleNamespace(stop_reason="max_tokens"))
+            return _RESULT
         if reply is _NEVER_ANSWERS:
             self.unanswered_stream_began.set()
             await asyncio.Event().wait()
@@ -488,6 +491,24 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
             claims=(_SHARED_RUNTIME_DIES,), last_reply=RuntimeError("boom"), at_last_step=True
         ),
         _Outcome("error", "", 0, False, False, (_alert(_retried_after(_DIED)),)),
+    ),
+    # Charged: the re-run's turn returned on a fresh runtime, so the error after it
+    # is the re-run's own, whoever else the runtime that died had.
+    "a process death on a shared runtime, then a delivery error": (
+        _Scenario(
+            claims=(_SHARED_RUNTIME_DIES,),
+            at_last_step=True,
+            delivery_error=RuntimeError("delivery failed"),
+        ),
+        _Outcome("error", "", 1, False, False, (_alert("RuntimeError: delivery failed"),)),
+    ),
+    "a process death before the prompt, then a delivery error": (
+        _Scenario(
+            claims=(_process_exited(),),
+            at_last_step=True,
+            delivery_error=RuntimeError("delivery failed"),
+        ),
+        _Outcome("error", "", 1, False, False, (_alert("RuntimeError: delivery failed"),)),
     ),
     # A live process sent the frame and a fresh one repeats it, so it is not re-run.
     "an error frame that says its process exited": (
@@ -773,21 +794,56 @@ def test_a_later_step_refused_by_a_closing_gateway_is_neither_deferred_nor_charg
     )
 
 
-def test_a_delivery_error_after_a_landed_re_run_is_reported_and_charged_as_itself(
+def test_a_job_whose_re_runs_land_and_whose_deliveries_fail_reaches_auto_pause(
     tmp_path: Path,
 ) -> None:
-    """Beta's shared runtime died and its re-run landed, so the death is not the error."""
+    """Each run's first attempt dies on a shared runtime and its re-run lands, then the
+    delivery fails: each run is charged once, as the re-run's own failure."""
+    error = RuntimeError("delivery failed")
+    # A run's claims: the attempt whose runtime dies, then its re-run's.
+    single, single_arm = _run(
+        tmp_path / "single",
+        _SINGLE,
+        _Scenario(claims=(_SHARED_RUNTIME_DIES, None) * 2, delivery_error=error, runs=2),
+    )
+    # The sequence's alpha claims once per run, ahead of beta's two claims.
+    sequence, sequence_arm = _run(
+        tmp_path / "sequence",
+        _SEQUENCE,
+        _Scenario(claims=(None, _SHARED_RUNTIME_DIES, None) * 2, delivery_error=error, runs=2),
+    )
+
+    assert sequence == single
+    assert (single.status, single.failures, single.paused) == ("error", 2, True)
+    assert single.notes == (
+        _alert("RuntimeError: delivery failed"),
+        _repeat("RuntimeError: delivery failed"),
+    )
+    assert len(single_arm.claimed) == 4
+    assert _steps(sequence_arm) == ["alpha", "beta", "beta"] * 2
+
+
+def test_a_re_run_whose_verdict_counted_the_run_is_not_charged_again_for_its_delivery(
+    tmp_path: Path,
+) -> None:
+    """The first attempt's death is the job's own and its re-run stops at the output cap,
+    which its verdict counts, then the delivery fails: the run is counted once.
+
+    Outside the table because a sequence's stop alert names the step that stopped.
+    """
     scenario = _Scenario(
-        claims=(_SHARED_RUNTIME_DIES,),
+        claims=(_process_exited(),),
+        last_reply=_STOPS_AT_THE_OUTPUT_CAP,
         at_last_step=True,
         delivery_error=RuntimeError("delivery failed"),
     )
 
-    outcome, arm = _run(tmp_path, _SEQUENCE, scenario)
+    single, _ = _run(tmp_path / "single", _SINGLE, scenario)
+    sequence, _ = _run(tmp_path / "sequence", _SEQUENCE, scenario)
 
-    assert _steps(arm) == ["alpha", "beta", "beta"]
-    assert (outcome.status, outcome.failures) == ("error", 1)
-    assert outcome.notes == (_alert("RuntimeError: delivery failed"),)
+    for outcome in (single, sequence):
+        assert (outcome.status, outcome.failures, outcome.paused) == ("error", 1, False)
+        assert outcome.notes[-1] == _alert("RuntimeError: delivery failed")
 
 
 def test_a_clean_turn_ends_its_shared_death_streak_even_when_its_delivery_fails(

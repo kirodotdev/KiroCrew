@@ -45,6 +45,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     GATEWAY_PROMPT_INJECT_KINDS,
+    MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
@@ -1420,6 +1421,18 @@ async def _start_next_queued_turn(
     if _text_injected:
         # Its row keeps the mark: after a restart it is a user row, and Regenerate reads it.
         _drained_meta[TEXT_INJECTED_META_KEY] = True
+    # The retry of an @mention whose prompt body is context: only the words typed
+    # beside the mention are the person's. Queue plumbing, never row meta.
+    _mention_typed_words = _drained_meta.pop(MENTION_TYPED_WORDS_META_KEY, None)
+    if _text_injected or not isinstance(_mention_typed_words, str):
+        _mention_typed_words = None
+    elif not deliver_as_typed:
+        # The replayed text above was redacted because it is not the person's own
+        # send; redact the retained typed words the same way, so the suffix match in
+        # _context_but_typed_words still finds them and a picture the person typed
+        # beside the mention keeps attaching on a redacted retry.
+        _mention_typed_words, _ = redact_exfiltration_urls(_mention_typed_words)
+        _mention_typed_words, _ = redact_credentials(_mention_typed_words)
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1621,6 +1634,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_expansions_off"] = True
     if _text_injected:
         _run_kwargs["_text_injected"] = True
+    elif _mention_typed_words is not None:
+        _run_kwargs["_typed_beside_mention"] = _mention_typed_words
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):

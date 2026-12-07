@@ -1108,7 +1108,7 @@ channel-first ladder above and keep Slack as the fallback:
   while it prepares the re-run, in the step's teardown or just before the re-run,
   cancels the re-run as the single-agent arm's failed reset does: the error that
   asked for it backs off when `_cron_turn_backs_off` allows, and otherwise ends
-  the step, a lost session's behind `SESSION_NOT_FOUND_GIVE_UP_TEXT`. Three cases differ by
+  the step, a lost session's behind `SESSION_NOT_FOUND_GIVE_UP_TEXT`. Two cases differ by
   design. A sequence step whose tools ran is never re-run, as a lost session's
   is not, where the single-agent arm still re-runs on the process's own words
   ("not running", "process exited") at any point. When such a step's process
@@ -1117,11 +1117,11 @@ channel-first ladder above and keep Slack as the fallback:
   it even when those words name a lost session. A closing gateway that
   refuses a later step ends the run as an error that is neither deferred,
   which would run the earlier steps again, nor charged.
-  And after a re-run lands, a later error in the step's cleanup or the run's
-  delivery is reported and charged as itself, where the single-agent arm, whose
-  re-run is a nested call, reports it as the re-run's failure ahead of the death
-  that caused the re-run, and charges the job only when that death was its own
-  runtime's.
+  In both arms, once a re-run's turn returns, a later error in its cleanup or the
+  run's delivery is reported and charged as itself, to the runtime the re-run ran
+  on, and not again when the re-run's verdict already counted the run. The
+  single-agent arm's re-run is a nested call, so it hands that runtime and its
+  verdict to the frame that re-ran it (`_cron_rerun_returned` on the job).
   `test/test_cron_agent_arm_parity.py` runs the same scenarios through both arms;
 - a run its deadline ended, of any kind. `_execute_with_timeout`'s `wait_for` and
   the reaper's force-reap never return to the callback above, so the service
@@ -1190,8 +1190,8 @@ channel-first ladder above and keep Slack as the fallback:
   readable row gets none (see [cli](cli.md)).
 
 A single-agent run that `_cron_run_single` retried once after a reset, for a process
-death or a lost session, and whose retry failed too, is alerted by how the retry
-ended, whatever the first attempt's error says. A retry that ran a tool had
+death or a lost session, and whose retry failed too before its turn returned, is
+alerted by how the retry ended, whatever the first attempt's error says. A retry that ran a tool had
 reconnected, so it opens with "The run was retried and failed again:" and its own
 error, whatever that error is. Before any tool, a retry whose agent could not load
 its cloud credentials opens with `credential_give_up_text`, the provider's remedy,
@@ -1511,6 +1511,16 @@ configuration before it is useful). The contract, end to end:
   (a CLI app enable while the gateway runs) is recorded too. Dropping the
   record holds the same per-app lock as a record write, so a write in flight
   cannot put back the names a disable just dropped.
+- **Deleting a running job ends its run**: the Schedule REST delete routes
+  (`DELETE /api/crons/{id}`, including a change card's Undo, and the batch
+  `DELETE /api/crons`) call `CronService.cancel` for each removed job that
+  `is_running`, after the removal has persisted, because the row takes its
+  Cancel run button with it. The run ends as Cancel run ends it (the child is
+  killed or the agent sessions are reset) and delivers nothing; with the job
+  gone, the cancel writes no history row. A cancel that raises is logged and
+  the delete still answers `ok`. `CronService.remove_job*` itself leaves a run in
+  flight alone, since the goal-reminder resync relies on that, and the MCP
+  `cron_remove` door does not cancel yet.
 - **Lifecycle caveat**: `on_app_disable` removes the app's jobs; re-enabling
   the app re-registers from the manifest, so a cron the user had resumed
   returns to **paused** (manifest is the sole source of truth on
@@ -2974,7 +2984,8 @@ specified compatibility change.
     streak, and end-wait;
   - `prompt_queue` — the queued-prompt routes: cancel, edit and reorder;
   - `slot_create` — slot create (`api_chat_slot_create`), the app-agent owner record
-    it persists, and the default-template stamp;
+    it persists, the title notice record a Sessions New row's create keeps
+    (`app_title_notice`, app-kit-platform §18m), and the default-template stamp;
   - `slot_birth_project` — where a new slot's project comes from: a create's own
     `project` (`_resolved_birth_project`), the default project, and the previous
     chat's directory a New chat carries (`dashboard.new_chat_previous_project`);

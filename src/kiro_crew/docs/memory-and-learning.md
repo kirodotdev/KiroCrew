@@ -346,6 +346,12 @@ a memory that is still pinned to read it whole in the chat's side panel, under
 this one keeps its pins when it uses the same memory. A chat can pin as many memories
 as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
 out so it can unpin the ones the chat no longer needs.
+The agent is told the feature is on, and is reminded to pin what matters as the
+chat nears compaction and to tidy once its pins near the size that can be sent.
+When you correct the agent and it saves a standing rule as a lesson in that turn,
+the lesson is pinned to the chat at once, and the chat shows one **Pinned** line.
+A chat that starts a worker chat can pin its own memories onto that worker when
+both use the same memory; the worker cannot unpin those.
 Pinned memory works in ordinary chats and bot chats. It is not available in
 scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
 chat saved in an old format; use an ordinary chat. In an incognito chat the agent can

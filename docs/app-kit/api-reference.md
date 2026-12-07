@@ -99,7 +99,8 @@ host matches such an entry to nothing, so the request is refused there); a `*` p
 before the entry's last part stands for exactly one non-empty segment, so
 `/api/crons/*/enable` admits `/api/crons/<id>/enable` and refuses `/api/crons/<id>`
 and `/api/crons/<id>/run` (seam level 23: an older host reads that `*` as a literal,
-so the request is refused there). Blank
+so the request is refused there); such an entry also refuses a path with an
+escaped `/` (`%2F`) in a segment. Blank
 entries match nothing, surrounding whitespace is stripped, and request paths are
 normalized before matching. A bare trailing slash is literal, not shorthand for `/*`.
 
@@ -1466,6 +1467,60 @@ You may call it from several components. The page stays while any of them passes
   again. Your own timers, sockets and microphone keep running. Read
   `useAppInfo().active` to hold back anything else of yours that touches the page
   around it.
+
+## Session Title Ready
+
+A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
+without a `title` leaves the session to be named from the person's first message. To
+hear that name, declare `backend.hooks.on_session_title_ready` and list
+`session_title_ready` in `permissions.events`. The gateway calls the hook once for each
+session one of your rows created, and only while the owner has approved that entry (`"*"`
+counts too). An update that adds the entry waits for the owner's approval, like every new
+permission.
+
+```json
+{ "backend": { "hooks": { "routes": "backend.routes:register_routes",
+                          "on_session_title_ready": "backend.routes:on_title_ready" } },
+  "permissions": { "events": ["session_title_ready"] } }
+```
+
+```python
+async def on_title_ready(ctx, event):
+    # event == {"event": "session_title_ready", "item_id": "new-workspace",
+    #           "project_dir": "/home/me/ws/feature-x", "title": "Fix the flaky upload test"}
+    await asyncio.to_thread(label_workspace, event["project_dir"], event["title"])
+```
+
+| Field | Value |
+|---|---|
+| `event` | always `"session_title_ready"` |
+| `item_id` | the `id` of your row that created the session |
+| `project_dir` | the directory the session was created on: your route's `project_dir` as the gateway resolved it, so compare a symlinked path through its `realpath` |
+| `title` | the session's automatic title, with credentials masked |
+
+**Which title.** The automatic title that stands once the first turn's titling has
+finished. When that title only echoes a link, a ticket key or the start of the first
+message, its immediate refresh may rename it first, and what stands after that refresh
+is sent. A later refresh is never sent. No call is made when, before that moment, the
+person or the agent renamed the session or its title was regenerated, when the title
+stayed the "New Session" placeholder, or when the session was moved to another project.
+A title call paused under a rate limit waits for a later turn, and a restart keeps a
+call that is still owed.
+
+**Once.** The gateway saves that the call is spent before it makes it, so it never
+comes twice, also across a restart. When that save does not land, no call is made then
+and a later turn checks again. A fork of the session is never called for.
+
+**Redacted.** The title can quote the start of the person's first message, so it runs
+through the credential pass every text the gateway hands an app gets, whatever the
+owner's redaction setting.
+
+**Async.** The hook runs on the gateway's event loop with the same `ctx` as your other
+hooks, as `on_browser_media_ended` does: declare it `async def` and move slow or
+blocking work to `asyncio.to_thread`. Nothing waits for it: the session and its title
+are final by then, a hook that fails or hangs changes neither, and an app that is turned
+off, uninstalled or untrusted is not called. A host that predates the hook ignores the
+key, so a manifest that declares it still installs there.
 
 ## Browser Media
 

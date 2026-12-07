@@ -1713,7 +1713,26 @@ stored record -- the conversation the apply exists to keep -- and inside the
 scope that call is the record-keeping `evict_session` instead. A failed load
 restores the mark and refuses that turn with the restart remedy, so the next
 boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The warm pool is marked too: a pre-spawned KAS session applies the
+ignores, which is what makes a half-done apply converge. The close drops the
+engine's last hold on each of the session's MCP connections, so every server the
+session has restarts, and most marks change nothing the session carries (an app
+update that rewrites an identical entry, a server toggled on another agent). So
+each start records on its handle a digest of the MCP set its request carried
+(`acp/mcp_projection_fingerprint.py`: the request's session-level `mcpServers`
+and its `_meta.kiro.customAgents`, plus the Crew-side state only a sent load
+applies: the projection before its Crew-only keys are stripped, the agent spec,
+the confidential clients' secrets by their secret-free digests, the vault
+identity and the member mount, and through the projection's settings stamp a
+digest of the mcp.json entries KAS reads itself on load; the per-session stub token and the stub start
+priority are normalized out, since both differ on every start without changing
+what a server runs). The apply composes its load first and hands `load_session`
+a `before_send` hook: an equal digest sends nothing, closes nothing and spends the
+mark (the composition's launch-snapshot holds pass to the kept handle and its
+stub claim is pushed again); a different one clears the old handle's digest,
+evicts the session and sends the load, and from then on the hook sends on every
+call, a fallback retry's recompose included. A handle with no recorded digest is evicted before the load, as it always
+was. Comparing the whole of both carriers rather than a list of fields means a
+field the digest does not know about makes it differ and reloads the session. The warm pool is marked too: a pre-spawned KAS session applies the
 change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
@@ -7452,8 +7471,10 @@ or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
 digest closes without the stuck-wave sweep.
 The loop registers it
-and, from its own 100 ms tick, runs the deferred's short `step()` whenever its
-`due_at()` has passed; the call is answered by the step that returns text. A
+and runs the deferred's short `step()` whenever its `due_at()` has passed. On
+POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
+100 ms, and a finished step wakes it at once; Windows has no wake pipe and
+keeps a 100 ms tick. The call is answered by the step that returns text. A
 `step` is one loopback round-trip (a keepalive POST, one pass over a wave's
 children, one wait slice), never a sleep, and runs with the call's caller
 identity installed as the worker had it. A `spawn_sub_agents` pass asks the

@@ -175,6 +175,18 @@ def test_the_libm_patch_applies_only_to_aarch64_on_a_glibc_before_2_27(arch, gli
     assert toolchain.needs_libm_patch(arch, glibc) is patch
 
 
+@pytest.mark.parametrize(
+    "error", [ValueError("unrecognized configuration name"), OSError(22, "Invalid argument")]
+)
+def test_a_confstr_without_the_glibc_name_means_not_glibc(monkeypatch, error):
+    # macOS has os.confstr but raises for CS_GNU_LIBC_VERSION.
+    def confstr(name):
+        raise error
+
+    monkeypatch.setattr(toolchain.os, "confstr", confstr, raising=False)
+    assert toolchain.glibc_version() == ()
+
+
 def test_the_cache_keeps_the_binaries_shared_libraries_and_init_only():
     keep = [
         "bin/lean",

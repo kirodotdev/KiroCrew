@@ -2626,7 +2626,24 @@ returned handle replaces the provider's. Measured:
 `test/fixtures/acp_frames/kas/mcp-live-apply-live.jsonl`,
 `mcp-live-remove-live.jsonl`. The decision and the mark are the dashboard's
 (`docs/architecture/mcp.md`, "Live reconcile"); the apply runs at the session's
-next turn boundary under the shared-turn claim, never mid-turn.
+next turn boundary under the shared-turn claim, never mid-turn. Both start
+paths record on the handle `mcp_projection_fingerprint`, a digest of the MCP set
+the request carried and of the Crew-side state only a sent load applies (the
+projection with its Crew-only keys, among them the settings stamp's
+`filesDigest` of the mcp.json entries KAS reads on load, the agent spec, the
+confidential clients' secret digests, the vault identity, the member mount;
+`acp/mcp_projection_fingerprint.py`); a handle that has one is not evicted
+first. Its load runs with a `before_send` hook, awaited once the
+request is composed and before the park, the loopback record or the request: an
+equal digest raises `McpProjectionUnchanged`, nothing is closed or sent and the
+session keeps every MCP connection (a confidential client whose earlier
+`setClientSecret` failed is sent to the resident session first, through the same
+`deliver_prereg_clients` cache); only a host in `ACP_BACKENDS_MCP_WIRE_REINJECT`
+computes the digest at all; a different one clears the old handle's
+digest (a load that then fails must not let a later equal compose keep the closed
+session), evicts and the load goes out. Once the hook has closed the session it
+answers "send" to every later call, so a fallback retry that recomposes the load
+cannot keep the closed session even when its compose equals the old digest.
 
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
@@ -3720,7 +3737,9 @@ spec the same way kiro-cli v2 does where the wire allows it:
   selects `invoke_sub_agent`: the engine's per-agent `subagent_<id>` tool hands its
   call to the same `invoke_sub_agent` handler, whose approval names the agent.
   A parent that selects only per-agent tools still has its refused targets denied
-  (`project_subagent_targets` classifies them and registers nothing). The engine
+  (`project_subagent_targets` classifies them and registers nothing), a target
+  with a `preToolUse` hook always among them: only a registered target is read
+  again at each claim, so there the parent's own hooks cover none. The engine
   has two kinds of sub-agent tool, `invoke_sub_agent` and one `subagent_<id>` per
   agent its registry holds; a `tools` of `"*"` or `@builtin` mounts them without
   naming them, both are the `subagent` capability, and both ask through one
@@ -3887,7 +3906,24 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`registered_unprompted`) and never as a union, since one entry's
   `mcp-held:` pattern or confined servers say nothing about another's grant, so
   a hook added later on what a target auto-approves re-projects the session, on
-  any mode the batch carries. The wire envelope finishes each
+  any mode the batch carries. The same check reads again, as its file stands
+  now, the own `preToolUse` hooks of each entry the running agent's entry does
+  not deny to its sub-agent tool (`kas_target_hooks.native_targets_stale`): the
+  session is stale when one of them is not an entry the running agent's turn
+  fires, so the running agent losing or changing the hook and a target gaining
+  one each re-project it. The check skips the generated helper only when the
+  registration records that it was built for the running agent. A mode switch
+  moves the session to another entry,
+  whose turn fires that agent's hooks, so each registered target's entry also
+  denies its sub-agent tool the agents of the batch whose hooks its own turn
+  would not fire, the session's first agent among them, and each target the
+  session's agent is denied for its hooks, or that has such hooks and is left
+  out for another reason (`_deny_unfired`). A deny names an
+  agent by the id it is registered under (`kas_wire_agent_id`) and is read as
+  the engine reads it (`kas_subagent_rules.refuses_agent`). The session-start
+  notice names the targets left out for their hooks in one line, the names no
+  agent answers to in another, and every other reason in a third. The
+  wire envelope finishes each
   entry from its stamp, so a target that does not opt in gets `@server` for the
   file servers it does not declare, one that does gets their glob
   `disabledTools`, and its servers get the same `timeout` default. A pooled stub leaves the
@@ -3963,7 +3999,21 @@ spec the same way kiro-cli v2 does where the wire allows it:
   (`kas_spec_denies.gate_refused_blocked`; an entry KAS carries itself binds the
   target and leaves it registered), its own `preToolUse` hooks), because a native sub-agent's request carries the
   session's own agent's gate limits, never the target's
-  (`session_handle_permissions._build_permission_event`); an agent that
+  (`session_handle_permissions._build_permission_event`). One agent with
+  `preToolUse` hooks is registered (`kas_target_hooks.hooks_left_out`): each of
+  them is one the session agent's own user-level spec carries as the same entry
+  (matcher and matcher mode, command, skills, timeout, output cap, and the kind
+  of folder the spec came from, by which the hook runner vets a hook), in the
+  same order and each matched by an entry of its own, and the agent declares no
+  hook on another event. The policy's `hooks` list judges a hook by its agent's
+  name, so it must also let each of the agent's hooks run under the agent's own
+  numbered or stable name (`hook_event_governance.hook_refusal_without_audit`).
+  A refusal, or an answer that cannot be had, leaves the agent out, at
+  projection and at each claim-time re-check; with no `hooks` list and the
+  capability on, every name is permitted. These checks write no decision row
+  per hook. The turn fires that entry on the sub-agent's requests too,
+  with the request's own tool name and input, so the hook loses no call. A
+  folder agent's consented hooks never count as that cover; an agent that
   declares a Crew server the session's own entry does not, whose copy would
   refuse every call as `identity_unattested`; and an agent that declares a pooled
   server other than the session's own spec does, or that the session's own spec
@@ -3987,7 +4037,8 @@ spec the same way kiro-cli v2 does where the wire allows it:
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
   naming the parent and the denied targets. The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
-  its own limits. A target past either limit is not denied.
+  its own limits. A target past either limit is denied the same way, since the
+  engine's loader would run it just as it runs a refused one.
   With no `availableAgents` nothing is registered and the engine's own roster
   answers. When the session's own entry leaves out a built-in tool
   (`_narrows_tools`: its `tools` is neither `"*"` nor a list holding `@builtin`,
@@ -6149,6 +6200,8 @@ Ergo and have the provider reject the turn.
 **A heartbeat prompt or workflow follow-up in a dashboard chat is injected throughout.** These are turns the gateway starts with its own words: a heartbeat prompt delivered with `deliver:prompt:dashboard:<slot>`, the follow-up after a chat-launched workflow finishes, and a regenerate of either. Each runs with `_text_injected`, and the runner sends its whole prompt as one `injected` segment (`chat_runner._segment_user_span`), so a picture its text names reaches the model as its path. Started at once, the turn takes the mark from its producer; queued, from the entry's `TEXT_INJECTED_META_KEY`, which the durable queue keeps across a restart (where the entry loses its kind), a recovery requeue of the turn carries, and an edit that changes the text drops, since the edited words are the person's. The drain keeps the mark on the row it writes, so a regenerate of a prompt a restart handed back, which drains as a user row, is injected too; a send cannot set the mark itself (`RESERVED_ROW_META_KEYS`). When Resume would send a marked turn's text again after a `memory_unavailable` end (`turn_failures._unsent_resend`), the record keeps the mark, so the resend goes out as injected context too. Such a turn sends no picture of its own, so a path in its text does not stop the recovery that restarts a session whose retained image the backend can no longer process, unless the harness ran the text as a command, which goes out the way that harness chooses.
 
 **Launch text written by software is injected throughout.** A `POST /api/chat` send whose body carries `launch_origin: "software"` (text a launch sends that the person did not type) runs with `_text_injected` the same way: started at once, queued, held, steered (its row keeps the mark, and so does the entry a steer gets when the turn ends before taking it or the person takes it back with Queue instead), and on a regenerate through the mark its row keeps. A queued launch never shares a merged turn with the person's queued words, and any other value is refused with 400 `invalid_launch_origin` before anything is written. When a launch turn ends `memory_unavailable` before its prompt is sent, the record Resume resends from (`turn_failures._unsent_resend`) carries the mark, so the resend goes out as injected context. It hands the MCP sign-in trigger nothing, clears no shared user's session mark, and as a steer rejects no open approval card. `test_typed_words_readers.py` lists every reader of the signals that say a turn's text is the person's typed words, each either gated on the mark or with the reason it needs no gate.
+
+**A package's `@prompt` body goes out as injected context** (`chat_turn/prompt_assembly._resolve_prompt_mention`), so a picture it names reaches the model as its path: only the words typed beside the mention stay the `user` segment, so a picture they name attaches, on the first send, on the retry that replays the turn (its queue entry names them in `MENTION_TYPED_WORDS_META_KEY`), when Resume sends that retry again after a `memory_unavailable` end (`turn_failures._unsent_resend` records the key with the text) and through `/prompts get`. A project's own `.kiro/prompts` and the owner's own saved prompts are unchanged: their body is the person's words, so a picture it names attaches like a path they type.
 
 **One prompt's own rules** (`build_prompt_blocks`). The marker lands only where the path grammar matched: a URL's own path or a longer path that merely contains the same characters is left alone (one pass over the grammar's match spans, never a whole-text replace), while a local path quoted as a URL query value (`?src=/tmp/a.png`) is a path to the grammar and is rewritten like any other; and the shared path grammar refuses a name that merely begins with a picture's path (`/var/a.png.backup`, `/var/a.png~`, `/var/a.png/other`), so neither this builder nor the replay scrubber treats it as a picture -- nothing is read, rewritten or scrubbed for it; a period followed by a capital letter is sentence punctuation (`/var/a.png.Then`), so the path ends there and the picture is attached. A second distinct file with the same basename in one message gets `[image: filename.png (2)]`, and so on, so every block's marker is unique within the prompt. The same bytes under two names are one block, marked at both places with the first name: the digest of the file's bytes is compared before any cap is consulted, so a duplicate of an attached picture past the cap maps to that picture's block instead of being dropped. A `[image: ...]` or `[image not attached: ...]` token the user typed, in any case, is escaped with a backslash, so only a marker this builder wrote reads as an attachment; the replay scrubber's own `[image not carried into this context]` is left as it is. A kept-out picture written as a markdown image (`![alt](path)`, `![alt](<path>)` or `![alt](path "title")`) gets its note after the closing parenthesis, so the link stays intact. A typed marker is escaped even when the agent takes no images, since the text still reaches the model. One prompt inlines at most `MAX_PROMPT_IMAGE_BLOCKS` (20) images and `MAX_PROMPT_IMAGE_B64_BYTES` (12 MiB) of base64; a picture past either cap stays a path in the text, followed by `[image not attached: prompt image limit]`, exactly as one over the per-image cap (or one that cannot be rendered within the size caps) is followed by `[image not attached: image size limit]`, so neither the user nor the model takes a dropped picture as seen (the notes speak about images, so only bytes that sniff as a raster earn one -- a text file named like a picture stays plain text, and so does an oversize picture reached through a hardlink, which the bounded sniff refuses to read); each is logged, the pictures past the block cap tallied into one line, and a picture past the block cap is read only to tell a duplicate from a new one, never decoded. The byte cap is half of the images' share (three quarters) of the smallest backend request-body ceiling measured so far -- 32 MiB, bracketed by a replayed request of 30.4 MB of base64 that was accepted and one of 33.8 MB that was refused as improperly formed; the count is where the backend's many-image dimension rule begins, and each replayed image costs about 1,600 tokens on every later turn. Both caps bound one prompt alone; what the conversation's replayed history carries in total is not measured here.
 

@@ -183,10 +183,11 @@ vi.mock('../chat/FolderPanel', () => ({ default: () => null }))
 // (CrewDynamicDashboard.test.tsx); here the stub reports the identity the tab
 // passes it, which is all a page case can claim.
 vi.mock('./CrewDynamicDashboard', () => ({
-  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
+  default: ({ target, displayName, preview, running, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
     target: { slug?: string; member?: string }
     displayName: string
     preview?: boolean
+    running?: boolean
     onPreviewGone?: (gone: boolean) => void
     onAct?: (text: string) => void
     onSend?: (text: string) => Promise<unknown>
@@ -199,6 +200,7 @@ vi.mock('./CrewDynamicDashboard', () => ({
       data-member={target.member}
       data-display-name={displayName}
       data-preview={preview ? 'true' : 'false'}
+      data-running={String(running)}
     >
       {onPreviewGone && (
         <button type="button" data-testid="crew-dashboard-stub-gone" onClick={() => onPreviewGone(true)}>gone</button>
@@ -810,6 +812,20 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     } finally {
       globalThis.fetch = realFetch
     }
+  })
+
+  it("the Dashboard's running flag is the Bot thread's own, not its sub-agents'", async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
+    const frame = (running: boolean, subagents: boolean) => act(() => {
+      store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running, subagents_running: subagents, messages: 0 }] as never))
+    })
+    frame(false, true)
+    await waitFor(() => expect(screen.getByTestId('crew-dashboard-stub')).toHaveAttribute('data-running', 'false'))
+    frame(true, false)
+    await waitFor(() => expect(screen.getByTestId('crew-dashboard-stub')).toHaveAttribute('data-running', 'true'))
   })
 
   describe('a card reply on the Dashboard tab', () => {

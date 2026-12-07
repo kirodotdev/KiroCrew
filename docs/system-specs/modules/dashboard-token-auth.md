@@ -1551,7 +1551,7 @@ either auth flavor can grant (see `_verify_unix_peer`):
 2. `socketsec.get_peer_pid` (`SO_PEERCRED` / `LOCAL_PEERPID`) → peer pid.
 3. `peer_resolve.resolve_peer_tenancy(..., signed_only=True)` (the same
    host-namespace /proc ancestry walk gatewayd uses for stub registration,
-   offloaded to the subprocess executor) → the session key of the nearest
+   offloaded to `internal_caller_pool.peer_identity_executor`) → the session key of the nearest
    ancestor whose `session_pid_<pid>.txt` **HMAC sidecar verifies**. The bare
    `.txt` is same-uid agent-writable and MUST NOT authorize: an unsigned
    mapping counts as unresolvable, so a planted
@@ -1719,6 +1719,10 @@ has no OS sandbox and is not checked. The blocking peer read runs on
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor`: over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
+The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
+per-session token check) run on the same module's `peer_identity_executor`
+(`mc-peerid`), never on `subprocess_executor`, whose spawns and teardowns can hold
+every worker for minutes on a busy host.
 
 `dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
 admits the call and runs the host check on every such call, including repeated

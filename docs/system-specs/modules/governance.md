@@ -2774,7 +2774,11 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`); inbound
+  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  `preToolUse` hooks is registered asks the same decision for each of its hooks
+  under its own name through `hook_refusal_without_audit`, which writes no
+  decision row per hook and reads an answer that cannot be had as a refusal in
+  every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
   members `agent` for `POST /api/hooks/agent` and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest

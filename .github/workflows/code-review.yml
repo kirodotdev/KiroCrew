@@ -266,9 +266,11 @@ jobs:
           # package-lock.json mirrors its .woke.yml entry for the same reason: a
           # lockfile lists third-party package names verbatim, and JSON has no
           # comment to mark one.
-          git diff "$BASE".."$HEAD" --unified=0 --diff-filter=ACMR \
-            -- ':(exclude)THIRD-PARTY-NOTICES' ':(exclude)CHANGELOG.md' ':(exclude)*.lock' ':(exclude)**/package-lock.json' ':(exclude).woke.yml' ':(exclude)AUTOSDE.yaml' ':(exclude)website/AUTOSDE.yaml' ':(exclude)src/kiro_crew/_vendor/**' ':(exclude)test/fixtures/denied_commands_golden.json' \
-            | grep '^+[^+]' | sed 's/^+//' > /tmp/diff-added-lines.txt
+          # The script reads a file the PR marks -diff or binary as text, and
+          # leaves out only files whose content is binary.
+          bash .github/scripts/added-text-lines.sh "$BASE" "$HEAD" \
+            ':(exclude)THIRD-PARTY-NOTICES' ':(exclude)CHANGELOG.md' ':(exclude)*.lock' ':(exclude)**/package-lock.json' ':(exclude).woke.yml' ':(exclude)AUTOSDE.yaml' ':(exclude)website/AUTOSDE.yaml' ':(exclude)src/kiro_crew/_vendor/**' ':(exclude)test/fixtures/denied_commands_golden.json' \
+            > /tmp/diff-added-lines.txt
 
           if [ ! -s /tmp/diff-added-lines.txt ]; then
             echo "No added lines to scan."

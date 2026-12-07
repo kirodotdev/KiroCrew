@@ -852,6 +852,19 @@ def _memory_dream(args: argparse.Namespace) -> None:
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
         if p.get("kind") == memory_dream.KIND_MISLABELED:
             print("    would relabel: source user_explicit -> consolidation, applies on_topic")
+        if p.get("kind") in memory_dream.CLUSTER_KINDS:
+            print(
+                f"    {p.get('size')} rows, mean cosine {p.get('cohesion')}, "
+                f"checked by {p.get('checked')}"
+            )
+            if p.get("kind") == memory_dream.KIND_SKILLIFY:
+                print("    would become a script or skill, then the rows retire")
+            if p.get("owner_approval"):
+                owner = ", ".join(str(k) for k in p["owner_approval"])
+                print(f"    needs owner approval: {safe_terminal_line(owner)}")
+            if p.get("keeps_clause"):
+                kept = ", ".join(str(k) for k in p["keeps_clause"])
+                print(f"    keeps its NOT-clause, not changed: {safe_terminal_line(kept)}")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]

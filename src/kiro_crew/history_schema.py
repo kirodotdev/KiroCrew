@@ -62,6 +62,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
+        # The one-shot title notice a Sessions New row's create recorded. Slot-owned so
+        # a full save of a slot that sent or dropped it clears it instead of carrying it.
+        "session_title_notice",
         "project",
         # Whether a person picked that project. Slot-owned so absence clears it:
         # left unowned, a cleared pick would be carried forward forever.

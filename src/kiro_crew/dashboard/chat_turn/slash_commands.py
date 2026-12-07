@@ -43,6 +43,7 @@ from kiro_crew.dashboard.state import (
     SUBAGENT_SYNTHESIS_PREFIX,
 )
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
 from kiro_crew.workflows.library import command_ref
@@ -792,6 +793,13 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
+                    # A package's prompt body is context; the words
+                    # typed after the name stay the person's.
+                    _typed_beside_mention=(
+                        "".join(text for source, text in expanded.segments if source == SOURCE_USER)
+                        if isinstance(expanded, SegmentedPrompt)
+                        else None
+                    ),
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(

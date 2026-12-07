@@ -652,6 +652,15 @@ COMPOSER_SEND_META = "composer_send"
 #: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
 
+#: Queue-entry meta key: the words typed beside an @mention whose prompt body is
+#: context (a package's prompt), as a string. A recovery requeue of
+#: such a turn writes it, because the entry's expanded text does not identify
+#: where the typed words start. The drain runs the entry with
+#: ``_typed_beside_mention``, so the body goes out as context and only those
+#: trailing words as the person's. An edit drops it: the edited text is the
+#: editor's own.
+MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a

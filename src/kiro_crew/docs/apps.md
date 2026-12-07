@@ -178,7 +178,7 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files and Issue Radar no longer ship one. Mochi's desktop pet, chat panel and their
+Files, Issue Radar and Ops Mission Control no longer ship one. Mochi's desktop pet, chat panel and their
 windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
@@ -201,6 +201,17 @@ kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another di
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+`app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
+approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in
+an agent's sandboxed shell, or when the read fails). It only reports; you approve on
+the detail page. **Apps → Updates** lists each enabled app that waits under **Permissions waiting for
+approval**, each with a **Review permissions** button that opens its detail page.
+
+An app whose code runs on every dashboard load shows a **Run on dashboard load** card on
+its detail page: **Enabled**, **Approval needed** or **Not running**, with the command to
+copy (`kirocrew app startup <name>` to approve, `--revoke` to withdraw). Run it in a
+terminal on the gateway machine, then press **Check again**.
 
 A git URL (`https://`, `ssh://` or `git@host:org/repo.git`) is cloned with your own git
 setup, so it installs whenever you could `git clone` it yourself, private repositories

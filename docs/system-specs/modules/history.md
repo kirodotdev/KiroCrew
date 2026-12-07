@@ -1674,8 +1674,12 @@ learn-cron-dashboard):
 - `metadata_values.py` -- what a metadata-line value must satisfy before a
   restored slot takes it: the title state, the clamped compaction threshold and
   turn time limit, the dismissed source links, the retired modes, the model and
-  effort, and a fork child's bounded parent key (`_restore_fork_lineage`) and fork
-  point. New validation of a value read back from the line.
+  effort, the app-agent binding's shape (`_restore_app_agent_owner`), the
+  fail-closed remote-execution marker (`_restore_executor`), and a fork child's
+  bounded parent key (`_restore_fork_lineage`) and fork point. New validation of a
+  value read back from the line. `session_title_notice` is checked by its own
+  reader, `read_title_notice` in `dashboard/app_title_notice.py`, the module that
+  owns the record ([app-kit-platform §18m](app-kit-platform.md)).
 - `takeover_ordering.py` -- the rewrite-vs-takeover rules a save and a reopen
   consult: the dispatch basis, the truncation claim scope, the overtaken-rewrite
   refusal, the close tombstone gate and the deferred dismissal. New ordering

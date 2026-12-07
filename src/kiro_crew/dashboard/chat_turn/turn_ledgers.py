@@ -14,7 +14,10 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
-from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    MENTION_TYPED_WORDS_META_KEY,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
@@ -215,6 +218,10 @@ def _queue_recovery(
         # And for text the person did not write, or did not write all of (an API
         # request's history): the retry is injected context too.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
+    elif turn._mention_typed_words is not None:
+        # And for a prompt body that is context: only the words typed beside its
+        # mention stay the person's on the retry.
+        _recovery_meta[MENTION_TYPED_WORDS_META_KEY] = turn._mention_typed_words
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.

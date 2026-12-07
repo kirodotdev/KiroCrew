@@ -106,7 +106,9 @@ async def _retire_app_agent_session(
 
     Called when an app-owned turn is refused: whatever is registered under
     *session_key* was resolved without the ownership check and must not serve a
-    later turn.
+    later turn. A start no turn prompted also loses its resume pointer
+    (``forget_unused_start``), so that later turn starts fresh instead of
+    resuming an empty session.
     """
     eager = getattr(slot, "_eager_spawn_task", None)
     if eager is not None and not eager.done():
@@ -114,7 +116,7 @@ async def _retire_app_agent_session(
         await asyncio.gather(eager, return_exceptions=True)
     sessions = getattr(state, "sessions", None)
     if sessions is not None and sessions.has_session(session_key):
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
 
 
 async def _recover_app_agent_binding(
