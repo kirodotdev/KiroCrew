@@ -5712,7 +5712,8 @@ reader's own validator for a free-text key in `_TEXT_CHECKS` (`timezone` must pa
 `{"path", "unset": true}` removes the stored leaf, so the field reads its default
 again, including a later release's default (the agent's memory line for it says
 `reset config <path> to its default`, from `change_card_catalog.describe_manual_change`); it is refused for a curated key, whose
-guards a removal could step around, and together with `if_unset`. Owner gate, SEL
+guards a removal could step around, unless its entry sets `resettable` (only
+`memory.pinned_memory`, whose Advanced row then keeps its Reset), and together with `if_unset`. Owner gate, SEL
 audit, overlay refusal, write lock and hot-apply are the route's own and apply
 unchanged.
 

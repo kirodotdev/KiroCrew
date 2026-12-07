@@ -636,6 +636,29 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     assert "unset is not allowed" in body["error"]
 
 
+def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+    resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
+    assert resettable == {"memory.pinned_memory"}
+
+
+async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    path = "memory.pinned_memory"
+    assert all_settings.descriptor(_BY_PATH[path])["resettable"] is True
+    status, body = await _send({"path": path, "value": "enforce"})
+    assert status == 200, body
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+
+    status, body = await _send({"path": path, "unset": True})
+    assert status == 200, body
+    assert "pinned_memory" not in _stored(tmp_config)["memory"]
+    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    # Unset together with if_unset stays refused, as for a schema-derived key.
+    status, body = await _send({"path": path, "unset": True, "if_unset": True})
+    assert status == 400 and "unset is not allowed" in body["error"]
+
+
 async def test_schema_route_carries_the_descriptor() -> None:
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.get("/api/config/schema")

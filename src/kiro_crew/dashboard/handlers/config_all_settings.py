@@ -573,7 +573,7 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
         if curated["type"] not in _CURATED_CONTROLS or "values_fn" in curated:
             return {"mode": "readonly", "reason": WHY_COMPOUND}
         spec: dict[str, Any] = curated
-        resettable = False
+        resettable = curated.get("resettable") is True
     else:
         generic = generic_spec(entry.path)
         if generic is None:
