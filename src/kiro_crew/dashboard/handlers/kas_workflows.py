@@ -798,14 +798,16 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
     refused because nothing is saved; a chat whose saved session cannot be loaded
     this way is refused again. The claim is given back at once, as no turn
     follows. None when the bindings leave the start to the first turn, the start
-    is refused or fails, or the chat was closed while the session it created
-    started (that session is removed, as the background start removes it).
+    is refused or fails, or the chat was closed or its bindings changed while the
+    session it created started (that session is removed, as the background start
+    removes it).
     """
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.dashboard.chat_runner import (
         SessionBusyError,
         SpeculativeResumeRefused,
         _clear_eager_spawn_failures,
+        _remove_if_bindings_changed,
         _remove_if_slot_closed,
         _slot_claim,
         _slot_session_start,
@@ -860,6 +862,8 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
             sessions.release(key)
         return provider
     if await _remove_if_slot_closed(state, slot, sessions, key):
+        return None
+    if await _remove_if_bindings_changed(slot, sessions, key, start.bound):
         return None
     sessions.release(key)
     settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=provider)

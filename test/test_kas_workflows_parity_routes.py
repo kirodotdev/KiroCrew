@@ -1383,6 +1383,43 @@ async def test_a_launch_into_a_chat_closed_while_its_session_starts_keeps_no_ses
     assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
+async def test_a_launch_whose_chat_changes_model_while_its_session_starts_keeps_no_session(
+    kas, tmp_path, monkeypatch
+):
+    # Given: an open chat with no session, whose model an app switches while the
+    # launch's claim brings its session up (an app's switch takes no switch lock and,
+    # with nothing registered, owes no reset), so that session runs the old model
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+    claim = sessions.get_or_create
+
+    async def claim_while_switched(key, **kwargs):
+        chat.model = "m-2"
+        return await claim(key, **kwargs)
+
+    sessions.get_or_create = claim_while_switched
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: the no-session refusal, the session the claim registered was removed
+    # instead of given back, and no run started
+    assert (resp.status, body.get("code")) == (409, "kas_workflow_error"), body
+    assert body["error"] == (
+        "The workflow could not start: this chat has no running session. Send a message "
+        "first, then start it again."
+    )
+    assert sessions.removed == ["dashboard:chat-1"] and sessions.released == 0
+    assert sessions.provider is None
+    assert rt.calls == [] and chat.rows == [] and kas.audits == []
+
+
 def _busy_chat(tmp_path, monkeypatch):
     """A chat whose turn is running, the gateway state holding it, and the dashboard's app."""
     state, slot = _state(tmp_path), _slot("chat-1")

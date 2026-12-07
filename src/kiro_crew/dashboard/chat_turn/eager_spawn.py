@@ -1116,6 +1116,28 @@ async def _remove_if_slot_closed(
     return True
 
 
+async def _remove_if_bindings_changed(
+    slot: "_ChatSlot", sessions: Any, session_key: str, bound: tuple[str, str, str, str, str, str]
+) -> bool:
+    """Whether *slot*'s bindings changed while a claim made outside a turn registered its session.
+
+    *bound* is the ``_slot_binding`` snapshot taken before the claim. A switch
+    handler's reset ran before registration and found nothing, so the session just
+    registered carries stale bindings. It is torn down, its claim with it, and True
+    answered: the first real message cold-starts with the current bindings, exactly
+    as if no start had run.
+    """
+    if _slot_binding(slot) == bound:
+        return False
+    logger.info(
+        "Eager spawn: slot %s bindings changed mid-handshake, removing session",
+        slot.key,
+    )
+    # Shielded for the same reason as the closed-slot removal.
+    await asyncio.shield(sessions.remove(session_key))
+    return True
+
+
 async def _spawn_admitted_prefetch(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -1241,18 +1263,7 @@ async def _spawn_admitted_prefetch(
         return
     if await _remove_if_slot_closed(state, slot, sessions, session_key):
         return
-    # Same shape for a binding change: a switch handler's reset ran
-    # before registration and found nothing, so the session we just
-    # registered carries stale bindings. Remove it — the first real
-    # message cold-starts with the current bindings, exactly as if
-    # eager spawn never ran.
-    if _slot_binding(slot) != _bound:
-        logger.info(
-            "Eager spawn: slot %s bindings changed mid-handshake, removing session",
-            slot.key,
-        )
-        # Shielded for the same reason as the vanished-slot removal above.
-        await asyncio.shield(sessions.remove(session_key))
+    if await _remove_if_bindings_changed(slot, sessions, session_key, _bound):
         return
     sessions.release(session_key)
     settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=_provider)
