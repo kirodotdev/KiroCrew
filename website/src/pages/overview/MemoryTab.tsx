@@ -664,6 +664,8 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     try {
       await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
       setPinnedMemory(on)
+      // Each chat's Pinned memory item and pin lines follow the switch at once.
+      void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory'] })
     } catch (e: unknown) {
       setSettingsError(e instanceof Error ? e.message : String(e))
     } finally {

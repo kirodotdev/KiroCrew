@@ -8479,6 +8479,9 @@
       "title": "Não foi possível abrir o navegador",
       "copy": "Copiar link",
       "copied": "Copiado"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Não foi possível carregar a memória fixada deste chat."
     }
   },
   "hooks": {

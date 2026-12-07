@@ -8177,6 +8177,9 @@
       "title": "브라우저를 열 수 없습니다",
       "copy": "링크 복사",
       "copied": "복사했습니다"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
     }
   },
   "hooks": {

@@ -87,7 +87,12 @@ def _short(text: str) -> str:
 
 
 async def _visible_row(
-    state: DashboardState, slot: Any, binding: pm.Binding, reason: str, shown: str
+    state: DashboardState,
+    slot: Any,
+    binding: pm.Binding,
+    reason: str,
+    shown: str,
+    pin: pm.Pin | None = None,
 ) -> None:
     """Append the change's display row (*reason* ``pinned`` or ``unpinned``). Never raises:
     the pin is already kept.
@@ -100,7 +105,7 @@ async def _visible_row(
     short = _short(shown)
     text = f"{'Pinned' if reason == 'pinned' else 'Unpinned'}: {short}"
     try:
-        meta = pm.row_meta(session_key, reason, text=short)
+        meta = pm.row_meta(session_key, reason, text=short, pin=pin)
         if not await asyncio.to_thread(pm.still_bound, binding):
             return
         if slot is not None:
@@ -301,7 +306,7 @@ async def _answer(
             if record is not None
             else f"{kind} {record_id}"
         )
-        await _visible_row(state, slot, binding, "unpinned", shown)
+        await _visible_row(state, slot, binding, "unpinned", shown, pin)
         await _upkeep(session_key, after, vectors)
         return web.json_response({"ok": True, "outcome": "unpinned", **_sizes(after)})
     return await _pin(state, slot, binding, vectors, current, records, kind, record_id)
@@ -381,7 +386,9 @@ async def _pin(
         return _refusal("pins_full", **_sizes(current))
     if not saved:
         return await _not_saved(binding)
-    await _visible_row(state, slot, binding, "pinned", pm.row_text(kind, record_id, record.text))
+    await _visible_row(
+        state, slot, binding, "pinned", pm.row_text(kind, record_id, record.text), pin
+    )
     await _upkeep(session_key, after, vectors)
     return web.json_response(
         {

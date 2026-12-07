@@ -8479,6 +8479,9 @@
       "title": "Impossible d’ouvrir le navigateur",
       "copy": "Copier le lien",
       "copied": "Copié"
+    },
+    "pinnedMemoryPanel": {
+      "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
     }
   },
   "hooks": {
