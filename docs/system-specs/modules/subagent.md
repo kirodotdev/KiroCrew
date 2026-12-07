@@ -5583,6 +5583,14 @@ its session reports that failure instead of the notice. Pinned by
   conversation nothing holds, so its session files were never deleted. Pinned by
   `test_subagent_continuable_runs.py::test_a_stale_resume_entry_does_not_hold_a_conversation`,
   which also pins that an UNSTARTED entry on the same conversation still holds it.
+  A continuation the gate deferred is held by the task store alone (no `_agents`
+  record, no `_queue` entry), so `release_conversation_async` also reads the
+  store's unstarted rows off the loop (`taskq_conversation_pending_id_async`) and
+  answers `conversation_busy: run X is in flight` for one whose `conversation_key`
+  names it, and `conversation_busy` too while the store cannot be read. The read
+  leaves out only live runs, and the conversation is held while it awaits, so a
+  continuation arriving then is refused rather than released; the TTL sweep
+  refreshes a conversation such a row holds (`test_spawn_release_queued.py`).
   Off-loop promotion lets `update_state` acquire that non-reentrant writer lock
   normally, avoiding self-deadlock while preserving serialization.
   Transient persistence errors likewise return retryable without dispatch. Retry

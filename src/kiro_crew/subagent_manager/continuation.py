@@ -1605,7 +1605,36 @@ class ContinuationCoordinator(ManagerComponent):
         caller (an aiohttp client disconnect, reaper shutdown) neither stops nor
         un-holds it: the release already committed on the loop, it finishes, and
         the worker's own done-callback releases the hold.
+
+        A continuation the gate deferred is accepted work held only by the task
+        store (no ``_agents`` record, no ``_queue`` entry), which
+        ``_conversation_busy`` cannot see; it holds the conversation the same way,
+        so it is read here, off the loop, before the on-loop half commits. A store
+        that cannot be read refuses too: the release cannot be undone. The same
+        hold covers that read, so a continuation arriving while it awaits is told
+        ``conversation_busy`` instead of being promoted and then released; it is
+        dropped right before the on-loop half, which then sees only other holders.
         """
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        writers = self._manager._abandoned_state_writers
+        probe_hold: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        writers.setdefault(conv_id, set()).add(probe_hold)
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(
+                f"subagent:{conv_id}"
+            )
+        except QueuedReadUnavailable:
+            return False, "conversation_busy: the task queue is unreadable; retry shortly"
+        finally:
+            probe_hold.set_result(None)
+            held = writers.get(conv_id)
+            if held is not None:
+                held.discard(probe_hold)
+                if not held:
+                    del writers[conv_id]
+        if queued:
+            return False, f"conversation_busy: run {queued} is in flight"
         prefix = self._release_prefix(conv_id)
         if prefix[0] is False:
             return prefix
@@ -1656,6 +1685,12 @@ class ContinuationCoordinator(ManagerComponent):
                 self._manager._conversations.pop(conv_key, None)
                 continue
             _ok, detail = await self._manager.release_conversation_async(conv_id)
+            if detail.startswith("conversation_busy"):
+                # A concurrent release may have dropped the key while this one
+                # awaited; refresh only a conversation that is still registered.
+                if conv_key in self._manager._conversations:
+                    self._manager._conversations[conv_key] = now
+                continue
             logger.info(
                 "Conversation %s expired after %ds idle: %s",
                 conv_id,
