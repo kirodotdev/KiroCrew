@@ -396,7 +396,7 @@ async def settle_card_from_job_end(state: Any, card_id: str, job: dict) -> None:
     dashboard and the card's conversation row learn the new status through the
     same publish a route's change goes through. Never raises.
     """
-    from kiro_crew.dashboard.change_cards import card_store_for
+    from kiro_crew.dashboard.change_cards import CardError, card_store_for
 
     end = send_end(job)
     if not card_id or end is None:
@@ -404,13 +404,19 @@ async def settle_card_from_job_end(state: Any, card_id: str, job: dict) -> None:
     try:
         store = card_store_for(state)
         await store.warm()
+        rec = store.get(card_id)
+        before = store.snapshot(rec)
         moved = store.settle_send_end(card_id, end)
         if moved is None:
             return
-        # shortcut: a failed save is logged and the publish still runs; the next
-        # card save writes the whole store. A restart before any other save loses
-        # the mark. Make the save strict with a rollback if that window matters.
-        await store.flush()
+        # Saved before anyone is told: when the save fails the card is put back
+        # to what disk holds, and the next discovery pass settles it again.
+        try:
+            await store.flush(strict=True)
+        except CardError:
+            store.restore(rec, before)
+            logger.warning("memory send card %s not saved; its job's end is settled later", card_id)
+            return
         # The one publish every public card change passes: its row, the crew log
         # and the owners' ``card_update`` frames.
         from kiro_crew.dashboard.handlers.change_cards import _broadcast

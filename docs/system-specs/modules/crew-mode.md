@@ -3828,7 +3828,10 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   late (a Memory-page Undo, a run from before a restore) is refused and that run's
   own end passes. The proposing agent hears a card again when its `copy_outcome`
   changes, not only its status. The change is published like a route's (`card_update`,
-  the conversation row, a second `card/finished` entry, the newest being the outcome).
+  the conversation row, a second `card/finished` entry, the newest being the outcome),
+  and only after a strict save: when the card store cannot be written the card is put
+  back to what disk holds, nobody is told, and the next discovery pass settles the
+  same end again.
   The scheduler settles the card when it ends a job itself, by its last step or by a
   stop after its tries; a store that will not open is ended in its file. A hold, a
   restore, a bot delete or a Memory-page Undo ends a job without that end, so each

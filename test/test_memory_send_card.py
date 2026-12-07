@@ -1327,3 +1327,42 @@ async def test_the_agent_hears_an_undo_that_stopped_after_a_copy_that_stopped(
     assert second["status"] == cards.STATUS_PARTIAL
     assert second["copy_outcome"]["undo_left"] > 0
     assert not [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]
+
+
+@pytest.mark.asyncio
+async def test_a_jobs_end_that_cannot_be_saved_is_told_to_no_one_and_settled_later(
+    env, card_store, alice_chat, monkeypatch
+):
+    bob = env.tiers["member-bob"]
+    rec = await _propose(env, card_store, _params(_seed(bob), skip=[2]))
+    await _press_alone(env, card_store, rec, "apply")
+    # One row changed since Send: the copy ends with a failed row.
+    assert bob.set_semantic("project.db", "postgres 16", 0.8, "user_explicit") is None
+    told: list[str] = []
+    real_broadcast = routes._broadcast
+
+    async def broadcast(state, card):
+        told.append(card["status"])
+        return await real_broadcast(state, card)
+
+    monkeypatch.setattr(routes, "_broadcast", broadcast)
+    real_flush = card_store.flush
+
+    async def full_disk(*, strict=False):
+        if strict:
+            raise CardError(503, cards.CODE_CHECKPOINT_FAILED, "the change card could not be saved")
+
+    monkeypatch.setattr(card_store, "flush", full_disk)
+    await _run_scheduler(env)
+    # Not saved, so not told: the card is what disk still holds.
+    card = card_store.get(rec["id"])
+    assert card["status"] == cards.STATUS_APPLIED
+    assert "copy_outcome" not in card["result"]
+    assert cards.STATUS_PARTIAL not in told
+    # The disk works again: the next discovery pass settles the same end.
+    monkeypatch.setattr(card_store, "flush", real_flush)
+    await _run_scheduler(env)
+    card = card_store.get(rec["id"])
+    assert card["status"] == cards.STATUS_PARTIAL
+    assert card["result"]["copy_outcome"] == {"failed": 1, "reason": None}
+    assert told[-1] == cards.STATUS_PARTIAL
