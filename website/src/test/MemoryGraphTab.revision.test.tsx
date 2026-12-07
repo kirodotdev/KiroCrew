@@ -243,22 +243,33 @@ describe('the memory graph reads its store only for a refresh', () => {
     await waitFor(() => expect([...graph().positions].sort()).toEqual(fresh.flatMap(n => [n.x, n.y]).sort()), LAZY_INIT)
   })
 
-  it('groups the age and Refresh as one control row, and the read bar is still named by the age', async () => {
+  it('groups the age and Refresh as one control row; a read shows in the age slot with a thin bar inside the row', async () => {
     renderTab()
     await drawn()
     const refresh = screen.getByTestId('memory-graph-refresh')
     const row = refresh.closest('[role="group"]')!
-    expect(row).toBeTruthy()
-    expect(within(row as HTMLElement).getByText(/^Updated /)).toBeTruthy()
-    // A held read: the bar under the row is labelled by the age's text.
+    expect(row).toBe(screen.getByTestId('memory-graph-age'))
+    const slot = within(row as HTMLElement).getByText(/^Updated /)
+    // A held read: its words take the age's own slot, and the bar it names runs inside that slot.
     let land!: () => void
     const held = new Promise<void>(resolve => { land = resolve })
     vi.mocked(api.memoryGraphNodes).mockImplementationOnce((async () => { await held; return { status: 'ready', layout: 'L1', nodes: NODES, cursor: null } }) as never)
     fireEvent.click(refresh)
-    const bar = await within(screen.getByTestId('memory-graph-age')).findByRole('progressbar', {}, LAZY_INIT)
-    expect(document.getElementById(bar.getAttribute('aria-labelledby')!)!.textContent).toMatch(/^Updated /)
+    const bar = await within(row as HTMLElement).findByRole('progressbar', {}, LAZY_INIT)
+    expect(document.getElementById(bar.getAttribute('aria-labelledby')!)).toBe(slot)
+    expect(slot.textContent).not.toMatch(/^Updated /)
+    // Nothing stacks under the row: the bar is 2 px, laid on the slot's bottom edge.
+    const now = within(row as HTMLElement).getByRole('progressbar')
+    expect(slot.parentElement!.contains(now)).toBe(true)
+    expect(now.closest('.absolute')!.className.split(' ')).toEqual(expect.arrayContaining(['bottom-0', '[&_[role=progressbar]]:h-0.5']))
+    expect(within(row as HTMLElement).queryByTestId('memory-graph-build')).toBeNull()
+    // The row holds the slot, the stage's live region and Refresh: no line under it.
+    expect(row.children).toHaveLength(3)
     await act(async () => { land() })
+    await waitFor(() => expect(slot.textContent).toMatch(/^Updated /), LAZY_INIT)
+    expect(within(row as HTMLElement).queryByRole('progressbar')).toBeNull()
   })
+
 
   it('keeps the drawn picture and says so when a background read fails, and Retry reads it again', async () => {
     renderTab()
@@ -314,19 +325,40 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(cosmos.instances).toHaveLength(1)
   })
 
-  it('lists the build stages under the Refresh bar while a Refresh meets a build, then the memories read', async () => {
+  it('gives the age and Refresh their own line on a phone, so a read in the slot never wraps the row', async () => {
+    const was = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: q === '(max-width: 767px)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+    try {
+      renderTab()
+      await drawn()
+      const title = screen.getByTestId('memory-graph-age').closest('h3')!
+      expect((title.firstElementChild as HTMLElement).className.split(' ')).toContain('basis-full')
+    } finally { window.matchMedia = was }
+  })
+
+  it('names one stage at a time in the age slot, with its count, while a Refresh meets a build, then the memories read', async () => {
     renderTab()
     await drawn()
     vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'building', progress: 0.4, phase: 'link', rows: 3, done: 1, total: 3 } as never)
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'L2' } as never)
     vi.mocked(api.memoryGraphNodes).mockReturnValue(new Promise(() => {}) as never)
-    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
-    const age = screen.getByTestId('memory-graph-age')
-    const list = await within(age).findByTestId('memory-graph-build')
-    expect(list.querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('link')
-    // The build is in and the tiles are read: the bar stays, with that one stage.
-    await waitFor(() => expect(within(age).getByTestId('memory-graph-build').querySelector('[data-state="current"]')!.getAttribute('data-phase')).toBe('read'), { timeout: 4000 })
-    expect(within(age).getByRole('progressbar')).toBeTruthy()
+    const live = screen.getByTestId('memory-graph-age-live')
+    const heard: string[] = []
+    const ear = new MutationObserver(() => { if (live.textContent) heard.push(live.textContent) })
+    ear.observe(live, { childList: true, characterData: true, subtree: true })
+    try {
+      fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+      const slot = screen.getByTestId('memory-graph-age-text')
+      const link = i18nT('pages.overview.memoryGraphTab.build_phase_link')
+      const read = i18nT('pages.overview.memoryGraphTab.build_phase_read')
+      await waitFor(() => expect(slot.textContent).toBe(`${link} ${i18nT('pages.overview.memoryGraphTab.build_count', { done: '1', total: '3' })}`), LAZY_INIT)
+      expect(screen.getByTestId('memory-graph-age-count').textContent).toBe(i18nT('pages.overview.memoryGraphTab.build_count', { done: '1', total: '3' }))
+      // The build is in and the tiles are read: the slot names that one stage, the bar stays.
+      await waitFor(() => expect(slot.textContent!.startsWith(read)).toBe(true), { timeout: 4000 })
+      expect(within(screen.getByTestId('memory-graph-age')).getByRole('progressbar')).toBeTruthy()
+      // A screen reader hears each stage's name once, never a count.
+      expect(heard).toEqual([link, read])
+    } finally { ear.disconnect() }
   })
 
   it('shows an empty track under Refresh before the read has a number, not a sweep', async () => {

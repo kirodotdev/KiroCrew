@@ -2674,10 +2674,16 @@ Refresh; both ask the server to reconcile first (`reconcile=1`). One read at a
 time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
 a press during a timed read makes it show. While such a read waits for a layout
-build, the build's stages are listed under its bar (the loading card's, or the
-one under Refresh, `GraphBar`), as during any build; while the tiles are read,
-one stage `Reading memories` with the memories read of the overview's total
-(`build_phase_read`, `build_count`). While the fresh read after a failed gone
+build, the loading card lists the build's stages under its bar, as during any
+build; while the tiles are read, one stage `Reading memories` with the memories
+read of the overview's total (`build_phase_read`, `build_count`). A read under
+Refresh shows one stage at a time in the age's own slot, the stage's name and
+its count in place of `Updated …`, with a 2 px bar (`GraphBar`) along the slot's
+bottom edge inside the row's height, so the title row keeps its height before,
+during and after the read and nothing under it moves; a screen reader hears each
+stage's name once (an `aria-live` region holding the name alone, never a count).
+`Reading memories` stays the copy of a Refresh's tile read too: it names the
+step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
 check runs, nothing of the dropped picture is drawn or takes input, and nothing
 moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
 fieldset, with the last kind counts), only the canvas is cleared, and the same
@@ -2702,8 +2708,9 @@ it; it never moves the camera (a search read again updates what is lit), and a
 selection on the same build is counted again at the new layout. The title line shows how old
 the drawn picture is (`Updated …`, the product's own `fmtRelative`, short style:
 `now`, then seconds under a minute, then minutes, hours, days) and Refresh; the
-title never breaks, the age and Refresh wrap below it as one group on a narrow
-screen, and while an asked read runs the bar sits under them. Nothing is drawn under the dots: a
+title never breaks, the age and Refresh always have their own line under it on
+a phone (and wrap below it as one group on any other screen too narrow for
+them), and while an asked read runs its stage and bar take the age's slot. Nothing is drawn under the dots: a
 topic shows as its dots and its name alone. A row that gains a vector is placed
 again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot

@@ -1588,9 +1588,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
     title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
     actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
-  // The title never breaks inside itself; on a narrow screen the age and Refresh
-  // wrap below it as one group, and the bar sits under them.
-  const name = <span className="inline-flex items-center gap-2 whitespace-nowrap"><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
+  // The title never breaks inside itself. On a phone the age and Refresh always
+  // have their own line under it, so a read's longer words in the age's slot
+  // never wrap the row and move what is under it; wider, they wrap only when the
+  // title row is too narrow for them.
+  const name = <span className={phone ? 'inline-flex basis-full items-center gap-2 whitespace-nowrap' : 'inline-flex items-center gap-2 whitespace-nowrap'}><NetworkIcon className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.memory_graph')}</span>
   // A dropped picture read again: the frame, the title row and the controls stay, off; only the canvas is cleared.
   const rereading = !overview && pic.drops > 0 && pic.refreshing && shownTotals.current !== null
   // One title row in every state, the Card's first child, so it is the same element
