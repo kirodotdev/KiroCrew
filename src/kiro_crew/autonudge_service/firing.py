@@ -899,8 +899,9 @@ async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> boo
     """Whether this tick of a work-ledger watch holds because everyone waits on a person.
 
     Holds when every open item is ``blocked`` / ``question`` with reason ``approval``
-    or ``needs_human`` AND the ledger's fingerprint equals the one recorded at the
-    loop's last delivered turn (``ledger_seen_fp``) AND each item carries a current
+    or ``needs_human``, or a ``human_approval`` bar awaiting the person's answer
+    (``probes.work_ledger._awaits_approval_answer``), AND the ledger's fingerprint
+    equals the one recorded at the loop's last delivered turn (``ledger_seen_fp``) AND each item carries a current
     ``ask`` record (``person_wait_asked``, read only once the fingerprint matches). The fingerprint covers only
     worker-owned fields, so a worker's report releases the hold on the next tick with
     no re-arm (its push also pulls that tick forward). A conductor ``decide`` or

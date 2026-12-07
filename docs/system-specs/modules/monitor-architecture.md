@@ -549,8 +549,12 @@ came before a restart counts in full.
 pins both readings.
 
 A work-ledger watch also HOLDS while every open item waits on a person: each is
-`blocked` or `question` with the worker's `reason` `approval` or `needs_human`,
-no item's worker session is gone, each carries the conductor's current `ask`
+`blocked` or `question` with the worker's `reason` `approval` or `needs_human`
+(and no such item's worker session is gone), or is a `human_approval` bar with no
+worker step left -- its worker reported `done`, or no worker was bound or reported,
+and no `pass` or `fail` verdict is recorded
+(`probes.work_ledger._awaits_approval_answer`; the person answers it, so its
+worker's session does not matter) -- each carries the conductor's current `ask`
 record (`probes.work_ledger.person_wait_asked`: no report after its newest `ask`
 event, read only once the fingerprint matches, so a question the conductor has
 not relayed keeps the patrol running and a `decide` or `close`, which clear the

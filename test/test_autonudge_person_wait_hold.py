@@ -611,6 +611,93 @@ async def test_the_timer_does_not_hold_a_person_wait_nobody_relayed(svc, _noslee
     await _drain(svc)
 
 
+# A human_approval bar the person answers
+
+
+def _approval_item(*, worker: str | None) -> str:
+    """A ``human_approval`` bar: conductor-owned with no *worker*, or one whose
+    *worker* reported done and whose verdict reads ``pending`` until the person answers."""
+    item_id = _item("approve the charts")
+    if worker:
+        wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key=worker)
+        wl.apply_worker_report(
+            CONDUCTOR, item_id, status="done", summary="drafted", artifacts={"path": "charts/"}
+        )
+        wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pending")
+    return item_id
+
+
+@pytest.mark.parametrize("worker", [None, "chat-9-997"], ids=["conductor_owned", "worker_done"])
+def test_an_asked_human_approval_item_is_a_person_wait(worker):
+    item_id = _approval_item(worker=worker)
+    assert probe.person_wait_asked(CONDUCTOR) is False, "not relayed yet: the patrol runs"
+    _asked(item_id)
+    assert probe.person_wait_asked(CONDUCTOR) is True
+    held = probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False)
+    assert held, "an asked human_approval item waits on the person"
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) == held
+
+
+def test_a_done_approval_item_holds_after_its_worker_session_closed():
+    """The person answers the bar, not the worker, so a worker that reported done and
+    left does not release the hold the way a gone worker's blocked report does."""
+    _asked(_approval_item(worker="chat-9-997"))
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda k: k == "chat-9-997")
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+@pytest.mark.parametrize("worker", [None, "chat-9-997"], ids=["conductor_owned", "worker_done"])
+def test_an_answered_approval_item_does_not_hold(worker, verdict):
+    """The person answered: closing the bar or sending the worker back is the
+    conductor's next turn, and a verdict write leaves the ask record standing."""
+    item_id = _approval_item(worker=worker)
+    _asked(item_id)
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict=verdict)
+    assert probe.person_wait_asked(CONDUCTOR) is True, "the ask still stands"
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) is None
+
+
+def test_a_done_item_on_another_bar_does_not_hold():
+    wl.ensure_conductor(CONDUCTOR, goal="ship it")
+    item_id = wl.apply_conductor_action(
+        CONDUCTOR, "create", title="build", acceptance={"kind": "file", "path": "out.txt"}
+    )["item"].item_id
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key="chat-9-997")
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="built", artifacts={"p": "x"})
+    _asked(item_id)
+    assert probe.person_wait_fingerprint(CONDUCTOR, worker_closed=lambda _k: False) is None
+
+
+def test_an_approval_item_whose_worker_is_still_at_work_does_not_hold():
+    item_id = _item("approve the charts")
+    wl.apply_conductor_action(CONDUCTOR, "bind", item_id=item_id, worker_session_key="chat-9-997")
+    wl.apply_worker_report(CONDUCTOR, item_id, status="progress", summary="drawing")
+    _asked(item_id)
+    assert probe.person_wait_fingerprint(CONDUCTOR) is None, "its worker still moves it"
+
+
+def test_an_asked_approval_item_beside_a_moving_item_does_not_hold():
+    _asked(_approval_item(worker=None))
+    other = _item("build")
+    wl.apply_worker_report(CONDUCTOR, other, status="progress", summary="building")
+    assert probe.person_wait_fingerprint(CONDUCTOR) is None
+
+
+@pytest.mark.asyncio
+async def test_the_patrol_holds_on_an_asked_human_approval_item(svc, _nosleep, monkeypatch):
+    """On the real probe: after the relay turn, no further tick spends a turn."""
+    monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
+    _asked(_approval_item(worker=None))
+    fired: list = []
+    loop = await _armed(svc, fired)
+    assert len(fired) == 1, "the first tick has no recorded fingerprint, so it fires"
+    for _ in range(3):
+        await _tick(svc, svc._loops[loop.id])
+    assert len(fired) == 1, "nothing can move until the person answers: no more turns"
+    assert svc._loops[loop.id].waiting_on_person is True
+    await _drain(svc)
+
+
 def test_the_fingerprint_is_none_without_a_ledger_or_open_items():
     assert probe.person_wait_fingerprint(CONDUCTOR) is None
     only = _item("a")
