@@ -9001,7 +9001,9 @@ level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable` (
 level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 `ArtifactValidationError`, the classes `ctx.aws_cli` and `ctx.artifact_library` raise
 (§40, §51, §55);
-level 62 adds the backend SDK's `copy_file_nofollow` (§40).
+level 62 adds the backend SDK's `copy_file_nofollow` (§40);
+level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
+through the Bot editor's Add abilities (§54).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
@@ -15339,8 +15341,8 @@ private V2 memory store and a workspace of its own (`provision_member_memory`,
 allocation retired on any failure (`write_failed`). So the Bot runs the conductor and its
 worker as every Bot does, and the startup crewmate move (decision 2026-10-28) finds nothing
 to move for it, as for any Bot already on its own file. The create reads no template, as the
-dashboard's reads none beyond the built-in one (`start_template_refusal`): the app's role
-prompt travels in each turn's text. A Windows device name is allowed as on every door: the
+dashboard's reads none beyond the built-in one (`start_template_refusal`): without `agent`
+the app's role prompt travels in each turn's text. A Windows device name is allowed as on every door: the
 Bot's own file takes the escaped name (`mate_config_path`, #45390) and the member id the
 allocation derives keeps off the device names. A name another Bot has or shows is
 `name_taken` and that Bot is untouched. A key that names an agent is `name_is_an_agent`,
@@ -15348,6 +15350,50 @@ with the create route's own test (`kiro_agent == name or user_agent_named(name)`
 template being the built-in one) and the conductor's and worker's own names. A member id a
 call takes is held to the member id rule (`members.validate_slug`, `invalid_member`). The
 session defaults are rebuilt afterwards, as after the route.
+
+**A Bot on one of the app's own agents (level 63).** Part 1 of #45557.
+`create(name, *, description="", agent="")` with an `agent` gives the new Bot that agent's
+prompt, tools and limits the one way a person gives a Bot another agent's: the Bot
+editor's Add abilities (`mate_worker_kit.preview` and `apply_reporting`, the owner the
+`/api/agents/{name}/worker-kit` route runs), run by `apps/app_members_agent.py` after the
+create above has published the Bot on its own file. So the Bot is never bound to the
+agent: the startup crewmate move (decisions 2026-10-27 and 2026-10-28) has nothing to move,
+and the agent's `hooks`, `permissions` and `toolsSettings` reach the Bot's worker only, by
+the rules of decision 2026-11-02 and its amendments, never the Bot's chat. The agent's
+servers, skills and resources join the Bot's file, its prompt fills the file's directions
+slot (which the worker appends after its own prompt, so a `run` turn carries it), and its
+`excludedTools` and switched-off servers join the file's switch-offs. The harness half is
+the add's own (`_carry_policy`, `mate_spec_policy.backend_refusal`): a Bot whose worker
+harness applies none of those fields is refused when the agent declares any, a positive
+check, so no harness is named by its absence; and `run` still holds the Bot's worker to
+`ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS` (Turns below). Narrower than the editor's add:
+
+- *Only the app's own agent.* `agent` is the `name` the agent's spec declares, and it must
+  resolve to the file the app bridge wrote for this app (`<app>--<name>.json` directly in
+  the user agents folder, `agent_turn_sdk._is_own_agent`, the rule a `ctx.turns` turn is
+  held to). A person's agent, another app's, Kiro Crew's own, a padded name and a name no
+  file declares are `not_own_agent`, asked before anything is made, so no Bot is made for
+  it. Ownership is asked again in the thread that reads the agent for the add.
+- *No tool newly unasked.* A person sees the preview's `runs_unasked` and decides; nobody
+  sees an app's add, so an add that would let any tool run without a prompt (a selected
+  tool an approval the worker holds would cover, a new `permissions` allow) is refused, and
+  so is every choice the editor leaves to the owner (`without_write_fallback` is never
+  sent, decision 2026-11-25).
+- *All or nothing.* The preview's revision binds the apply (`stale_revision` otherwise).
+  The add runs under the overlay refresh and the config lock, as the route's does
+  (`agent_capabilities.save_and_refresh_overlays`), and its Security Event Log row
+  (`member_worker_kit.add`) names `app:<name>` and `app_context` rather than the owner. An
+  add the worker kit refuses is `agent_uncarried` (the kit's own code and the field in the
+  denial row's `resources`); an add that raised is `write_failed`; and in both, and when
+  the call is cut off, the Bot just made is deleted again through the delete a retire runs
+  (`_undo_create`, armed with its id, source and store, the grant not asked again, the
+  session defaults rebuilt), so no Bot stays without the agent it was made for. A delete
+  that cannot finish is logged and leaves a Bot the app can still retire.
+
+The worker the Bot's turns run on is then the agent's abilities on the worker base, under
+every switch-off a `run` session layers on (`mate_worker_app_turns`), judged under the
+Bot's name and the agent the session runs, the stricter verdict holding. Pinned by
+`test/test_app_members_agent.py`.
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
@@ -15452,7 +15498,9 @@ counts `permissions.members` and `ctx.members` at level 36 (`_seam_level_uses`,
 `_CONTEXT_SEAMS`), so a host below it keeps the wheel copy. KiroCrewCaptain/kirocrew-app-auto-improvement#38
 declares `permissions.members: true`, the shape this level reads.
 
-Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`),
+Writers: `apps/app_members_sdk.py`, `apps/app_members_agent.py` (level 63),
+`mate_worker_kit.py` (`apply_reporting`'s `caller` and `source`),
+`apps/agent_turn_sdk.py` (`run_member_turn`),
 `mate_worker.py` and `mate_worker_app_turns.py` (the turn's worker spec),
 `members_parts/member_sessions.py` (the turn key), `acp/kas_engine_subagents.py`,
 `llm_helpers_parts/tool_approval.py` and `turn_stream.py` (`also_agent`),
@@ -15464,7 +15512,8 @@ Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`)
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx` and
 `appDetailPageStagedGrants.ts` (the held-back grant and its approval). Tests:
-`test/test_app_members_sdk.py`, `website/src/test/TrustAppModalMembers.test.tsx`. App authors:
+`test/test_app_members_sdk.py`, `test/test_app_members_agent.py`,
+`website/src/test/TrustAppModalMembers.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
 (`permissions.members`).
 

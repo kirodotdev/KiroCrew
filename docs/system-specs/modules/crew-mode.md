@@ -5951,7 +5951,13 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
 handler `dashboard/handlers/member_worker_kit.py`): the owner picks another
 agent, and its `mcpServers` (with `autoApprove`), `resources`, `skills`, the
 `allowedTools` for servers the add writes, and the `tools` selectors for those
-servers are unioned into the Bot's file, governed before the write. The add
+servers are unioned into the Bot's file, governed before the write. The same
+add, preview then apply, runs for a Bot an app just made when its
+`ctx.members.create` names one of the app's own agents (App Kit level 63,
+[app-kit-platform § 54](app-kit-platform.md)), with no `without_write_fallback`
+and refused when the preview's `runs_unasked` holds; its Security Event Log row
+then names `app:<name>` and source `app_context` (`apply_reporting`'s `caller`
+and `source`) instead of the owner and the dashboard. The add
 is purely additive: anything the file or the worker base already has is skipped,
 never replaced. The one exception is the file's `prompt`, the Bot's single
 **behavior directions** slot, which the worker merge appends after the worker's

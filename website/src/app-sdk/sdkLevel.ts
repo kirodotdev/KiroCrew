@@ -219,5 +219,7 @@
  * artifact library seams raise; the dashboard gains nothing at that level.
  * Level 62 adds the backend SDK's `copy_file_nofollow`; the dashboard gains nothing at
  * that level.
+ * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
+ * app's own agents; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 62
+export const APP_SDK_LEVEL = 63

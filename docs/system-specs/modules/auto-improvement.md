@@ -1433,9 +1433,11 @@ pinning it (driver decision 4 in #26967, comment 6729725443). The member provisi
 and member turns have one from App Kit level 36: `ctx.members` creates, runs and retires
 the app's own Bots ([app-kit-platform](app-kit-platform.md) §54), and the wheel copy
 declares `permissions.members`, so the adopted copy may declare it too. A turn through it
-runs on the Bot's worker on a session of the app's own and starts no other work, so the
-adopted copy's roles carry their prompt in the turn's text rather than in an agent of the
-app's.
+runs on the Bot's worker on a session of the app's own and starts no other work, so on a
+host below level 63 the adopted copy's roles carry their prompt in the turn's text rather
+than in an agent of the app's. From level 63 `ctx.members.create(..., agent=...)` makes
+the Bot on one of the app's own agents (its Scout or Engineer spec), whose abilities and
+directions the Bot's worker then carries (app-kit-platform.md §54).
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
