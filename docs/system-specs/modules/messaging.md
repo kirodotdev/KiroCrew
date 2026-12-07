@@ -5386,7 +5386,10 @@ bot's own name (matched on a word boundary, so `Kiro` does not eat the `Kiro` in
 arrives on the `share` verb (not `post`), so the accepted-verb set is what makes
 file messages visible at all; `webex/attachments.py` HEADs each opaque
 `/v1/contents/{id}` URL for its name/type/size (the name parsed as a
-`Content-Disposition` parameter, the RFC 5987 `filename*` form preferred) and hands the result to the shared
+`Content-Disposition` parameter, the RFC 5987 `filename*` form preferred; a 423 is
+waited out within the same scan budget as the download, since a message is
+dispatched before its files are scanned; only the first `max_attachments` URLs
+are probed, since the ingest drops the rest) and hands the result to the shared
 `messaging.attachments` ingest, which owns caps, classification, signature
 sniffing and temp-file ownership. The fetch runs in the turn's `prepare` step,
 once the session is held, so a message sent while a file downloads (or waits out
