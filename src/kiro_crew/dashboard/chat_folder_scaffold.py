@@ -307,7 +307,8 @@ def folder_ids_by_project_dir(folders: Iterable[Any]) -> dict[str, str]:
     for folder in folders:
         if not isinstance(folder, dict):
             continue
-        project_dir = str(folder.get("project_dir") or "").strip()
+        raw_project_dir = str(folder.get("project_dir") or "")
+        project_dir = raw_project_dir if raw_project_dir.strip() else ""
         if project_dir and project_dir not in ids:
             ids[project_dir] = str(folder.get("id") or "")
     return ids
