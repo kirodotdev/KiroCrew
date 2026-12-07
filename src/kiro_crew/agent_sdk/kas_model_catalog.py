@@ -222,6 +222,11 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
     is refused, so an unknown origin can never pass as the signed-in account. A
     response that lands after an account switch is recorded under the account it
     was asked for, and the reader does not serve it to the next one.
+
+    A select naming ``auto`` alone does not replace a recording of the same
+    account that names a concrete model: a ``session/load`` of a chat running on
+    ``auto`` answers that one-entry select, and recorded over the account's list
+    it left the picker on ``auto`` with no cold read to fill it again.
     """
     global _recorded, _recorded_identity
     if backend == ACP_BACKEND_KAS:
@@ -244,6 +249,16 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                 )
                 return False
             with _LOCK:
+                if (
+                    all(row["model_id"] == "auto" for row in rows)
+                    and identity == _recorded_identity
+                    and any(row["model_id"] != "auto" for row in _recorded or [])
+                ):
+                    logger.debug(
+                        "KAS model catalog kept: an auto-only select does not replace "
+                        "the account's recorded models"
+                    )
+                    return False
                 _recorded = rows
                 _recorded_identity = identity
             logger.debug(
