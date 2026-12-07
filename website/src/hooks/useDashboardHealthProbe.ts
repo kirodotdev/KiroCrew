@@ -59,8 +59,11 @@ import { isRelayHostOffline } from '../utils/relayHostOffline'
 
 const INTERVAL_MS = 3000
 /** Ceiling for the probe's gap while the relay answers for an absent host or
- *  an expired relay token. */
-const MAX_INTERVAL_MS = 30_000
+ *  an expired relay token. Kept well below the desktop reachability watch's
+ *  30 s OUTAGE_GAP_MS (`electron/relay-crew-reachability.js`), request latency
+ *  included: a longer gap resets its failure count, so its unreachable notice
+ *  would never show. */
+const MAX_INTERVAL_MS = 20_000
 
 export function useDashboardHealthProbe(forceReconnect: () => void): void {
   const connected = useConnected()

@@ -210,15 +210,16 @@ describe('useDashboardHealthProbe', () => {
   it.each([
     ['the relay says the host is not connected', { status: 503, body: '{"reason":"crew_not_connected"}' }],
     ['the relay refuses the token with a plain 401', { status: 401, body: 'Unauthorized', authRequired: false }],
-  ])('backs off from 3s to a 30s ceiling while %s', async (_label, fields) => {
+  ])('backs off from 3s to a 20s ceiling while %s', async (_label, fields) => {
     const forceReconnect = vi.fn()
     apiStatusMock.mockRejectedValue(Object.assign(new Error('relay'), fields))
     await renderProbeAfterDisconnect(forceReconnect)
-    // Probes at 0, 3, 9, 21 and 45 s, then every 30 s (75, 105 s).
+    // Probes at 0, 3, 9, 21 and 41 s, then every 20 s (61, 81, 101 s): each
+    // gap stays below the desktop reachability watch's 30 s outage gap.
     await vi.advanceTimersByTimeAsync(60_000)
     expect(apiStatusMock).toHaveBeenCalledTimes(5)
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(apiStatusMock).toHaveBeenCalledTimes(7)
+    expect(apiStatusMock).toHaveBeenCalledTimes(8)
     expect(forceReconnect).not.toHaveBeenCalled()
   })
 
