@@ -3728,7 +3728,7 @@ so the manager sends the notice to the owner instead.
 
 On timeout (inner or outer):
 1. Kill stuck kiro-cli process via `sessions.reset()`; the outer cap leaves a parent whose own turn holds the session running (see `_ON_DONE_TIMEOUT` above)
-2. Queue failure event into `slot._pending_subagent_failures`
+2. Queue failure event into `slot._pending_subagent_failures`. This notice, and the one every other `notify_injection_failed` path queues, ends with the same warning and note lines the completion event carries (`delivery.completion_notes`), since `result.txt`, which it points at, holds none of them
 3. Next `_run_chat` drains the queue into LLM context with `result_path`
 4. LLM reads result from disk if needed
 
