@@ -4,10 +4,10 @@ status: draft
 author: buluoray
 created: 2026-12-07
 last-audited: 2026-12-07
-audited-at: bd971ca459
+audited-at: c6372abb8e
 doc-pr: null
 implementation-prs: []
-tracking-issues: [48504]
+tracking-issues: [48504, 48805, 48806]
 supersedes: []
 superseded-by: []
 ---
@@ -16,7 +16,7 @@ superseded-by: []
 
 **Status:** draft. Nothing is built, and this document changes no code. It answers
 [#48504](https://github.com/kirodotdev/KiroCrew/issues/48504), and acceptance is
-requested from a maintainer. Every claim was checked at `origin/main` `bd971ca459`;
+requested from a maintainer. Every claim was checked at `origin/main` `c6372abb8e`;
 citations name a file and a symbol.
 
 ## Summary
@@ -35,6 +35,10 @@ surfaces then say "not loaded" only for a server with a record, and say why:
 - `request_capabilities`.
 
 Nothing is inferred from a server being absent from the report.
+
+The same three surfaces also start reading two facts the report already holds and
+they ignore today: the host's own registry drop (`states.registry_dropped`) and a
+switched-off server (`states.disabled`).
 
 ## Why not infer it from absence
 
@@ -65,7 +69,7 @@ the worker's own chat, which the bot does not read.
 | D2 | KAS | `_project_mcp_servers`, the `mcp_server_muted_in_any_store` branch | The entry is muted, or a config scope mutes it | INFO | A muted entry is in `states.disabled`; a scope mute is notice only |
 | D3 | KAS | `_project_mcp_servers`, the `gated_off` branch | A managed server whose `spec_gate` is closed | INFO | No |
 | D4 | KAS | `_project_mcp_servers`, `NOT_RUN_INSECURE_URL` | A remote url that is not `https://` or loopback | notice | No; the entry is still declared, and KAS refuses it |
-| D5 | KAS, Claude, Codex | `withdrawn_worker_stubs` in `acp/harness/kas.py` `session_extras`, `acp/client_mcp_array.py` `_resolve_session_mcp_servers` and `acp/runtime_session_setup.py` `_mirrored_session_mcp` (logged in `_drop_withdrawn_stubs`) | A gateway stub the later spec read drops, mutes or registry-governs | INFO | No |
+| D5 | KAS, Claude, Codex | `withdrawn_worker_stubs` (defined in `acp/harness/kas_spec_projection.py`) in `acp/harness/kas.py` `session_extras`, `acp/client_mcp_array.py` `_resolve_session_mcp_servers` and `acp/runtime_session_setup.py` `_mirrored_session_mcp` (logged in `_drop_withdrawn_stubs`) | A gateway stub the later spec read drops, mutes or registry-governs | INFO | No |
 | D6 | all | `mcp_gateway/session_servers.py` `pooled_session_servers`, `_registry_ceiling_exemptions` | The registry ceiling keeps a stub out of the pool | — | Not a drop on its own: the spec entry follows (D1, or D9-reg below) |
 | D7 | all | `pooled_session_servers`, `is_unpoolable` | A credential vendor is never pooled | — | Not a drop: the spec entry runs |
 | D8 | all | `mcp_gateway/mate_overlays.py` `worker_overlay_spec`, `_governed_stub` | The worker overlay cannot be verified, or a stub does not fit | WARNING in `worker_overlay_spec` | Not a drop on its own: the spec entry is projected |
@@ -91,6 +95,14 @@ closed list: `registry`, `switched_off`, `feature_off`, `insecure_url`,
 like the other buckets, and an overflow is counted in `left_out`. It is in memory
 only, like the rest of the report.
 
+It is a key of `payload()` only, not a state of `not_ready()`. A new state would reach
+readers that do not know it: the MCP panel and loading bar skip an unknown state
+(`website/src/lib/mcpSessionReport.ts` `NOT_READY_ORDER`), so the server would drop
+out of every row; the `[MCP SERVERS]` turn block skips it
+(`context_assembly/mcp_servers.py` `_STATE_LABELS`); and `mcp_server_wait` has no
+text for it (`mcp_tools/control_parts/mcp_wait.py` `_SETTLED_TEXT`), so the worker
+would wait out the timeout. Those readers learn `withheld` in a later change.
+
 **What counts as a drop.** A candidate is recorded only when the name is in none of
 the routes that could deliver it for this start. On KAS those routes are:
 
@@ -98,6 +110,11 @@ the routes that could deliver it for this start. On KAS those routes are:
 - the session-level array;
 - the mcp.json servers KAS starts itself (`registry_files` in `harness/kas.py`
   `session_extras`; `fileServers` in `acp/kas_settings_mcp.py` `stamp_settings_mcp`).
+  In registry mode only `registry_files` counts: those are the mcp.json entries
+  marked `"type": "registry"` and switched on (`registry_out`). The host drops an
+  unmarked mcp.json entry under a registry, the same symmetric filter
+  `_project_mcp_servers` describes, so an unmarked copy of a server in mcp.json
+  must not cancel its D1 record.
 
 A server that is skipped at one step and supplied by another is not withheld. That
 covers a stub hand-over (the `stub_server_names` check in `_project_mcp_servers`), a restored control plane,
@@ -128,9 +145,9 @@ the spec read wins. D17 is recorded in `failed` with a restartable reason, not i
 **Reader contract.**
 
 - Read only a report that belongs to the worker's live session (the identity check
-  `_drop_orphaned_mcp_report`).
+  `_drop_orphaned_mcp_report`, `dashboard/state_parts/slots_frame.py`).
 - Skip a worker that owes a reload onto an updated spec
-  (`crewmate_worker_reload.is_owed`), or whose provider has a re-inject pending
+  (`dashboard/crewmate_worker_reload.py` `is_owed`), or whose provider has a re-inject pending
   (`_mcp_reinject_pending`, `acp/session_provider_mcp_reinject.py`).
 - Host evidence wins. A withheld name that the host reports in any state (ready,
   connecting, failed, a status snapshot entry) leaves `withheld` when that frame is
@@ -139,13 +156,33 @@ the spec read wins. D17 is recorded in `failed` with a restartable reason, not i
 - Names are matched by the exact string the carrier recorded, which is the string the
   array used.
 
-All three surfaces read the record through `session_unusable`:
+All three surfaces read the record through `session_unusable`. Today that function
+reads only the payload's `failed`, `awaiting_auth` and `no_tools`. It also starts
+reading `states.registry_dropped` (the host's registry drop, already in the report
+from status frames) and `states.disabled`. Without that, a server the host's
+registry dropped is still listed as the worker's own.
 
 - The hand-off line uses the existing `dispatch.worker_unusable` sentence, with the
   reason in words.
 - `find_capabilities` marks a worker row with the sessions and the reason.
 - `request_capabilities` refuses with `not_loaded` and the reason, instead of
   `already_has`, only for a recorded server.
+
+The reason in words, by code:
+
+| Code | Words |
+|---|---|
+| `registry`, host `registry_dropped` | kept out by your MCP registry |
+| `switched_off` | switched off in an MCP config |
+| `insecure_url` | its url is not https |
+| `stub_withdrawn` | removed by the worker's latest settings |
+| `feature_off` | its feature is off |
+| host or owner `disabled` | switched off |
+
+The `request_capabilities` sentence: "{server} is in your worker's kit, but its
+session did not get it ({how}). Asking for it again changes nothing. Tell the user
+why, and the fix." Where the fix is a place, the bot gives a link: `/mcp`, or the
+enterprise MCP governance guide for a registry code.
 
 ## Phases
 
@@ -154,8 +191,13 @@ All three surfaces read the record through `session_unusable`:
 
 - the definite drops: D1 (its `continue` branch only), D2 (the scope mute), D3, D4
   and D5;
-- the record, the write path and the reader contract above;
-- the three readers.
+- the record (a payload key only), the write path with the registry-mode route
+  union, and the reader contract above;
+- the three readers, with `session_unusable` also reading `states.registry_dropped`
+  and `states.disabled`.
+
+The MCP panel, the `[MCP SERVERS]` turn block and `mcp_server_wait` are unchanged in
+Phase 1.
 
 **Phase 2: Claude, Codex, Pi.** D5 on the mirrored path, D9, D9-reg, D9-mute, D10,
 D11, D17 and D18.
@@ -171,7 +213,11 @@ D11, D17 and D18.
   - a registry pointer versus a withdrawn stub;
   - a load that falls back to new with a changed projection versus an unchanged one;
   - an ended worker versus its live replacement;
-  - a re-inject pending versus not pending.
+  - a re-inject pending versus not pending;
+  - in registry mode, an unmarked mcp.json copy of a withheld server (still recorded)
+    versus a marked, switched-on one (not recorded).
+- A server the host's status frame lists as registry-dropped, or as disabled, is not
+  listed as the worker's own on any of the three surfaces.
 
 ## Limits
 
@@ -179,20 +225,41 @@ D11, D17 and D18.
   at that point, fixed there, never inferred.
 - The design only reports a registry decision. It never changes what the registry
   allows.
-- The host's own drops stay host-side (`registry_dropped`, from status frames).
+- The host's own drops stay host-side (`registry_dropped`, from status frames). The
+  bot now reads them, but Kiro Crew does not write them.
 - Whether KAS runs a registry-listed mcp.json server on its own (the host side of the
-  route union) is reasoned from `kas_settings_mcp.py`, not observed.
+  route union), and whether its status frame lists an unmarked mcp.json entry it
+  drops, are reasoned from `kas_settings_mcp.py`, not observed.
+- Two reasons have no place to link to:
+  - `/mcp` has no link that opens one server's row
+    ([#48805](https://github.com/kirodotdev/KiroCrew/issues/48805));
+  - nothing maps a closed `spec_gate` to the Settings row that opens it
+    ([#48806](https://github.com/kirodotdev/KiroCrew/issues/48806)).
+- In registry mode the edition's own stub-roster servers are withheld from every KAS
+  session, main chat and bot workers alike. Only Crew's control plane is exempt
+  (`mcp_gateway/session_servers.py` `_registry_ceiling_exemptions`), and the
+  projection withholds every entry Crew did not author (`_project_mcp_servers`).
+  This RFC records that decision; whether an edition server should be marked so a
+  catalog can list it is a separate question for the maintainers.
 
 ## Open questions
 
-1. A new `withheld` bucket, or the existing `registry_dropped` and `states.disabled`?
-   A policy withhold is not a failure a person can retry, and `failed` would make the
-   MCP panel and `restart_to_load` say a new session helps. That is why this document
-   proposes a new bucket. Reusing the existing states would add no field, but would
-   mix Kiro Crew's decisions with the host's.
-2. Who owns the shape of the session MCP report (`acp/mcp_session_report.py`)? A new
-   bucket is a contract change for every reader: the MCP panel, `mcp_problems`, and
-   `kas_registry_loopback`.
+1. *Answered.* A new `withheld` payload key, not an existing bucket:
+   - `failed` would make `restart_to_load` say a new session helps;
+   - `registry_dropped` is the host's list, and each status frame replaces it whole
+     (`McpSessionReport.fold_frame`), so a Crew record there is erased by the first
+     frame;
+   - `states.disabled` would tell the user to switch on a server that is on.
+2. *Answered.* Who reads the report today:
+   - the MCP panel and loading bar, the `[MCP SERVERS]` turn block, `mcp_server_wait`,
+     `mcp_problems.session_mcp_states`, and `given_up` / `still_starting`, which all
+     read `not_ready()` keys;
+   - `kas_registry_loopback`, which reads only `not_ready()["failed"]`;
+   - `connections/mint.py`, `mint_kas.py`, `warm.py` and `providers/acp.py`, which
+     read only `ready`, `failed` or `failures` from `payload()`.
+
+   A payload key breaks none of them. A new `not_ready()` state would break the first
+   group until each learns it, so Phase 1 adds only the payload key.
 3. Claude Code may load a server from its own settings even after Kiro Crew withholds
    it on the mirrored path. Which `settingSources` the Claude adapter uses decides
    whether a mirrored D9-reg record can be definite.
