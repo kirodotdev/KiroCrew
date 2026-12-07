@@ -1541,7 +1541,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const title = <CardTitle className="flex-wrap gap-y-1">
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
-    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
+    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
   </CardTitle>
   // The opened detail, with its edit box and typed text, is mounted by its own state,
   // never by which state the page is in: one portal into one element (`detailHost`),

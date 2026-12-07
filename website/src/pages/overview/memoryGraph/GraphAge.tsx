@@ -9,11 +9,15 @@ import { i18nT } from '../../../i18n/t'
 const TICK_MS = 30_000
 
 /**
- * How old the drawn picture is, and Refresh. While a read runs, the bar under
- * them shows how far it has come, with its stage (a layout build's stages, the
- * server's catch-up it waits for, the memories read); the picture stays until
- * the swap. While the server catches the layout up with no read waiting, the
- * same bar shows that with its counts, and nothing moves when it ends. The age
+ * How old the drawn picture is, and Refresh. While a read a person asked for
+ * runs, the bar under them shows how far it has come, with its stage (a layout
+ * build's stages, the server's catch-up it waits for, the memories read); the
+ * picture stays until the swap. While the server catches the layout up with no
+ * read waiting, its stage and count take the age's place in the title row, with
+ * no bar and no row of their own; on a phone the count alone shows, with no
+ * word (`done / total`, the stage's `brief`), the stage and count as its name.
+ * Refresh sits at the row's end, so neither the switch nor a growing count
+ * moves it. The age
  * is the product's own relative time (`fmtRelative`, short style). `held`: a
  * dropped picture is read again; the age (the dropped picture's) keeps its place
  * unseen and Refresh is off, with no bar here (the read's step shows in the
@@ -38,17 +42,27 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = fa
     return () => window.clearInterval(timer)
   }, [savedAt])
   if (savedAt === undefined) return null
-  // One group that wraps whole: the age and Refresh on one line, the bar under them.
-  return <span className="inline-flex flex-col gap-1 text-sm font-normal" data-testid="memory-graph-age">
-    <span className="inline-flex items-center gap-2 whitespace-nowrap">
-      <span id={id} className={held ? 'text-muted invisible' : 'text-muted'}>{i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })}</span>
-      {/* A press during a read starts no second one. */}
-      <Btn data-testid="memory-graph-refresh" disabled={held} aria-disabled={refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
+  // The server's catch-up with no read waiting: its one stage, in the age's place.
+  const catchUp = !refreshing && !held ? steps?.stages.find(s => s.state === 'current') : undefined
+  const age = i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })
+  const value = bar === null ? undefined : Math.round(Math.max(0, Math.min(1, bar)) * 100)
+  const named = catchUp ? (catchUp.count ? `${catchUp.label} ${catchUp.count}` : catchUp.label) : ''
+  // One group that wraps whole: the age and Refresh on one line, a read's bar under them.
+  return <span className="inline-flex min-w-0 grow flex-col gap-1 text-sm font-normal" data-testid="memory-graph-age">
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      {catchUp
+        ? <span id={id} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-label={named} title={named}
+          data-testid="memory-graph-catch-up" className="text-muted tabular-nums">
+          <span aria-hidden="true" className="max-md:hidden">{catchUp.label}{catchUp.count && <span className="pl-2">{catchUp.count}</span>}</span>
+          <span aria-hidden="true" className="md:hidden">{catchUp.brief ?? catchUp.count ?? catchUp.label}</span>
+        </span>
+        : <span id={id} className={held ? 'text-muted invisible' : 'text-muted'}>{age}</span>}
+      {/* A press during a read starts no second one. At the row's end, so the text before it never moves it. */}
+      <Btn data-testid="memory-graph-refresh" disabled={held} aria-disabled={refreshing || undefined} className="ml-auto aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
         <RefreshCw className="lucide-inline" aria-hidden="true" /> {i18nT('pages.overview.memoryGraphTab.refresh')}
       </Btn>
     </span>
-    {/* An asked read's bar, or the server's catch-up over the drawn picture
-        (steps with no read): either way the picture holds still under it. */}
-    {(refreshing || steps) && !held && <GraphBar progress={bar} labelledBy={id} stages={steps?.stages} className="w-full" />}
+    {/* A read a person asked for: its bar, the picture holding still under it. */}
+    {refreshing && !held && <GraphBar progress={bar} labelledBy={id} stages={steps?.stages} className="w-full" />}
   </span>
 }
