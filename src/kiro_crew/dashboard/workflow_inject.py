@@ -120,6 +120,15 @@ def _summarize(snapshot: dict) -> str:
             body, fence = json.dumps(result, indent=2, default=str), "json"
         except Exception:  # noqa: BLE001
             body, fence = str(result), "text"
+        if fence == "json":
+            try:
+                # Non-ASCII text reads as written and counts once against the cap.
+                shown = json.dumps(result, indent=2, default=str, ensure_ascii=False)
+                # A lone surrogate is not valid UTF-8, so that result keeps its \u escapes.
+                shown.encode("utf-8")
+                body = shown
+            except Exception:  # noqa: BLE001
+                pass
         if len(body) <= _MAX_RESULT_CHARS:
             lines.append(f"\nResult:\n```{fence}\n{body}\n```")
         else:
