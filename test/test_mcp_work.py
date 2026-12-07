@@ -289,7 +289,7 @@ def test_the_verified_key_is_what_travels(monkeypatch):
     monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "chat-verified")
     seen: dict[str, Any] = {}
 
-    def _fake_get(path: str, session_key: str | None = None) -> dict:
+    def _fake_get(path: str, session_key: str | None = None, **k: Any) -> dict:
         seen["path"] = path
         seen["session_key"] = session_key
         return {"brief": {"item_id": "it_00000000", "title": "t"}}
