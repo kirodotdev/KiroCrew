@@ -635,6 +635,7 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps).
     """
+    from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -666,21 +667,24 @@ async def _cron_stream_with_posttoken_resume(
     msg = message
     while True:
         try:
-            text = await stream_and_collect(
-                client,
-                msg,
-                on_chunk=_on_chunk,
-                # The continuation call owns NO further transient budget: its
-                # in-stream retry re-sends the prompt whenever no text has
-                # streamed, so a mutating tool completed by the continuation
-                # followed by a pre-text transient would be re-run by the
-                # inner replay — amplifying the one-shot. The first call keeps
-                # the default (existing pre-token behaviour, unchanged).
-                retry_transient=not _resume_used,
-                on_event=_on_event,
-                refused_text=unanswered,
-                **stream_kwargs,
-            )
+            # A spawn from this turn is judged as the agent its tool gate judges
+            # it as, so one task profile decides both (``cron_turn_agents``).
+            with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                text = await stream_and_collect(
+                    client,
+                    msg,
+                    on_chunk=_on_chunk,
+                    # The continuation call owns NO further transient budget: its
+                    # in-stream retry re-sends the prompt whenever no text has
+                    # streamed, so a mutating tool completed by the continuation
+                    # followed by a pre-text transient would be re-run by the
+                    # inner replay — amplifying the one-shot. The first call keeps
+                    # the default (existing pre-token behaviour, unchanged).
+                    retry_transient=not _resume_used,
+                    on_event=_on_event,
+                    refused_text=unanswered,
+                    **stream_kwargs,
+                )
             # A directive tool result the reply quotes is protocol, not the run's result.
             return strip_quoted_markers(preserved + text), carried_credits
         except Exception as exc:
