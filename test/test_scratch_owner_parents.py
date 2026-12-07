@@ -9,7 +9,6 @@ parent that row carries, so the parent's own directory is not quarantined.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -417,19 +416,21 @@ def test_a_backfill_over_another_recorded_parent_counts_as_recorded(scratch_root
     assert trees.recorded_parent(WORKER) == CHAT
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX symlink stands in for a junction")
 def test_a_linked_owner_file_is_refused_and_a_plain_one_is_read(scratch_root: Path) -> None:
     """The owner file's own path is checked for a link, as the index's is: a platform
-    without ``O_NOFOLLOW`` would otherwise read the link's target as ownership."""
+    without ``O_NOFOLLOW`` would otherwise read the link's target as ownership. The
+    link is a directory link, a junction on Windows, which needs no privilege there."""
     from kiro_crew import agent_scratch
+    from kiro_crew.testing.links import make_dir_link
 
     scratch_root.mkdir(parents=True)
     owners = scratch_root / trees.OWNERS_FILENAME
     owners.write_text(json.dumps({"owner": {"d": [WORKER]}}))
     assert trees._read_owners(scratch_root)["owner"]["d"] == frozenset({WORKER})
-    target = scratch_root.parent / "elsewhere.json"
-    owners.rename(target)
-    owners.symlink_to(target)
+    owners.unlink()
+    elsewhere = scratch_root.parent / "elsewhere"
+    elsewhere.mkdir()
+    make_dir_link(owners, elsewhere)
     with pytest.raises(agent_scratch.ScratchBoundaryError):
         trees._read_owners(scratch_root)
 
