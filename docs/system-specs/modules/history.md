@@ -657,7 +657,10 @@ its own hydrate read, whose page `hydrateSlotMessages` would discard
 (`components/chat/useHeldWindowWarm.ts`). The warm's outcome does that read's other
 two jobs: its landed page sets the pane's hydrated latch, which the unread landing
 waits on, and its failure shows the pane's history notice, whose Retry runs the warm
-again. `switchSlot` likewise drops the cached
+again. A pane that read its page by its own hydrate drops that notice once any other
+read (the reconnect warm, a return from a hidden tab) has landed a page, as the chat
+page's load notice clears when a load of the chat lands, and that page sets the
+pane's hydrated latch as a landed warm does. `switchSlot` likewise drops the cached
 trailing reply when it has no row identity, the page reports the slot idle, no chunk
 arrived during the fetch, and the page already answers the prompt that reply belongs
 to (`pageAnswersLocalPrompt`): re-attached, that frozen partial would sit under the
