@@ -99,7 +99,8 @@ host matches such an entry to nothing, so the request is refused there); a `*` p
 before the entry's last part stands for exactly one non-empty segment, so
 `/api/crons/*/enable` admits `/api/crons/<id>/enable` and refuses `/api/crons/<id>`
 and `/api/crons/<id>/run` (seam level 23: an older host reads that `*` as a literal,
-so the request is refused there). Blank
+so the request is refused there); such an entry also refuses a path with an
+escaped `/` (`%2F`) in a segment. Blank
 entries match nothing, surrounding whitespace is stripped, and request paths are
 normalized before matching. A bare trailing slash is literal, not shorthand for `/*`.
 
