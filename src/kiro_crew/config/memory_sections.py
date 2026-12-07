@@ -758,8 +758,8 @@ class MemoryConfig:
         metadata=_meta(
             "Dreaming",
             "Whether an offline pass looks over stored lessons and facts for "
-            "copies, near-copies, work status and old untagged rules while no chat "
-            "turn is running. 'off' (default) schedules and reads nothing. 'propose' "
+            "copies, near-copies, work status, old untagged rules and experiences "
+            "no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' "
             "runs at most once a day per store, 200 rows and 10 minutes at a time, "
             "and writes an approval list (kirocrew memory dream list); nothing in "
             "it is applied, and lessons you taught are never proposed for change.",

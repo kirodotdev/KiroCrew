@@ -492,6 +492,9 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
 )
+from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_unreceipted_stamp_pacing,
+)
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,

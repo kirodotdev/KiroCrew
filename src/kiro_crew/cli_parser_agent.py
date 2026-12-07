@@ -1191,6 +1191,36 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     dream_list.add_argument("--json", action="store_true", help="Print JSON")
+    dream_label = dream_sub.add_parser(
+        "label",
+        help="Mark a sample of proposals agree or disagree, and show precision per kind",
+        description="Draws up to --per-kind open proposals of each kind that carry no "
+        "label yet and asks agree or disagree for each. Labels go to a file under the "
+        "data home, never into the store, and the shadow report shows precision per kind.",
+    )
+    dream_label.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
+    dream_label.add_argument(
+        "--per-kind", type=int, default=10, help="Most proposals drawn per kind (default 10)"
+    )
+    dream_label.add_argument("--kind", default=None, help="Only this proposal kind")
+    dream_label.add_argument("--seed", type=int, default=0, help="Draw seed (default 0)")
+    label_mode = dream_label.add_mutually_exclusive_group()
+    label_mode.add_argument(
+        "--list", action="store_true", help="Print the draw with ids and ask nothing"
+    )
+    label_mode.add_argument(
+        "--mark",
+        nargs=2,
+        action="append",
+        metavar=("ID", "VERDICT"),
+        help="Store VERDICT (agree or disagree) for proposal ID; repeatable",
+    )
+    label_mode.add_argument(
+        "--report", action="store_true", help="Print precision per kind and ask nothing"
+    )
+    dream_label.add_argument("--json", action="store_true", help="Print JSON")
     mem_shadow = mem_sub.add_parser(
         "shadow",
         help="Report what each shadow memory stage would change (read-only)",

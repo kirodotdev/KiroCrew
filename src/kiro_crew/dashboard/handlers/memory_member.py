@@ -244,7 +244,8 @@ async def _record_recall_outcome(
 
     Only the delivered facts' memory keys and the session's tag, never the query or
     any row text, and only while a memory stage is on. An incognito or temporary
-    session writes nothing.
+    session writes no line and stamps the store instead
+    (:func:`~kiro_crew.injection_receipts.stamp_unreceipted`).
     """
     from kiro_crew import injection_receipts
     from kiro_crew import memory_shadow_trace as trace
@@ -255,6 +256,9 @@ async def _record_recall_outcome(
             return
         mode = await resolve_session_memory_mode(state, session)
         if not injection_receipts.records_session(mode):
+            # No outcome line names what this recall delivered, so Dreaming must
+            # not read the store's lessons as unused.
+            await asyncio.to_thread(injection_receipts.stamp_unreceipted, store)
             return
         injection_receipts.schedule_write(
             injection_receipts.build_outcome_line(
@@ -326,6 +330,30 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
 def _filters_refused() -> web.Response:
     """The refusal of a recall filter on any mode but ``auto``."""
     return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
+async def _stamp_mode_recall(
+    request: web.Request, name: str, session: str, response: web.Response
+) -> None:
+    """Stamp *name* for Dreaming after an agent's recall in a mode other than auto; never raises.
+
+    A lesson reaches a model by exactly two exits: the prompt build (which stamps or
+    receipts it in ``turn_message``) and a ``memory_recall`` result. Auto mode writes
+    its outcome line in :func:`_record_recall_outcome`; every other mode writes none,
+    so its answer stamps the store instead and ``retire_unused`` holds the store's
+    lessons rather than read them as unused. Only an agent's own recall counts, as on
+    the auto path, and only an answer that was delivered (status 200).
+    """
+    if not (session and request.get("internal_auth") is True and "store" not in request.query):
+        return
+    if response.status != 200:
+        return
+    try:
+        from kiro_crew import injection_receipts
+
+        await asyncio.to_thread(injection_receipts.stamp_unreceipted, name)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the recall
+        logger.debug("mode recall not stamped", exc_info=True)
 
 
 async def _answer_tool_mode(
@@ -443,8 +471,13 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return _filters_refused()
             from .memory_recall_open_route import open_response
 
-            return await open_response(request, state, name, vector_memory_for_store)
-        return await _answer_tool_mode(state, name, session, mode, query, filtered)
+            answer = await open_response(request, state, name, vector_memory_for_store)
+        else:
+            answer = await _answer_tool_mode(state, name, session, mode, query, filtered)
+        # A lesson reaches a model only through the prompt build or a memory_recall
+        # result; this is the one stamp for every mode but auto, so a new mode cannot skip it.
+        await _stamp_mode_recall(request, name, session, answer)
+        return answer
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
         project = requesting_slot_project(state, session)
