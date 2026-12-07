@@ -561,6 +561,10 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )
+    from kiro_crew.security.diagnostics import (  # noqa: F401
+        _MAX_NAME_SCAN_CHARS,
+        case_distinct_names,
+    )
     from kiro_crew.security.host_addresses import (  # noqa: F401
         _darwin_interface_addresses,
         _linux_netlink_addresses,

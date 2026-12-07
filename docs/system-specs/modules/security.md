@@ -1714,9 +1714,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     words dropped. The top frame pairs by position when its words agree once
     lowered, since its source text can differ only through the pre-walk's
     lowercase-only rewrites (`VERSION=1; echo $VERSION`). Like the floor's other
-    fail-closed reads, it refuses only when the input carries a self-dial signal and a frame with no partner could run git
-    or tar (the top frame, or a payload frame that names a git/tar word or an
-    expansion); otherwise each such frame keeps the lowered reading, so an ordinary
+    fail-closed reads, it refuses only when the input carries a self-dial signal and a frame with no partner
+    names a git/tar word (`_frame_names_git_tar`: the top frame included, an
+    expansion alone not, since the lowered reading loses only an option word's
+    written case and a frame with no git/tar word holds none that matters: `eval
+    "$(grep ...)"; NS=<10+ chars>; ls $NS` is allowed, as its lower-case twin was) or
+    the line carries two shell names that differ only in case (`diagnostics.
+    case_distinct_names`; a line past its scan ceiling counts as carrying them),
+    which the lowered reading also merges and which keeps the refusal; otherwise each such frame keeps the lowered reading, so an ordinary
     line of that shape (`echo "a;b"; npm start; cat <<EOF` with an `eof` body line)
     is allowed. A long value in a same-line variable can also make the two walks
     disagree, on a line that runs neither git nor tar (`cd /tmp; G=<a long path>;

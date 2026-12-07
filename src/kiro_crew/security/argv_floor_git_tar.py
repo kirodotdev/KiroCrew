@@ -133,6 +133,7 @@ from .argv_floor_tar import (
     _tar_operation_readings,
     _tar_option_takes_next_word,
 )
+from .diagnostics import _MAX_NAME_SCAN_CHARS, case_distinct_names
 from .shell_normalizer import (
     _ends_argv,
     _glob_could_expand_to,
@@ -1232,7 +1233,20 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         unpaired = [] if top_paired else [(0, frame_keys[0][0])]
         unpaired += [(i, k[0]) for i, k in enumerate(frame_keys) if i and k not in spellings]
         unpaired += [(1, k[0]) for k in spellings if k not in lowered_keys]
-        if any(not i or not _frame_cannot_run_git_tar(s) for i, s in unpaired) and _signal():
+        # Only a frame that holds a git or tar word, or builds its program word from an
+        # expansion, loses anything to the lowered reading (an option word's written
+        # case).  Two shell names that differ only in case are the other thing the
+        # lowered reading merges (``S=x; s=y``), so a line carrying them keeps the
+        # refusal, but only while some frame has no partner: when every frame pairs,
+        # the two readings agree on each of them.
+        if (
+            unpaired
+            and (
+                any(_frame_may_run_git_tar(s) for _, s in unpaired)
+                or _may_carry_case_distinct_names(raw)
+            )
+            and _signal()
+        ):
             # A typed line made wholly of the fixed local file-operation forms runs
             # neither git nor tar, so its two readings disagreeing refuses nothing.
             if not _is_known_local_line(raw):
@@ -1454,6 +1468,83 @@ def _frame_cannot_run_git_tar(source: str) -> bool:
         return False
     words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
     return not any(any(_git_tar_verbs(word)) for word in words)
+
+
+def _may_carry_case_distinct_names(text: str) -> bool:
+    """True if *text* has two shell names that differ only in case, or is too long to say.
+
+    ``case_distinct_names`` answers ``None`` past its scan ceiling; that is no proof of
+    "no such names", so a line over the ceiling counts as carrying them."""
+    return len(text) > _MAX_NAME_SCAN_CHARS or case_distinct_names(text) is not None
+
+
+#: A ``NAME=value`` word, which runs nothing and so is skipped to reach the program word.
+_FRAME_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+#: Programs that run the word after them (and its own option words) as a command.
+_FRAME_WRAPPERS = frozenset(
+    "builtin busybox chroot command doas env exec ionice nice nohup setsid stdbuf sudo time timeout xargs".split()
+)
+
+
+def _split_leading_substitution(text: str) -> "tuple[str, str] | None":
+    """``(inside, rest)`` if *text* opens with a ``$( ... )`` that is a command by itself, else ``None``.
+
+    The substitution is a command by itself when nothing but a command separator, or the
+    end of the text, follows its close: it is the value an ``eval`` loads.  Words after
+    the close (``$(echo git) clone``) make its output the program name, so it is not split."""
+    text = text.lstrip()
+    if not text.startswith("$("):
+        return None
+    depth = 0
+    for index, char in enumerate(text[1:], 1):
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            rest = text[index + 1 :].lstrip()
+            if rest and rest[0] not in ";&|\n":
+                return None
+            return text[2:index], rest.lstrip(";&| \n")
+    return None
+
+
+def _expands_in_command_position(source: str) -> bool:
+    """True if a command of frame *source* has an expansion in the word that names its program.
+
+    The reader has already put each same-line assignment's value in place, so an
+    expansion that is left is one whose value is unknown (``g${x}it``, ``$G clone``,
+    the product of an ``eval`` load).  One in an argument (``ls $NS``) builds no
+    program name; one in the program word can build ``git`` or ``tar``."""
+    from .argv_rules import _split_commands
+
+    text = _unmask_separators(source)
+    while (split := _split_leading_substitution(text)) is not None:
+        # The value an ``eval`` loads: the floor reads it no deeper than the same line with
+        # no mismatch, but a program word built inside it counts as one built here.
+        if _expands_in_command_position(split[0]):
+            return True
+        text = split[1]
+    tokens = _frame_commands(text)[0]
+    for command in _split_commands(tokens, glue_split=_GLUE_SPLIT.get()):
+        for word in command:
+            if _FRAME_ASSIGNMENT_RE.match(word) or word.startswith("-") or word.isdigit():
+                continue
+            if word in _FRAME_WRAPPERS:
+                continue
+            if _FRAME_EXPANSION_RE.search(word):
+                return True
+            break
+    return False
+
+
+def _frame_may_run_git_tar(source: str) -> bool:
+    """True if frame *source* names git or tar, or builds a program name from an expansion.
+
+    ``_frame_cannot_run_git_tar`` keeps every frame with an expansion.  Where the two
+    reads of a line disagree only a frame that can run git or tar loses anything to the
+    lowered reading (an option word's written case), so an expansion counts only where
+    it can build the program word.  An expansion in an argument alone does not."""
+    text = _FRAME_ESCAPE_RE.sub(r"\1", _shell_join_continuations(source))
+    words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
+    return any(any(_git_tar_verbs(word)) for word in words) or _expands_in_command_position(source)
 
 
 def _git_tar_verbs(word: str) -> "tuple[bool, bool]":
