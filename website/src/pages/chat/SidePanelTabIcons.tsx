@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { FileText, FileDiff, Bot, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitCompare, GitPullRequest, GitBranch, History, PanelRight, Globe, CircleDot, Folder, Folders, Link as LinkIcon, Layers, ListTree, Pin, Component, Zap } from 'lucide-react'
+import { FileText, FileDiff, Bot, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitCompare, GitPullRequest, GitBranch, History, PanelRight, Globe, CircleDot, Folder, Folders, Link as LinkIcon, Layers, ListTree, Pin, Component, Zap, Brain } from 'lucide-react'
 import type { TabKind } from '../../hooks/usePanelTabs'
 import { panelTabDescriptor, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
@@ -15,6 +15,8 @@ const KIND_ICON: Record<BuiltinTabKind, ReactNode> = {
   logs: <ScrollText size={16} />, crewlog: <History size={16} />, context: <Layers size={16} />, side: <MessageCircleQuestionMark size={16} />, terminal: <TerminalSquare size={16} />, browser: <Globe size={16} />,
   summary: <ListTree size={16} />,
   pins: <Pin size={16} />,
+  // The Memory settings glyph: these are memories, not pinned messages.
+  'pinned-memory': <Brain size={16} />,
   file: <FileText size={16} />, diff: <GitCompare size={16} />, wtdiff: <FileDiff size={16} />, artifact: <Component size={16} />, folder: <Folder size={16} />,
   app: <PanelRight size={16} />, git: <GitBranch size={16} />,
 }

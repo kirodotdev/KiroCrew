@@ -577,6 +577,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         stored = result.stored
         # The row this write landed on, so the chat's saved-lesson row can open it.
         saved_key = result.key
+        # The row that already held it, on an exact repeat only.
+        matched_key = result.match_key
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate, session_key=sk)
         # Redacted through the SAME chain this handler already applies to a lesson's
@@ -777,6 +779,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         winner_repo_scope = None
         # JSONL rows have no semantic key to open.
         saved_key = None
+        matched_key = None
     # Refreshed unconditionally, and deliberately so. Gating the push on the
     # write having landed would be wrong: a DECLINING
     # outcome can still have mutated the store. ``write_lesson``'s second pass
@@ -815,7 +818,32 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             logger.debug("memory change announcement failed", exc_info=True)
     # One chat row per write that changed the store; the recorder drops every
     # other outcome, and a caller with no chat of its own draws nothing.
-    await _surface_lesson_saved(request, state, sk, rule, outcome, saved_key, store=_lesson_silo)
+    # ``pin_follows`` is sent by ``pinned_memory``'s remember_and_pin, whose pin then
+    # draws the one row for the action. Only a new lesson with a key leaves its row to
+    # the pin: with no key nothing is pinned, and a lesson merged into a stored one may
+    # already be pinned, so those keep their own row. Outside LEARN_ADD_SCHEMA, so
+    # learn_add cannot send it, and it only ever removes a display row.
+    pin_draws_row = (
+        body.get("pin_follows") is True and bool(saved_key) and str(outcome) == "inserted"
+    )
+    # A lesson a person taught is pinned to their chat; that pin draws the one row.
+    from kiro_crew.dashboard.handlers.cron_lesson_autopin import maybe_pin
+
+    # An exact repeat is not ``stored`` as submitted, but the row that already holds
+    # it says what the person taught, so it is the one pinned.
+    auto_pin = await maybe_pin(
+        request,
+        state,
+        sk,
+        body,
+        stored=stored or bool(matched_key),
+        key=saved_key or matched_key,
+        vectors=vs if saved_key or matched_key else None,
+    )
+    if not pin_draws_row and auto_pin != "pinned":
+        await _surface_lesson_saved(
+            request, state, sk, rule, outcome, saved_key, store=_lesson_silo
+        )
     # ``ok`` answers the question the caller actually asked -- is the lesson I
     # submitted in the store -- so it stays true for a no-op re-submit (it is stored,
     # there was simply nothing to write) and turns false when a dedup rule or
@@ -834,6 +862,12 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
+    # The row the lesson landed on, so pinned memory can pin it by the id it has.
+    if stored and saved_key:
+        response["key"] = saved_key
+    # What the auto-pin of a lesson a person taught did; absent when none was asked.
+    if auto_pin:
+        response["pin"] = auto_pin
     # ``winner`` is additive too, and sent only on the outcome that has one: the
     # stored lesson a ``deduped`` write lost to, with that row's own scope.
     if winner:

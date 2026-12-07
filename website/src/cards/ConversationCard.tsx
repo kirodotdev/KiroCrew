@@ -26,6 +26,11 @@
  * A fourth surface, `lesson`, is a lesson the agent saved (`learn_add`): also
  * already applied, one row per write, drawn as one quiet line with a link to
  * the Memory page (`LessonSavedRow`).
+ *
+ * A fifth surface, `pinned`, is a change to the chat's pinned memory: a memory
+ * pinned or unpinned, or one the chat is told about. The same quiet line
+ * (`PinnedMemoryRow`); a pin the chat still holds opens the side panel at it. The pins themselves live in the
+ * transcript's metadata line, never in a row.
  */
 import type { ChatMessage } from '../types'
 import { useAppSelector } from '../store'
@@ -41,7 +46,7 @@ import { useCardCorners } from './cardCorners'
 import GuideOfferCard from '../guide/GuideOfferCard'
 import ErrorNotice from '../components/ErrorNotice'
 import SelfChangeRow, { type SelfChangeRef, type SelfField } from './SelfChangeRow'
-import LessonSavedRow, { type LessonSavedRef } from './LessonSavedRow'
+import LessonSavedRow, { PINNED_STATUSES, PinnedMemoryRow, type LessonSavedRef, type PinnedMemoryRef, type PinnedStatus } from './LessonSavedRow'
 
 export const CARD_ROLE = 'card'
 
@@ -110,6 +115,25 @@ export function readLessonSavedRef(m: Pick<ChatMessage, 'role' | 'meta'>): Lesso
   const store = typeof c.store === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/.test(c.store)
     && !/^(?:con|nul|aux|prn|com[1-9]|lpt[1-9])$/.test(c.store) ? c.store : undefined
   return { surface: 'lesson', id, slot: str(c.slot, 256), rule, status: c.status === 'enriched' ? 'updated' : 'saved', ...(key ? { key } : {}), ...(store ? { store } : {}) }
+}
+
+/** The row's pinned-memory change, or null when the row is not one. */
+export function readPinnedMemoryRef(m: Pick<ChatMessage, 'role' | 'meta'>): PinnedMemoryRef | null {
+  if (m.role !== CARD_ROLE) return null
+  const raw = (m.meta as { card?: unknown } | undefined)?.card
+  if (!raw || typeof raw !== 'object') return null
+  const c = raw as Record<string, unknown>
+  if (c.surface !== 'pinned') return null
+  const id = str(c.id, 64)
+  const text = str(c.text)
+  const status = PINNED_STATUSES.find(s => s === c.status) as PinnedStatus | undefined
+  // A pin and an unpin name a memory; the notices a send gives name none.
+  if (!id || !status || ((status === 'pinned' || status === 'unpinned') && !text)) return null
+  // The pin's ref sits beside the card (`pinned_memory.row_meta`), not in it.
+  const ref = (m.meta as { memory?: unknown } | undefined)?.memory
+  const m0 = ref && typeof ref === 'object' ? ref as Record<string, unknown> : null
+  const memory = m0 && str(m0.kind, 16) && str(m0.id, 512) ? { kind: str(m0.kind, 16), id: str(m0.id, 512) } : undefined
+  return { surface: 'pinned', id, slot: str(c.slot, 256), text, status, ...(memory ? { memory } : {}) }
 }
 
 /** The row's card reference, or null when the row does not carry a usable one. */
@@ -230,6 +254,14 @@ export default function ConversationCard({ message, slot, shownAgainBelow = fals
     return (
       <div className="min-w-0" data-testid="conversation-card" data-card-surface="lesson" data-card-id={lesson.id}>
         <LessonSavedRow lesson={lesson} />
+      </div>
+    )
+  }
+  const pinned = readPinnedMemoryRef(message)
+  if (pinned) {
+    return (
+      <div className="min-w-0" data-testid="conversation-card" data-card-surface="pinned" data-card-id={pinned.id}>
+        <PinnedMemoryRow entry={pinned} slot={here} />
       </div>
     )
   }

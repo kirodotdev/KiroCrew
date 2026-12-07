@@ -246,7 +246,7 @@ def _app_owns_path(app_name: str, path: str) -> bool:
 EXACT_API_ENTRY_MARK = "="
 
 
-def _api_pattern_matches(pattern: str, path: str) -> bool:
+def _api_pattern_matches(pattern: str, path: str, raw_path: str | None = None) -> bool:
     """Match a ``permissions.api`` entry against a request path.
 
     Supports trailing ``/*`` and ``*`` wildcards; a bare prefix matches the
@@ -259,6 +259,13 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
     ``/api/crons/j1`` and ``/api/crons/j1/run``. A host below that level reads
     the part as a literal ``*`` segment, which no server-minted id is, so the
     call is refused there.
+
+    *raw_path* is the request's undecoded path, when known. The router splits it
+    on its own ``/`` only, so an escaped ``/`` (``%2F``) stays inside one routed
+    segment while *path* reads it as a separator: ``/api/crons/j1%2Fenable``
+    reads as ``/api/crons/j1/enable`` here and routes as ``/api/crons/{job_id}``
+    there. So an entry with an inner ``*`` refuses a path whose raw and decoded
+    forms split into different segment counts.
     """
     pattern = pattern.strip()
     if not pattern:
@@ -269,6 +276,8 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
     parts = pattern.split(_URL_PATH_SEP)
     if "*" in parts[:-1]:
         segments = path.split(_URL_PATH_SEP)
+        if raw_path is not None and raw_path.count(_URL_PATH_SEP) != len(segments) - 1:
+            return False
         for i, part in enumerate(parts[:-1]):
             if part == "*":
                 if i >= len(segments) or not segments[i]:
@@ -313,8 +322,10 @@ _APP_TOKEN_IMPLICIT_ALLOW: frozenset[str] = frozenset(
 )
 
 
-def app_token_path_allowed(app_name: str, path: str) -> bool:
+def app_token_path_allowed(app_name: str, path: str, raw_path: str | None = None) -> bool:
     """Return True if an app token for *app_name* may access *path*.
+
+    *raw_path* is the undecoded form of *path*, as :func:`_api_pattern_matches` reads it.
 
     Deny-by-default (CWE-269). Only call this for app tokens (non-empty
     ``app_name``); dashboard-user tokens must bypass it entirely.
@@ -358,7 +369,7 @@ def app_token_path_allowed(app_name: str, path: str) -> bool:
     # GET (read history) and DELETE, which app tokens must not reach.
     if path == "/api/notifications/push":
         return True
-    return any(_api_pattern_matches(p, path) for p in _app_api_allowlist(app_name))
+    return any(_api_pattern_matches(p, path, raw_path) for p in _app_api_allowlist(app_name))
 
 
 def _scope_refusal(app_name: str, path: str) -> ScopeRefusal:
@@ -413,9 +424,10 @@ def _path_names_one_app(request: web.Request) -> bool:
 
     from kiro_crew.apps.manifest_names import is_app_dir_name
 
-    # The router's segments: the raw path (``raw_path`` carries the query) split on
-    # its own separators, each decoded as the router decodes ``{name}``.
-    raw = request.raw_path.partition("?")[0]
+    # The router's segments: the raw path split on its own separators, each decoded
+    # as the router decodes ``{name}``. ``rel_url`` drops the query, and the scheme
+    # and host of an absolute-form request target, which ``raw_path`` keeps.
+    raw = request.rel_url.raw_path
     routed = [unquote(seg) for seg in raw.split(_URL_PATH_SEP)][1:]
     for prefix in _APP_ID_PREFIXES:
         if tuple(routed[: len(prefix)]) == prefix and len(routed) > len(prefix):
@@ -440,7 +452,8 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
     """
     if not app_name:
         return None
-    if _path_names_one_app(request) and app_token_path_allowed(app_name, path):
+    raw_path = request.rel_url.raw_path
+    if _path_names_one_app(request) and app_token_path_allowed(app_name, path, raw_path):
         return None
     # SEL audit for the permission decision (matches the sibling deny paths in
     # the middleware, which log_api_access in addition to _log_auth).

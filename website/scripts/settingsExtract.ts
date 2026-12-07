@@ -306,6 +306,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // It has no extractable primitive; mapped so its hand-written search entry
   // (`kiro-account.kiro-sign-in` in settingsManual.ts) stays anchored to its source.
   'KiroSignInCard.tsx': 'kiro-account',
+  // The Memory page Settings > Memory mounts from pages/overview. Its Pinned memory
+  // switch is a bare Toggle, so it has no extractable primitive; mapped so its
+  // hand-written search entry (`memory.pinned-memory`) stays anchored to its source.
+  'MemoryTab.tsx': 'memory',
   'OrchestratorMemoryToggle.tsx': 'agent',
   // The conductor remote-dispatch card FeaturePreviewsSection mounts: its
   // `work_ledger.remote_dispatch` switch is a Developer-tab row.
@@ -342,6 +346,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Theme page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;
@@ -604,6 +610,7 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },

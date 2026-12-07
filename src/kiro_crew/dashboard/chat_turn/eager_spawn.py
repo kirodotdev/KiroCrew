@@ -92,6 +92,9 @@ _EAGER_SPAWN_DEBOUNCE_SECS = 1.5
 # A start Windows policy refused (``AcpSpawnBlocked``, read by its
 # ``windows_spawn_blocked`` tag) goes to the cap at once, with no stop row of its
 # own: every retry meets the same policy, and the next send shows the policy card.
+# A start refused because an update removed this gateway's install
+# (``AcpInstallRemoved``, read by its ``install_removed`` tag) does the same: every
+# retry meets the same missing interpreter.
 _EAGER_SPAWN_FAILURE_CAP = 3
 
 
@@ -1092,6 +1095,14 @@ async def _spawn_admitted_prefetch(
                     "background starts stay off until a start succeeds or the gateway restarts",
                     slot.key,
                 )
+            elif getattr(exc, "install_removed", False) is True:
+                slot._eager_spawn_failures = _EAGER_SPAWN_FAILURE_CAP
+                logger.error(
+                    "Eager spawn: an update removed the install this gateway runs from, "
+                    "slot %s; background starts stay off until a start succeeds or the "
+                    "gateway restarts",
+                    slot.key,
+                )
             elif not _is_pre_spawn_refusal(exc):
                 _note_eager_spawn_failure(slot, exc)
             raise
@@ -1157,7 +1168,7 @@ async def _spawn_admitted_prefetch(
         logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
         # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
         # a cancel after the pop would leak the process holding the session lock.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     # Same shape for a binding change: a switch handler's reset ran
     # before registration and found nothing, so the session we just
@@ -1170,7 +1181,7 @@ async def _spawn_admitted_prefetch(
             slot.key,
         )
         # Shielded for the same reason as the vanished-slot removal above.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     sessions.release(session_key)
     settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=_provider)

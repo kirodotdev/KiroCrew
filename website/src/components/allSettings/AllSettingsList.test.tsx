@@ -449,6 +449,18 @@ describe('AllSettingsList', () => {
     expect(within(row).queryByText('Applies after gateway restart')).toBeNull()
   })
 
+  it('carries the owning page\'s query, so the link opens the tab that holds the control', async () => {
+    const idle = {
+      path: 'memory.history_idle_hours', type: 'number', label: 'Idle hours', help: '', defaultValue: 3,
+      allSettings: { mode: 'control', page: { tab: 'memory', params: { focus: 'settings' } } },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ entries: [idle] }), { status: 200 })))
+    renderWithProviders(<AllSettingsList />)
+    const row = await waitFor(() => rowFor(idle.path))
+    const link = within(row).getByRole('link', { name: /Change it in Memory/ })
+    expect(link.getAttribute('href')).toBe('/settings/memory?focus=settings')
+  })
+
   it('filters by key or label', async () => {
     renderWithProviders(<AllSettingsList />)
     await screen.findByText('Streaming')

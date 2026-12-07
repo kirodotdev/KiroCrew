@@ -379,10 +379,11 @@ def _past_own_mention(text: str, is_mention: bool) -> str:
 
     Slack delivers a message that mentions the bot twice, as ``app_mention`` and
     as a plain ``message``, and the route admits whichever copy arrives first. The
-    plain copy still opens with ``<@BOTID>``, so the ``!stop`` intercept reads it
-    through this to see the same command from either copy. An ``app_mention``
-    copy, already past its first mention, is left as it is, and so is a plain copy
-    whose leading mentions name anyone else or whose bot id is unknown.
+    plain copy still opens with ``<@BOTID>``, so the ``!stop`` and ``!restart``
+    intercepts read it through this to see the same command from either copy. An
+    ``app_mention`` copy, already past its first mention, is left as it is, and so
+    is a plain copy whose leading mentions name anyone else or whose bot id is
+    unknown.
     """
     leading = None if is_mention else _LEADING_MENTIONS_RE.match(text)
     # An unknown id (``""``) never equals a matched one, so it strips nothing.

@@ -666,10 +666,10 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         _unregister_notification_channels(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `ops-mission-control`) while `BUILTIN_NAMES` and the
+        # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin, which is all of them but `mochi`.
+        # multi-word builtin.
         module_name = name.replace("-", "_")
         from kiro_crew.apps.builtin_adoption import builtin_package_released
 

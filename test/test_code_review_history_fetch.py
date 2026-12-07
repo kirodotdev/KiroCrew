@@ -73,10 +73,16 @@ def test_the_checkout_is_two_commits_and_the_history_step_precedes_every_git_rea
     }
     # Semgrep's --baseline-commit reads git too.
     reads_git = re.compile(r"\bgit\s|--baseline-commit")
+
+    def runs_git(run: str) -> bool:
+        # A step that runs a repository script reads git when that script does.
+        scripts = re.findall(r"\.github/scripts/[\w.-]+", run)
+        return bool(reads_git.search(run)) or any(
+            reads_git.search((ROOT / script).read_text(encoding="utf-8")) for script in scripts
+        )
+
     first_git = min(
-        i
-        for i, s in enumerate(steps)
-        if s is not step and reads_git.search(str(s.get("run") or ""))
+        i for i, s in enumerate(steps) if s is not step and runs_git(str(s.get("run") or ""))
     )
     assert names.index(DIFF_STEP) < first_git, names
 

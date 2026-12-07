@@ -453,6 +453,7 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
 )
+from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
@@ -463,6 +464,9 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_decision_provider_error_warnings,
+)
+from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
@@ -486,6 +490,9 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
+)
+from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_unreceipted_stamp_pacing,
 )
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -606,6 +613,9 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
 # packages, which never see this conftest, share the one copy. Re-exported so
 # ``from conftest import make_dir_link`` keeps working.
 from kiro_crew.testing.links import make_dir_link  # noqa: E402,F401
+
+# Pinned memory's per-test reset, on its own line apart from the sorted lists above.
+from conftest_resets_pinned_memory import _reset_pinned_memory  # noqa: E402,F401  # isort: skip
 
 # The PEM anchor is ASSEMBLED from fragments and split mid-word, so no source line
 # here carries a whole BEGIN...KEY header for the internal content scan to flag.

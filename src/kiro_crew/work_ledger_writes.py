@@ -96,6 +96,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_REASON_STATUSES,
+    verdict_after_report,
     worker_statuses,
 )
 
@@ -820,7 +821,8 @@ def apply_worker_report(
 
     ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
     worker will resume) only on ``progress``. Every report replaces those two and
-    ``discussion``, so a later report without one clears it.
+    ``discussion``, so a later report without one clears it. A ``done`` also clears a
+    ``fail`` verdict (:func:`~kiro_crew.work_vocab.verdict_after_report`).
 
     No ``verdict``, ``state``, ``acceptance``, ``decision`` or ``round`` parameter,
     so a worker cannot accept itself or widen its bar; ``status: done`` only
@@ -865,6 +867,7 @@ def apply_worker_report(
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         item.status = checked_status
         item.reason = checked_reason
+        item.verdict = verdict_after_report(checked_status, item.verdict)
         item.wake_at = checked_wake_at
         item.discussion = checked_discussion
         item.summary = checked_summary

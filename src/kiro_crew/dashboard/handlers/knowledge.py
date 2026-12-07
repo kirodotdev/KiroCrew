@@ -88,6 +88,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_ingest import (  # noqa: F401
         _MAX_INGEST_ARCHIVE_MEMBERS,
         _MAX_INGEST_ARCHIVE_UNCOMPRESSED,
+        _UPLOAD_ROW_LOCKS,
     )
     from kiro_crew.dashboard.handlers.knowledge_library import _DATE_ORDER  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _HELD_BY_SOURCE  # noqa: F401
@@ -235,6 +236,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.files import _PathProbeBusy  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _probe_busy_response  # noqa: F401
     from kiro_crew.dashboard.handlers.files import _run_path_probe  # noqa: F401
+    from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks  # noqa: F401
     from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
     from kiro_crew.dashboard.session_export import content_disposition  # noqa: F401
     from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure  # noqa: F401

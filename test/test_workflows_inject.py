@@ -242,10 +242,8 @@ def test_summary_header_format_is_pinned_for_frontend() -> None:
     assert lines[1] == "Workflow `pizza` (wf_1) \u2192 **finished**"
 
 
-# --------------------------------------------------------------------------- #
 # Routing: result lands in the ORIGINATING chat slot, not a separate
 # workflow-<id> slot the user never sees.
-# --------------------------------------------------------------------------- #
 
 
 def test_slot_key_from_session_strips_prefix() -> None:
@@ -507,12 +505,10 @@ def test_inject_dedups_on_refire() -> None:
     assert len(origin.messages) == 1  # not double-injected
 
 
-# --------------------------------------------------------------------------- #
 # Auto-turn callback: on a finished chat-linked run, on_injected fires exactly
 # once for the LIVE ORIGINATING slot so the gateway can run an agent turn that
 # interprets the result. It must NOT fire for the workflow-<id> fallback slot,
 # a dedup re-fire, or a UI-only run (no session_key).
-# --------------------------------------------------------------------------- #
 
 
 def test_on_injected_fires_for_originating_slot() -> None:

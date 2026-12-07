@@ -73,6 +73,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
   'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
+  'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
@@ -304,6 +305,15 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { input: 6, SimpleSelect: 1 },
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
+  'MemoryTab.tsx': {
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    reason:
+      'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
+      'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
+      'records, not settings; and the consolidation idle-hours and history-retention number ' +
+      'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
+      'indexed for search yet',
+  },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
     reason:
@@ -346,9 +356,9 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'settings search because the People tab is hidden unless the Shared Crew preview is on',
   },
   'SecretsPanel.tsx': {
-    counts: { Input: 6, textarea: 1 },
+    counts: { Input: 7, textarea: 1 },
     reason:
-      'add/edit form for one vault item (name, value, login fields, a website to add, note text) ' +
+      'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
   'SecurityPanelDeniedCommands.tsx': {

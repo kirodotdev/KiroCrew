@@ -1174,6 +1174,15 @@ async def api_cron_delete(request: web.Request) -> web.Response:
     except CronStoreUnreadable as exc:
         return _cron_unreadable_response(exc)
     if ok:
+        # The row takes its Cancel run button with it, so a run still in flight is
+        # ended here as Cancel run ends it, rather than running on to its timeout.
+        if state.crons.is_running(job_id):
+            try:
+                await state.crons.cancel(job_id)
+            except Exception:
+                logger.warning(
+                    "Could not stop the run of deleted cron job %s", job_id, exc_info=True
+                )
         state.push_refresh("crons")
     return web.json_response({"ok": ok})
 
@@ -1249,6 +1258,16 @@ async def api_cron_batch_delete(request: web.Request) -> web.Response:
         failed = unique_ids
         deleted = []
     if deleted:
+        # As in api_cron_delete: a deleted job's run in flight ends with it.
+        for job_id in deleted:
+            if not state.crons.is_running(job_id):
+                continue
+            try:
+                await state.crons.cancel(job_id)
+            except Exception:
+                logger.warning(
+                    "Could not stop the run of deleted cron job %s", job_id, exc_info=True
+                )
         state.push_refresh("crons")
     # ok reflects whether anything was actually deleted — consistent with the
     # single-delete endpoint (ok:false when the job didn't exist) and the audit

@@ -245,9 +245,7 @@ def _members() -> dict[str, object]:
     return {name: value for name, value in vars(KnowledgeStore).items() if name not in skip}
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("name", sorted(_MEMBERS))
@@ -327,9 +325,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -435,9 +431,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(store_module._STORE_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their fields; owners log under the store's logger.
-# --------------------------------------------------------------------------- #
 
 #: The fields ``KnowledgeStore.__init__`` sets: the instance state the owners share.
 _FIELDS = frozenset("""
@@ -542,9 +536,7 @@ def test_a_bundle_rejection_renders_under_the_facade_path() -> None:
     assert text == "kiro_crew.knowledge.store.KnowledgeBundleError: bad\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -566,9 +558,7 @@ def test_a_module_name_an_owner_binds_is_the_same_object_on_the_facade(owner: st
     assert [name for name in shared if getattr(store_module, name) is not vars(module)[name]] == []
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:

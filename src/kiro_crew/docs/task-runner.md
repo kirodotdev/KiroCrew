@@ -110,7 +110,7 @@ To let `kirocrew run` use tools, allowlist them in `~/.kiro/crew/config.json`:
 }
 ```
 
-Patterns match the tool title with or without the `Running: `/`Reading ` prefix and support `*` globs. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
+Patterns support `*` globs. A shell pattern is matched against the command that runs, with or without the `Running: ` prefix, one part at a time: each part of a chain or pipe needs a pattern (`pytest -x | tail -50` also needs `tail *`), a part that writes to a file needs a pattern that spells the write, and a command with a substitution (`$(...)`, backticks, `<(...)`), or holding `#`, `<<`, `$'` or `${` together with a `;`, `|`, `&` or line break inside quotes, runs only under `*`. Other patterns match the tool title, with or without the `Reading ` prefix. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
 
 ## Test Verification
 

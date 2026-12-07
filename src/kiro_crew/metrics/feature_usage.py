@@ -258,7 +258,6 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "living-ui",
     "living-ui-blocks",
     "llm-council",
-    "ops-mission-control",
     "pipeline-conductor",
     "remote-crew-microvm",
     "security-conductor",

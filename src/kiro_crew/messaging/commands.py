@@ -507,6 +507,20 @@ def format_ttl(ttl_secs: int) -> str:
 
 COMPACT_FOCUS_LIMIT = 500
 
+#: Seconds a channel waits for ``provider.compact()`` (the ``/compact`` prompt turn)
+#: to end while it holds the session semaphore. ``wait_for_compaction`` keeps its
+#: own deadline, so it is not nested inside this one.
+COMPACT_PROMPT_TIMEOUT_SECS = 120.0
+
+
+async def start_compaction(provider: Any) -> None:
+    """Send ``/compact`` and wait for its prompt turn to end, bounded.
+
+    Without the bound a backend that streams without ending the turn holds the
+    conversation's semaphore for the provider's own multi-hour prompt deadline.
+    """
+    await asyncio.wait_for(provider.compact(), timeout=COMPACT_PROMPT_TIMEOUT_SECS)
+
 
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:
     """One clean line of what a person typed after ``/compact``, or ``""`` when nothing.

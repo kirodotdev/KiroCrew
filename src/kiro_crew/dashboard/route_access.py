@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from kiro_crew.dashboard import crew_api_chat_names
+
 __all__ = [
     "ACTION_NAME_RE",
     "PREVIEW",
@@ -73,6 +75,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
+    # Strict internal path: the ``pinned_memory`` tool's gateway leg, called with
+    # the internal secret for an attested session (handlers/pinned_memory.py). It
+    # reads and changes only that session's pinned memory.
+    ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -95,6 +101,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
+    # own Soul, read and written from the Bot editor's Soul section.
+    ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when
@@ -150,6 +160,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and an internal caller.
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
         "chat.source_links_off.change", UNSTABLE
+    ),
+    # Dashboard user only, past the slot-ownership checkpoint: 403 for an app token
+    # and an internal caller (handlers/pinned_memory_panel.py); writes nothing.
+    ("GET", "/api/chat/slots/{slot}/pinned-memory"): RouteAccess(
+        "chat.pinned_memory.read", UNSTABLE
     ),
     # Dashboard user, or the slot's owner app through the slot-ownership checkpoint
     # (chat_history_search.py); bounded transcript reads, writes nothing.
@@ -361,6 +376,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
+    # whose grant holds the chat list scope, or the owner gate and then the machine owner
+    # alone. Reads only. Contract test: test_crew_api_chats.py.
+    ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

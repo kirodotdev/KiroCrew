@@ -77,6 +77,7 @@ def test_template_slots_remain_complete_and_unique(name: str) -> None:
         "SUBAGENTS_BEGIN",
         "MAX_SUBAGENTS",
         "SUBAGENTS_END",
+        "PINNED_MEMORY_BLOCK",
         "BROWSER_BEGIN",
         "BROWSER_END",
         "COMPUTER_USE_BLOCK",

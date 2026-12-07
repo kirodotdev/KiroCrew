@@ -128,9 +128,7 @@ def _owner_reads() -> dict[str, set[str]]:
     return reads
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan, and no owner reading a patched name
-# --------------------------------------------------------------------------- #
 
 
 @functools.lru_cache(maxsize=1)
@@ -251,9 +249,7 @@ def test_a_facade_patch_reaches_the_facade_reader(monkeypatch: pytest.MonkeyPatc
     assert refusal is not None and refusal.code == name_grant.AMBIGUOUS_ENV
 
 
-# --------------------------------------------------------------------------- #
 # The owners and what the facade binds
-# --------------------------------------------------------------------------- #
 
 
 def test_the_owners_are_every_name_grant_sibling() -> None:

@@ -1914,7 +1914,7 @@ class TestGooseEffortReachesAThinkingModel:
             sent.append((method, params))
             return 5
 
-        async def _read_message(timeout=None):
+        async def _read_message(timeout=None, *, check_cancel=True):
             return wire.pop(0) if wire else None
 
         client._send_request = _send_request

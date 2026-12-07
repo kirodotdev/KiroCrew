@@ -1388,6 +1388,7 @@ async def _route_message(
                         orch.sessions.clear_queue(session_key, only=queued_at_press)
                         for _item in pending_at_press:
                             unlink_queued_temp_paths(_item[2])
+                        _unmark_dropped(orch, [*queued_at_press, *pending_at_press])
                         _held[0].clear()
                         _held[1].clear()
                     else:
@@ -1432,11 +1433,11 @@ async def _route_message(
                 await _post_stop_notice(orch, channel, "Nothing running.", thread_ts or msg_ts)
         return
 
-    # ── !restart: bang alias for /kirocrew restart — intercept here so it
+    # ── !restart (either mention copy): bang alias for /kirocrew restart — intercept here so it
     #    never reaches the LLM session. Delegates to the slash handler
     #    (_handle_restart) which owns owner-check + supervisor guard, keeping
     #    a single source of truth for the restart logic. ──
-    if clean_text.strip().lower() == "!restart":
+    if _past_own_mention(clean_text, is_mention).strip().lower() == "!restart":
 
         async def _restart_respond(text: str, **_kw: Any) -> None:
             if orch.slack:
@@ -1858,12 +1859,14 @@ from kiro_crew.slack.events_queue import _entry_owner  # noqa: E402
 from kiro_crew.slack.events_queue import _key_busy  # noqa: E402
 from kiro_crew.slack.events_queue import _mark_queued  # noqa: E402
 from kiro_crew.slack.events_queue import _queue_tags  # noqa: E402
+from kiro_crew.slack.events_queue import _queued_by  # noqa: E402
 from kiro_crew.slack.events_queue import _resolve_approval_mode  # noqa: E402
 from kiro_crew.slack.events_queue import _settle_stop_hold  # noqa: E402
 from kiro_crew.slack.events_queue import _StopHold  # noqa: E402
 from kiro_crew.slack.events_queue import _stops_in_flight  # noqa: E402
 from kiro_crew.slack.events_queue import _track_drained_task  # noqa: E402
 from kiro_crew.slack.events_queue import _track_router_task  # noqa: E402
+from kiro_crew.slack.events_queue import _unmark_dropped  # noqa: E402
 from kiro_crew.slack.events_queue import hold_if_slack_down  # noqa: E402
 from kiro_crew.slack.events_queue import notify_slack_undelivered  # noqa: E402
 from kiro_crew.slack.events_slash import _handle_restart  # noqa: E402

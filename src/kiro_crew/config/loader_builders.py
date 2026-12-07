@@ -1581,6 +1581,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(

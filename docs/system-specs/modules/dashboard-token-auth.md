@@ -655,6 +655,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
      one of those Bots for a credential that holds `bots:read`, and
+     `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
+     metadata to a credential that holds `chats:list`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
      `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
      list and read the artifacts of its own grant for a credential that holds
@@ -1252,7 +1254,7 @@ Security invariants:
 
 The **HMAC signing key** is loaded from (or created at) `<config_dir>/token_signing.key` (mode `0600`) by `token_secret.py` — it is **persistent**, not `os.urandom(32)` per process (that is only a can't-persist fallback). Signed access and refresh cookies therefore survive a gateway restart.
 
-Inside the Linux agent sandbox the key is masked by an unreadable (mode `0`) empty file, not a readable one (`sandbox._CREW_UNREADABLE_MASK_LEAVES`). A data-home copy made from a sandboxed shell (`rsync`, `cp -a`, `tar`) therefore fails on the key with `Permission denied` instead of writing a 0-byte `token_signing.key` at the destination, which `token_secret` would never replace. The sandboxed uid owns that mask inode, so nothing may be able to `chmod` it back: the launcher creates it at mode `0` in a small tmpfs mounted over a fresh stage directory in the sandbox's own mount namespace (outside it the stage is an empty host directory, so no name in the shared tmpfs can be chmodded, swapped or redirected through a symlink), stays non-dumpable while that stage is mounted (no `/proc/<pid>/root` or `/proc/<pid>/fd` path for another same-uid process), binds the file through its own descriptor, remounts the bind read-only (a `chmod` through the key path fails with `EROFS`), and then detaches the stage. If the private tmpfs cannot be mounted, the launcher falls back to the readable empty mask with a warning. macOS denies the same read through its Seatbelt profile.
+Inside the Linux agent sandbox the key is masked by an unreadable (mode `0`) empty file, not a readable one (`sandbox._CREW_UNREADABLE_MASK_LEAVES`). A data-home copy made from a sandboxed shell (`rsync`, `cp -a`, `tar`) therefore fails on the key with `Permission denied` instead of writing a 0-byte `token_signing.key` at the destination, which `token_secret` would never replace. The sandboxed uid owns that mask inode, so nothing may be able to `chmod` it back: the launcher creates it at mode `0` in a small tmpfs mounted over a fresh stage directory in the sandbox's own mount namespace (outside it the stage is an empty host directory, so no name in the shared tmpfs can be chmodded, swapped or redirected through a symlink), stays non-dumpable until that stage is out of reach (no `/proc/<pid>/root` or `/proc/<pid>/fd` path for another same-uid process), binds the file through its own descriptor, remounts the bind read-only (a `chmod` through the key path fails with `EROFS`), and then detaches the stage, or covers it with an empty stand-in where the container refuses the detach (the spawn refuses if the cover fails too). If the private tmpfs cannot be mounted, the launcher falls back to the readable empty mask with a warning. macOS denies the same read through its Seatbelt profile.
 
 Mutable link-session state is encapsulated in `TokenStateManager`, a thread-safe singleton using `threading.Lock` (not `asyncio.Lock`, since token operations are called from both async middleware and sync CLI contexts):
 
@@ -1551,7 +1553,7 @@ either auth flavor can grant (see `_verify_unix_peer`):
 2. `socketsec.get_peer_pid` (`SO_PEERCRED` / `LOCAL_PEERPID`) → peer pid.
 3. `peer_resolve.resolve_peer_tenancy(..., signed_only=True)` (the same
    host-namespace /proc ancestry walk gatewayd uses for stub registration,
-   offloaded to the subprocess executor) → the session key of the nearest
+   offloaded to `internal_caller_pool.peer_identity_executor`) → the session key of the nearest
    ancestor whose `session_pid_<pid>.txt` **HMAC sidecar verifies**. The bare
    `.txt` is same-uid agent-writable and MUST NOT authorize: an unsigned
    mapping counts as unresolvable, so a planted
@@ -1719,6 +1721,10 @@ has no OS sandbox and is not checked. The blocking peer read runs on
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor`: over loopback TCP the read walks every process's
 descriptors, and one call per internal request must not queue the mint.
+The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
+per-session token check) run on the same module's `peer_identity_executor`
+(`mc-peerid`), never on `subprocess_executor`, whose spawns and teardowns can hold
+every worker for minutes on a busy host.
 
 `dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
 admits the call and runs the host check on every such call, including repeated
@@ -2043,7 +2049,16 @@ body `{"error": {"type", "code", "message", "param", "request_id"}}` with
 an app token refused on `/v1/crew/owner/*`, which is a 403 `owner_only`. On either status `website/src/api/client.ts` tries one silent refresh and
 raises the re-auth banner only when that refresh is terminal; an embedded pane
 tries the same refresh and, when it fails, hands recovery to its hub instead of
-raising the banner. A 401 or 403 without the header whose
+raising the banner. In the desktop app's main window on the gateway it runs,
+`website/src/api/desktopSignIn.ts` first asks the app once per lapse, through
+`window.desktopSignInAPI.signInAgain()`, to mint a token with its local-secret
+mint and exchange it on `GET /api/auth/me?token=` in the window's own session
+(`website/electron/sign-in-again.js`, behind the shell's local-dashboard gate);
+the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banner
+shows only if that answer is not `tokenAccepted`. The try is spent until a request
+proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
+the banner, so an exchange that is accepted without restoring requests, or a
+refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also

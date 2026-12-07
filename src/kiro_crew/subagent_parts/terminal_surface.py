@@ -366,6 +366,14 @@ async def _sweep_digest_holds_async(self: SubagentManager, now: float) -> None:
     return await self._waves._sweep_digest_holds_async_impl(now)
 
 
+def arm_digest_hold_deadline(self: SubagentManager, info: SubagentInfo) -> None:
+    return self._waves.arm_digest_hold_deadline_impl(info)
+
+
+def _cancel_digest_hold_timers(self: SubagentManager) -> None:
+    return self._waves._cancel_digest_hold_timers_impl()
+
+
 def force_digest_flush(
     self: SubagentManager,
     batch_id: str,

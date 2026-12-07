@@ -1090,7 +1090,7 @@ path separators before the key is ever sent, so the two gates agree.
 
 **Pinned invariants.**
 
-- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. (D-1)
+- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. An id that ends in the proposer's digest of a target the finding's history names is its own, however the slug spells the name; any other id joins by the slug only when it predates the digest, so `util.py::parse` never shows `util.py::parse_url`'s evidence and a bug finding on `a/util.py::f` never shows a perf finding's on `b/util.py::f` (one kind on one basename and symbol is one finding). The progress chart's pull request link joins the same way. (D-1)
 - The direct-commit queue copy writes `<fp>.pr.md`, the name every reader opens; a structural test pins that no non-test source writes `.cr.md`. (D-24)
 - `results.tsv` cells collapse tab, CR and LF to a space (`_cell`); the unaltered value is kept in `candidates.jsonl`. (D-35)
 - Workspace keys include a digest of the repository identity, so repositories that slug alike (`owner/a-b`, `owner/a_b`) get distinct workspaces, while `origin/main` and `main` still share one. (D-85)
@@ -1439,8 +1439,8 @@ app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 2, the level of the
-`ctx.lifecycle` admission its run start uses, so a host whose record is builtin-owned
+`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 36, the level of the
+`permissions.members` grant its `app.json` declares, so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
 The repository's `app.json` declares the same `permissions`, `agents` and `skills` as the

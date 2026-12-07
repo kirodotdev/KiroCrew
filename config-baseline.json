@@ -3254,6 +3254,7 @@
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
@@ -3966,6 +3967,23 @@
       "defaultValue": "enforce"
     },
     {
+      "path": "memory.pinned_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pinned Memory",
+      "help": "Keeps the memories pinned to a chat in front of its agent for the whole chat; ask the agent in a chat to pin one. 'off' (default) sends and changes none; the pins already kept in each chat stay. 'enforce' keeps and sends them.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "enforce"
+      ],
+      "defaultValue": "off"
+    },
+    {
       "path": "memory.lesson_topic_index",
       "kind": "core",
       "type": "string",
@@ -4044,7 +4062,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Dreaming",
-      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status and old untagged rules while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
+      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status, old untagged rules and experiences no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -6344,7 +6362,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Host Budget: Processes",
-      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from available memory at broker start, never below max_backends.",
+      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from this machine's memory (total RAM, or a container's memory limit when lower) at about 150 MB per backend, never below max_backends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
@@ -11372,6 +11390,7 @@
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
+        "update_reminders": true,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -13333,6 +13352,20 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
+    },
+    {
+      "path": "dashboard.update_reminders",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remind Me About Updates",
+      "help": "Show update reminders in the dashboard and the desktop app: the update popup, the desktop app's system notification and the update pill in the top bar. Off hides all three; Settings > About still shows that an update exists and every update action. An update the install requires (it is below the minimum version) is shown either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.translucent_panels",

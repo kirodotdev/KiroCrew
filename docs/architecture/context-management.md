@@ -84,7 +84,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 17 | `[Learned corrections …]`, then `[Learned experience …]` | vector `get_lessons_context`, else `lessons.jsonl` | `lessons` group; standing rules in the first block, `on_topic` past findings in the second, which a request overlapping none of them leaves as a notice only |
 | 18 | `## Recent Session Context` | `conversation_log.recent_with_provenance` | `memory` group; left out on the first turn after a conversation reset (`/clear`, Reset conversation), when the dashboard turn passes `conversation_reset=True`, because its snippets would be the forgotten turns |
 | 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate (a member's envelope carries it instead) |
-| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set |
+| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Soul has its voice switch on (`member.member_soul`) gets the reply language only |
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
 **The session head moves rows 1, 2 and 4a out of the message on KAS.** For a
@@ -641,11 +641,22 @@ re-adds, once:
    like the cap figure, read at session start only: the full section while
    browsing is set up on the host (or that cannot be read), a short pointer while
    it is not.
-6. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
+6. `[REINJECTED AFTER COMPACTION — pinned memory]` — what this session must
+   not forget ([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md),
+   "Pinned memory"), via `context_assembly/turn.py` → `lessons_parts`, ahead of
+   the owner preferences and the learned-corrections block, under that block's
+   gates. A full session start that is not a slim resume or a minimal turn sends it
+   too (`turn.pinned_memory_part`), so a context rebuild under the same key keeps it. Every entry, whole, in the order the agent added them; past 6,000
+   characters it carries one line asking the agent to prune. It is not part of the
+   rule budget: the learned-corrections block is the one session start sent, and
+   only its protected room shrinks by this block's size. The slim resume re-sends it
+   the same way, and a dashboard turn on a steer-capable backend gets it steered
+   right after a mid-turn compaction (`session_events._on_compaction_status`).
+7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
    [`[work ledger]` snapshot](#the-work-ledger-snapshot), via
    `context_assembly/turn.py` → `ledger_reinjection_part`; withheld on minimal and
    read-blocked turns.
-7. `[REINJECTED AFTER COMPACTION — owner preferences]` — the session-start
+8. `[REINJECTED AFTER COMPACTION — owner preferences]` — the session-start
    stable-profile block, via `context_assembly/store_admission.py` →
    `compaction_preferences_block`: the same `MemoryStore.get_context(include_activity=False)`
    read as session start, so the whole `preferences.md` (cut only at the model-safe
@@ -664,19 +675,19 @@ re-adds, once:
    the user's text for that turn. With per-message lessons on (the
    `[Learned corrections — relevant to this message …]` row above), the
    shown-lesson record restarts from this block, so that block does not repeat it.
-8. `[REINJECTED AFTER COMPACTION — steering resources]` — row 12's text, Claude
+9. `[REINJECTED AFTER COMPACTION — steering resources]` — row 12's text, Claude
    Code and Codex backends only, through the same `steering_resources_part` gate as
    session start, payload scrubbed of structural markers. kiro-cli loads the agent's
    `resources` natively and keeps them across its own compaction, so the kiro and
    KAS paths get nothing here.
-9. `[REINJECTED AFTER COMPACTION — goal-conductor]` — one line telling a
+10. `[REINJECTED AFTER COMPACTION — goal-conductor]` — one line telling a
    conductor to re-read the `goal-conductor` skill, whose body the compaction
    dropped, via `context_assembly/turn.py` → `conductor_reread_part`: a chat on
    `kirocrew-conductor` (or a deprecated alias of it; the pipeline, security and
    team-lead conductors run their own skills), and a crewmate's DM thread under the
    gate session start appends `conductor.patrol` with (dispatch tools held, ledger
    tools on the binding). Workers, plain chats and minimal turns get nothing.
-10. `[CRITICAL RULES]` — the reply contract (the `[OPTIONS:]` rule, diff blocks,
+11. `[CRITICAL RULES]` — the reply contract (the `[OPTIONS:]` rule, diff blocks,
     path and link rules, the ask policy) in the session's own variant
     (`_critical_rules_for`), after the agent contract. Same opt-out as session
     start (`includeCrewContext: false` gets none), and left out where the session
@@ -968,6 +979,7 @@ order — earlier outranks later, with one stated exception:
 | 1 `[MEMBER IDENTITY]` | product, derived | the crew's key (its short name), `display_name`, `description` + `triggers` in `config.json`. The head names both names: the display name is what the user sees and what a rename changes, the short name is a system identifier that stays | dashboard |
 | 2 `[HOW YOU WORK]` | product | `_MEMBER_HOW_YOU_WORK`, identical for every member except item 6 (below) | nobody |
 | 3 `[PERMANENT RULES]` | the user | `<data home>/member-records/member-rules/<slug>.json` | dashboard only |
+| 3c `[YOUR SOUL]` | the user | `<data home>/member-records/member-soul/<slug>.json`; below the rules and goals, read as a description, not a rule. While it is set, the project `SOUL.md` is left out of the member's essentials | dashboard only (the Bot editor's Soul section) |
 | 4 `[CURRENT ASSIGNMENT]` | the member, or the user when the member's spec mounts no file tool | `<data home>/members/<slug>/briefing.md` | the member's own file tools, when its spec mounts one; otherwise the user, by hand |
 
 The exception: layer 3's own header claims precedence over the whole section,

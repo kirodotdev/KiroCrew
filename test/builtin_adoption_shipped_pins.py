@@ -522,11 +522,11 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2",
-        "version": "1.0.3",
-        "treeSha256": "5b8647bce56b26c5fe7e440c85c42d30013168d45f04d28bbc3908bd417ef457",
-        "archiveSha256": "624d2681fc0ba9ac8edbe9791e03da3b4247f04cdcd2b0ee9f0958e760d02355",
-        "minAppSdkLevel": 2,
+        "commit": "09344d8017df7c5571421897b24fc5ef5d78e646",
+        "version": "1.0.11",
+        "treeSha256": "18ca50d199d1f03d0666b8d648832230af8e00b734173902a639dd752f0f1db3",
+        "archiveSha256": "fbebaf26097646c8573c01ac3742605bd5284bfe88da3de97b9fa5fd4e8a42ee",
+        "minAppSdkLevel": 36,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
     },
     {
@@ -905,12 +905,131 @@ SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
-        "version": "0.1.2",
-        "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
-        "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
-        "minAppSdkLevel": 10,
+        "commit": "25fc635db029cfde73da364e747c6431296cd24e",
+        "version": "0.2.5",
+        "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
+        "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+        "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
+        # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
+        # commit that deleted it, its ``agentTools`` grant entry and agent names included.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/ops-mission-control",
+                    "/api/apps/ops-mission-control/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "/api/approvals",
+                    "/api/approvals/*",
+                ],
+                "events": ["slots", "notification"],
+                "network": True,
+                "storage": True,
+                "cron": True,
+                "mcpTools": [
+                    "cron_add",
+                    "cron_list",
+                    "send_message",
+                    "spawn_run",
+                    "learn_add",
+                    "ops_mission_control_api",
+                ],
+                "webhookSource": True,
+                "slack": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/ops-mission-control",
+                    "/api/apps/ops-mission-control/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                    "/api/approvals",
+                    "/api/approvals/*",
+                ],
+                "events": ["slots", "notification"],
+                "slack": ["configuredChannels"],
+                "agentTools": ["ops_mission_control_api@f9ca1fe71886"],
+            },
+            "agentNames": ["ops-mission-control-heartbeat", "ops-mission-control-dispatch"],
+            "agentTools": {
+                "route": "agent-tools",
+                "tools": [
+                    {
+                        "name": "ops_mission_control_api",
+                        "title": "Call Ops Mission Control",
+                        "description": (
+                            "Call the Ops Mission Control app's HTTP API with the gateway's own "
+                            "credential. This is the ONLY way an agent session reaches that "
+                            "API: raw HTTP has no credential and is refused with 403, and no "
+                            "CLI or environment variable provides one. Use it for every call an "
+                            "ops-mission-control SOP asks for — reading "
+                            "state/signals/incidents/rotation/ledger, claiming and "
+                            "transitioning incidents, arming the rotation, posting ledger "
+                            "entries. Paths are rooted at the app base (pass '/state', not the "
+                            "full URL) and only the SOP surface is reachable: provider "
+                            "configuration, settings, webhook ingest and the human "
+                            "proposal-decision routes are deliberately not callable from here."
+                        ),
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "method": {
+                                    "type": "string",
+                                    "enum": ["GET", "POST"],
+                                    "description": "HTTP method",
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "enum": [
+                                        "/dispatch",
+                                        "/handover",
+                                        "/incident/action",
+                                        "/incident/claim",
+                                        "/incident/transition",
+                                        "/incidents",
+                                        "/ledger",
+                                        "/ledger/contradictions",
+                                        "/ledger/hygiene",
+                                        "/rotation",
+                                        "/rotation/arm",
+                                        "/signals",
+                                        "/state",
+                                    ],
+                                    "description": (
+                                        "API path relative to /api/apps/ops-mission-control. "
+                                        "GET: /state /signals /incidents /handover /rotation "
+                                        "/ledger /ledger/contradictions. POST: /dispatch "
+                                        "/incident/transition /incident/claim /incident/action "
+                                        "/rotation/arm /ledger /ledger/hygiene."
+                                    ),
+                                },
+                                "query": {
+                                    "type": "string",
+                                    "maxLength": 512,
+                                    "description": (
+                                        "Optional query string without the leading '?', GET "
+                                        "only — e.g. 'status=investigating' or 'id=INV-42' on "
+                                        "/incidents"
+                                    ),
+                                },
+                                "body_json": {
+                                    "type": "string",
+                                    "maxLength": 32768,
+                                    "description": (
+                                        "JSON object for POST bodies, serialized as a string — "
+                                        'e.g. \'{"id": "INV-42", "status": "resolved"}\' '
+                                        "for /incident/transition"
+                                    ),
+                                },
+                            },
+                            "required": ["method", "path"],
+                        },
+                        "maxResultChars": 60000,
+                    },
+                ],
+            },
+        },
     },
     {
         "name": "crew-companion",
