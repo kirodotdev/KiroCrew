@@ -21,7 +21,9 @@ _OLD = "kirocrew-snapshot-20200101T000000Z.tar.gz"
 
 
 def _touch(path: Path, mtime: float) -> Path:
-    path.write_bytes(b"")
+    # Not empty: an empty file under a bundle name is a publish reservation that
+    # retention leaves alone (`_claim_bundle_name`).
+    path.write_bytes(b"x")
     os.utime(path, (mtime, mtime))
     return path
 
