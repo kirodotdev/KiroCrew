@@ -311,9 +311,12 @@ contributed no rows. `history_omitted` counts transcript rows the scan itself
 dropped at its bound. The UNION's own cut is a third, separate fact with a third
 field: when the three sources together exceed `MAX_SESSION_STATUS_ROWS`,
 `roster_omitted` carries the exact number of rows dropped, and it is zero when the
-union was retained whole. The cut keeps the sessions open now ahead of the gone
-ones, each group in key order, so a closed, lost or unknown row is never kept in
-place of an open session. It must never be reported by degrading a source's
+union was retained whole. The cut keeps the sessions open now first, then the
+`lost` and `unknown` rows, then the `closed` ones, each group in key order, so a
+closed, lost or unknown row is never kept in place of an open session and a
+closed row is never kept in place of a lost or unknown one. The closed/lost fold
+runs over every tree-attested gone slot before the cut so the cut can rank on it.
+The cut must never be reported by degrading a source's
 quality instead — that blames a read which completed and, since no source omitted
 anything, reports nothing cut while rows are missing. The ownership fence applies to all rows and not merely to
 the verb: a history candidate is admitted only when its persisted `created_by`
