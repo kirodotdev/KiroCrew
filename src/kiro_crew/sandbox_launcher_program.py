@@ -890,6 +890,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
 from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402
     _any_kind,
     _carried_occupant,
+    _cover_stage,
     _covered_by_own_mask,
     _kind_reached,
     _locked_mount_flags,
