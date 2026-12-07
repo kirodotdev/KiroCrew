@@ -3434,7 +3434,9 @@ the flag either: the protected store alone decides what is approved
 a reader that only stats `app.json` where the consent check would parse it, so
 the check leaves the flag as decoded, the manifest is not opened or parsed
 there, and a stat that raises from `Path.is_file()` raises from the grant check
-where it did before.
+where it did before. `held_back_app_grants`, which words a refusal (and may
+make a legacy set's one-time freeze), hands its record read the same reader for
+the same reason.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
