@@ -296,8 +296,10 @@ def _compute_budget(
 def _startup_index(skills_loader: Any) -> dict[str, Any]:
     """How many on-demand skills the startup ``[Skills:]`` index names, of how many.
 
-    ``index_budget_chars`` is the index's own allowance (``caps.skills``, a
-    window-independent constant); ``index_listed`` / ``index_total`` come from the
+    ``index_budget_chars`` is the index's own allowance (``caps.skills``) and
+    ``project_always_budget_chars`` the project ``always: true`` budget, each with
+    its ``*_source`` (``"policy"``, ``"config"`` or ``"default"``, from
+    ``skill_allowances``); ``index_listed`` / ``index_total`` come from the
     loader's own render through ``index_counts_out``, so the screen reports the
     admission arithmetic that builds the block rather than a second estimate.
     Computed for the DEFAULT agent at session start with no project open and the
@@ -307,10 +309,19 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
     session the same way, which the log already names).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports handlers
+    from kiro_crew.context_assembly.budget import skill_allowances
     from kiro_crew.skills import SkillContextCapacityError
 
     cfg = ctx.KiroCrewConfig.load()
-    budget = ctx._resolve_caps(None).skills
+    caps = ctx._resolve_caps(None)
+    budget = caps.skills
+    index_allowance, project_allowance = skill_allowances(None)
+    allowances = {
+        "index_budget_chars": budget,
+        "index_budget_source": index_allowance.source,
+        "project_always_budget_chars": caps.project_skill_bodies,
+        "project_always_budget_source": project_allowance.source,
+    }
     counts: dict[str, int] = {"listed": 0, "total": 0}
     try:
         # The same call ``inclusion.skill_parts`` makes for a default-agent
@@ -322,16 +333,16 @@ def _startup_index(skills_loader: Any) -> dict[str, Any]:
             budget=budget,
             only=None,
             project_dir=None,
-            project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
+            project_body_budget=caps.project_skill_bodies,
             discovery_only=not bool(getattr(cfg.skills, "lazy_load", False)),
             required_parts_out=[],
             index_counts_out=counts,
         )
     except SkillContextCapacityError:
         logger.warning("skill-budget: startup index render failed", exc_info=True)
-        return {"index_budget_chars": budget, "index_listed": None, "index_total": None}
+        return {**allowances, "index_listed": None, "index_total": None}
     return {
-        "index_budget_chars": budget,
+        **allowances,
         "index_listed": counts["listed"],
         "index_total": counts["total"],
     }
