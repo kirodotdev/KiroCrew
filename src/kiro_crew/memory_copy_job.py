@@ -903,6 +903,34 @@ def note_card(store: Any, job_id: str) -> str | None:
         return None if row is None else str(row[0])
 
 
+def incomplete_sends(db_path: Path) -> list[dict]:
+    """The card-started jobs in the file at *db_path* that ended short. Read-only.
+
+    A job a ``memory.send`` card started (it has a note) that finished with
+    failed rows or ended early with a reason: its card is told, whatever ended
+    it (the scheduler, a hold, a restore or a bot delete at startup). The store
+    is not opened, so a store no route may open is read too.
+    """
+    if not db_path.is_file():
+        return []
+    conn = _open_file(db_path)
+    try:
+        if not _has_table(conn, "memory_copy_jobs") or not _has_table(
+            conn, "memory_copy_job_notes"
+        ):
+            return []
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT j.job_id, n.card_id, j.failed, j.reason FROM memory_copy_jobs j "
+                "JOIN memory_copy_job_notes n ON n.job_id = j.job_id "
+                "WHERE j.phase IN ('done', 'ended') AND (j.failed > 0 OR j.reason IS NOT NULL)"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
 #: Every copy a job made, with the receipt an undo checks it against.
 _ITEMS_SQL = (
     "SELECT kind, id, copy_id, revision, surface, crew, scope, session_key "

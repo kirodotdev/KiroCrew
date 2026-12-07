@@ -7547,6 +7547,8 @@
       "memory_send_lesson": "レッスン · {{name}} が従います",
       "memory_received_from_other": "{{name}} から {{formatted}} 件の記憶が届きました。",
       "memory_received_global_other": "グローバル記憶から {{formatted}} 件の記憶が届きました。",
+      "send_outcome_unread": "このコピーの結果を読み込めませんでした。",
+      "send_outcome_retry": "再試行",
       "kind_crewmate_check_ins": "定期チェック",
       "kind_crewmate_dashboard_page": "ダッシュボードページ",
       "primary_crewmate_dashboard_page": "はい、ページを作って",

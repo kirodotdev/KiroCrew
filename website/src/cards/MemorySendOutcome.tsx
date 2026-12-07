@@ -86,10 +86,18 @@ export function MemorySendOutcome({ card }: { card: Card }) {
     if (readOk) notices.reopen(readKey)
   })
   // No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave.
+  // It says what failed, the read, not the copy (which may have gone through), and
+  // Retry reads again where it is said.
   const readError = (
-    <ErrorNotice variant="inline" className="mt-2" testId="change-card-send-read-error"
-      message={jobs.isError && !notices.isClosed(readKey, 1) ? i18nT('memoryPage.copy_err_try_later') : ''}
-      onDismiss={() => notices.close(readKey, 1)} />
+    <ErrorNotice impact="partial" className="mt-2" testId="change-card-send-read-error"
+      message={jobs.isError && !notices.isClosed(readKey, 1) ? i18nT('components.changeCards.send_outcome_unread') : ''}
+      onDismiss={() => notices.close(readKey, 1)}
+      actions={(
+        <button type="button" aria-disabled={jobs.isFetching || undefined} data-testid="change-card-send-read-retry"
+          onClick={() => { if (!jobs.isFetching) void jobs.refetch() }}>
+          {i18nT('components.changeCards.send_outcome_retry')}
+        </button>
+      )} />
   )
   if (!job) return readError
   const n = (value: number) => ({ n: fmtNumber(value) })

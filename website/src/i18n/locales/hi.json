@@ -7686,6 +7686,8 @@
       "memory_received_from_other": "{{name}} से {{formatted}} यादें यहाँ आईं।",
       "memory_received_global_one": "वैश्विक मेमोरी से {{formatted}} याद यहाँ आई।",
       "memory_received_global_other": "वैश्विक मेमोरी से {{formatted}} यादें यहाँ आईं।",
+      "send_outcome_unread": "इस कॉपी का नतीजा लोड नहीं हो सका।",
+      "send_outcome_retry": "पुन: प्रयास करें",
       "kind_crewmate_check_ins": "नियमित जाँच",
       "kind_crewmate_dashboard_page": "डैशबोर्ड पेज",
       "primary_crewmate_dashboard_page": "हाँ, मेरा पेज बनाओ",

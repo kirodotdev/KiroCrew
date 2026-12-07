@@ -7686,6 +7686,8 @@
       "memory_received_from_other": "{{name}} থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
       "memory_received_global_one": "গ্লোবাল মেমোরি থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
       "memory_received_global_other": "গ্লোবাল মেমোরি থেকে {{formatted}}টি স্মৃতি এখানে এসেছে।",
+      "send_outcome_unread": "এই কপির ফলাফল লোড করা যায়নি।",
+      "send_outcome_retry": "আবার চেষ্টা করুন",
       "kind_crewmate_check_ins": "নিয়মিত চেক",
       "kind_crewmate_dashboard_page": "ড্যাশবোর্ড পেজ",
       "primary_crewmate_dashboard_page": "হ্যাঁ, আমার পেজ বানাও",

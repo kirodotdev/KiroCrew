@@ -572,18 +572,35 @@ def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
         there = int(item.get("existing") or 0)
         # Not copied: the bot keeps its own value for the key, or had deleted it.
         kept = int(item.get("kept_own") or 0)
+        failed = int(item.get("failed") or 0)
         line = f"- {added} added {source}"
-        reasons = ([f"{there} you already had"] if there else []) + (
-            [f"{kept} you kept your own value for or had deleted"] if kept else []
+        reasons = (
+            ([f"{there} you already had"] if there else [])
+            + ([f"{kept} you kept your own value for or had deleted"] if kept else [])
+            + ([f"{failed} could not be copied"] if failed else [])
         )
         if reasons:
-            line += f"; {there + kept} not copied ({', '.join(reasons)})"
+            line += f"; {there + kept + failed} not copied ({', '.join(reasons)})"
         lines.append(line)
     more = max(0, int(dropped))
     if more:
         lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
     lines.append("The ones added are in your memory now; recall finds them like any other memory.")
     return "\n".join(lines) + "\n\n"
+
+
+def _copy_outcome_text(outcome: object) -> str:
+    """How a memory.send card's copy ended short, for its proposing agent; "" for none."""
+    if not isinstance(outcome, dict):
+        return ""
+    failed = outcome.get("failed")
+    reason = _card_text(outcome.get("reason"))
+    parts = []
+    if isinstance(failed, int) and failed > 0:
+        parts.append(f"{failed} {'row' if failed == 1 else 'rows'} could not be copied")
+    if reason:
+        parts.append(f"the copy stopped early: {reason}")
+    return f" ({'; '.join(parts)})" if parts else ""
 
 
 def render_change_card_results(outcomes: list[dict], *, open_cards: bool = False) -> str:
@@ -619,6 +636,7 @@ def render_change_card_results(outcomes: list[dict], *, open_cards: bool = False
         error = _card_text(item.get("error"))
         if error and item.get("status") in ("failed", "partial"):
             line += f" (error: {error})"
+        line += _copy_outcome_text(item.get("copy_outcome"))
         lines.append(line)
     if len(outcomes) > _CARD_RESULTS_MAX:
         lines.append(f"- … and {len(outcomes) - _CARD_RESULTS_MAX} more (get_change_status)")

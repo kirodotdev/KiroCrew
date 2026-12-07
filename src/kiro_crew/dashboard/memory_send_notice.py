@@ -299,3 +299,34 @@ async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
         chat_cards.hide_received_row(state, slot, row)
     except Exception:  # noqa: BLE001 -- the undo is committed; only the line stays
         logger.debug("received line not hidden after an undo", exc_info=True)
+
+
+async def mark_card_if_short(state: Any, card_id: str, job: dict) -> None:
+    """Settle a send's card ``partial`` when its copy ended with failed rows or a stop.
+
+    The card settled ``applied`` when the copy started; a copy that then ended
+    short leaves it saying so (``CardStore.mark_copy_short``), with the end stored
+    as data, and every open dashboard and the card's conversation row learn the
+    new status through the same publish a route's change goes through. A copy that
+    ended clean leaves the card ``applied``. Never raises.
+    """
+    from kiro_crew.dashboard.change_cards import card_store_for
+
+    failed = int(job.get("failed") or 0)
+    reason = job.get("reason") or None
+    if not card_id or (failed <= 0 and reason is None):
+        return
+    try:
+        store = card_store_for(state)
+        await store.warm()
+        moved = store.mark_copy_short(card_id, {"failed": failed, "reason": reason})
+        if moved is None:
+            return
+        await store.flush()
+        # The one publish every public card change passes: its row, the crew log
+        # and the owners' ``card_update`` frames.
+        from kiro_crew.dashboard.handlers.change_cards import _broadcast
+
+        await _broadcast(state, moved)
+    except Exception:  # noqa: BLE001 -- the copy is committed; only the card's status stays
+        logger.debug("memory send card not marked partial", exc_info=True)

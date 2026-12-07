@@ -7711,6 +7711,8 @@
       "memory_received_from_other": "[{{formatted}} ɱèɱøŕìèş àŕŕìṽèð ĥèŕè ƒŕøɱ {{name}}. ····················]",
       "memory_received_global_one": "[{{formatted}} ɱèɱøŕý àŕŕìṽèð ĥèŕè ƒŕøɱ Ğĺøƀàĺ ɱèɱøŕý. ····················]",
       "memory_received_global_other": "[{{formatted}} ɱèɱøŕìèş àŕŕìṽèð ĥèŕè ƒŕøɱ Ğĺøƀàĺ ɱèɱøŕý. ·····················]",
+      "send_outcome_unread": "[Çøùĺðñ'ţ ĺøàð ẁĥàţ ţĥìş çøþý ðìð. ·················]",
+      "send_outcome_retry": "[Ŕèţŕý ········]",
       "kind_crewmate_check_ins": "[Çĥèçķ-ìñş ··············]",
       "kind_crewmate_dashboard_page": "[Ðàşĥƀøàŕð þàğè ·············]",
       "primary_crewmate_dashboard_page": "[Ýèş, ƀùìĺð ɱý þàğè ················]",

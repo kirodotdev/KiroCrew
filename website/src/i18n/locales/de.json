@@ -7686,6 +7686,8 @@
       "memory_received_from_other": "{{formatted}} Erinnerungen kamen von {{name}} hierher.",
       "memory_received_global_one": "{{formatted}} Erinnerung kam aus dem globalen Speicher hierher.",
       "memory_received_global_other": "{{formatted}} Erinnerungen kamen aus dem globalen Speicher hierher.",
+      "send_outcome_unread": "Das Ergebnis dieser Kopie ließ sich nicht laden.",
+      "send_outcome_retry": "Wiederholen",
       "kind_crewmate_check_ins": "Check-ins",
       "kind_crewmate_dashboard_page": "Dashboard-Seite",
       "primary_crewmate_dashboard_page": "Ja, baue meine Seite",

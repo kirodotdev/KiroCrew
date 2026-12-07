@@ -7825,6 +7825,8 @@
       "memory_received_global_one": "{{formatted}} souvenir est arrivé ici depuis la mémoire globale.",
       "memory_received_global_many": "{{formatted}} souvenirs sont arrivés ici depuis la mémoire globale.",
       "memory_received_global_other": "{{formatted}} souvenirs sont arrivés ici depuis la mémoire globale.",
+      "send_outcome_unread": "Impossible de charger le résultat de cette copie.",
+      "send_outcome_retry": "Réessayer",
       "kind_crewmate_check_ins": "Points réguliers",
       "kind_crewmate_dashboard_page": "Page du tableau de bord",
       "primary_crewmate_dashboard_page": "Oui, crée ma page",

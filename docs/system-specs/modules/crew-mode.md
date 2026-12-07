@@ -3806,6 +3806,19 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   No such entry on an applied card means the copy never reached that step, and queues a `[MEMORY RECEIVED]` block for its next turn
   (`context_blocks.render_memory_received`): the sender's display name and counts,
   no memory text, no wake. The copies themselves are recalled as every memory is.
+  The card settles `applied` when its Start answers, which is when the copy begins;
+  a copy that then ends with failed rows or stops early settles it `partial`
+  (`CardStore.mark_copy_short`): `result.summary` cleared so the dashboard words the
+  header, the end stored as data in `result.copy_outcome` (`failed`, `reason`) for
+  the proposing agent's results block, Undo kept, and the change published like a
+  route's (`card_update`, the conversation row, a second `card/finished` entry, the
+  newest being the outcome). The scheduler tells the receiver and marks the card
+  when it ends the copy itself, by its last step or by a stop after its tries; a
+  store that will not open is ended in its file and left to discovery. A hold, a restore or a bot delete ends a job without a turn, so each discovery pass
+  marks those cards from the store files (`memory_copy_job.incomplete_sends`). A clean
+  end leaves the card `applied`. shortcut: Details' failed-rows and stopped notices
+  name the way forward ("Copy again") in words only; a Copy again control is a
+  follow-up.
   Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run
   and epoch the Send returned), so a copy the receiver edited since is kept. Undo reads
   nothing of the source or the sender, so it works after the sender is rebound or

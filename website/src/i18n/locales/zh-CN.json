@@ -7547,6 +7547,8 @@
       "memory_send_lesson": "经验 · {{name}} 会照做",
       "memory_received_from_other": "从 {{name}} 发来 {{formatted}} 条记忆。",
       "memory_received_global_other": "从全局记忆发来 {{formatted}} 条记忆。",
+      "send_outcome_unread": "没读到这次复制的结果。",
+      "send_outcome_retry": "重试",
       "kind_crewmate_check_ins": "定期检查",
       "kind_crewmate_dashboard_page": "仪表板页面",
       "primary_crewmate_dashboard_page": "好，帮我做页面",

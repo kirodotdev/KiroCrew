@@ -7825,6 +7825,8 @@
       "memory_received_global_one": "È arrivato {{formatted}} ricordo dalla memoria globale.",
       "memory_received_global_many": "Sono arrivati {{formatted}} ricordi dalla memoria globale.",
       "memory_received_global_other": "Sono arrivati {{formatted}} ricordi dalla memoria globale.",
+      "send_outcome_unread": "Impossibile caricare il risultato di questa copia.",
+      "send_outcome_retry": "Riprova",
       "kind_crewmate_check_ins": "Controlli periodici",
       "kind_crewmate_dashboard_page": "Pagina della dashboard",
       "primary_crewmate_dashboard_page": "Sì, crea la mia pagina",

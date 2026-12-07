@@ -98,12 +98,19 @@ describe('an applied card’s Details', () => {
     expect((await screen.findByTestId('change-card-send-outcome')).textContent).toContain('Copied 2')
   })
 
-  it('a failed read of the copy says so through ErrorNotice', async () => {
+  it('a failed read says the read failed, not the copy, and Retry reads again', async () => {
+    jobs.list = [job({ copied: 2 })]
     vi.mocked(api.memoryCopyJobs).mockRejectedValueOnce(new Error('offline'))
     show(sendCard())
     fireEvent.click(screen.getByTestId('change-card-details'))
     const notice = await screen.findByTestId('change-card-send-read-error')
-    expect(notice.textContent).toContain('Try again')
+    expect(notice.textContent).toContain("Couldn't load what this copy did.")
+    // The copy may have gone through: the card never says it did not.
+    expect(notice.textContent).not.toContain("didn't go through")
+    fireEvent.click(screen.getByTestId('change-card-send-read-retry'))
+    expect((await screen.findByTestId('change-card-send-outcome')).textContent).toContain('Copied 2')
+    expect(screen.queryByTestId('change-card-send-read-error')).toBeNull()
+    expect(api.memoryCopyJobs).toHaveBeenCalledTimes(2)
   })
 
   it('a refresh that fails over cached counts still says so', async () => {
@@ -117,7 +124,7 @@ describe('an applied card’s Details', () => {
       </MemoryRouter></QueryClientProvider>,
     )
     fireEvent.click(screen.getByTestId('change-card-details'))
-    expect((await screen.findByTestId('change-card-send-read-error')).textContent).toContain('Try again')
+    expect((await screen.findByTestId('change-card-send-read-error')).textContent).toContain("Couldn't load what this copy did.")
     expect(screen.getByTestId('change-card-send-outcome').textContent).toContain('Copied 2')
   })
 

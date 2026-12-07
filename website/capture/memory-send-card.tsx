@@ -59,8 +59,16 @@ const skip = new Set<number>(((unticked.params as { skip?: number[] }).skip) ?? 
 // route left on its card (`records.applied`), and the summary the catalog writes,
 // "Done: <title>".
 const { undo_plan: undoPlan, ...appliedFields } = records.applied as Partial<Card> & { undo_plan: Card['plan']['undo'] }
+// `&outcome=failed|stopped|unread`: the copy failed two rows, was stopped by a
+// restore of the receiver's memory, or could not be read at all. A copy that
+// ended short settles the card `partial` with no summary (`mark_copy_short`).
+const outcome = params.get('outcome') || ''
+const short = outcome === 'failed' || outcome === 'stopped'
 const applied: Card = {
-  ...all, ...appliedFields, plan: { ...all.plan, undo: undoPlan }, result: { summary: `Done: ${all.title}` },
+  ...all, ...appliedFields, plan: { ...all.plan, undo: undoPlan },
+  ...(short
+    ? { status: 'partial', result: { copy_outcome: { failed: outcome === 'failed' ? 2 : 0, reason: outcome === 'stopped' ? 'restored' : null } } }
+    : { result: { summary: `Done: ${all.title}` } }),
 }
 const card: Card = {
   ...(scene === 'unticked'
@@ -77,9 +85,6 @@ if (scene === 'refused') {
   })
 }
 // After Send, Details reads the copy job the Send started: it finished, all copied.
-// `&outcome=failed|stopped|unread`: the copy failed two rows, was stopped by a
-// restore of the receiver's memory, or could not be read at all.
-const outcome = params.get('outcome') || ''
 if (scene === 'applied') {
   const step = (undoPlan ?? [])[0]?.body as { store: string; job_id: string }
   const sent = all.changes.length

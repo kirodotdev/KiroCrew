@@ -7825,6 +7825,8 @@
       "memory_received_global_one": "Chegou {{formatted}} memória da memória global.",
       "memory_received_global_many": "Chegaram {{formatted}} memórias da memória global.",
       "memory_received_global_other": "Chegaram {{formatted}} memórias da memória global.",
+      "send_outcome_unread": "Não foi possível carregar o resultado desta cópia.",
+      "send_outcome_retry": "Tentar novamente",
       "kind_crewmate_check_ins": "Verificações",
       "kind_crewmate_dashboard_page": "Página do painel",
       "primary_crewmate_dashboard_page": "Sim, crie minha página",

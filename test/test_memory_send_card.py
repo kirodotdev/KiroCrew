@@ -992,3 +992,116 @@ async def test_an_undo_stopped_part_way_names_only_the_copies_still_there(
     (told,), _dropped = await live()
     assert told["copied"] == 1
     assert _line(alice_chat).get("status") != "undone"
+
+
+# ── the card says when its copy ended short ──
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_failed_rows_marks_its_card_partial_for_the_agent(
+    env, card_store, alice_chat
+):
+    bob = env.tiers["member-bob"]
+    ids = _seed(bob)
+    rec = await _propose(env, card_store, _params(ids, skip=[2]))
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, rec)
+    finally:
+        await client.close()
+    assert status == 200
+    assert bob.set_semantic("project.db", "postgres 16", 0.8, "user_explicit") is None
+    await _run_scheduler(env)
+    card = card_store.get(rec["id"])
+    assert card["status"] == cards.STATUS_PARTIAL
+    # No "Done: ..." beside the warn header: the dashboard words it.
+    assert "summary" not in card["result"]
+    assert card["result"]["copy_outcome"] == {"failed": 1, "reason": None}
+    # Undo stays.
+    assert card["plan"]["undo"]
+    (told,) = [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]
+    assert told["status"] == "partial" and told["copy_outcome"]["failed"] == 1
+    from kiro_crew.context_blocks import render_change_card_results
+
+    assert "(1 row could not be copied)" in render_change_card_results([told])
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_ended_clean_leaves_its_card_applied(env, card_store, alice_chat):
+    rec = await _sent(env, card_store)
+    assert rec["status"] == cards.STATUS_APPLIED
+    assert "copy_outcome" not in (rec.get("result") or {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["restored", "bot_deleted"])
+async def test_a_copy_a_hold_ended_marks_its_card_at_the_next_discovery(
+    env, card_store, alice_chat, reason
+):
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids, skip=[2]))
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, rec)
+    finally:
+        await client.close()
+    assert status == 200
+    # A restore or a bot delete ends the copy before any scheduler turn: no card
+    # store is reached by ``hold_file`` itself.
+    assert jobs.hold_file(scheduler._db_path("member-alice"), reason) == 1
+    assert card_store.get(rec["id"])["status"] == cards.STATUS_APPLIED
+    await _run_scheduler(env)
+    card = card_store.get(rec["id"])
+    assert card["status"] == cards.STATUS_PARTIAL
+    assert card["result"]["copy_outcome"]["reason"] == reason
+    # A second pass leaves it as it is.
+    await _run_scheduler(env)
+    assert card_store.get(rec["id"])["status"] == cards.STATUS_PARTIAL
+
+
+@pytest.mark.asyncio
+async def test_a_copy_the_scheduler_stopped_marks_its_card_partial_at_once(
+    env, card_store, alice_chat, monkeypatch
+):
+    ids = _seed(env.tiers["member-bob"])
+    rec = await _propose(env, card_store, _params(ids, skip=[2]))
+    client = await _client(env, card_store)
+    try:
+        ((status, _),) = await _press(client, rec)
+    finally:
+        await client.close()
+    assert status == 200
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the copy step keeps failing")
+
+    monkeypatch.setattr(scheduler, "copy_steps", broken)
+
+    async def resolve(name):
+        return env.tiers.get(name)
+
+    # One scheduler, no second discovery: the stop itself marks the card.
+    fresh = scheduler.CopyScheduler(env.state, resolve=resolve)
+    try:
+        await fresh.discover()
+        assert card_store.get(rec["id"])["status"] == cards.STATUS_APPLIED
+        for _ in range(scheduler.MAX_TRIES + 2):
+            if not fresh._queue:
+                break
+            await fresh.turn(*next(iter(fresh._queue)))
+        assert not fresh._queue
+    finally:
+        await fresh.stop()
+    card = card_store.get(rec["id"])
+    assert card["status"] == cards.STATUS_PARTIAL
+    assert card["result"]["copy_outcome"] == {"failed": 0, "reason": "repeated_error"}
+    # The receiver is told as for a copy that ran to its end: here nothing arrived.
+    assert card["result"]["receiver_notice"]["outcome"] == "nothing_added"
+    assert not [m for m in alice_chat.messages if m["role"] == "card"]
+
+
+def test_the_receivers_block_counts_rows_that_could_not_be_copied():
+    block = render_memory_received(
+        [{"sender": "bob", "copied": 4, "existing": 0, "kept_own": 0, "failed": 2}]
+    )
+    assert "- 4 added from bob; 2 not copied (2 could not be copied)" in block

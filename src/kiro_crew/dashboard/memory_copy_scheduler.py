@@ -434,10 +434,12 @@ class CopyScheduler:
             pass
 
     async def discover(self) -> None:
-        """Queue every job with work, from the job headers alone."""
+        """Queue every job with work, from the job headers alone, and mark the
+        cards of sends that ended short (:meth:`mark_short_sends`)."""
         found = await asyncio.to_thread(_headers_with_work)
         for target, job_id in found:
             self._queue.setdefault((target, job_id), 0.0)
+        await self.mark_short_sends()
 
     def _requeue(self, key: tuple[str, str], delay: float = 0.0) -> None:
         # To the back of the turn order.
@@ -509,6 +511,7 @@ class CopyScheduler:
             self._done(key)
             if after["phase"] in ("done", "ended"):
                 await self._tell_receiver(tier, after)
+                await self._mark_card(tier, after)
             elif after["phase"] in ("undone", "undo_ended"):
                 from kiro_crew.dashboard import memory_send_notice
 
@@ -529,6 +532,31 @@ class CopyScheduler:
             told = {"outcome": "error", "detail": type(exc).__name__}
         if note is not None:
             await memory_send_notice.record_on_card(self._state, note, job, told)
+
+    async def _mark_card(self, tier: Any, job: dict) -> None:
+        """A send's card says so when its copy ended with failed rows or a stop."""
+        from kiro_crew.dashboard import memory_send_notice
+
+        try:
+            card_id = await self._worker.call(jobs.note_card, tier, job["job_id"])
+        except Exception:  # noqa: BLE001 -- discovery marks it on its next pass
+            logger.debug("memory send card not read for its copy's end", exc_info=True)
+            return
+        await memory_send_notice.mark_card_if_short(self._state, card_id or "", job)
+
+    async def mark_short_sends(self) -> None:
+        """Mark the card of every send whose copy ended short, whatever ended it.
+
+        The scheduler's own end marks its card at once. A hold, a restore and a
+        bot delete end a job without a turn (``memory_copy_job.hold_file`` runs at
+        startup, before any card store exists), so each discovery pass reads the
+        ended jobs from the store files and marks those cards; a card already
+        marked is left as it is.
+        """
+        from kiro_crew.dashboard import memory_send_notice
+
+        for row in await asyncio.to_thread(_incomplete_sends):
+            await memory_send_notice.mark_card_if_short(self._state, row["card_id"], row)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):
@@ -610,6 +638,11 @@ class CopyScheduler:
             self._hold_fails[key] = fails
             return self._requeue(key, BACKOFF_SECS[-1])
         self._held(key, after)
+        if not after.get("stale") and after["phase"] == "ended":
+            # As a copy that ran to its end. A store that would not open is ended
+            # in its file instead, and discovery marks that card.
+            await self._tell_receiver(tier, after)
+            await self._mark_card(tier, after)
 
     def _held(self, key: tuple[str, str], after: dict) -> None:
         self._holds.pop(key, None)
@@ -646,6 +679,21 @@ def _headers_with_work() -> list[tuple[str, str]]:
             logger.debug("copy job headers of %s could not be read", name, exc_info=True)
             continue
         found += [(name, row["job_id"]) for row in rows if row["phase"] in ("running", "undoing")]
+    return found
+
+
+def _incomplete_sends() -> list[dict]:
+    """``memory_copy_job.incomplete_sends`` of every declared member store."""
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, declared_store_names
+
+    found: list[dict] = []
+    for name in declared_store_names():
+        if name == DEFAULT_MEMORY_STORE:
+            continue
+        try:
+            found += jobs.incomplete_sends(_db_path(name))
+        except Exception:  # noqa: BLE001 - an unreadable store is tried again next pass
+            logger.debug("ended sends of %s could not be read", name, exc_info=True)
     return found
 
 

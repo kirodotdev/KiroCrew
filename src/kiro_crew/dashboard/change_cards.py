@@ -1033,6 +1033,28 @@ class CardStore:
         rec["result"] = {**(rec.get("result") or {}), key: copy.deepcopy(value)}
         self._dirty()
 
+    def mark_copy_short(self, card_id: object, outcome: dict[str, Any]) -> dict[str, Any] | None:
+        """Settle an applied card ``partial`` because the copy its plan started ended short.
+
+        A ``memory.send`` card settles ``applied`` when its Start answers, which is
+        when the copy begins; the copy ends later, in the scheduler. When it ends
+        with failed rows or stops early, the card says so: ``partial``, its Undo
+        kept, and *outcome* (``{"failed": n, "reason": r}``) stored as data under
+        ``result.copy_outcome``. ``result.summary`` is cleared, so the dashboard
+        words the header and no "Done" stays beside it. Only an ``applied`` card
+        moves, so a second report of the same end changes nothing. Returns the
+        card's public record when it moved, else ``None``.
+        """
+        self._ensure_loaded()
+        rec = self._cards.get(str(card_id)) if valid_card_id(card_id) else None
+        if rec is None or rec["status"] != STATUS_APPLIED:
+            return None
+        rec["status"] = STATUS_PARTIAL
+        kept = {k: v for k, v in (rec.get("result") or {}).items() if k != "summary"}
+        rec["result"] = {**kept, "copy_outcome": copy.deepcopy(outcome)}
+        self._dirty()
+        return self.public(rec)
+
     def mark_needs_review(self, rec: dict[str, Any], code: str, message: str) -> None:
         """A step whose outcome is unknown or unrecorded: settle it for a person to check.
 
@@ -1065,6 +1087,12 @@ class CardStore:
                     "status": rec["status"],
                     "summary": (rec.get("result") or {}).get("summary", ""),
                     "error": (rec.get("error") or {}).get("message", ""),
+                    # How a memory.send card's copy ended short (``mark_copy_short``).
+                    **(
+                        {"copy_outcome": (rec.get("result") or {})["copy_outcome"]}
+                        if isinstance((rec.get("result") or {}).get("copy_outcome"), dict)
+                        else {}
+                    ),
                 }
             )
         if out:
@@ -1237,15 +1265,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew.change_card_mcp_server import (  # noqa: F401
-        KIND_MCP_SERVER,
-    )
-    from kiro_crew.config.schema import (  # noqa: F401
-        requires_restart,
-    )
-    from kiro_crew.update_deferral import (  # noqa: F401
-        with_skip_list,
-    )
+    from kiro_crew.change_card_mcp_server import KIND_MCP_SERVER  # noqa: F401
+    from kiro_crew.config.schema import requires_restart  # noqa: F401
+    from kiro_crew.update_deferral import with_skip_list  # noqa: F401
 
 # This module is the facade of the change cards: every name is reached through it as
 # ``kiro_crew.dashboard.change_cards.<name>``. A read is served by the owner that binds the name,
