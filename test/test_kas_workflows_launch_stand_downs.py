@@ -20,8 +20,8 @@ from collections.abc import Iterator
 
 import source_corpus
 
-#: The stand-downs table, in the task folder that holds it (no copy is in ``docs/``).
-_TABLE = "pr-drafts/dl/finding-71-stand-downs.md"
+#: The stand-downs table: the Kiro Workflows spec's subsection that holds it.
+_TABLE = 'docs/system-specs/modules/kas-workflows.md, "A launch and the background start"'
 
 _STAND_DOWN_CHANGED = (
     "a stand-down of the background start was added or removed; decide the launch route's "

@@ -570,6 +570,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   bound to a session environment, and an app binding. The background start's
   handshake cap, its backoff after failed starts and the config watcher it reads
   are not read; a start that fails is the no-session refusal and is not counted.
+  The route's row for each stand-down of the background start, and for each step it
+  takes after its claim, is in "A launch and the background start" (below).
   Pause all is read once more after that, since bringing a cold chat's session up
   takes seconds: a chat held by then gets the same 409 `crew_paused`. Then come
   `launch_request`,
@@ -665,6 +667,118 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
   `chat.AUTHOR_REDIRECT`).
+
+### A launch and the background start
+
+The launch route claims a chat's session itself (`_claim_chat_session` in
+`dashboard/handlers/kas_workflows.py`) and never schedules the background start
+(`dashboard/chat_turn/eager_spawn.py`), so none of that start's stand-downs reach it
+by themselves. Each one is decided here against what a turn does before its claim. A
+state that protects admission or a session environment keeps the no-session refusal
+unless the route runs the turn's own step, and the route never starts a session where
+a turn would wait or set something up first. Every kept refusal is checked before the
+claim and only when the chat has no live session; a chat with a live session gets its
+run on that session. `test/test_kas_workflows_launch_stand_downs.py` reads the
+background start's stand-downs from its source and fails when one is added, removed or
+changed to read another predicate, so a new one gets its row here before a launch
+meets it.
+
+#### Before the claim
+
+| # | The background start stands down | What a turn does before its claim | What the launch route does |
+|---|---|---|---|
+| 1 | Shared Crew fair admission: `schedule_eager_spawn` returns when `admission_active()` | Waits to be admitted: `_run_chat` runs the turn through `turn_gate.gate_turn`, which parks it in the admission service until it is admitted, or ends it with the capacity note | Keeps the no-session refusal. The route has no admission queue to wait in, and starting a runtime outside an admitted turn is what the stand-down prevents. It reads `turn_gate.admission_on()`, the reader for a caller that can await |
+| 2 | A session environment: `_eager_spawn` returns when `_runs_on_a_session_environment(session_key)` | No step of its own: the turn's own claim creates or wakes the billed remote workspace inside the runtime start (`providers/acp_runtime_start.py`), its start stages reported to the chat | Keeps the no-session refusal. The route's claim is speculative (it leaves the first-turn observation to the chat's next turn), so it is not the turn's own claim, and a billed remote workspace stays started by a person's message |
+| 3 | An app binding: `schedule_eager_spawn` and `_eager_spawn` return when `app_agent_binding_applies(slot)` | Runs the per-turn ownership check first: the app's backend, `_check_owner`, `bind_session_app_agent`, and a session started as another copy retired; a refusal is audited and written as an error row | Keeps the no-session refusal. The route does not run the ownership check, and a session started before it would resolve the app's agent unchecked |
+| 4 | The session cap: `_eager_spawn` returns while `_eager_spawn_sem` is held | Has no cap: its claim waits in the session manager's start queue at the turn's priority | Takes the turn's step: the claim waits in the same start queue at the owner's start priority (`owner_start_priority(request)`). `_eager_spawn_sem` is not read: it bounds speculative handshakes, and this start is a person's |
+| 5 | The backoff after failed starts: `schedule_eager_spawn` returns while `_eager_spawn_held_off(slot)` | Starts the agent whatever the failure count; a claim that succeeds clears the count (`_clear_eager_spawn_failures`), and a failed one is not counted | Takes the turn's step: the count is cleared when the claim succeeds and not counted when it fails, and a failed start is the no-session refusal |
+| 6 | The unprimed config watcher: `schedule_eager_spawn` returns when `live.snapshot()` is None or `session.eager_spawn` is off | Loads the config off the loop and never reads `session.eager_spawn` | Takes the turn's step: the arguments come from the config loaded off the loop, and neither the watcher nor `session.eager_spawn` is read |
+
+The other stand-downs before the claim are settled by the same rule:
+
+1. A reset still owed after the consume. The route keeps its consume, the account
+   check and the refusal for an owed teardown, except a reset only a project pick set
+   while nothing is registered under the key. That one stops nothing: the claim starts
+   the session in the chat's project, where the next consume spends it with no
+   teardown (`_consume_pending_reset`), as after a turn's own claim. A conversation
+   discard, a retirement or any other reset owed on an empty key keeps the refusal,
+   since the claim would create the session that teardown then stops.
+2. A resume hint with no saved session. The route claims with `speculative_resume`
+   from `resumable_hint`, and on `SpeculativeResumeRefused` once more with
+   `speculative_resume=False`. That starts a fresh session where nothing can be
+   resumed; where a saved session can be, the second claim is refused too and the
+   route answers the no-session refusal.
+3. A start already in flight. The route awaits it before the claim, as a turn's claim
+   joins it; a speculative claim cannot join one, and a second process would race it.
+   The route reads `_eager_spawn_task` only for that wait and never schedules a start.
+4. The binding checks: an app slot naming a Bot, an unresolved Bot or app agent, a
+   memory binding the resolver disagrees with, a member's private context, the
+   kiro-cli tool-search replay, the agent-selection record and the binding re-checks
+   before it. They are part of resolving the arguments in `_slot_session_start`, which
+   both starts call, with their log lines and their order, so the route gives the
+   no-session refusal wherever the background start stands down on them. A turn
+   refuses there too, or sets up the member's context first.
+5. The host-memory allowance, the memory-pressure hold
+   (`_pressure_hold_blocks_prewarm`), the pre-warm registration and the resume
+   pre-warm's 600 s limit stay the background start's only. A turn meets none of them,
+   and the idle hold keeps the run's session.
+6. Not a stand-down: a turn waits for the gateway's memory preparation before its
+   claim, and neither the background start nor the route does.
+
+`_launch_start_refused` holds the three kept refusals. Two of its conditions are the
+background start's own predicates, called by name, so a change to either reaches the
+route: `app_agent_binding_applies(slot)` (`dashboard/chat_turn/app_agent_binding.py`)
+and `_runs_on_a_session_environment(key)`. Fair admission is read with
+`turn_gate.admission_on()`, the reader a turn's own admission uses (`admit_turn` in
+`shared_crew/turn_gate.py`), which refreshes from config. The background start reads
+`admission_active()` because `schedule_eager_spawn` runs on the loop and cannot await,
+and that reader reflects config only as of the admission service's last refresh. Both
+read the same service's `enabled`, so a change to what fair admission means reaches
+both. On `admission_active()` the route would start a session in the seconds after
+admission is turned on and before the next refresh, where a turn waits; on
+`admission_on()` the background start would gain a stand-down after its debounce. The
+list of three is written out so that a stand-down added beside them in the background
+start does not reach the route by itself: it gets a row here, decided against what a
+turn does.
+
+#### After the claim
+
+Once `get_or_create` returns or raises, the background start takes the steps below, in
+`_spawn_admitted_prefetch` and on the way out of `_eager_spawn`. Where the route takes
+a step, it calls the background start's own function, never a copy: both claims end in
+`_keep_claimed_session`, which answers whether the session stays registered. The last
+three rows are steps a turn takes after its claim.
+
+| # | Step after the claim | What the launch route does | Why |
+|---|---|---|---|
+| 1 | A failed agent start is counted toward the cap and its backoff (`_note_eager_spawn_failure`); a Windows policy block puts the count at the cap, and a refusal before any process ran is not counted (`_is_pre_spawn_refusal`) | Does not take it: the claim's catch logs one warning ("Kiro Workflows launch: the chat's session did not start") and answers the no-session refusal | The route answers a person's request, so a failed start is that request's error, not a background failure to count; a turn's failed start is not counted either |
+| 2 | A refused resume (`SpeculativeResumeRefused`) is logged "left to first turn (refused)" and the start ends | Claims once more with `speculative_resume=False`, then answers the no-session refusal when that is refused too | A resume hint with no saved session must start fresh, and only the chat's next turn can load a session that needs a history replay |
+| 3 | A gateway shutdown during the start (`SessionClosingError`, logged "aborted"), a key being ended (`SessionEndingError`, re-raised) and any other failure are logged and not counted | Its own: the same catch as row 1, nothing counted, the no-session refusal | Neither side counts them; the route's caller gets an answer where the background start writes only a log line |
+| 4 | The first message's history is read early for a fresh session (`_warm_history`, `warm_recent_history`) | Does not take it | The early read is kept for one use and 60 s (`_HISTORY_REUSE_MAX_SECS`), for the message a person types right after a pre-warm. After a launch the person watches a run, and the chat's next turn reads the history itself, as after any cold start |
+| 5 | A session another creator registered (`is_new` False) is released under `releasing_without_a_turn` and left alone | The same function: `_keep_claimed_session` | Both claims end in one function, so a change to a step reaches both |
+| 6 | A chat closed while the claim ran: its session removed (`_remove_if_slot_closed`) | The same function, called in `_keep_claimed_session`; the route answers 400 `invalid_slot` | No run starts on the session of a chat that is gone |
+| 7 | A chat rebound while the claim ran (`_slot_binding(slot)` differs from the snapshot): its session removed (`_remove_if_bindings_changed`) | The same function, called in `_keep_claimed_session`; the route answers the no-session refusal | The route's switch lock does not cover every writer of the bindings: an app's model switch (`switch_model` in `apps/chat_slot_controls.py`) takes no lock and, with nothing registered and no background start in flight, owes no reset, so without the check the run would start on the old model |
+| 8 | The session is released (`sessions.release`) | The same function: `_keep_claimed_session` | As row 5 |
+| 9 | The effort overlay mark is settled (`settle_effort_overlay_clear`) | The same function, called in `_keep_claimed_session` | As row 5 |
+| 10 | The requested model is stamped on a fresh session (`slot._session_requested_model`) | The same function: `_keep_claimed_session` | As row 5 |
+| 11 | The failure count is cleared (`_clear_eager_spawn_failures`) | The same function, called in `_keep_claimed_session` | A start that succeeds clears it, whoever made it ("Before the claim", row 5) |
+| 12 | The "session ready" log line, timed from the background start's admission | Does not take it | The timing is the background start's own, from an admission the route does not have; the route's answer is the run itself |
+| 13 | A resumed session is removed after 600 s if no turn claims it (`_schedule_prefetch_ttl`) | Does not take it | The route's session is not a pre-warm: a run starts on it at once, and the idle hold keeps it from that limit, which is for a resumed pre-warm a person walked away from |
+| 14 | The session joins the pre-warm count, and other chats' idle pre-warms beyond the host allowance, probed again (`_prewarm_allowance`), are removed | Does not take it | The route's session runs a workflow, so it is not an idle pre-warm the allowance bounds; counted, it would take a place in that allowance and could remove another chat's idle pre-warm. A turn's claim is not counted either |
+| 15 | The admission reservation is given back (`_release_prefetch_reservation`) | Does not take it | The route reserves nothing: admission (`_admit_prefetch`) is the background start's |
+| 16 | The handshake semaphore is let go (leaving `async with _eager_spawn_sem`) | Does not take it | The route takes no semaphore ("Before the claim", row 4) |
+| 17 | The `on_ended` report | Does not take it | The callback is a reload's, told how the start it scheduled went; the route answers its own request with the run or the refusal |
+| 18 | The crew-log predecessor latch, taken right before the claim (`_slot_claim`) | The same function: `_slot_claim` | It must read the store before the claim maps its session over the key |
+| 19 | The project MCP server cards for a refused start (`offer_cards_for_refused_start`), offered by a turn's claim, not by the background start | Does not take it | Only a Claude Code start raises them (`ClaudeHeldProjectServersUnroutable`), and a run needs a Kiro Agent session, so that chat is refused either way; the person's next message shows the cards with the turn's own refusal row |
+| 20 | The harness notice (`deliver_harness_notice`), delivered at a turn's claim that observes `is_new` | Does not take it | The route's claim is speculative, so the chat's next turn takes the first claim and delivers it, as after a background start |
+| 21 | The turn's other first-claim steps: the notices, `offer_project_mcp_cards`, the replay lease, the first-turn history debt, the spec hooks | Does not take them | They belong to the turn that takes the first claim, as in row 20 |
+
+The background start also stands down before its claim when the gateway began stopping
+during its awaits (`shutdown_event.is_set()`). The route does not read it, as a turn
+does not: the session manager refuses to start a session once it is closing and
+refuses to register one when closing began during the start
+(`session_allocation_parts/get_or_create.py`), and a session registered before that is
+in the shutdown's teardown.
 
 ## Rewind guard
 
