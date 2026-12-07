@@ -5409,6 +5409,9 @@ parts:
   Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
+  The job is one worker whatever its session keys: a stateless job's runs
+  (`cron:<id>:<run>`) replace one pending report under `cron:<id>`, as a
+  persistent job's do, and the report names the newest run's key.
   Its built-in tools are the default template's (the shell, the file writer and
   `code` included): it may run a quick command or make a small edit itself, and
   hands longer work to the worker. Its own notes go through `save_notes`. The spawn admission gate
