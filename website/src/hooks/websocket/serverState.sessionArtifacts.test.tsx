@@ -14,11 +14,11 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
-import chatReducer from '../store/chatSlice'
-import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
-import notificationsReducer from '../store/notificationsSlice'
+import chatReducer from '../../store/chatSlice'
+import dashboardReducer, { sseSlots } from '../../store/dashboardSlice'
+import notificationsReducer from '../../store/notificationsSlice'
 
-vi.mock('../api/client', () => ({
+vi.mock('../../api/client', () => ({
   api: {
     workflowRuns: vi.fn().mockResolvedValue({ runs: [] }),
     artifacts: vi.fn().mockResolvedValue({ artifacts: [] }),
@@ -27,10 +27,10 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-import ActivityViewer from '../pages/chat/ActivityViewer'
-import { api } from '../api/client'
-import { newQueryClient } from '../api/queryClient'
-import { handleArtifactUpdate, invalidateRefreshQueries, refreshServerStateAfterReconnect } from '../hooks/websocket/serverState'
+import ActivityViewer from '../../pages/chat/ActivityViewer'
+import { api } from '../../api/client'
+import { newQueryClient } from '../../api/queryClient'
+import { handleArtifactUpdate, invalidateRefreshQueries, refreshServerStateAfterReconnect } from './serverState'
 
 const OLDER = { slug: 'older', name: 'From Last Week', kind: 'markdown', pinned: true }
 const FIRST = { slug: 'first', name: 'First Report', kind: 'markdown', pinned: true }
