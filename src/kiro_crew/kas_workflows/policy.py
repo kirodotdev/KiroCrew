@@ -225,9 +225,9 @@ def _gate_refusal(
 ) -> str | None:
     """The gate's refusal of *event* under the chat's ``(agent, app)``, then *step_agent*'s.
 
-    The second, with no app, runs only when the first allows, *step_agent* has a
-    profile of its own (:func:`_has_own_profile`) and it would not repeat the
-    first. Both are counted consultations, so a deny writes its
+    The second, with no app, runs only when the first allows and *step_agent* is
+    another agent than the chat's with a profile of its own
+    (:func:`_has_own_profile`). Both are counted consultations, so a deny writes its
     ``governance_decision`` row under the agent it judged.
     """
     from kiro_crew.hooks import unattended_turn
@@ -240,7 +240,7 @@ def _gate_refusal(
         reason = refusal_for(
             event, session_key=session_key, agent=agent, app=app, security_only=False
         )
-        if reason or (step_agent, "") == chat or not _has_own_profile(step_agent):
+        if reason or step_agent == agent or not _has_own_profile(step_agent):
             return reason
         return refusal_for(
             event, session_key=session_key, agent=step_agent, app="", security_only=False
@@ -282,8 +282,8 @@ async def step_gate(
     a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
     which hold the call for a person. The gate and the held rules judge the call
     as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
-    as the step's *agent* with no app when a profile is bound to that agent itself:
-    either refusal refuses, either hold holds.
+    as the step's *agent* with no app when it is another agent with a profile bound
+    to it: either refusal refuses, either hold holds.
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
     path fires them once and re-judges an overridden call on the gate alone.

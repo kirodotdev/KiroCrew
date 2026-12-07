@@ -311,7 +311,8 @@ agents differ the stricter wins. A step's agent with no bind of its own is not
 judged again: that judgement would fall to the session's surface profile, which
 the chat's own resolution already read or outranked, so a chat whose app profile
 is looser than its surface's would see its step refused where its own call is
-allowed. The second judgement is skipped too when it would repeat the first. Both
+allowed. A step run as the chat's own agent is judged once, as the chat, with or
+without an app, even when that agent has a bind the chat's app outranks. Both
 are counted consultations: `refusal_for` with `security_only=False` emits the
 approval-decision counter, and on a governance deny the `governance_decision` row
 with the agent it judged. A call of a step whose agent has its own profile is

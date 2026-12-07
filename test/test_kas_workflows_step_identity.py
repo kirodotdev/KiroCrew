@@ -3,8 +3,8 @@
 The chat turn passes its agent and app to the tool gate and its agent to a moved
 Bot's held rules (``dashboard/chat_turn/tool_approval.py``). ``policy.step_gate``
 judges a step's call with the owning chat's ``(agent, app)``, read from the reader
-its turn gave ``note_chat_session``, then, when a profile is bound to the step's
-agent itself, with that agent and no app: either refusal refuses, either hold
+its turn gave ``note_chat_session``, then, when the step runs another agent with a
+profile bound to it, with that agent and no app: either refusal refuses, either hold
 holds, and a chat with no reader is refused. The inputs are the table "The step
 gate's inputs" in ``docs/system-specs/modules/kas-workflows.md``.
 """
@@ -56,12 +56,12 @@ def _edit_event() -> Any:
     return event
 
 
-async def _judge(event: Any) -> policy.StepGate:
+async def _judge(event: Any, agent: str = STEP_AGENT) -> policy.StepGate:
     return await policy.step_gate(
         event,
         KEY,
         provider=None,
-        agent=STEP_AGENT,
+        agent=agent,
         chat=(CHAT_AGENT, CHAT_APP),
         step_session="s0",
         fire_hooks=False,
@@ -104,18 +104,22 @@ async def test_a_step_is_refused_when_its_chats_turn_or_its_own_agent_would_be(p
     assert ((chat or step) is None) == (bind is None), "only the bound profile refuses"
 
 
-@pytest.mark.parametrize("step_bound", [False, True])
+@pytest.mark.parametrize(
+    "agent, step_bound",
+    [(STEP_AGENT, False), (STEP_AGENT, True), (CHAT_AGENT, True)],
+)
 @pytest.mark.asyncio
-async def test_a_step_gets_its_chats_verdict_unless_its_own_agents_profile_refuses(
-    profiles, monkeypatch, step_bound
+async def test_a_step_gets_its_chats_verdict_unless_another_agents_own_profile_refuses(
+    profiles, monkeypatch, agent, step_bound
 ):
     from kiro_crew.permission_floor import refusal_for
     from kiro_crew.platform import governance_profiles as gp
 
     profiles("surface", ("surface", gp._infer_surface(KEY)), ["write_file"])
     profiles("app", ("app", CHAT_APP), [])  # looser than the surface's
-    if step_bound:
-        profiles("step", ("task", STEP_AGENT), ["write_file"])
+    if step_bound:  # the chat's own call reads its app's profile, never this one
+        profiles("step", ("task", agent), ["write_file"])
+    refused = step_bound and agent != CHAT_AGENT
     event = _edit_event()
     chat = refusal_for(event, session_key=KEY, agent=CHAT_AGENT, app=CHAT_APP, security_only=False)
     assert chat is None, "the chat's own call is judged by its app's profile"
@@ -129,9 +133,9 @@ async def test_a_step_gets_its_chats_verdict_unless_its_own_agents_profile_refus
             return lambda *_a, **_kw: None
 
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
-    assert ((await _judge(event)).refusal is None) != step_bound
+    assert ((await _judge(event, agent)).refusal is None) != refused
     # A refusal by the step agent's own profile writes its row, under that agent.
-    assert [row["agent"] for row in rows] == ([STEP_AGENT] if step_bound else [])
+    assert [row["agent"] for row in rows] == ([agent] if refused else [])
 
 
 @pytest.mark.parametrize(
