@@ -169,11 +169,11 @@ Every run has a visible parent, the chat it belongs to:
   chat's ACP session as `parentSessionId`. The router stores no launch and writes
   no marker message, and no model prompt is sent for the launch. The dashboard's
   launch route calls both at once on the chat's live session, beside a turn the
-  chat may be running, after awaiting the chat's background start when it has no
-  session. It refuses with a 409 when Pause all holds the chat, no session comes
-  up or the session is not on Kiro Agent, and writes the chat one Started row once
-  the run starts ("The dashboard", below). Nothing waits in the chat's queue and
-  nothing is kept for later.
+  chat may be running; a chat with no session gets one the route claims itself,
+  the way a turn does. It refuses with a 409 when Pause all holds the chat, no
+  session comes up or the session is not on Kiro Agent, and writes the chat one
+  Started row once the run starts ("The dashboard", below). Nothing waits in the
+  chat's queue and nothing is kept for later.
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
@@ -191,7 +191,7 @@ Every run has a visible parent, the chat it belongs to:
   is spent, foreign or expired, and a chat whose claimed session is not the one KAS
   woke or was started afresh for this turn. A first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
-  afresh: the launch route starts a run on a chat's session without claiming it, so
+  afresh: the launch route starts a run on a chat's session without its first claim, so
   the observe turn reads that session, and as a turn that sends no prompt it leaves
   the session-start context (the history replay, the member's reinjection) to the
   chat's next turn.
@@ -536,28 +536,43 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   chat Pause all holds is refused with 409 `crew_paused` and the send's text,
   `bot_pause.paused_text(slot, "send")`. The route then loads the chat's transcript
   window off the loop (`load_window_off_loop`), since the Started row is written
-  there, and answers 400 `invalid_slot` if the chat closed meanwhile. It first runs
-  what a chat turn runs before its claim: the session reset the chat owes
-  (`_consume_pending_reset`, only while no turn holds the chat) and the Kiro account
-  check (`_retire_sessions_on_identity_change`); a session that still owes a
-  teardown (`_owed_teardown_stops_session`: a retirement, a conversation discard,
-  or a reset other than one only a project pick armed while the session already
-  runs in the chat's project, which is spent with no teardown) counts as no
-  session, since that teardown would stop a run started on it. It reads the
-  chat's live provider without claiming it (`state.sessions.get_provider` on
-  `effective_session_key`, alive by `is_provider_alive`); with none it awaits the
-  chat's background start still in flight, else starts one at once
-  (`schedule_eager_spawn` with no debounce, resuming a resumable session, at the
-  owner's start priority), and reads again. Pause all is read once more there,
-  since bringing a cold chat's session up takes seconds: a chat held by then gets
-  the same 409 `crew_paused`. Then come `launch_request`,
+  there, and answers 400 `invalid_slot` if the chat closed meanwhile. Under the
+  chat's switch lock (`slot_switch_session_lock`, held as a turn's cold start holds
+  it) it first runs what a chat turn runs before its claim: the session reset the
+  chat owes (`_consume_pending_reset`, only while no turn holds the chat) and the
+  Kiro account check (`_retire_sessions_on_identity_change`). A teardown still owed
+  counts as no session, since it would stop a run started on that session
+  (`_owed_teardown_stops_launch`): a retirement, a conversation discard, or a reset
+  other than one only a project pick set while the session already runs in the
+  chat's project, which is spent with no teardown. With no session registered under
+  the key, a reset only a project pick set stops nothing, because the session the
+  route starts runs in the chat's project. It reads the chat's live provider
+  without claiming it (`state.sessions.get_provider` on `effective_session_key`,
+  alive by `is_provider_alive`), after awaiting a background start still in flight,
+  as a turn's claim joins one. With none it claims the chat's session itself, the
+  way a turn does (`_claim_chat_session`): the background start's arguments
+  (`_slot_session_start`, which leaves the start to the chat's first turn where
+  that turn refuses the bindings or sets up a member's context, then `_slot_claim`)
+  and `get_or_create` with `speculative=True`, which leaves the session's
+  first-turn observation to the chat's next turn, at the owner's start priority and
+  without waiting on a busy session. It resumes the saved session when the resume
+  hint names one, starts fresh once more when that resume is refused because
+  nothing was saved, and gives the claim back at once. Three states keep the
+  no-session refusal instead of a claim, because a turn waits or sets something up
+  before its own (`_launch_start_refused`): Shared Crew fair admission on, a session
+  bound to a session environment, and an app binding. The background start's
+  handshake cap, its backoff after failed starts and the config watcher it reads
+  are not read; a start that fails is the no-session refusal and is not counted.
+  Pause all is read once more after that, since bringing a cold chat's session up
+  takes seconds: a chat held by then gets the same 409 `crew_paused`. Then come
+  `launch_request`,
   `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running
   session. Send a message first, then start it again.", which names no command
   because a form's Launch reaches it too), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
-  500 `kas_workflow_failed`. The route claims nothing: a session no turn has
+  500 `kas_workflow_failed`. The route takes no first claim: a session no turn has
   claimed stays a pre-warm, and the chat's next turn is its first claim, with the
   session-start context and every first-claim row (the project MCP server cards,
   the withheld-hook and session notices, the agent's welcome). While the run works
