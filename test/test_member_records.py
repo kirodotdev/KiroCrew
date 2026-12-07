@@ -141,6 +141,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_idempotency.IDEMPOTENCY_KIND,
         app_slack_posts.KIND,
         members.SOUL_DIR_NAME,
+        protected_app_state.APP_RELEASE_NOTES_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

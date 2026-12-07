@@ -239,8 +239,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 1 for ``mcp-core`` (529 to 530): the ``contributes.releaseNotes`` block lives
+#: in the new owner ``apps.manifest_release_notes`` (``manifest_contributes`` sits past the
+#: line-cap target), which ``Contributes`` imports when the manifest loads; the module
+#: count rose by that one file, which imports only ``dataclasses``, and nothing new loads.
+#: The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
+    "mcp-core": 530,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

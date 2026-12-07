@@ -7370,6 +7370,66 @@ Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 `website/src/guide/useGuideTitleVars.ts`, `website/src/components/AppHost.tsx`,
 `website/src/app-sdk/index.ts`.
 
+## 18p. `contributes.releaseNotes`: an app's release notes in a host-drawn window
+
+An app names one markdown changelog in its own tree, and the host shows the sections
+the owner has not seen in a dialog it draws, "What's new in your apps", one part per
+app. No app code runs, no frame is created and nothing is granted, so the point has
+no approval step and no `register_point_grants` family. Design record:
+[rfc-app-release-notes](../../request-for-change/rfc-app-release-notes.md). The
+author-facing manifest reference and the dashboard window land with the dashboard
+half (Phase 2).
+
+- **Manifest** (`ReleaseNotesConfig` in `manifest_release_notes.py`): one object
+  whose only key is `file`, a non-empty `.md` path of at most 512 characters. A wrong
+  type or an unknown key refuses the install; `AppManifest.validate` refuses a `file`
+  that leaves the app root with `_app_path_refusal`, as for every app path. The block
+  is NOT in `Contributes.to_dict`, so it is not in `signing_payload`: an older host
+  drops an unknown `contributes` key, so signing it would fail verification there,
+  and the file may sit in unsigned `data/` anyway.
+- **Not a startup app.** The point is not in `startup_modules.BROWSER_ONLY_CONTRIBUTIONS`.
+- **Parse** (`release_notes_parse.py`, pure): a section starts at each `_H2_RE` line
+  outside a code fence; text before the first is ignored. The key is the heading
+  (NFC, whitespace collapsed, at most 200 UTF-16 units); of repeated headings the
+  last copy keeps the plain key and each earlier one is `heading#<8 hex of
+  sha256(body)>`, counted over every complete section so the section cap never moves
+  a key. Caps: 256 KiB read (a section the cut ends inside is dropped), 200 sections,
+  20,000 units per body (cut at a line, `truncated`), 40 units of `displayName`.
+- **Read** (`release_notes_read.py`): `safe_read_file_bytes_nolink` with the app
+  root's real path as `within_root`, so a final-component link, a hardlink, a
+  non-regular file and a link at any depth that leaves the root (`data/notes ->
+  /elsewhere`) all read as no notes. Cached per app on `(real path, st_mtime_ns,
+  st_size)`.
+- **Seen state** (`release_notes_state.py`): the host's
+  `member-records/app-release-notes/state.json`, outside every app tree, holding per
+  app `baselined`, `introduced`, `muted` and `seen` (16-hex sha256 tokens of keys,
+  never keys). `member-records` is a `_CREW_HIDDEN_LEAVES` directory on
+  `_CREW_SECRET_LEAVES`, so every sandbox masks the record in every mode, an app
+  backend's `standard` spawn included, and only the gateway reads it: no app learns
+  any app's mute or seen sections. Every read and write holds
+  `protected_app_state.release_notes_lock` (a sidecar in the same directory); writes
+  are `atomic_write`. A write that knows the file's sections cuts `seen` to them.
+- **Routes** (`release_notes_routes.py`), outside `/api/apps/{name}/` so
+  `_app_owns_path` gives no app its own: `GET /api/release-notes/apps` (reads only:
+  the first 3 enabled, unmuted, baselined apps by install name with unseen sections,
+  each with its 10 newest and `omittedKeys`; apps with a readable file and no
+  baseline in `baselinePending`), `POST .../{name}/seen` (`{keys}` or
+  `{baseline: true}`; a baseline is written once, under the lock),
+  `POST .../{name}/mute` (`{muted}`) and `GET .../{name}` (one app's flags, for its
+  Permissions card switch). All four refuse an app token, an internal
+  caller and any session `require_owner_dashboard_request` does not admit, and audit
+  each refusal.
+- **Rows.** An installed row (`list_apps`, `get_app`) and a registry row
+  (`_merge_manifest`) carry `releaseNotes: {declared: true}` when the app declares the
+  point; the dashboard never reads the point from the manifest dict. The owner's
+  switch is never on a row: an app's token reads its own row (`_app_owns_path`), and
+  an app never learns its notes were turned off.
+- **Lifecycle.** A disabled app's file is not read and its entry stays. An install
+  sets an existing entry's `introduced` back to false; when it cannot, it refuses an
+  app that declares the point and logs a warning for one that does not
+  (`install_app`'s clearing block). An uninstall keeps the entry with the data; a
+  purge (`keep_data=False`) removes it.
+
 ## 19. Spec Builder ships from its own repository
 
 Spec Builder (`spec-builder`) has left this repository: it installs from
@@ -8062,6 +8122,7 @@ This section records which module owns which part, so a change lands in its owne
 | `manifest_memory_providers.py` | The `contributes.memoryProviders` block: the memory providers an app's backend serves, their id, route and display caps |
 | `manifest_session_create.py` | The `contributes.sessionCreateItems` block: Sessions New menu rows, their id, label, icon and endpoint, and the per-app cap (§18m) |
 | `manifest_guide_targets.py` | The `contributes.guideTargets` block: the controls a guide may point at, their id, label and page, and the per-app cap (§18o) |
+| `manifest_release_notes.py` | The `contributes.releaseNotes` block: the app's changelog file for the host's release-notes window (§18p) |
 | `manifest_contributes.py` | The `contributes` block: session controls, Command Bar commands and their argument, side-panel tabs, file-menu rows, `Contributes`, and the caps and grammars the dashboard mirrors for them |
 | `job_sdk.py` | The facade, plus `JobSDK`, the per-app `JobStore`, the process-wide SDK registry, the interruption message `reconcile` composes (`_interrupt_error`), the process identity (`_ORIGIN`) and the tunables only they read |
 | `job_sdk_records.py` | The run record (`JobRun`), its lifecycle states and interruption causes, the params bounds and the ingest redaction (`_validated_params`, `_redact`), the `JobHandle` a runner holds, and the Job SDK exceptions |

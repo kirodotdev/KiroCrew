@@ -717,6 +717,12 @@ def _merge_manifest(entry: dict[str, Any], manifest: dict[str, Any]) -> dict[str
         manifest_fields["l10n"] = l10n
     if manifest_fields:
         result["manifest"] = manifest_fields
+    # Whether the listing shows its release notes after it updates, for the
+    # Permissions card a listing draws before install. A host field, so the
+    # untrusted ``contributes`` block itself is never copied onto the row.
+    from kiro_crew.apps.release_notes import registry_release_notes_row
+
+    result.update(registry_release_notes_row(manifest))
 
     # Platform config from app.json
     if "platform" in manifest:

@@ -322,6 +322,10 @@ def register_app_routes(app: web.Application) -> None:
     from kiro_crew.apps.owner_ceilings_routes import register_owner_ceiling_routes
 
     register_owner_ceiling_routes(app)
+    # The owner's view of app release notes, outside every app's own namespace.
+    from kiro_crew.apps.release_notes_routes import register_release_notes_routes
+
+    register_release_notes_routes(app)
     app.router.add_delete("/api/apps/{name}/migrate-cleanup", handle_migrate_cleanup)
     app.router.add_get("/apps/{name}/ui/{path:.*}", handle_app_ui_file)
     app.router.add_get("/apps/{name}/art/{path:.*}", handle_app_art_file)

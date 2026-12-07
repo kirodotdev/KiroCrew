@@ -339,6 +339,24 @@ def install_app(
         return AppResult(
             ok=False, name=name, error=f"could not clear earlier browsing sites for {name!r}: {exc}"
         )
+    # The release-notes entry an uninstall that kept the data left behind stays, so
+    # the sections added since show; only its first-time line comes back, because
+    # the app installed may not be the one removed. Every install tries the reset,
+    # since an app that declares no notes may add them in an update. Only an app
+    # that declares them is refused when the reset fails, so a record that cannot be
+    # opened never blocks the install of an app that does not use the point.
+    from kiro_crew.apps.release_notes_state import reset_introduced
+
+    try:
+        reset_introduced(name)
+    except (OSError, ValueError) as exc:
+        if manifest.contributes.releaseNotes.declared:
+            return AppResult(
+                ok=False,
+                name=name,
+                error=f"could not reset earlier release-notes state for {name!r}: {exc}",
+            )
+        logger.warning("could not reset earlier release-notes state for %r: %s", name, exc)
 
     source_repository = _effective_source_repository(source_repository)
     trust_denied = repository_bound_grant_denied(

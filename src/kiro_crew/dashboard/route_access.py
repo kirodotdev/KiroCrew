@@ -92,6 +92,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only, the read too: 403 for an app token and an internal caller
     # (apps/owner_ceilings_routes.py).
     ("GET", "/api/apps/{name}/owner-ceilings"): RouteAccess("apps.owner_ceilings.read", UNSTABLE),
+    # The owner's app release notes (apps/release_notes_routes.py).
+    ("GET", "/api/release-notes/apps"): RouteAccess("apps.release_notes.read", UNSTABLE),
+    ("GET", "/api/release-notes/apps/{name}"): RouteAccess(
+        "apps.release_notes.read_state", UNSTABLE
+    ),
+    ("POST", "/api/release-notes/apps/{name}/seen"): RouteAccess(
+        "apps.release_notes.mark_seen", UNSTABLE
+    ),
+    ("POST", "/api/release-notes/apps/{name}/mute"): RouteAccess(
+        "apps.release_notes.mute", UNSTABLE
+    ),
     ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
         "apps.owner_ceilings.write", UNSTABLE
     ),

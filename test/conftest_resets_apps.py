@@ -70,3 +70,23 @@ def _forget_host_exec_grant_cards():
     card = sys.modules.get("kiro_crew.apps.host_exec_grant_card")
     if card is not None:
         card.reset()
+
+
+@per_test_guard
+def _forget_app_release_notes_parses():
+    """Give every test an empty release-notes parse cache.
+
+    ``apps.release_notes_read._cache`` keeps each app's last parse keyed by app name,
+    so an entry left by one test's app would answer a later test whose app of that
+    name has a different file with the same stat signature.
+    """
+
+    def clear() -> None:
+        reader = sys.modules.get("kiro_crew.apps.release_notes_read")
+        if reader is not None:
+            with reader._cache_lock:
+                reader._cache.clear()
+
+    clear()
+    yield
+    clear()
