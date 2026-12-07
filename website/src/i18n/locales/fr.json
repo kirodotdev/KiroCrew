@@ -909,7 +909,11 @@
         "sessionHint": "Un petit rappel quand une tâche se termine.",
         "sessionLabel": "Préviens-moi quand les sessions sont terminées",
         "settingsTitle": "Paramètres",
-        "skip": "Passer"
+        "skip": "Passer",
+        "loadFailed": "Impossible de lire tes paramètres enregistrés. Ces valeurs ne sont peut-être pas à jour.",
+        "saveFailedBreaks": "Impossible d’enregistrer les Rappels de pause. L’interrupteur est revenu à sa position précédente.",
+        "saveFailedInterval": "Impossible d’enregistrer l’intervalle de pause. Il est revenu à sa valeur précédente.",
+        "saveFailedSession": "Impossible d’enregistrer « Préviens-moi quand les sessions sont terminées ». L’interrupteur est revenu à sa position précédente."
       }
     },
     "devFleet": {

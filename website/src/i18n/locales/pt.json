@@ -825,7 +825,11 @@
         "sessionHint": "Um aviso rápido quando uma tarefa termina.",
         "sessionLabel": "Me avise quando as sessões terminarem",
         "settingsTitle": "Configurações",
-        "skip": "Pular"
+        "skip": "Pular",
+        "loadFailed": "Não foi possível ler suas configurações salvas. Os valores exibidos podem não estar atualizados.",
+        "saveFailedBreaks": "Não foi possível salvar Lembretes de pausa. A opção voltou ao estado anterior.",
+        "saveFailedInterval": "Não foi possível salvar o intervalo de pausa. Ele voltou ao valor anterior.",
+        "saveFailedSession": "Não foi possível salvar \"Me avise quando as sessões terminarem\". A opção voltou ao estado anterior."
       }
     },
     "devFleet": {
