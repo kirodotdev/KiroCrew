@@ -152,7 +152,8 @@ target, the same frame a Bot's Dashboard tab draws. The page comes from the
 shared built-in template catalog (`dashboard_templates/builtin/`, one catalog for
 Bots and sessions alike), and its read is
 `GET /api/chat/slots/{slot}/dashboard`, which answers the member route's body
-(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction) for a
+(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction, which
+asks the redactor once per distinct string of a value) for a
 store key derived from the slot (`instance.session_instance_key`, a digest under
 `session-dashboards/`). Every fold a field reads is read from that slot, so the
 page shows the work ledger and crew log that session wrote. The read is

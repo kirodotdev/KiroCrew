@@ -561,7 +561,11 @@ them, with the same ordinal bases, so a long-lived slot does not refold its whol
 history on every rollover. With no warm cell, the savepoint beside the newest unit is
 tried first, then the one beside the newest OLDER unit that has one (a restart after a
 rollover): it is admitted on the unit list it was written for and carried over the
-later units the same way. Any other change to the unit list, a unit whose seq went
+later units the same way. Only the `OLDER_SAVEPOINT_PROBES` (8) units before the newest
+are looked beside, by this read and by the shared prime's start: every unit keeps its own
+savepoint, and when none admits (a fold whose stored shape changed refuses them all) a
+slot that ran under 115 sessions read 115 files per fold per pass. That was most of a
+24 s cold Dashboard read of such a slot on a gateway; with the bound the read took 4 s. Any other change to the unit list, a unit whose seq went
 backwards, growth in any unit but the held newest, a cut count that moved, a prefix that
 hashes differently, or a cold memo each force a full refold, because each would
 otherwise be a wrong answer rather than a slow one.
@@ -1417,8 +1421,20 @@ cell that is warm, resumed beside an older unit, or alone in its group takes its
 pass, and its lock is released before the walk. Every cell the walk holds is marked cold
 while held, so a `cold=False` read of it answers "not ready" at once. If the shared walk
 raises, nothing is installed and each cell folds alone. While the backfill child is
-usable (the gateway default), only the resumed cells share; the cold cells are left to
-the child, which still folds one cell per run.
+usable (the gateway default), the resumed cells share that walk in the gateway, and the
+cells still cold after it go to ONE child together (`slot_backfill_child.backfill_group`),
+which folds them over one walk and stages a savepoint for each. A cell is handed to a
+shared child once per prime run; a cell whose file that child did not stage takes its own
+child, as a lone cold cell does.
+
+Siblings are queued in time for this because one reader's subscriptions are scheduled as
+one batch: `DashboardFeed.subscribe` runs its baseline subscriptions inside
+`slot_prime.batched()`, which marks each cold cell running at once and submits the primes
+only when the block ends. Without it the prime thread started the first cell while the page
+was still subscribing the rest, so a page binding `work`, `workstreams` and `agentic` paid
+three walks (and, in the gateway, two children and a third cold fold on the request thread).
+`member_dashboard.read_fields` subscribes the `agentic` fold with the rest when the page has
+agentic fields, so it is primed in the same batch.
 
 The dashboard's `CrewLogPublisher` holds `FOLD_ADVANCED` scoped to `session`, an
 unfiltered `TREE_ADVANCED`, and its slot subscriptions (`sync_slot_subscriptions`): one
@@ -2312,7 +2328,10 @@ now, exactly as for a savepoint the gateway wrote. A refused file is a refused s
 the read goes on as before. A unit being removed refuses the lease and the staged file is
 deleted; a staged file never admitted is deleted after `STALE_STAGED_SECS` (1 h) by the
 next backfill. At most one child runs per process; three failures in a row turn it off for
-the process with one WARNING; `KIROCREW_SLOT_BACKFILL_CHILD=0` keeps it off.
+the process with one WARNING; `KIROCREW_SLOT_BACKFILL_CHILD=0` keeps it off. The request on
+the child's stdin is `{"home", "slot", "folds"}`: with more than one fold the child primes
+them together (`prime_slot_projections`) before reading each, so one child start, one
+listing of the session units and one walk serve every fold it was asked for.
 
 **Beside the session folds' `projections/`, never inside it.** The kernel store derives a
 file name from the fold name alone, and `tools` is read both as a session fold and as a
