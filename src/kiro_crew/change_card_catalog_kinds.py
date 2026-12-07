@@ -357,6 +357,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",
+        "dashboard.update_reminders",
         "dashboard.user_role",
         "dashboard.user_role_other",
         "dashboard.user_technical_level",

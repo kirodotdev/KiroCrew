@@ -162,6 +162,9 @@ const store = new Store({
     themeAccent: "",
     updateChannel: "",
     autoDownloadUpdates: true,
+    // The shell's copy of the dashboard's "Remind me about updates" switch. Only
+    // false keeps the update-found notification quiet. See runtime/update/found-notice.js.
+    updateReminders: true,
     runLocalGateway: true,
     // "background" or "quit". See close-action.js.
     closeAction: "background",

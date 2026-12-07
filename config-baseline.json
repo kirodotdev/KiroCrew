@@ -11390,6 +11390,7 @@
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
+        "update_reminders": true,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -13351,6 +13352,20 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
+    },
+    {
+      "path": "dashboard.update_reminders",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remind Me About Updates",
+      "help": "Show update reminders in the dashboard and the desktop app: the update popup, the desktop app's system notification and the update pill in the top bar. Off hides all three; Settings > About still shows that an update exists and every update action. An update the install requires (it is below the minimum version) is shown either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.translucent_panels",

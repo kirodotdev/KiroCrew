@@ -17,6 +17,15 @@
       "guidable": true
     },
     {
+      "id": "about.remind-me-about-updates",
+      "label": "Remind me about updates",
+      "tab": "about",
+      "route": "/settings/about?highlight=key%3Adashboard.update_reminders",
+      "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+      "configKey": "dashboard.update_reminders",
+      "guidable": true
+    },
+    {
       "id": "about.update-apps-automatically",
       "label": "Update apps automatically",
       "tab": "about",
