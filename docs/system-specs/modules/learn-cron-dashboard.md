@@ -806,7 +806,9 @@ stateless sequence in `_cron_run_sequence`) after the fire-time gate and
 admission and once the key is active, so a refused fire leaves no transcript), by
 the reaper's hourly
 `cron_service.run_residue.prune_stale_run_transcripts` (first pass 5 minutes after
-start, and 5 minutes after a pass that filled its cap), unless a run still holds
+start, and 5 minutes after a pass that filled its cap; every pass, an empty one
+too, logs one INFO line with the removed and scanned counts and the sessions
+folder), unless a run still holds
 the key or it is pinned; an untagged transcript with any row, such as a durable
 sequence step's, and a `new_chat_per_run` run's that got a tab and was re-tagged
 `tab`, are retained; builds before the tag wrote one metadata-only file per fire,
