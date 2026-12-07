@@ -11,7 +11,7 @@ binds it by name, so it reads and writes the backend's own state on the instance
 patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead_reason``, ``_init_deadline_task``, ``_init_first_id``,
-``_init_first_stub``, ``_init_pending``, ``_init_result``, ``_init_state``,
+``_init_first_stub``, ``_init_pending``, ``_init_refused``, ``_init_result``, ``_init_state``,
 ``_pending_requests``, ``_upstream_init_frame``, ``attempt_id``, ``reports_inflight``,
 ``supports_caller_identity``.
 
@@ -608,6 +608,7 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     try:
         result, self.supports_caller_identity = _parse_initialize_response(response)
     except ValueError as exc:
+        self._init_refused = True
         await self._fail_init(str(exc))
         return
     self.reports_inflight = _reports_inflight(result)

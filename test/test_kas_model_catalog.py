@@ -373,3 +373,14 @@ class TestTheVaultIdentity:
         kas = await KasHarness().session_extras("", work_dir=None)
         assert kas.vault_identity == _ID
         assert reads == ["vault"]
+
+
+class TestPickerRows:
+    def test_ergo_row_carries_the_static_context_window(self):
+        # The engine's select has no context window, so the KAS picker reads
+        # Ergo's 1M from the registry instead of leaving the meter blank.
+        from kiro_crew.dashboard.handlers.models_kas_bundle import _picker_row
+
+        row = _picker_row({"model_name": "amazon-ergo"})
+
+        assert row["context_window"] == 1_000_000

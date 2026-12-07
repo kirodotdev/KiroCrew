@@ -443,13 +443,18 @@ def test_clearing_the_restored_session_never_follows_a_link(tmp_path: Path) -> N
 
 def _fake_helpers() -> types.ModuleType:
     mod = types.ModuleType("helpers")
-    mod.goto_url = lambda url: {"frameId": "f", "url": url}  # type: ignore[attr-defined]
     mod.page_info = lambda: {"url": "about:blank"}  # type: ignore[attr-defined]
 
     def boom(**_kw):
         raise RuntimeError("Session with given id not found")
 
+    def cdp(method, **params):
+        if method == "Page.navigate":
+            return {"frameId": "f", "url": params["url"]}
+        return boom()
+
     mod.click_at_xy = boom  # type: ignore[attr-defined]
+    mod.cdp = cdp  # type: ignore[attr-defined]
     mod.upload_file = lambda path: "never"  # type: ignore[attr-defined]
     return mod
 

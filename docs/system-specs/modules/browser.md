@@ -281,7 +281,7 @@ equal by a test):
 
 | helper | kwargs | Harness function |
 |---|---|---|
-| `goto` | `url` | `goto_url` (returns `Page.navigate`'s reply, `errorText` on failure) |
+| `goto` | `url` | the worker's own `cdp("Page.navigate")`, as `goto_url` sends it but waiting `NAVIGATE_RESPONSE_TIMEOUT_S` (10 s) for the daemon's reply instead of Harness's 5 s default, so a slow page is not reported as a failed navigate; every other helper keeps the default (returns `Page.navigate`'s reply, `errorText` on failure) |
 | `click` | `x, y, button="left", clicks=1` | `click_at_xy` |
 | `mouse_move` | `x, y` | the worker's own `Input.dispatchMouseEvent` (Harness has no hover) |
 | `drag` | `x, y, to_x, to_y` | the worker's own press / stepped moves / release |
