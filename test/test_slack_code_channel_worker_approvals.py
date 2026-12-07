@@ -514,9 +514,10 @@ def test_a_code_channel_card_footer_cannot_ping_the_channel() -> None:
 
 
 class _DeclaredOverride:
-    """A declared YOLO grant: a slot-scoped Trust deactivates it first (an await)."""
+    """A ``gateway --approval yolo`` grant: a slot-scoped Trust deactivates it first (an await)."""
 
-    is_declared = True
+    is_declared = False
+    is_cli_launch = True
 
     def __init__(self, on_deactivate: Any) -> None:
         self._on_deactivate = on_deactivate

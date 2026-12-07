@@ -275,10 +275,8 @@ async def test_a_cron_slot_scoped_trust_leaves_a_live_global_grant_alone(
 async def test_a_cron_slot_scoped_trust_leaves_a_declared_global_grant_alone(
     state, override, audit, attested, mode
 ):
-    """A grant DECLARED in owner config is exempt from the slot-scoped narrowing
-    for the owner, so the owner's slot-scoped trust ends it. A cron's never does:
-    ``set_session_mode`` promises the global override is left alone, declared or
-    not, and a scheduled run is not the operator choosing another mode."""
+    """A cron's slot-scoped trust never ends the global override:
+    ``set_session_mode`` promises it is left alone, declared or not."""
     override.active = True
     override.is_declared = True
     slot = _cron_slot(state)
@@ -294,16 +292,31 @@ async def test_a_cron_slot_scoped_trust_leaves_a_declared_global_grant_alone(
 
 
 @pytest.mark.asyncio
-async def test_the_owner_slot_scoped_trust_still_ends_a_declared_global_grant(
+async def test_the_owner_slot_scoped_trust_leaves_a_declared_global_grant_alone(
     state, override, audit, attested
 ):
-    """The contrast that pins the owner's existing behaviour: selecting another
-    approval mode is the one documented action that ends a declared grant."""
+    """The owner's Trust on one chat keeps the install-wide declared grant on,
+    as it keeps a picked one; ``normal`` is the off-switch."""
     override.active = True
     override.is_declared = True
     slot = _owner_slot(state)
 
     status, _ = await _as_owner(state, {"slot": slot.key, "mode": "trust"})
+
+    assert status == 200
+    assert override.deactivate_calls == []
+    assert override.is_active() is True
+
+
+@pytest.mark.asyncio
+async def test_the_owner_normal_still_ends_a_declared_global_grant(
+    state, override, audit, attested
+):
+    override.active = True
+    override.is_declared = True
+    slot = _owner_slot(state)
+
+    status, _ = await _as_owner(state, {"slot": slot.key, "mode": "normal"})
 
     assert status == 200
     assert override.deactivate_calls == ["dashboard"]

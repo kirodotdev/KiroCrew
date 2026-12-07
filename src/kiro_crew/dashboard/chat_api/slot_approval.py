@@ -460,10 +460,13 @@ async def apply_approval_mode(
     # off-switch at any scope and the dashboard picker (which always names its own
     # slot) keeps working.
     #
-    # A grant DECLARED in owner-only config is exempt from the narrowing: it has
-    # no TTL, and selecting another approval mode is the one action documented to
-    # end it. Identity is the grant's source, never its permanence — an
-    # `until_shutdown` ad-hoc pick is equally permanent and must stay protected.
+    # A grant DECLARED in owner-only config (``agent.dangerouslySkipPermissions``)
+    # gets the same narrowing as a picked one. It is a standing, install-wide
+    # instruction for unattended flows, so one chat's Trust pick must not end it
+    # for every other chat; ``normal`` still ends it. Identity is the grant's
+    # source, never its permanence.
+    #
+    # ``gateway --approval yolo``'s launch grant is still ended by any pick.
     #
     # An app token never touches the global override: its ``normal`` on one
     # slot must not end the operator's YOLO grant on every other slot.
@@ -478,12 +481,7 @@ async def apply_approval_mode(
         not request_app
         and not cron_creator
         and mode != "yolo"
-        and (
-            not slot_scoped_trust
-            or safety_override().is_declared
-            # ``gateway --approval yolo``'s grant is declared at launch too.
-            or safety_override().is_cli_launch is True
-        )
+        and (not slot_scoped_trust or safety_override().is_cli_launch is True)
     ):
         # deactivate() writes a SEL event, so it is offloaded exactly like the
         # sibling activate() — never run on the gateway loop. Safe after
