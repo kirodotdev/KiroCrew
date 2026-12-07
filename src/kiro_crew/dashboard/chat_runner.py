@@ -941,6 +941,9 @@ async def _run_chat(
     _synthetic_payload: bool = False,
     # Text the person did not write: it goes out as injected context (_segment_user_span).
     _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1102,6 +1105,7 @@ async def _run_chat(
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
         _text_injected=_text_injected,
+        _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
