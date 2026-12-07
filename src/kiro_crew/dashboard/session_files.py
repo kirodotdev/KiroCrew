@@ -16,6 +16,7 @@ import asyncio
 import os
 from collections.abc import Iterable, Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -252,6 +253,95 @@ def change_pair(change: Mapping[str, Any]) -> tuple[str, str] | None:
     return before, after
 
 
+def change_blobs(change: Mapping[str, Any]) -> tuple[str, str] | None:
+    """``(before_blob, after_blob)`` when *change* names both stored whole sides, else None. Pure.
+
+    The turn runner records the pair when it cut a side of the change and
+    stored both sides whole (``chat_turn/file_change_blobs.py``); it records
+    both or neither. A failed write's entry never carries them.
+    """
+    from kiro_crew.dashboard.file_diff.blob_store import is_blob_id
+
+    if change.get("omitted_reason") == "unverified_write":
+        return None
+    before, after = change.get("before_blob"), change.get("after_blob")
+    if not is_blob_id(before) or not is_blob_id(after):
+        return None
+    return before, after  # type: ignore[return-value]
+
+
+#: Seconds a request waits for a side the turn runner is still storing.
+_BLOB_WAIT_SECS = 10.0
+
+
+def _open_blob_pair(blobs: tuple[str, str]) -> tuple[Path, Path] | None:
+    """Both stored sides of *blobs*, or None when either has expired. Worker thread only."""
+    from kiro_crew.dashboard.file_diff.blob_store import open_blob
+
+    before = open_blob(blobs[0], wait=_BLOB_WAIT_SECS)
+    after = open_blob(blobs[1], wait=_BLOB_WAIT_SECS)
+    if before is None or after is None:
+        return None
+    return before, after
+
+
+def snapshot_sides(
+    slot_key: str, path: str, *, state: DashboardState
+) -> tuple[Path | str | None, Path | str | None, str]:
+    """``(before, after, reason)``: the two sides of this chat's newest change to *path*.
+
+    For the diff engine's ``base=snapshot``. Worker thread only: it reads the
+    transcript and the snapshot store. *path* is absolute. The two sides are
+    the turn runner's capture-time redacted texts: the stored whole sides as
+    files when the change names them, else the record's own whole pair as two
+    strings (stored sides win, since a large edit's inline pair can be excerpt
+    windows that read as whole). An inline pair is never routed through the
+    store, so a zero store budget still serves an ordinary small edit. The caller applies
+    its audience's redaction as it serves them. ``reason`` is ``"ok"`` with
+    both files, else, with both None: ``"not_edited"`` (no such slot, a path
+    the Files list withholds, a remote session, or no recorded change),
+    ``"still_changing"`` (the running turn has the file), ``"no_snapshot"``
+    (the change holds no whole pair and no stored sides) or
+    ``"snapshot_expired"`` (its stored sides are gone).
+    The caller has already admitted the request (owner-only route).
+    """
+    from kiro_crew.dashboard.handlers.files import _redact_project_path
+
+    slot = state.get_slot(slot_key) if slot_key else None
+    target = os.path.normpath(path) if path and os.path.isabs(path) else None
+    if slot is None or target is None or "[REDACTED" in path:
+        return None, None, "not_edited"
+    if is_sensitive_path(target) or _redact_project_path(target) != target:
+        return None, None, "not_edited"
+    if session_runs_remotely(effective_session_key(slot)):
+        return None, None, "not_edited"
+    project = slot.project or ""
+    held = getattr(slot, "_file_changes", None)
+    # Copied in one step (a list copy holds the GIL throughout): the running
+    # turn appends to the original on the event loop.
+    pending = _held_paths(list(held) if isinstance(held, list) else None)
+    if any(_resolve(p, project) == target for p in pending):
+        return None, None, "still_changing"
+    clog = getattr(state, "conversation_log", None)
+    rows = _read_rows(clog, slot_history_key(slot), whole=True) if clog is not None else []
+    change = latest_change(rows, target, project)
+    if change is None:
+        return None, None, "not_edited"
+    # The stored whole sides first: a large edit's inline pair can be windows
+    # around the change that read as whole (``_excerpt_pair``), and diffing
+    # those loses the context and puts the edit at the window's line numbers.
+    blobs = change_blobs(change)
+    if blobs is not None:
+        sides = _open_blob_pair(blobs)
+        if sides is None:
+            return None, None, "snapshot_expired"
+        return sides[0], sides[1], "ok"
+    pair = change_pair(change)
+    if pair is None:
+        return None, None, "no_snapshot"
+    return pair[0], pair[1], "ok"
+
+
 def _pending_paths(slot: Any) -> list[str]:
     """Paths the running turn has snapshotted so far. Event loop only.
 
@@ -259,7 +349,11 @@ def _pending_paths(slot: Any) -> list[str]:
     and persists as ``omitted_reason: unverified_write``, which the transcript
     read skips; it is skipped here too, so a failed write never shows as edited.
     """
-    held = getattr(slot, "_file_changes", None)
+    return _held_paths(getattr(slot, "_file_changes", None))
+
+
+def _held_paths(held: object) -> list[str]:
+    """The paths of a turn accumulator *held*, failed writes left out. Pure."""
     if not isinstance(held, list):
         return []
     return [
@@ -301,8 +395,17 @@ async def api_project_session_file_diff(request: web.Request) -> web.Response:
     redacted and stored with that change, never a disk read. ``available`` is
     false, with both texts empty, when that change holds no whole pair (a cut or
     dropped snapshot) or the running turn is still changing the file; the tab
-    then shows the working-tree diff instead. A path this session did not edit,
-    or one the list withholds, answers 404 ``not_edited``.
+    then shows the working-tree diff instead. When the turn runner stored both
+    whole sides (the inline pair is cut, or only excerpt windows around a large
+    edit), the answer adds ``snapshot: true`` and ``before_blob`` /
+    ``after_blob``, the ids the paged diff routes read (``snapshot_sides``), so
+    a client that can page opens ``base=snapshot``; the record's own pair rides
+    beside them as above (``available`` true with the excerpt windows, false
+    with both texts empty for a cut pair). When those sides have since
+    expired, there is no ``snapshot`` and an excerpt pair is served alone;
+    without one, ``available`` is false with ``reason: "snapshot_expired"``. A
+    path this session did not edit, or one the list withholds, answers 404
+    ``not_edited``.
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
@@ -353,23 +456,29 @@ async def api_project_session_file_diff(request: web.Request) -> web.Response:
     clog = getattr(state, "conversation_log", None)
     history_key = slot_history_key(slot)
 
-    def work() -> tuple[bool, Mapping[str, Any] | None, tuple[str, str] | None]:
+    def work() -> (
+        tuple[bool, Mapping[str, Any] | None, tuple[str, str] | None, tuple[str, str] | None, bool]
+    ):
         # The running turn's snapshot is still being rebuilt; its stored
         # pair, if any, is older than the file now.
         if any(_resolve(p, project) == target for p in pending):
-            return True, None, None
+            return True, None, None, None, False
         rows = _read_rows(clog, history_key, whole=True) if clog is not None else []
         change = latest_change(rows, target, project)
+        # Stored whole sides win over the inline pair, as in ``snapshot_sides``:
+        # a large edit's inline pair can be excerpt windows that read as whole.
+        blobs = change_blobs(change) if change is not None else None
         pair = change_pair(change) if change is not None else None
         if pair is not None:
             # Redacted again as served, like every stored text the chat view
             # serves: the turn runner redacted it at capture, but a transcript
             # line is writable by the agent's own shell after that.
             pair = (_redact_for_display(pair[0]), _redact_for_display(pair[1]))
-        return False, change, pair
+        expired = blobs is not None and _open_blob_pair(blobs) is None
+        return False, change, pair, blobs, expired
 
     try:
-        still_changing, change, pair = await asyncio.to_thread(work)
+        still_changing, change, pair, blobs, expired = await asyncio.to_thread(work)
     except (OSError, ValueError) as exc:
         _sel().log_api_access(
             caller=caller,
@@ -392,11 +501,31 @@ async def api_project_session_file_diff(request: web.Request) -> web.Response:
     )
     if change is None:
         return _not_edited()
-    if pair is None:
-        return web.json_response(unavailable)
-    return web.json_response(
+    served = (
         {"path": target, "available": True, "before": pair[0], "after": pair[1]}
+        if pair is not None
+        else unavailable
     )
+    if blobs is not None and expired:
+        # The stored sides are gone, but an excerpt pair on the record still
+        # shows the lines the turn changed.
+        return web.json_response(
+            served if pair is not None else {**unavailable, "reason": "snapshot_expired"}
+        )
+    if blobs is not None:
+        # The whole sides are in the snapshot store; the paged diff routes read
+        # them (``base=snapshot``), which ``snapshot`` tells a client that can
+        # open them to do. The record's own pair rides beside them, when it has
+        # one (excerpt windows around a large edit), for a client that cannot.
+        return web.json_response(
+            {
+                **served,
+                "snapshot": True,
+                "before_blob": blobs[0],
+                "after_blob": blobs[1],
+            }
+        )
+    return web.json_response(served)
 
 
 async def api_project_session_files(request: web.Request) -> web.Response:

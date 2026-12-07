@@ -60,6 +60,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_slack.py`, `config/sections_telegram.py`, `config/sections_channels.py` | The messaging channels: Slack with its per-channel records and the activation modes; Telegram; and the others with the coercers they share. |
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
+| `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
 | `config/service_sections.py` | `taskrunner`, `messaging`, `cron`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
@@ -4181,6 +4182,10 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
     live: BrowserLiveConfig        # enabled=True, quality="auto"|"high"|"medium"|"low", max_fps=60 (15|30|60; a digit string is accepted; a bool or junk reads as 60), mask_passwords=True; the screencast reads them when a stream starts
     credentials: BrowserCredentialsConfig  # enabled: bool | None = None (None follows the edition provider's default), domains: list[str] = [] (lowercase host names, at most 64; [] follows the provider's default); read by the supervisor at each Kiro Chromium start and before each agent navigation
     # The Preview tab's allowlist is dashboard.browser_local_origins (DashboardConfig): PATCH-editable as a str_list of at most BROWSER_LOCAL_ORIGINS_MAX (32) `host:port` entries (a loopback spelling or an owner-typed host name) matching BROWSER_LOCAL_ORIGIN_PATTERN; the loader's coerce_browser_local_origins drops anything else and caps the list at the same count.
+
+@dataclass
+class FilesConfig:                 # config/sections_files.py; load-only (no Settings control)
+    snapshot_store_max_bytes: int = 2 GiB  # SNAPSHOT_STORE_MAX_BYTES_DEFAULT; clamped to [0, 1 TiB]; the LRU budget of dashboard/file_diff/blob_store.py (<data home>/file-snapshots/), read at each store write; 0 stores nothing
 
 @dataclass
 class TelemetryConfig:

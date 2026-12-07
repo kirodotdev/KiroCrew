@@ -24,6 +24,7 @@ import type { PierreCodeImpl as PierreCodeImplType, PierreFilePairImpl as Pierre
 import { PlainCodeFallback, PlainFilePairFallback, PlainFilePairHeader } from './PlainCodeFallback'
 import { isPierreFilePairWithinBudget } from './renderBudget'
 import { computePairPatch } from './diffOffThread'
+import { computeGatewayPatch, type GatewayDiffSource } from '../components/largeDiff/gatewayPatch'
 import { countDiffStats } from '../utils/diffLineCounts'
 import { PierreFarmHoldContext, WarmSwapHeldContext } from '../components/pierreStaging'
 import { usePlainDiff } from '../hooks/usePlainDiff'
@@ -402,7 +403,7 @@ export const PierrePatch = memo(function PierrePatch({ patch, options, className
   )
 })
 
-export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, options, className, fallbackText, fallbackClassName, fallbackContentStyle, onVisible, renderHeaderMetadata, renderHeaderPrefix, renderHeaderFilenameSuffix, titleClickable, autoLineByLine }: {
+export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, options, className, fallbackText, fallbackClassName, fallbackContentStyle, onVisible, renderHeaderMetadata, renderHeaderPrefix, renderHeaderFilenameSuffix, titleClickable, autoLineByLine, gatewayDiff }: {
   oldFile: FileContents | null
   newFile: FileContents | null
   options?: PierreDiffOptions
@@ -427,9 +428,15 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
    *  header rows this component draws for the oversized pair (its fallback and
    *  its opted-in state) cannot, so they take it from here. */
   titleClickable?: boolean
-  /** Start an over-budget pair's worker diff without the click. Off by
-   *  default: transcript surfaces must not compute unopened pairs (#13430). */
+  /** Start an over-budget pair's diff without the click. Off by default:
+   *  transcript surfaces must not compute unopened pairs (#13430), so each
+   *  caller turns it on for an opened, visible pair. */
   autoLineByLine?: boolean
+  /** The file the pair is the gateway's diff of. Set: an over-budget pair is
+   *  computed by the gateway (`computeGatewayPatch`) and falls back to the
+   *  browser worker only when the gateway has no patch to give. Set it only
+   *  when the two texts are exactly what the gateway reads for that base. */
+  gatewayDiff?: GatewayDiffSource
 }) {
   useLanguageGeneration()
   const withinBudget = isPierreFilePairWithinBudget(oldFile, newFile)
@@ -450,6 +457,11 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
   // re-initialises its view when its options change identity.
   const patchOptions = useMemo<PierreDiffOptions>(() => ({ ...options, disableFileHeader: true }), [options])
   const abortRef = useRef<AbortController | null>(null)
+  // Primitives, so a caller's fresh `gatewayDiff` object each render does not
+  // restart the compute.
+  const gatewayPath = gatewayDiff?.path
+  const gatewayBase = gatewayDiff?.base
+  const gatewaySlot = gatewayDiff?.slot
   /** The pair auto mode is done with: cancelled, ready or failed. It never
    *  restarts that one, so Cancel sticks and an error waits for the retry. */
   const [autoDone, setAutoDone] = useState<PairIdentity | null>(null)
@@ -465,7 +477,15 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
     abortRef.current = controller
     const pair: PairIdentity = { oldFile, newFile }
     setRequest({ pair, status: 'computing' })
-    computePairPatch(oldFile, newFile, controller.signal).then(
+    const browser = () => computePairPatch(oldFile, newFile, controller.signal)
+    const compute = gatewayPath
+      ? computeGatewayPatch({ path: gatewayPath, base: gatewayBase, slot: gatewaySlot }, (newFile ?? oldFile)?.name ?? '', controller.signal)
+        .catch((err: unknown) => {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err
+          return browser()
+        })
+      : browser()
+    compute.then(
       patch => {
         setAutoDone(pair)
         setRequest(prev => (prev?.pair === pair ? { pair, status: 'ready', patch } : prev))
@@ -476,7 +496,7 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
         setRequest(prev => (prev?.pair === pair ? { pair, status: 'error' } : prev))
       },
     )
-  }, [oldFile, newFile])
+  }, [oldFile, newFile, gatewayPath, gatewayBase, gatewaySlot])
   const cancelLineByLineDiff = () => {
     abortRef.current?.abort()
     setAutoDone({ oldFile, newFile })
@@ -660,4 +680,4 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
   )
 })
 
-export type { BaseCodeOptions, PierreDiffOptions, FileContents }
+export type { BaseCodeOptions, PierreDiffOptions, FileContents, GatewayDiffSource }

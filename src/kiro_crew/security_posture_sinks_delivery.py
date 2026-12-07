@@ -562,6 +562,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "is audited.",
     ),
     (
+        "Paged file diffs for the owner",
+        "dashboard/file_diff/handlers.py",
+        "The hunk pages, context lines and media sides the paged file diff routes "
+        "(/api/file-diff/summary, /hunks, /lines and /blob) return. The engine "
+        "redacts both normalized sides before git diffs them, in overlapping "
+        "chunks so a credential that crosses a chunk edge is matched whole, for "
+        "every caller EXCEPT the dashboard owner with credential redaction turned "
+        "off: then no redaction pass runs, the same verdict as the file read and "
+        "diff on the row above. A cached diff is keyed by that verdict, so a page "
+        "computed raw is never served to a caller that needs it masked. The routes "
+        "are owner-only; a media side (image, svg, pdf, video, audio) is served as "
+        "the file's own bytes, as the owner-only raw and stream file routes serve "
+        "media, with nosniff and, for svg, a script-free CSP.",
+    ),
+    (
         "File watch frames",
         "dashboard/file_api/transfer.py",
         "The file-watch SSE frames (api_file_watch) are redacted before they are "

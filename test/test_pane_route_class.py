@@ -613,6 +613,14 @@ def test_the_owner_only_match_names_every_entry_in_every_spelling() -> None:
         assert not is_credential_route("GET", path), canonical
 
 
+def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
+    """The paged diff's summary, hunks, lines and blob each return a named file's text
+    or bytes, like the whole-file diff beside them."""
+    diff_reads = {r for r in _ALLOW if r[0] == "GET" and r[1].startswith("/api/file-diff")}
+    assert len(diff_reads) >= 5, diff_reads
+    assert diff_reads <= OWNER_ONLY_READS, sorted(diff_reads - OWNER_ONLY_READS)
+
+
 @pytest.mark.parametrize(
     "path", ["/api/status", "/api/sessions", "/api/kas-bundle", "/api/config/kirocrew-x"]
 )

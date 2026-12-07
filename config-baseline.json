@@ -7734,6 +7734,51 @@
       "defaultValue": 0
     },
     {
+      "path": "files",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Files",
+      "help": "Disk budgets of the file viewer: its diff cache, and whole copies of large files a chat turn changed, for the Files tab's complete diff.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "diff_cache_max_bytes": 4294967296,
+        "snapshot_store_max_bytes": 2147483648
+      }
+    },
+    {
+      "path": "files.diff_cache_max_bytes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Diff cache size (bytes)",
+      "help": "The most disk space the file viewer's diff cache ($KIROCREW_HOME/file-diff-cache) may use. When a new diff takes it past this size, the diffs read longest ago are deleted first. Default 4 GiB; loads clamped to [64 MiB, 1 TiB]. Read when each diff is stored, so a change applies to the next one.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4294967296
+    },
+    {
+      "path": "files.snapshot_store_max_bytes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Snapshot Store Budget (bytes)",
+      "help": "Disk space for the whole before and after copies of large files a chat turn changed, kept so the Files tab can show their complete diff. Past it the least recently viewed copies are removed and their diff says the snapshot expired. 0 keeps no copies.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2147483648
+    },
+    {
       "path": "decisions",
       "kind": "core",
       "type": "object",

@@ -16,7 +16,11 @@ import { render, screen, within, waitFor, fireEvent, act } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-const fixture = vi.hoisted(() => ({ degraded: true }))
+// The panel's diff waits on chained queries (the file read, then the diff it
+// enables) and a lazily loaded view: each such wait names this bound.
+const CHAIN = { timeout: 5_000 }
+
+const fixture = vi.hoisted(() => ({ degraded: true, lastBase: 'unset' as string | null | undefined }))
 
 vi.mock('../pierre', async importOriginal => {
   const { forwardRef, useLayoutEffect } = await import('react')
@@ -33,6 +37,7 @@ vi.mock('../pierre', async importOriginal => {
       onLiveDiffDegraded?: (degraded: boolean) => void
     }, _ref) {
       useLayoutEffect(() => {
+        fixture.lastBase = props.diffBase
         if (props.diffBase !== undefined) props.onLiveDiffDegraded?.(fixture.degraded)
         // eslint-disable-next-line react-hooks/exhaustive-deps -- re-reports on a new baseline only, like the real editor
       }, [props.diffBase])
@@ -93,6 +98,7 @@ beforeEach(() => {
   qc.clear()
   localStorage.clear()
   fixture.degraded = true
+  fixture.lastBase = 'unset'
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true, status: 200,
     headers: { get: () => null },
@@ -155,11 +161,26 @@ describe('MarkdownPanel diff view of an over-budget code file', () => {
     expect(screen.queryByTestId('pierre-diff')).toBeNull()
   })
 
+  it("G1b: a save marks the paged view's summaries of the file stale beside its pair", async () => {
+    fixture.degraded = false
+    qc.setQueryData(['file-diff', '/repo/big.ts'], modified)
+    const own = ['file-diff-summary', '/repo/big.ts', 'head', '', '']
+    const other = ['file-diff-summary', '/repo/other.ts', 'head', '', '']
+    qc.setQueryData(own, { diff_id: 'd-old' })
+    qc.setQueryData(other, { diff_id: 'd-other' })
+    render(<Panel />)
+    fireEvent.click(await screen.findByRole('button', { name: 'type' }, CHAIN))
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), CHAIN)
+    await waitFor(() => expect(qc.getQueryState(own)?.isInvalidated).toBe(true), CHAIN)
+    expect(qc.getQueryState(other)?.isInvalidated).toBe(false)
+  })
+
   it('G2: keeps the editor while the buffer has unsaved edits, and after they are saved', async () => {
     fixture.degraded = false
     qc.setQueryData(['file-diff', '/repo/big.ts'], modified)
     render(<Panel />)
-    fireEvent.click(await screen.findByRole('button', { name: 'type' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'type' }, CHAIN))
     // A new report on the dirty buffer: diff view off and on remounts the
     // editor, which reports again.
     fixture.degraded = true
@@ -171,11 +192,28 @@ describe('MarkdownPanel diff view of an over-budget code file', () => {
     expect(screen.queryByTestId('pierre-diff')).toBeNull()
     // Saving cleans the buffer; the reader is still typing in this editor.
     fireEvent.keyDown(document, { key: 's', metaKey: true })
-    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce(), CHAIN)
     // The unsaved-changes band takes its buttons out of the tab order once clean.
     await waitFor(() => expect(screen.getAllByTitle('Cancel — discard unsaved edits')[0]).toHaveAttribute('tabindex', '-1'))
     expect(screen.getByTestId('pierre-editor')).toBeInTheDocument()
     expect(screen.queryByTestId('pierre-diff')).toBeNull()
+  })
+
+  it('G2b: gives a dirty editor no baseline past the pair budget, and says why', async () => {
+    // Past the budget the gateway sends no `original`: a live diff against ''
+    // would draw every line as added and hide the real deletions.
+    const tooLarge = { diff: '', original: '', status: 'error' as const, reason: 'too_large' as const, diff_id: 'd1' }
+    vi.mocked(api.fileDiff).mockResolvedValue(tooLarge as never)
+    qc.setQueryData(['file-diff', '/repo/big.ts'], tooLarge)
+    fixture.degraded = false
+    render(<Panel />)
+    fireEvent.click(within(screen.getByTestId('tab')).getAllByRole('button', { name: /toggle diff view/i })[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'type' }, CHAIN))
+    fireEvent.click(within(screen.getByTestId('tab')).getAllByRole('button', { name: /toggle diff view/i })[0])
+    expect(await screen.findByTestId('markdown-panel-live-diff-too-large', {}, CHAIN)).toHaveTextContent('too large to compare while you edit')
+    expect(screen.getByTestId('pierre-editor')).toBeInTheDocument()
+    // No baseline at all, so the editor draws no all-added diff.
+    expect(fixture.lastBase).toBeUndefined()
   })
 
   it('G3: keeps the editor until the baseline lands, then swaps', async () => {

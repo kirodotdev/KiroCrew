@@ -63,7 +63,6 @@ src/kiro_crew/deploy/skills/artifact-deploy/scripts/detach_backend.py
 src/kiro_crew/deploy/skills/artifact-deploy/scripts/reaper_lambda/index.py
 src/kiro_crew/deploy/webapp_types.py
 src/kiro_crew/discord/attachments.py
-src/kiro_crew/doc_parser.py
 src/kiro_crew/emoji_list.py
 src/kiro_crew/eval/bench/adapters/longmemeval.py
 src/kiro_crew/eval/bench/corpus.py

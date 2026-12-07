@@ -1005,7 +1005,7 @@ export default [
               // The local editor brands the "Open in {{editor}}" row names
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
-              '^(VS Code|Kiro)$',
+              '^(VS Code|Kiro IDE)$',
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`

@@ -4,11 +4,9 @@ the end-of-turn file-change flush."""
 from __future__ import annotations
 
 import asyncio
-import difflib
 import hashlib
 import os
 import stat as stat_module
-from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -26,6 +24,12 @@ if TYPE_CHECKING:
         safe_read_file,
         validate_file_path,
     )
+    from kiro_crew.dashboard.chat_turn.file_change_blobs import (
+        _SNAPSHOT_BLOB_KEYS,
+        _entry_blobs,
+        _with_turn_blobs,
+    )
+    from kiro_crew.dashboard.chat_turn.file_change_excerpts import _excerpt_pair
     from kiro_crew.dashboard.chat_turn.file_change_v3 import _snapshot_commandless_write
     from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.turn_stats import _last_reply_row
@@ -67,16 +71,16 @@ def _safe_read_snapshot(path: str) -> _Snapshot | None:
     return _safe_read_file_text(path, whole=False)
 
 
-def _safe_read_file_text(path: str, *, whole: bool) -> _Snapshot | None:
+def _safe_read_file_text(path: str, *, whole: bool, limit: int = 0) -> _Snapshot | None:
     """The one gated read behind ``_safe_read_snapshot``; see it for the gate.
 
     ``whole=True`` returns the WHOLE file, uncut (``truncated`` False), or None
-    when it exceeds ``_MAX_RECONSTRUCT_BYTES`` -- the bound the strReplace
-    reconstruction already reads to. A cut read is not the whole file and must
+    when it exceeds *limit* (default ``_MAX_RECONSTRUCT_BYTES``, the bound the
+    strReplace reconstruction reads to). A cut read is not the whole file and must
     not be compared as one, so one byte past the bound is read to tell a larger
     file apart, and it is refused rather than cut.
     """
-    max_bytes = _MAX_RECONSTRUCT_BYTES if whole else _SNAPSHOT_READ_BYTES
+    max_bytes = (limit or _MAX_RECONSTRUCT_BYTES) if whole else _SNAPSHOT_READ_BYTES
     try:
         validated = validate_file_path(path)
         if validated is None:
@@ -104,126 +108,23 @@ def _safe_read_file_text(path: str, *, whole: bool) -> _Snapshot | None:
         return None
 
 
-def _budgeted_opcodes(
-    a: list[str], b: list[str], budget: int
-) -> Sequence[tuple[str, int, int, int, int]] | None:
-    """``SequenceMatcher(None, a, b).get_opcodes()``, or None past ``budget``.
-
-    ``find_longest_match`` walks, for each line of its ``a`` range, every place
-    that line occurs in ``b``. On a file of repeated rows (a log, a CSV, fixture
-    data) no line is rare enough for autojunk and too common to be skipped, so
-    the walk grows with lines times repeats, and many changes repeat it per
-    block: a 1.3 MB file with one line in fifty changed took minutes. Each call
-    is charged that walk's upper bound before it runs; once the total passes
-    ``budget`` the diff stops and returns None. The charge is computed in one
-    pass over the range, never more than the walk itself costs.
-    """
-
-    class _OverBudget(Exception):
-        pass
-
-    class _Matcher(difflib.SequenceMatcher):
-        spent = 0
-
-        def find_longest_match(
-            self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None
-        ) -> difflib.Match:
-            # ``a`` and ``b2j`` are set by ``set_seqs``; the stubs do not declare them.
-            seqs: Any = self
-            ahi = len(seqs.a) if ahi is None else ahi
-            occurs = seqs.b2j
-            self.spent += (ahi - alo) + sum(len(occurs.get(line, ())) for line in seqs.a[alo:ahi])
-            if self.spent > budget:
-                raise _OverBudget
-            return super().find_longest_match(alo, ahi, blo, bhi)
-
-    try:
-        return _Matcher(None, a, b).get_opcodes()
-    except _OverBudget:
-        return None
-
-
-def _excerpt_pair(before: str, after: str) -> tuple[str, str] | None:
-    """Cut both whole sides to windows around each change, or None if they won't fit.
-
-    The per-file cap keeps a large file's FIRST ``_MAX_SNAPSHOT`` characters, so
-    an edit past that point leaves two identical prefixes: the diff is empty and
-    the entry reads as unchanged. Here each changed line run (``difflib``
-    opcodes) gets a window with ``_EXCERPT_CONTEXT_LINES`` of context, windows
-    that touch are merged, and every run of lines left out -- above, between,
-    below -- becomes one in-band ``... (N lines not shown)`` line. Left-out runs
-    are equal on both sides, so the windowed diff shows exactly the lines the
-    turn changed and counts them correctly.
-
-    Returns None when the sides are identical, a side would exceed
-    ``_MAX_SNAPSHOT``, or the line diff passes ``_EXCERPT_DIFF_BUDGET``; the
-    caller then keeps the top cut and the truncated flag. Runs off the event
-    loop (``_read_turn_afters``), over up to two megabytes per side. The lines
-    both sides share at the top and bottom are set aside before the diff, so a
-    turn's usual one or two nearby edits diff only the lines between them.
-    """
-    if before == after:
-        return None
-    # The longer side holds at least the length gap in changed text, so its
-    # window cannot fit; no diff needed to know.
-    if abs(len(before) - len(after)) > _MAX_SNAPSHOT:
-        return None
-    a, b = before.splitlines(keepends=True), after.splitlines(keepends=True)
-    shortest = min(len(a), len(b))
-    head = 0
-    while head < shortest and a[head] == b[head]:
-        head += 1
-    tail = 0
-    while tail < shortest - head and a[-1 - tail] == b[-1 - tail]:
-        tail += 1
-    opcodes = _budgeted_opcodes(
-        a[head : len(a) - tail], b[head : len(b) - tail], _EXCERPT_DIFF_BUDGET
-    )
-    if opcodes is None:
-        return None
-    ctx = _EXCERPT_CONTEXT_LINES
-    # Changed runs as [a_start, a_end, b_start, b_end]; a gap of at most two
-    # contexts joins the run to the one before it.
-    runs: list[list[int]] = []
-    for tag, i1, i2, j1, j2 in opcodes:
-        if tag == "equal":
-            continue
-        i1, i2, j1, j2 = i1 + head, i2 + head, j1 + head, j2 + head
-        if runs and i1 - runs[-1][1] <= 2 * ctx:
-            runs[-1][1], runs[-1][3] = i2, j2
-        else:
-            runs.append([i1, i2, j1, j2])
-    # Widen each run by its context. The lines it takes are equal on both
-    # sides, and every gap left between runs is longer than two contexts.
-    for run in runs:
-        lead = min(ctx, run[0], run[2])
-        trail = min(ctx, len(a) - run[1], len(b) - run[3])
-        run[0], run[2] = run[0] - lead, run[2] - lead
-        run[1], run[3] = run[1] + trail, run[3] + trail
-    sides = []
-    for lines, lo, hi in ((a, 0, 1), (b, 2, 3)):
-        out, shown_to = [], 0
-        for run in runs:
-            if run[lo] > shown_to:
-                out.append(f"... ({run[lo] - shown_to} lines not shown)\n")
-            out.extend(lines[run[lo] : run[hi]])
-            shown_to = run[hi]
-        if shown_to < len(lines):
-            # Only the file's last line can lack a newline, and it is hidden here.
-            out.append(f"... ({len(lines) - shown_to} lines not shown)\n")
-        sides.append("".join(out))
-    if max(len(sides[0]), len(sides[1])) > _MAX_SNAPSHOT or sides[0] == sides[1]:
-        return None
-    return sides[0], sides[1]
-
-
 def _classify_str_replace_before(path: str, raw_params: dict) -> tuple[str | None, str | None]:
     """``_classify_str_replace_read`` without its pre-write flag."""
     before, undecidable, _ = _classify_str_replace_read(path, raw_params)
     return before, undecidable
 
 
-def _classify_str_replace_read(path: str, raw_params: dict) -> tuple[str | None, str | None, bool]:
+def _classify_str_replace_within(
+    path: str, raw_params: dict, limit: int
+) -> tuple[str | None, str | None]:
+    """``_classify_str_replace_before`` for a file of up to *limit* bytes."""
+    before, undecidable, _ = _classify_str_replace_read(path, raw_params, limit)
+    return before, undecidable
+
+
+def _classify_str_replace_read(
+    path: str, raw_params: dict, limit: int | None = None
+) -> tuple[str | None, str | None, bool]:
     """Classify the on-disk file of a strReplace edit as pre- or post-write.
 
     Returns ``(before, undecidable_content, pre_write)``: ``before`` is the proven
@@ -263,9 +164,12 @@ def _classify_str_replace_read(path: str, raw_params: dict) -> tuple[str | None,
     after-state is unrecoverable — ``replaceAll`` edits, where oldStr
     uniqueness is not enforced and reversal would over-revert pre-existing
     ``newStr`` occurrences, non-regular or oversized files
-    (``_MAX_RECONSTRUCT_BYTES``), unreadable files, or an implausible state);
-    the caller then falls through to the pre-existing source-priority chain.
+    (past *limit*, ``_MAX_RECONSTRUCT_BYTES`` when unset), unreadable files, or
+    an implausible state); the caller then falls through to the pre-existing
+    source-priority chain.
     """
+    if limit is None:
+        limit = _MAX_RECONSTRUCT_BYTES
     old_str = raw_params.get("oldStr")
     new_str = raw_params.get("newStr")
     if not isinstance(old_str, str) or not isinstance(new_str, str) or not old_str or not new_str:
@@ -280,10 +184,10 @@ def _classify_str_replace_read(path: str, raw_params: dict) -> tuple[str | None,
     try:
         # Bound the read: only regular files —
         # /dev/zero and FIFOs stat as 0 bytes but read unboundedly — and
-        # only up to _MAX_RECONSTRUCT_BYTES (re-checked after the read,
-        # since stat() races with an external writer growing the file).
+        # only up to *limit* (re-checked after the read, since stat() races
+        # with an external writer growing the file).
         st = Path(path).expanduser().stat()
-        if not stat_module.S_ISREG(st.st_mode) or st.st_size > _MAX_RECONSTRUCT_BYTES:
+        if not stat_module.S_ISREG(st.st_mode) or st.st_size > limit:
             return None, None, False
         # Read through hooks.safe_read_file — the symlink-safe chokepoint
         # (re-checks the RESOLVED target + O_NOFOLLOW open, closing the
@@ -295,7 +199,7 @@ def _classify_str_replace_read(path: str, raw_params: dict) -> tuple[str | None,
         content = safe_read_file(path)
     except Exception:
         return None, None, False
-    if len(content) > _MAX_RECONSTRUCT_BYTES:
+    if len(content) > limit:
         # Re-check after the read: the stat() gate above races with an
         # external writer growing the file, and the substring scans below
         # are O(n) — keep them bounded.
@@ -1032,9 +936,8 @@ _MAX_SNAPSHOT = 200_000  # cap per-file snapshot to bound message meta size
 _SNAPSHOT_TRUNCATION_MARKER = f"\n... (truncated at {_MAX_SNAPSHOT} chars)"
 
 
-# Reconstruction reads the whole file synchronously on the event loop; past
-# this size the stored snapshot is truncated to _MAX_SNAPSHOT anyway, so
-# reconstruction declines instead of stalling the loop on a huge file.
+# Largest whole text a turn holds in memory for its windows; a larger side is
+# stored whole, off the loop, by ``file_change_blobs``.
 _MAX_RECONSTRUCT_BYTES = 2_000_000
 
 
@@ -1183,6 +1086,7 @@ def _prepare_file_changes(
                 "after": "",
                 "_before_truncated": before_truncated,
                 "_fragment": bool(fc.get("fragment_before")),
+                **_entry_blobs(fc),
             }
             if fc.get("pending_str_replace"):
                 pending_by_path[key] = fc["pending_str_replace"]
@@ -1246,7 +1150,8 @@ def _prepare_file_changes(
                 content_omitted=True,
                 omitted_reason="unverified_write",
             )
-            entry.pop("snapshot_limit_chars", None)
+            for key in ("snapshot_limit_chars", *_SNAPSHOT_BLOB_KEYS):
+                entry.pop(key, None)
     # Scrub exfil URLs and credentials from path/before/after BEFORE attaching
     # to message meta. _save_slot_to_history runs _redact_meta on persist, but
     # the in-memory slot.messages reaches the dashboard UI via SSE/WS BEFORE
@@ -1458,6 +1363,7 @@ def _read_and_prepare_file_changes(
     handed over.
     """
     after_reads = _turn_after_reads(changes, turn_had_shell)
+    changes = _with_turn_blobs(changes, after_reads)
     return _prepare_file_changes(changes, turn_had_shell, after_reads)
 
 

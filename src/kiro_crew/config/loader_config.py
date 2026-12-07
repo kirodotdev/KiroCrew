@@ -98,6 +98,7 @@ from kiro_crew.config.sections import (
     DiscordConfig,
     ExternalRegistryConfig,
     FeishuConfig,
+    FilesConfig,
     HeartbeatConfig,
     IMessageConfig,
     InstancesConfig,
@@ -272,6 +273,14 @@ class KiroCrewConfig:
             "Browser",
             "Which browser the agent drives and how its live view streams into the "
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
+        ),
+    )
+    files: FilesConfig = field(
+        default_factory=FilesConfig,
+        metadata=_meta(
+            "Files",
+            "Disk budgets of the file viewer: its diff cache, and whole copies of "
+            "large files a chat turn changed, for the Files tab's complete diff.",
         ),
     )
     decisions: DecisionsConfig = field(
@@ -843,6 +852,7 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),

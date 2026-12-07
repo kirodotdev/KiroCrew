@@ -26,6 +26,11 @@ vi.mock('../pierre/tree', () => ({
 }))
 
 import FilesHomePanel, { __resetFilesViewForTests } from '../pages/chat/FilesHomePanel'
+import SessionFilesList from '../pages/chat/SessionFilesList'
+
+// The panel's diff waits on chained queries (the file read, then the diff it
+// enables) and a lazily loaded view: each such wait names this bound.
+const CHAIN = { timeout: 5_000 }
 
 const DIR = '/home/u/proj'
 
@@ -195,6 +200,55 @@ describe('FilesHomePanel Edited view: Show changes', () => {
     await clickShowChanges()
     await waitFor(() => expect(onFileOpen).toHaveBeenCalledWith(FILE, false))
     expect(onOpenDiff).not.toHaveBeenCalled()
+  })
+
+  // A change past the inline limit, held as stored whole sides: the gateway's
+  // answer, and a blob-carrying answer whose pair is empty.
+  const STORED_SIDES = [
+    ['snapshot: true', { path: FILE, available: false, snapshot: true, before: '', after: '', before_blob: 'b-old', after_blob: 'b-new' }],
+    ['blob ids beside an empty pair', { path: FILE, available: true, before: '', after: '', before_blob: 'b-old', after_blob: 'b-new' }],
+  ] as const
+
+  it.each(STORED_SIDES)('never opens a change held as stored sides (%s) as a new file or an empty pair', async (_name, answer) => {
+    H.api.sessionFileDiff.mockReset().mockResolvedValue(answer)
+    const { onFileOpen, onOpenDiff } = mountWithDiff()
+    await clickShowChanges()
+    await waitFor(() => expect(onFileOpen).toHaveBeenCalledWith(FILE, true), CHAIN)
+    expect(onFileOpen).not.toHaveBeenCalledWith(FILE, false)
+    expect(onOpenDiff).not.toHaveBeenCalled()
+  })
+
+  it.each(STORED_SIDES)("opens a change held as stored sides (%s) in the chat's snapshot diff when the host can", async (_name, answer) => {
+    H.api.sessionFileDiff.mockReset().mockResolvedValue(answer)
+    const onFileOpen = vi.fn()
+    const onOpenDiff = vi.fn()
+    const onOpenSnapshotDiff = vi.fn()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <SessionFilesList slot="s1" projectDir={DIR} active onFileOpen={onFileOpen} onOpenDiff={onOpenDiff} onOpenSnapshotDiff={onOpenSnapshotDiff} />
+      </QueryClientProvider>,
+    )
+    await clickShowChanges()
+    // The change's identity: when it was recorded and the blobs it names.
+    await waitFor(() => expect(onOpenSnapshotDiff).toHaveBeenCalledWith(FILE, '2026-01-01T00:00:00Z|b-old|b-new'), CHAIN)
+    expect(onFileOpen).not.toHaveBeenCalled()
+    expect(onOpenDiff).not.toHaveBeenCalled()
+  })
+
+  it("hands a change held as stored sides to the host's snapshot opener with this chat's slot", async () => {
+    H.api.sessionFileDiff.mockReset().mockResolvedValue(STORED_SIDES[0][1])
+    const onFileOpen = vi.fn()
+    const onOpenSnapshotDiff = vi.fn()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <FilesHomePanel projectDir={DIR} slot="s1" onFileOpen={onFileOpen} onOpenDiff={vi.fn()} onOpenSnapshotDiff={onOpenSnapshotDiff} />
+      </QueryClientProvider>,
+    )
+    await clickShowChanges()
+    await waitFor(() => expect(onOpenSnapshotDiff).toHaveBeenCalledWith(FILE, 's1', '2026-01-01T00:00:00Z|b-old|b-new'), CHAIN)
+    expect(onFileOpen).not.toHaveBeenCalled()
   })
 
   it('shows the working-tree diff when no whole pair is recorded', async () => {

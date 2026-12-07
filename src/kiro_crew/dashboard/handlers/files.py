@@ -150,6 +150,7 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
     _read_safe_end,
     _resolve_diff_path,
+    _too_large,
     api_file_diff,
     api_file_raw,
     api_file_read,
@@ -339,6 +340,12 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_create,
     api_workspaces_delete,
     api_workspaces_update,
+)
+from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
+from kiro_crew.dashboard.file_diff.handlers import start_diff  # noqa: F401 - owner: editor
+from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
+    bytes_over_budget,
+    within_pair_budget,
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
@@ -1050,6 +1057,53 @@ async def _owner_view_bypasses_credential_pass(request: web.Request) -> bool:
     return not switch.enabled
 
 
+async def _file_view_redactor(request: web.Request) -> Callable[[str], str] | None:
+    """The credential pass the file viewer runs for THIS request, or None for no pass.
+
+    None exactly when :func:`_owner_view_bypasses_credential_pass` holds: the
+    dashboard owner, with their switch OFF, reads their own files as written, and
+    no redaction pass of any kind runs over them, so a read of any size costs
+    what git and the disk cost. Every other requester gets ``redact``, the
+    unconditional pass, as before. ``api_file_read``, ``api_file_diff`` and the
+    ``/api/file-diff/*`` routes all take their verdict from here.
+    """
+    if await _owner_view_bypasses_credential_pass(request):
+        return _owner_view_redactor()
+    return redact
+
+
+def _owner_view_redactor() -> Callable[[str], str] | None:
+    """The owner-view pass with the switch OFF: ``redact_owner_view_via_context``, or None.
+
+    Inside ``owner_view()`` the core credential pass stands down, so with the
+    public edition's own credential policy the pass returns every text as it was
+    given; None says so without reading the text. A composed companion may add
+    its own patterns and exfiltration carve-outs, which still apply to the
+    owner's view, so its policy keeps the pass. A context that cannot be read
+    gets the full ``redact``.
+    """
+    from kiro_crew.platform.context import current_context  # lazy: import cycle
+    from kiro_crew.platform.defaults import DefaultCredentialPolicy  # lazy: import cycle
+
+    try:
+        policy = current_context().credentials
+    except Exception:  # noqa: BLE001 - no composed context: the unconditional pass
+        return redact
+    if type(policy) is DefaultCredentialPolicy:
+        return None
+    return _owner_view_pass
+
+
+def _owner_view_pass(text: str) -> str:
+    """``redact_owner_view_via_context``, marked so a cached diff keys apart from the full pass."""
+    return redact_owner_view_via_context(text)
+
+
+#: Read by ``file_diff.engine.redaction_mode``: text through this pass skipped the
+#: core credential plan, so it must never answer a request that needs the full pass.
+_owner_view_pass.redaction_mode = "owner_view"  # type: ignore[attr-defined]
+
+
 # Extensions previewable via kiro_crew.doc_parser (OOXML docx/pptx). Legacy
 # binary formats (.doc, .ppt), the OpenDocument family (.odt/.ods/.odp), and
 # spreadsheet formats (.xls/.xlsx) fall through to the download card because
@@ -1217,8 +1271,10 @@ _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
 _DocSegments = tuple[tuple[tuple[str, str], ...], bool]
 
 
-# Whole-text diff budget, independent of the file preview's smaller read cap.
-_FILE_DIFF_MAX_BYTES = 32 * 1024 * 1024
+#: The most bytes ``/api/file-diff`` reads of a pair: past it the pair is over the
+#: panel's own pair budget whatever it holds (``file_diff.pair_budget``), and the
+#: answer names the paged ``/api/file-diff/*`` diff instead of a body.
+_FILE_DIFF_PAIR_MAX_BYTES = _pair_budget.bytes_bound()
 
 
 #: A Windows drive root -- ``C:``, ``C:\\`` or ``C:/`` -- with nothing after it.

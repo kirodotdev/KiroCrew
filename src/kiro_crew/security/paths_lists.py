@@ -275,6 +275,11 @@ _CREW_SECRET_LEAVES: list[str] = [
     # as well (``sandbox._CREW_HIDDEN_LEAVES``); the one CLI spawn that must write
     # into it is granted its per-call subdirectory explicitly.
     "transfer-staging",
+    # The file viewer's diff cache and snapshot store: the gateway stages, reads and
+    # serves both diff sides there unsandboxed, so a writer could swap one for a link.
+    # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
     # above until a later change confirms no host still holds data under it.
     "aws-control-staging",

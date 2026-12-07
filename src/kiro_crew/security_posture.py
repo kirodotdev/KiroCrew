@@ -970,6 +970,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/file_api/outbox.py",
         "dashboard/file_api/channel_upload.py",
         "dashboard/file_api/editor.py",
+        # The paged diff's engine, its chunked redaction pass and the normalizer
+        # output that masks a value before escaping it (a workbook cell, an archive
+        # member's name): they redact the sides dashboard/file_diff/handlers.py, a
+        # registered sink module, serves, and open no output path of their own.
+        "dashboard/file_diff/engine.py",
+        "dashboard/file_diff/formats_stream.py",
+        "dashboard/file_diff/redact_stream.py",
         # Owner-driven components extracted from dashboard/state.py.  They
         # redact while staging or dispatching through the facade, but they do
         # not introduce new logical egress paths: the same DashboardState

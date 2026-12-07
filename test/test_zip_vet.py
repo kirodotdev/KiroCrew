@@ -12,6 +12,7 @@ its count.
 
 from __future__ import annotations
 
+import io
 import zipfile
 
 import pytest
@@ -19,6 +20,7 @@ import pytest
 from kiro_crew.zip_vet import (
     TAIL_WINDOW,
     ZipInventoryRejected,
+    vet_zip_fileobj,
     vet_zip_inventory,
     vet_zip_inventory_bytes,
 )
@@ -241,3 +243,97 @@ def test_an_eocd_signature_outside_the_tail_window_is_not_an_eocd(tmp_path):
     with pytest.raises(ZipInventoryRejected) as exc:
         vet_zip_inventory_bytes(forged, max_members=4096)
     assert exc.value.reason == "missing_eocd"
+
+
+# ── ZIP64: the numbers zipfile takes from the ZIP64 record ───────────────────
+
+
+def _zip64_archive(members: int, monkeypatch, *, classic_says_one: bool) -> bytes:
+    buf = io.BytesIO()
+    with monkeypatch.context() as patch:
+        # Past this count zipfile writes the ZIP64 end records as well.
+        patch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 1)
+        with zipfile.ZipFile(buf, "w") as z:
+            for i in range(members):
+                z.writestr(f"m{i:04d}", b"x")
+    data = bytearray(buf.getvalue())
+    eocd = data.rfind(_EOCD)
+    assert data[eocd - 20 : eocd - 16] == b"PK\x06\x07"
+    if classic_says_one:
+        _set_u16(data, eocd + 8, 1)
+        _set_u16(data, eocd + 10, 1)
+        _set_u32(data, eocd + 12, 46)
+    return bytes(data)
+
+
+def test_a_zip64_record_cannot_hide_an_inventory_behind_a_small_classic_one(tmp_path, monkeypatch):
+    data = _zip64_archive(100, monkeypatch, classic_says_one=True)
+    assert len(zipfile.ZipFile(io.BytesIO(data)).infolist()) == 100  # what zipfile reads
+    path = tmp_path / "hidden.zip"
+    path.write_bytes(data)
+    for vet in (
+        lambda: vet_zip_inventory_bytes(data, max_members=3),
+        lambda: vet_zip_fileobj(io.BytesIO(data), max_members=3),
+        lambda: vet_zip_inventory(path, max_members=3),
+    ):
+        with pytest.raises(ZipInventoryRejected) as exc:
+            vet()
+        # 100 records also pass the 3 * 512-byte directory cap, checked first.
+        assert exc.value.reason == "cdir_too_large"
+
+
+def test_a_zip64_record_sizes_the_directory_cap_too(tmp_path, monkeypatch):
+    data = _zip64_archive(100, monkeypatch, classic_says_one=True)
+    with pytest.raises(ZipInventoryRejected) as exc:
+        vet_zip_inventory_bytes(data, max_members=4096, max_cdir_entry_bytes=1)
+    assert exc.value.reason == "cdir_too_large"
+
+
+def test_a_zip64_archive_within_the_caps_is_accepted(tmp_path, monkeypatch):
+    data = _zip64_archive(3, monkeypatch, classic_says_one=False)
+    path = tmp_path / "small64.zip"
+    path.write_bytes(data)
+    vet_zip_inventory_bytes(data, max_members=3)
+    handle = io.BytesIO(data)
+    handle.seek(7)
+    vet_zip_fileobj(handle, max_members=3)
+    assert handle.tell() == 7  # the caller's position is kept
+    vet_zip_inventory(path, max_members=3)
+
+
+def test_a_zip64_locator_zipfile_rejects_is_refused(tmp_path, monkeypatch):
+    data = bytearray(_zip64_archive(3, monkeypatch, classic_says_one=False))
+    eocd = data.rfind(_EOCD)
+    record_at = int.from_bytes(data[eocd - 12 : eocd - 4], "little")
+    data[record_at : record_at + 4] = b"XXXX"  # neither place holds the record now
+    with pytest.raises(zipfile.BadZipFile):
+        zipfile.ZipFile(io.BytesIO(bytes(data)))
+    with pytest.raises(ZipInventoryRejected) as exc:
+        vet_zip_inventory_bytes(bytes(data), max_members=4096)
+    assert exc.value.reason == "unreadable"
+
+
+def test_a_record_before_the_locator_is_capped_for_older_3_12_releases(tmp_path, monkeypatch):
+    # A 3.12 release from before the CVE-2025-8291 fix reads the 56 bytes right
+    # before the locator instead of the record the locator names. Here the named
+    # record declares the real 3 entries (and the 56 extensible bytes after it),
+    # and an over-cap record sits right before the locator.
+    data = bytearray(_zip64_archive(3, monkeypatch, classic_says_one=False))
+    eocd = data.rfind(_EOCD)
+    locator_at = eocd - 20
+    record_at = int.from_bytes(data[locator_at + 8 : locator_at + 16], "little")
+    named = bytearray(data[record_at : record_at + 56])
+    named[4:12] = (44 + 56).to_bytes(8, "little")  # record size covers the extra bytes
+    shadow = bytearray(data[record_at : record_at + 56])
+    shadow[32:40] = (10_000).to_bytes(8, "little")  # entries in total
+    spliced = bytes(data[:record_at] + named + shadow + data[locator_at:])
+    try:
+        # A patched interpreter reads the named record: 3 entries. An older one
+        # reads the shadow, whose directory offset is wrong for this archive.
+        assert len(zipfile.ZipFile(io.BytesIO(spliced)).infolist()) == 3
+    except zipfile.BadZipFile:
+        pass
+    vet_zip_inventory_bytes(bytes(data), max_members=3)
+    with pytest.raises(ZipInventoryRejected) as exc:
+        vet_zip_inventory_bytes(spliced, max_members=3)
+    assert exc.value.reason == "too_many_members"

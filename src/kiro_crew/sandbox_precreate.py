@@ -612,6 +612,10 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     "transfer-staging",
+    # The file viewer's diff cache and snapshot store, made on first use while
+    # sessions already run; made empty first so their masks keep a target.
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, made exactly like
     # the one above so its mask keeps a target, until a later change confirms no host
     # still holds data under it.

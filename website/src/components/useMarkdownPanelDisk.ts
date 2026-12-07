@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { invalidateFileDiffs, invalidateFileDiffSummaries } from './largeDiff/fileDiffQueries'
 import { useVisibleTabCatchUp, settleCatchUp, type CatchUpLatch } from '../hooks/useVisibleTabCatchUp'
 import type { FileWatchFrame } from '../hooks/useFileWatch'
 import { api } from '../api/client'
@@ -288,6 +289,11 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
     // buffer is the only place those edits exist.
     if (disk.kind === 'missing') setMissingOnDisk(true)
     else if (disk.kind === 'ok') setMissingOnDisk(false)
+    // The paged diff is computed from the disk, not from this buffer, so a read
+    // that found other bytes (and any binary read, whose bytes no text compare
+    // sees) marks its summary stale, dirty buffer or not. A partial buffer's
+    // writes past the cut reach it through the owed patch (useMarkdownPanelDiff).
+    if (disk.kind === 'ok' && (disk.binary || disk.text !== contentRef.current || disk.binary !== binaryRef.current)) invalidateFileDiffSummaries(qc, filePath)
     if (dirtyRef.current) { catchUpRef.current = 'due'; return disk.kind }
     if (disk.kind === 'failed') {
       settleCatchUp(catchUpRef)
@@ -301,7 +307,7 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
     if (disk.kind === 'ok' && (disk.text !== contentRef.current || disk.binary !== binaryRef.current || disk.partial !== partialCopyRef.current)) applyDiskRead(disk)
     settleCatchUp(catchUpRef)
     return disk.kind
-  }, [applyDiskRead, evictFileRead, readFromDisk, reportActionError, dirtyRef])
+  }, [applyDiskRead, evictFileRead, readFromDisk, reportActionError, dirtyRef, qc, filePath])
   const adoptDiskRef = useRef(adoptDisk)
   adoptDiskRef.current = adoptDisk
 
@@ -462,7 +468,7 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // fetches whatever came due while it was off.
   useEffect(() => {
     if (!diffMode || diffChecking || diffStartTickRef.current >= patchOwedTick) return
-    void qc.invalidateQueries({ queryKey: ['file-diff', filePath] })
+    invalidateFileDiffs(qc, filePath)
   }, [diffMode, diffChecking, patchOwedTick, filePath, qc, diffStartTickRef])
   const originalContent = diffData?.original ?? ''
   // `original` has LF line endings only: the gateway reads git's output with
@@ -484,7 +490,14 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // count, view) reads it. It stays null until diff data has arrived: a fetch
   // still out or failed must not swap the editor for an empty patch (the diff
   // error notice reports a failure).
-  const gitPatch = partial && !dirty && diffData ? (diffData.diff ?? '') : null
+  // The gateway sends both bodies only while the pair fits the in-panel
+  // renderer; past that it answers `reason: 'too_large'` with no bodies, and a
+  // byte-backed type has no text body at all. Either way the paged view reads
+  // the diff from the gateway (`PagedFileDiff`) in place of the pair. Unsaved
+  // edits are not on disk, so a dirty editor keeps its own view.
+  const tooLarge = diffData?.reason === 'too_large'
+  const pagedDiff = diffMode && (!canTextDiff || tooLarge) && !(editing && dirty)
+  const gitPatch = partial && !dirty && diffData && !tooLarge ? (diffData.diff ?? '') : null
   // The backend reports WHY there is nothing to diff against. `not_git` means
   // the file is outside any git work tree, so there is no baseline at all —
   // rendering the diff would present the whole file as added against a
@@ -495,7 +508,7 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // refetch (window refocus past staleTime) keeps the cached data while
   // isFetching is true, and collapsing this state mid-refetch would flash the
   // exact all-added rendering this branch exists to suppress.
-  const diffUnavailable = diffMode && (diffData?.status === 'not_git' || diffData?.status === 'error')
+  const diffUnavailable = diffMode && !tooLarge && (diffData?.status === 'not_git' || diffData?.status === 'error')
     ? diffData.status as 'not_git' | 'error' : null
   // The editor's verdict (`onLiveDiffDegraded`), for the file and baseline it
   // was given; any other file or baseline counts as none.
@@ -527,11 +540,11 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // Diff mode draws the diff view, not the editor: always in the viewer, and
   // in the editor when the diff is git's patch, once it has arrived (and git
   // could produce one), or when the editor dropped its over-budget live diff.
-  const diffViewShown = diffMode && (!editing || (gitPatch != null && !diffUnavailable) || editorDiffSwap)
+  const diffViewShown = pagedDiff || (diffMode && (!editing || (gitPatch != null && !diffUnavailable) || editorDiffSwap))
   // Diff mode on a file identical to its baseline renders an empty canvas in
   // BOTH view and edit modes — show a notice instead. Editing past the
   // baseline (content diverges) flips this off automatically.
-  const zeroDiff = diffMode && !diffChecking && diffData != null && !diffUnavailable
+  const zeroDiff = diffMode && !pagedDiff && !tooLarge && !diffChecking && diffData != null && !diffUnavailable
     && (gitPatch != null ? !gitPatch : originalContent === comparedContent)
   // `status` comes from git's diff of the raw file, the patch from the two
   // masked bodies. An empty patch on a `modified` file is a change the patch
@@ -558,6 +571,11 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
   // the lightweight ZeroDiffNotice.
   const diffErrorText = diffUnavailable === 'error' ? diffUnavailableText : null
   const diffNoBaselineText = diffUnavailable === 'not_git' ? diffUnavailableText : null
+  // A dirty editor keeps its own view, but past the pair budget the gateway
+  // sends no baseline: a live diff against '' would draw every line as added
+  // and hide the real deletions. The editor then gets no baseline, and a note.
+  const liveDiffTooLarge = diffMode && editing && dirty && tooLarge
+  const liveDiffTooLargeText = liveDiffTooLarge ? i18nT('components.markdownPanel.diff_live_too_large') : null
   // Auto-open diff mode once for a genuine edit unless this file tab already
   // carries an explicit choice. File-tab metadata survives ChatPage unmounts,
   // so returning to a session restores preview/source instead of re-enabling
@@ -574,11 +592,20 @@ export function useMarkdownPanelDiff({ filePath, isRichType, canTextDiff, partia
     }
     // A rich type opens on its viewer: only an explicit diff request (the
     // working-tree diff tab) shows its text diff.
-    if (!isRichType && diffData.diff && diffData.status === 'modified') {
+    // A pair past the panel's budget carries no patch (`reason: 'too_large'`),
+    // but its `status` is still git's, so a real edit opens in the paged diff.
+    if (!isRichType && (diffData.diff || diffData.reason === 'too_large') && diffData.status === 'modified') {
       setDiffMode(true)
       onDiffModeChange?.(true)
     }
   }, [canTextDiff, isRichType, diffData, filePath, initialDiffMode, onDiffModeChange, setDiffMode])
 
-  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, reportLiveDiffDegraded }
+  // The pair on screen is exactly what the gateway reads (HEAD against the
+  // file on disk) when the buffer is whole and saved, so the pair renderer may
+  // hand an over-budget pair to the gateway engine.
+  const gatewayPairPath = !partial && !dirty && diffData != null && !tooLarge ? filePath : null
+  // Read by the view as the path to page: null keeps the in-panel pair.
+  const pagedDiffPath = pagedDiff ? filePath : null
+
+  return { diffData, diffChecking, diffQueryError, originalContent, comparedContent, gitPatch, diffUnavailable, diffViewShown, zeroDiff, zeroDiffText, diffErrorText, diffNoBaselineText, liveDiffTooLargeText, reportLiveDiffDegraded, pagedDiffPath, gatewayPairPath }
 }

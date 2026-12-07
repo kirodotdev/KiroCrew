@@ -12,6 +12,7 @@ import {
 } from './panelTabRegistry'
 import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
 import { normalizeWindowsPath } from '../utils/fileTokens'
+import { FILE_DIFF_PAGED_QUERY_FAMILIES } from '../components/largeDiff/fileDiffQueries'
 
 /** A file tab's identity. A Windows path is folded to one spelling first, so
  *  `C:\p\a.ts`, `C:\p/a.ts` and `C:/p/a.ts` (a chat chip, the Files tree and
@@ -164,6 +165,15 @@ export interface PanelTab {
   placeholder?: boolean
   original?: string
   modified?: string
+  /** A `diff` tab of a chat edit held as stored whole sides (past the inline
+   *  limit): the chat whose snapshot the paged diff compares with. Set, the tab
+   *  carries no `original` / `modified` and draws `PagedFileDiff` with the
+   *  `snapshot` base. Never persisted: `diff` tabs are dropped on save. */
+  snapshotSlot?: string
+  /** With `snapshotSlot`: the recorded edit the tab shows (its change time and
+   *  blob ids). Re-opening the tab for a newer edit of the file replaces it,
+   *  and the paged summary is keyed by it, so the newer edit reads fresh. */
+  snapshotChange?: string
   /** Last selected working-tree diff view for file tabs. Persisted with the
    *  tab so leaving and returning to a chat does not re-enable auto-diff. */
   diffMode?: boolean
@@ -802,8 +812,9 @@ export function evictDocumentBodies(): number {
 }
 
 /** Everything a change of the owner's credential-redaction switch must drop in
- *  THIS document: the react-query file bodies (`['file-read', path]` and the
- *  `['file-diff', path]` the panel compares them against) and the open tab
+ *  THIS document: the react-query file bodies (`['file-read', path]`, the
+ *  `['file-diff', path]` the panel compares them against, and the paged diff
+ *  view's `FILE_DIFF_PAGED_QUERY_FAMILIES`) and the open tab
  *  bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
  *  invalidated: an invalidate keeps the raw body on screen while revalidating,
  *  and a remove drops the cache entry but leaves a MOUNTED observer (the
@@ -820,6 +831,8 @@ export function evictDocumentBodies(): number {
 export function purgeDocumentBodiesForRedactionChange(qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }): void {
   void qc.resetQueries({ queryKey: ['file-read'] })
   void qc.resetQueries({ queryKey: ['file-diff'] })
+  // The paged diff view's summary, hunk and line pages hold file text too.
+  for (const family of FILE_DIFF_PAGED_QUERY_FAMILIES) void qc.resetQueries({ queryKey: [family] })
   evictDocumentBodies()
 }
 
@@ -1318,7 +1331,15 @@ export function usePanelTabs(
   }, [key, defaultLeadingId])
 
   const openDiff = useCallback((path: string, modified: string, original = '') => {
-    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original })
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, modified, original, snapshotSlot: undefined, snapshotChange: undefined })
+  }, [upsert])
+
+  /** The same `diff:<path>` tab for a chat edit held as stored whole sides:
+   *  no texts, the chat's slot and the edit's identity (`change`), so the body
+   *  reads the gateway's paged diff of that edit against the chat's snapshot.
+   *  Re-opening either kind replaces the other. */
+  const openSnapshotDiff = useCallback((path: string, slot: string, change: string) => {
+    upsert({ id: `diff:${path}`, kind: 'diff', title: i18nT('hooks.usePanelTabs.diff', { name: basename(path) }), path, snapshotSlot: slot, snapshotChange: change, modified: undefined, original: undefined })
   }, [upsert])
 
   /** Open a directory listing as its own tab. Keyed `folder:${path}` so a
@@ -1494,9 +1515,9 @@ export function usePanelTabs(
 
   return useMemo(() => ({
     tabs, activeId: effectiveActiveId, activeTab,
-    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp,
+    openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp,
     patchTab, closeTab, closeAll, setActive, setOrder, syncPinned,
     hasTabs: tabs.length > 0,
     boardFirst,
-  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
+  }), [boardFirst, tabs, effectiveActiveId, activeTab, openView, openPanelTab, openTerminal, openFile, openWorkingTreeDiff, openDiff, openSnapshotDiff, openArtifact, openFolder, openApp, patchTab, closeTab, closeAll, setActive, setOrder, syncPinned])
 }
