@@ -313,7 +313,10 @@ def _candidate_files() -> list[Path]:
     argv = ["git", "-C", str(root), "grep", "--untracked", "-l", "-z", "-F", *patterns]
     try:
         out = subprocess.run(
-            [*argv, "--", "test/*.py"], capture_output=True, timeout=60, cwd=str(root)
+            [*argv, "--", "test/*.py"],
+            capture_output=True,
+            timeout=60,  # flake-ok: bounds a git subprocess, not a wait on a condition
+            cwd=str(root),
         )
     except (OSError, subprocess.SubprocessError):
         out = None
