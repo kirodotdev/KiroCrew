@@ -8939,10 +8939,11 @@ leases (§52);
 level 58 adds `link_thread` on `ctx.slack`, an app's own thread linked to its own chat slot
 (§57);
 level 59 adds the manifest's `ownerCeilings`, a first-party app's owner-only ceiling file
-edited on its page in core and never by the app (§59).
+edited on its page in core and never by the app (§59);
+level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55 and 60, and level 48 has one name, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11942,6 +11943,7 @@ that wants one helper does not pay for the security stack.
 | Group | Public name | Delegates to |
 |---|---|---|
 | Sensitive paths | `is_sensitive_path(path)`, `contains_sensitive_path(directory)` | `security.is_sensitive_path`, `security.path_contains_sensitive` |
+| Sensitive paths (level 60) | `is_sensitive_write_path(path)` | `security.is_sensitive_write_path`, answered as a `bool` |
 | Sensitive paths (level 17) | `DENIED_ROOT_PARTS` | `security.DENIED_ROOT_PARTS`, bound when `backend_sdk.paths` is imported |
 | Path names (level 21) | `WINDOWS_DEVICE_STEMS` | `constants.WINDOWS_DEVICE_STEMS`, bound when `backend_sdk.paths` is imported |
 | Files | `read_bytes_nofollow(path, *, within_root, max_bytes, within_root_is_canonical)`, `FileTooLargeError` | `hooks.safe_read_file_bytes_nolink`, `hooks.FileTooLargeError` |
@@ -11974,6 +11976,7 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Host tools (level 46) | `vetted_executable(path)` | `github_runner.validate_provider_executable`, called with the path, plus `require_protected=True` in a process Kiro Crew started that was not told the strict mode; a refusal (`ValueError`, `OSError`, `RuntimeError`) answered as `None` |
+| Host tools (level 60) | `aws_executable()` | `deploy.engine.resolve_aws_bin`, imported at call time; its bare-name fallback and any relative answer are `None` |
 | Host tools (level 52) | `provider_executable_candidates(executable)`, `apply_session_bus_address(env)` | `github_runner.provider_executable_candidates`, after a type check and with a name holding a `/` or `\` answered `()`; `github_runner.apply_session_bus_address`, after a check that *env* is a `dict` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
@@ -12272,6 +12275,21 @@ The tier reads and policy answers (level 22) are read-only and refuse-only.
 fallback on an unreadable config, and `effective_sandbox_mode` is that value clamped up to
 the governed `sandbox.min_level` floor, the tier `wrap_argv` applies; it raises when a host
 that must be governed cannot compose its policy, and the app refuses on a raise.
+`is_sensitive_write_path(path)` and `aws_executable()` (level 60, ungated: each only answers)
+are the two lookups an app's own script needs before it writes a file someone named and
+before it runs `aws`. The write gate is the one the agent's file-edit tool asks
+(`security.is_sensitive_write_path`): everything the read gate refuses plus the readable,
+never-written runtime config rows, so an app that answered its output paths with
+`is_sensitive_path` alone would let a script it runs overwrite the gateway's
+`config.json`. The `aws` lookup is the gateway's own chokepoint for every `aws` spawn
+(`deploy.engine.resolve_aws_bin`: the caller's `PATH`, then the install directories, each
+hit there through the provenance check); `trusted_system_bin("aws")` is narrower: it never
+reads `PATH`, so it misses an `aws` the gateway finds there (a per-user or venv install),
+and an app that used it would refuse an `aws` the gateway itself starts. Where the chokepoint falls back to the bare name, the
+answer is `None`, never `"aws"`, so the app reports "not installed" instead of handing a
+bare name to `execvp`. Neither name adds reach: one reads the caller's `PATH` and a fixed
+set of directories, the other answers about a path the caller holds. Pinned by
+`test/test_app_backend_sdk_write_gate_and_aws.py`.
 `stricter_sandbox_mode(mode, floor)` (level 48, ungated: it only answers) is the clamp itself,
 `_clamp_sandbox_mode_to_floor`, with a floor the caller names instead of the governed one, so
 an app runs a child of its own at least as strictly as the agent
@@ -12837,7 +12855,8 @@ the context members `ctx.data_home`, `ctx.model_list`, `ctx.agent_roster` and
 raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` and
 `apply_session_bus_address`. Level 54 adds `read_sealed_record` and `SealedRecordUnreadable`,
 plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `locked_console_scripts`, `installed_package_origin`,
-`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. A host from level 7
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
+`is_sensitive_write_path` and `aws_executable`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -13084,7 +13103,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
-`test/test_app_backend_sdk_stricter_tier.py`,
+`test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,

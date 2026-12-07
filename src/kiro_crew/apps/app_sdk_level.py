@@ -355,6 +355,11 @@ them on the app's page in core through the owner-only
 write it; core serves only a first-party app's file that is already on core's floor over
 the agent, and every save and every refusal leaves a Security Event Log row. It adds no
 backend SDK name and no context seam.
+
+Level 60 adds two backend SDK names by reference, neither gated: ``is_sensitive_write_path``,
+the write-side sensitive-path gate the agent's file-edit tool asks, answered as a bool; and
+``aws_executable``, the ``aws`` CLI the gateway's own spawns of it run, answered as an
+absolute path or ``None``. Both only answer.
 """
 
-APP_SDK_LEVEL = 59
+APP_SDK_LEVEL = 60

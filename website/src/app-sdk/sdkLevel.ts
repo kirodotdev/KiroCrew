@@ -213,5 +213,7 @@
  * Level 59 adds the manifest's `ownerCeilings`: the owner edits an app's declared ceiling
  * file on the app's page in core (`/apps/detail/<name>#owner-ceilings`), and the app's own
  * page only shows it and links there; a page gains no SDK export at that level.
+ * Level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable`; the
+ * dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 59
+export const APP_SDK_LEVEL = 60
