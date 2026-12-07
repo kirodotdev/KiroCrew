@@ -5238,6 +5238,16 @@ store's NULL count after it finishes, so final `done`/`total`, failures and the
 multi-store total are unchanged; the adapter only keeps the bar moving during a
 single store's sweep.
 
+Before it installs the candidate, while the outgoing model still serves,
+`_apply_embedding_model` opens every active named store this process has no handle
+for yet (`_open_unopened_stores`, through `ContextBuilder.ensure_store`, bounded per
+store by `_STORE_OPEN_TIMEOUT_SECS`), so a model change or a vector rebuild
+reconciles and re-embeds those stores in the same run and counts them in its
+progress; nothing else rebuilds a store this process never opened. An opened store
+joins the apply's all-or-nothing reconcile like any open handle and stays cached
+afterwards, as if a session had opened it. A store that cannot be opened, or not
+within that bound, is logged and left out of the run.
+
 The prior legacy labels are captured by the config writer's locked mutation.
 Inheritance requires a non-empty list whose every item is a string. Status
 warnings and legacy alignment use the same validator; malformed scalar or
