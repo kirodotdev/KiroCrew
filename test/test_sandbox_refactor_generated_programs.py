@@ -343,6 +343,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "seal_windowless_masks": [],
@@ -442,6 +447,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "fail_closed_file_masks": [["<ROOT>/op/.npmrc", 3, 4]],

@@ -90,6 +90,7 @@ from kiro_crew.sandbox_tiers import (
     _SENSITIVE_ENV_PREFIXES,
     _STANDARD_DIRS,
     _crew_home_alias_roots,
+    _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
     _resolved_install_root_targets,
@@ -443,7 +444,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     )
     tier_dirs = (*tier_dirs, *app_hidden)
     relocated_crew_hidden = tuple(
-        _relocated_crew_targets((*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves))
+        (
+            *_relocated_crew_targets(
+                (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves)
+            ),
+            # Inside a pod, the host's gateway secret, SEL key and local secret.
+            *_pod_host_crew_secret_targets(request.crew_home_aliases),
+        )
     )
     # The spellings of the data home a window is allocated under and a spawn writes
     # through: both ``$HOME`` spellings and the relocated data home. The pod's remapped

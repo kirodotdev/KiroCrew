@@ -3506,6 +3506,7 @@ jobs:
             test/test_stand_in_stage_real_sandbox.py \
             test/test_sandbox_readonly_layer_real_sandbox.py \
             test/test_session_masks_real_sandbox.py \
+            test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
