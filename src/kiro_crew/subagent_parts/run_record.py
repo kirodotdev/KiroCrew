@@ -594,8 +594,9 @@ class SubagentInfo:
     # stuck one; ``started`` stays wall-clock for display and state.json.
     _started_mono: float = field(default_factory=time.monotonic)
     # ``last_activity`` on the monotonic clock, written beside it. The
-    # first-prompt-silent watchdog measures from it; ``last_activity`` stays
-    # wall-clock for the dashboard's idle display and the stall flag.
+    # first-prompt-silent watchdog, the stall flag and the snapshot's idle span
+    # measure from it (``idle_since_activity``); ``last_activity`` stays
+    # wall-clock for state.json and runs without a monotonic start stamp.
     _last_activity_mono: float = field(default_factory=time.monotonic)
     # Wall-clock moment this execution's own session first answered its prompt
     # (``SubagentManager._leave_startup``): the first frame addressed to this
@@ -982,6 +983,15 @@ async def wait_done(info: SubagentInfo, timeout: float) -> bool:
     finally:
         info._done_wakers.remove(wake)
     return info.done
+
+
+def idle_since_activity(info: Any, now: float, mono_now: float | None) -> float:
+    """Seconds since *info*'s last activity: on the monotonic clock when the
+    run carries its monotonic start stamp and *mono_now* is given, so a host
+    sleep, which moves only the wall clock, is not counted as silence."""
+    if mono_now is not None and getattr(info, "_exec_started_mono", None) is not None:
+        return mono_now - info._last_activity_mono
+    return now - info.last_activity
 
 
 def _context_groups_of(info: "SubagentInfo") -> frozenset[str]:

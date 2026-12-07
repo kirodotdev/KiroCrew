@@ -436,6 +436,7 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401

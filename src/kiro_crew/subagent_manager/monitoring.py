@@ -1670,11 +1670,10 @@ class OrphanStallMonitor(ManagerComponent):
         )
 
     def _idle_since_activity(self, info: SubagentInfo, now: float, mono_now: float | None) -> float:
-        """Seconds since *info*'s last activity: on the monotonic clock when the
-        run carries its monotonic start stamp and *mono_now* is given."""
-        if mono_now is not None and info._exec_started_mono is not None:
-            return mono_now - info._last_activity_mono
-        return now - info.last_activity
+        """Seconds since *info*'s last activity, as :func:`idle_since_activity`."""
+        from kiro_crew.subagent import idle_since_activity
+
+        return idle_since_activity(info, now, mono_now)
 
     def _startup_elapsed(self, info: SubagentInfo, now: float, mono_now: float) -> float:
         """Seconds since *info* began executing, on the clock its watchdogs read."""

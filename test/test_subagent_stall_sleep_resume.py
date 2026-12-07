@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew.dashboard.ws import build_subagent_snapshot
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 
 pytestmark = pytest.mark.usefixtures("close_subagent_managers")
@@ -75,3 +76,12 @@ async def test_a_stall_after_a_sleep_reports_only_the_awake_silence() -> None:
     mgr._fire_event.assert_awaited_once_with(
         "subagent_stalled", info, {"stalled": True, "idle_secs": 360}
     )
+
+
+def test_a_reconnect_snapshot_reports_the_same_span_as_the_live_stall() -> None:
+    info = _running_info()
+    info.stalled = True
+    clock = SimpleNamespace(time=lambda: _WALL0 + 360 + 3_600, monotonic=lambda: _MONO0 + 360)
+    with patch("kiro_crew.dashboard.ws.time", clock):
+        data = build_subagent_snapshot(info, now=_WALL0 + 360 + 3_600)
+    assert data["idle_secs"] == 360
