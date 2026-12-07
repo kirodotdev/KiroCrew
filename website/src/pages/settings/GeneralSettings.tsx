@@ -146,6 +146,7 @@ export function GeneralSettings() {
               bar. Off, the box's centre track goes to the controls on either
               side (`.topbar-no-search`). The search shortcut does not read it. */}
           <SettingsToggle
+            /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.displayPanel.show_topbar_search')}
             hint={i18nT('pages.settings.displayPanel.show_topbar_search_desc')}
             checked={topbarSearch}
@@ -155,6 +156,7 @@ export function GeneralSettings() {
               typed, so the row shows only in the installed app. */}
           {standaloneApp && (
             <SettingsToggle
+              /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reopen_last_page')}
               hint={i18nT('pages.settings.displayPanel.reopen_last_page_desc')}
               checked={reopenLastPage}
@@ -166,6 +168,7 @@ export function GeneralSettings() {
               on macOS, whose shell reports the setting. */}
           {!shellKnowsNaturalScrolling && (
             <SettingsToggle
+              /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe')}
               hint={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe_desc')}
               checked={reverseTrackpadSwipe}
@@ -216,6 +219,7 @@ export function GeneralSettings() {
         <SettingsSection title={i18nT('pages.settings.displayPanel.desktop_app')}>
           <SettingsCard>
             <SettingsToggle
+              /* no-config-key: desktop app store, not config.json */
               settingId="display.keep-running-in-the-background-after-closing-the-window"
               label={i18nT('pages.settings.displayPanel.keep_running_when_window_closed')}
               hint={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_desc')}
@@ -234,6 +238,7 @@ export function GeneralSettings() {
             )}
             {trayIconSupported && (
               <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
                 settingId="display.show-tray-icon"
                 label={i18nT('pages.settings.displayPanel.show_tray_icon')}
                 hint={i18nT('pages.settings.displayPanel.show_tray_icon_desc')}
@@ -258,6 +263,7 @@ export function GeneralSettings() {
             )}
             {minimizeToTrayOffered && (
               <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
                 settingId="display.minimize-to-tray"
                 label={i18nT('pages.settings.displayPanel.minimize_to_tray')}
                 hint={i18nT('pages.settings.displayPanel.minimize_to_tray_desc')}
