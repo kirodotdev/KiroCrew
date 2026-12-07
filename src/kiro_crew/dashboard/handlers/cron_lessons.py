@@ -580,7 +580,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
         if origin is not None and origin.gate.loggable:
-            await asyncio.to_thread(record_origin_gate, vs, origin.gate, session_key=sk)
+            await asyncio.to_thread(record_origin_gate, vs, origin.gate)
         # Redacted through the SAME chain this handler already applies to a lesson's
         # rule and category below (`_redact_memory_field`, which walks a list). A
         # superseded rule is stored user text leaving the process, so a credential or
