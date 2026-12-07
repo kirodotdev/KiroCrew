@@ -19,9 +19,11 @@ import pytest
 from kiro_crew.platform import desktop_installer_update as desktop
 from kiro_crew.testing.wait import default_timeout, wait_until
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "win32", reason="runs the real Windows PowerShell 5.1"
-)
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "win32", reason="runs the real Windows PowerShell 5.1"),
+    # The module fixture starts pwsh once; one worker runs every case after it.
+    pytest.mark.xdist_group(name="desktop_update_windows_powershell"),
+]
 
 _SUCCESSOR_PROBE = (
     "import json, os, sys\n"
