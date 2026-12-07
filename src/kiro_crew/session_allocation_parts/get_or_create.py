@@ -28,7 +28,8 @@ start's announcement (``speculative_starts``), which a real claim joins when it 
 no higher start priority, and whatever its priority when the start is a resume prefetch
 past its spawn door. A person's claim that finds a resume prefetch short of that door
 marks it superseded (``superseded_speculative_starts``) and starts the session itself;
-the prefetch stands down at the door.
+the prefetch stands down at the door. A person's wait on a prefetch past the door is
+bounded (``joined_start``).
 """
 
 from __future__ import annotations
@@ -102,7 +103,12 @@ from kiro_crew.start_priority import (
 )
 
 if TYPE_CHECKING:
-    from kiro_crew.session_allocation import LLMProvider, ProviderFactory, SessionAllocationService
+    from kiro_crew.session_allocation import (
+        LLMProvider,
+        ProviderFactory,
+        SessionAllocationService,
+        SpeculativeStart,
+    )
 
 #: Registration-order ticket for scratch tree records: handed out at CALL time
 #: (registration order), so a delayed executor write cannot retire a successor.
@@ -144,6 +150,17 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
             inner = getattr(provider, "_client", None)
             owner = getattr(inner, "_runtime", None) or inner
             note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
+
+
+def _start_is_ending(entry: SpeculativeStart) -> bool:
+    """Whether the eager start *entry* announces has been cancelled or has finished.
+
+    Read off the task that runs it. A newer slot signal cancels the start it
+    replaces, which then spends its unwind killing what it spawned, so a claim
+    waiting on it would wait out that unwind and then find no session.
+    """
+    task = entry[4]
+    return task is not None and (task.done() or task.cancelling() > 0)
 
 
 def _bot_chat_mount_key(provider: Any) -> str | None:
@@ -491,14 +508,35 @@ async def get_or_create(
                 # join it (``_get_or_create_impl``) instead of spawning a
                 # second process for the key. The reservation token says
                 # whether it is past its spawn door yet.
+                #
+                # A newer eager start takes over the announcement of one whose
+                # task was cancelled, as an agent switch or a project pick
+                # cancels the start it replaces. The cancelled start is
+                # unwinding, and its cleanup deletes only its own entry, so
+                # left in place that entry would hide this start from every
+                # claim until the unwind ends, and a message sent meanwhile
+                # would cold-start a second process for the key. Its joiners
+                # are woken now: they come back through this door and find
+                # this start's announcement, or the session it registered.
                 starts = self.state.speculative_starts
+                if speculative and reserved_key not in self._sessions:
+                    superseded = starts.get(reserved_key)
+                    if superseded is not None and _start_is_ending(superseded):
+                        superseded[0].set()
+                        del starts[reserved_key]
                 if (
                     speculative
                     and reserved_key not in starts
                     and reserved_key not in self._sessions
                 ):
                     started = asyncio.Event()
-                    starts[reserved_key] = (started, start_priority, speculative_resume, token)
+                    starts[reserved_key] = (
+                        started,
+                        start_priority,
+                        speculative_resume,
+                        token,
+                        asyncio.current_task(),
+                    )
         if held:
             fence_deadline = await self.wait_for_ending_fence(reserved_key, fence_deadline)
             continue
@@ -630,7 +668,7 @@ async def _get_or_create_impl(
     stale_provider: LLMProvider | None = None
     stale_session: Any | None = None
     claimed: Any | None = None
-    joined_start: asyncio.Event | None = None
+    joined_start: SpeculativeStart | None = None
     factory: ProviderFactory
     try:
         async with self._lock:
@@ -713,16 +751,22 @@ async def _get_or_create_impl(
                 # back to a fresh session plus history replay. One still short
                 # of the door has no process and no lock yet: the claim starts
                 # the session itself, and the prefetch stands down at its door
-                # (below).
+                # (below). The person's wait on a joined prefetch is bounded
+                # (``joined_start``); a prefetch it gave up on is superseded and
+                # never joined again.
                 entry = self.state.speculative_starts.get(key)
                 if not speculative and entry is not None:
                     if not (
                         start_priority is StartPriority.FOREGROUND
                         and entry[1] is StartPriority.BACKGROUND
                     ):
-                        joined_start = entry[0]
-                    elif entry[2] and entry[3] in self.state.spawning_reservations:
-                        joined_start = entry[0]
+                        joined_start = entry
+                    elif (
+                        entry[2]
+                        and entry[3] in self.state.spawning_reservations
+                        and entry[3] not in self.state.superseded_speculative_starts
+                    ):
+                        joined_start = entry
                     elif entry[2]:
                         self.state.superseded_speculative_starts.add(entry[3])
     finally:
@@ -743,7 +787,7 @@ async def _get_or_create_impl(
         # the session that start registered, or -- when the start failed or
         # was refused -- no session and no announcement, and cold-starts as
         # this claim would have without the join.
-        await joined_start.wait()
+        await self._wait_for_joined_start(key, joined_start, start_priority)
         return await owner.get_or_create(
             key,
             agent=agent,

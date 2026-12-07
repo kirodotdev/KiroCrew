@@ -16,7 +16,11 @@ import json
 from enum import Enum
 from typing import Any
 
-from kiro_crew.dashboard.slot_queue_repository import ATTACHMENT_META_KEYS, source_channels_of
+from kiro_crew.dashboard.slot_queue_repository import (
+    ATTACHMENT_META_KEYS,
+    PUT_BACK_KEY,
+    source_channels_of,
+)
 from kiro_crew.dashboard.state import (
     BUSY_RECOVERY_PREFIX,
     COMPACTION_RECOVERY_PREFIX,
@@ -342,6 +346,12 @@ AUTH_REQUIRED_KIND = "auth_required"
 #: sign-in commands, read from the prerequisite status, instead of Crew's card.
 KIRO_CLI_SIGN_IN_KIND = "kiro_cli_sign_in"
 
+#: Row-level kind for the same signed-out turn on any other harness (Claude Code,
+#: Codex, Pi, ...), whose fix is that harness's own sign-in. The row keeps the
+#: harness's own remedy as its prose and gets no card of its own; the kind lets a
+#: consumer tell a sign-in stop from other errors without matching words.
+SIGN_IN_REQUIRED_KIND = "sign_in_required"
+
 #: Row-level kind for the terminal `error` row a SPENT PLAN ALLOWANCE produces
 #: ("The monthly usage limit has been reached"). Like the two above, no
 #: recovery is queued -- the allowance does not come back until it resets, so a
@@ -642,6 +652,15 @@ COMPOSER_SEND_META = "composer_send"
 #: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
 
+#: Queue-entry meta key: the words typed beside an @mention whose prompt body is
+#: context (a package's prompt), as a string. A recovery requeue of
+#: such a turn writes it, because the entry's expanded text does not identify
+#: where the typed words start. The drain runs the entry with
+#: ``_typed_beside_mention``, so the body goes out as context and only those
+#: trailing words as the person's. An edit drops it: the edited text is the
+#: editor's own.
+MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a
@@ -725,8 +744,53 @@ def teardown_hold_active(state, slot) -> bool:
     return not _slot_has_pending_interaction(state, slot)
 
 
-def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
+#: Set on every entry queued when a turn hit a signed-out CLI, by that turn.
+SIGNOUT_RETAINED_KEY = "_signout_retained"
+
+
+def mark_signout_retained(slot) -> None:
+    """Mark what is queued as held by the sign-in failure the calling turn just hit."""
+    for item in slot._queue:
+        item[SIGNOUT_RETAINED_KEY] = True
+
+
+def signout_held(slot) -> bool:
+    """Whether *slot*'s queue holds entries a sign-in failure marked."""
+    return bool(slot._last_turn_auth_required) and any(
+        item.get(SIGNOUT_RETAINED_KEY) for item in slot._queue
+    )
+
+
+def persons_send(item: dict) -> bool:
+    return bool(
+        not item.get("kind")
+        and item.get("_directive_user_origin") is True
+        and _stamped_turn_actor(item) in ("", "user")
+    )
+
+
+def _resumes_signout(item: dict) -> bool:
+    return persons_send(item) and not item.get(SIGNOUT_RETAINED_KEY)
+
+
+def signout_gate(slot, message: str) -> bool:
+    """Whether *message* waits behind sign-in-held prompts; only a no-model command does not."""
+    words = message.split()
+    return signout_held(slot) and not (words and words[0] in {"/usage", "/context", "/help"})
+
+
+def signout_hold_active(slot) -> bool:
+    """Whether a sign-in failure still holds the queue, until a person's send queues after it."""
+    if not slot._last_turn_auth_required:
+        return False
+    return not any(_resumes_signout(item) for item in slot._queue)
+
+
+def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) -> tuple:
     """Drain the queue: merge non-cron messages or pop the first one.
+
+    A put-back group drains whole even with merging off, unless one card of it
+    was *selected* to run: that card runs alone.
 
     A merge run stops at a system injection, at an attachment-bearing entry
     (see :func:`carries_attachments`), at a possibly-delivered steer
@@ -738,10 +802,12 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
     channel never carries another message with it, and where the channel challenge
     mark changes (``channel_prompt``), so a typed message keeps its echo, and
     where the expansions-off mark changes, so a typed message keeps its
-    expansions; an entry that starts no run
+    expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
+    changes, so a typed message keeps its pictures; an entry that starts no run
     pops alone.
     """
-    if merge_enabled and len(slot._queue) > 1:
+    group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
+    if len(slot._queue) > 1 and (merge_enabled or group):
         # Local: a module-level import would serve the name through the chat_utils facade.
         from kiro_crew.dashboard.channel_prompt import entry_prompt_on_channel
 
@@ -762,6 +828,9 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
                 or (item.get("meta") or {}).get("decisions_strip")
             ):
                 break
+            # A put-back group drains as the run it was, under its one row.
+            if to_merge and item.get(PUT_BACK_KEY) != to_merge[0].get(PUT_BACK_KEY):
+                break
             if to_merge and _stamped_turn_actor(item) != _stamped_turn_actor(to_merge[0]):
                 break
             # Admission judges a turn by every source channel its entries carry,
@@ -775,6 +844,12 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
             # A tap's label keeps its mentions as text; typed words still expand.
             if to_merge and ((item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True) != (
                 (to_merge[0].get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True
+            ):
+                break
+            # Text the person did not type goes out as context; typed words keep
+            # the pictures they name, so the two never share a turn.
+            if to_merge and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
+                (to_merge[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
             ):
                 break
             to_merge.append(item)

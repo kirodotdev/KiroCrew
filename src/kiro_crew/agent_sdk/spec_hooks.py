@@ -77,10 +77,10 @@ from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
     CRON_SESSION_KEY_PREFIX,
     KasProjectHooks,
-    _consented_kas_project_hooks,
-    _live_bot_owns,
+    _kas_folder_spec,
     kas_hook_checkout,
     kas_project_hooks_state,
+    kas_session_folder,
 )
 
 # Re-exported for the modules that import these from spec_hooks; they live in
@@ -100,6 +100,10 @@ from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     make_claim_token,
     reproject_claimed_session,
     reproject_unattended_claim,
+)
+from kiro_crew.agent_sdk.spec_hooks_tool_names import (  # noqa: E402,F401
+    spec_hook_kind_names,
+    spec_hook_tool_names,
 )
 from kiro_crew.hook_event_governance import with_stable_names
 from kiro_crew.hooks import (
@@ -279,77 +283,6 @@ def _matcher_names_a_kas_tool(matcher: str) -> bool:
         or matcher.startswith("@")
         or any(_tool_matches(matcher, name) for name in vocabulary)
     )
-
-
-def spec_hook_kind_names(names: Sequence[str], *, mcp_server: str) -> tuple[str, ...]:
-    """The kind names a spec hook matcher also meets for a call known by *names*.
-
-    *names* are the call's trusted names (the harness's, its canonical identity,
-    its ``@server/tool`` forms). One call can carry more than one reading: opencode's
-    fused ``apply_patch`` is a native tool and a ``<server>_<tool>`` split at once,
-    so each reading adds its own kinds and none is dropped.
-
-    * An MCP reading (*mcp_server*, an ``@server/tool`` or a ``mcp__`` name) adds
-      the ``@mcp`` tag, and ``@<server>`` for each server named.
-    * A built-in reading adds ``@builtin``, ``@builtin/<name>`` for each name, and
-      each :data:`kiro_crew.acp.kas_permissions.SPEC_HOOK_TOOL_TAGS` tag that
-      selects one of the names, so ``read`` meets ``grep`` as on kiro-cli. With no
-      MCP reading every name is built-in; with a trusted *mcp_server* none is;
-      beside an unconfirmed split, only a name a tool table spells counts, so an
-      MCP tool's bare name is not taken for a built-in.
-
-    For spec hooks only: a Hooks-page hook keeps the names it always had.
-    """
-    # circular import: see _matcher_names_a_kas_tool.
-    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_MATCH_VOCABULARY
-    from kiro_crew.acp.kas_permissions import KAS_TOOL_MATCH_VOCABULARY, SPEC_HOOK_TOOL_TAGS
-
-    present = [n for n in names if n]
-    mcp_forms = [n for n in present if n.startswith("@") or n.lower().startswith("mcp__")]
-    servers = [mcp_server] if mcp_server else []
-    servers += [n[1:].split("/", 1)[0] for n in mcp_forms if n.startswith("@") and "/" in n]
-    is_mcp = bool(servers or mcp_forms)
-    out: list[str] = []
-    if is_mcp:
-        out += [*(f"@{server}" for server in servers if server), "@mcp"]
-    # A server the harness named is trusted: the call is that server's tool, and its
-    # bare name is not a built-in. Only a split the harness did not confirm (a fused
-    # opencode title) keeps a built-in reading too.
-    plain = [] if mcp_server else [n for n in present if n not in mcp_forms]
-    if is_mcp:
-        vocabulary = KAS_TOOL_MATCH_VOCABULARY | HARNESS_TOOL_MATCH_VOCABULARY
-        plain = [n for n in plain if n in vocabulary]
-    if plain:
-        lowered = {n.lower() for n in plain}
-        tags = [tag for tag, tools in SPEC_HOOK_TOOL_TAGS.items() if lowered.intersection(tools)]
-        out += ["@builtin", *(f"@builtin/{n}" for n in plain), *tags]
-    return tuple(dict.fromkeys(out))
-
-
-def spec_hook_tool_names(tool_id: str) -> tuple[str, ...] | None:
-    """The names a spec hook's tool matcher meets for a call the harness named ``tool_id``.
-
-    A goose or opencode id is qualified by its backend (``goose#shell``) and read
-    through that backend's table
-    (:func:`kiro_crew.acp.harness_tool_names.harness_tool_match_names`); any other id
-    is KAS's own, read through
-    :func:`kiro_crew.acp.kas_permissions.kas_tool_match_names`. Both are read through
-    this module because application code reaches the ACP layer only via
-    ``agent_sdk``. ``None`` when the harness named no tool, so the caller keeps
-    matching on the call's title, as for a Hooks-page hook, rather than treating
-    the hook as not applying.
-    """
-    if not tool_id:
-        return None
-    # circular import: the ACP layer imports the config loader, which sits below
-    # this module; resolved at call time like the other driver seams here.
-    from kiro_crew.acp.harness_tool_names import harness_tool_match_names
-    from kiro_crew.acp.kas_permissions import kas_tool_match_names
-
-    harness_names = harness_tool_match_names(tool_id)
-    if harness_names is not None:
-        return harness_names
-    return kas_tool_match_names(tool_id)
 
 
 #: The hook store's event names, as kiro-cli writes them in ``hook_event_name``.
@@ -641,16 +574,18 @@ def overlong_spec_hook_commands(
     *,
     session_key: str = "",
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> list[OverlongHookCommand]:
     """The active spec's hooks that do not run because their command is too long.
 
     For the session-start notice. Reads the spec :func:`crew_fired_spec_hooks`
-    reads, *kas_checkout* included (a KAS session's folder agent's own hooks when
-    the folder's choice lets them run); raises when it cannot be read.
+    reads, *kas_checkout* and *kas_folder* included (:func:`_agent_spec`); raises
+    when it cannot be read.
     """
-    return _overlong_commands(
-        _agent_spec(agent_id, project_dir, session_key, kas_checkout=kas_checkout)
+    spec = _agent_spec(
+        agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
     )
+    return _overlong_commands(spec)
 
 
 def _hook(
@@ -795,14 +730,19 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    for doc, spec_name in with_stable_names(normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)):
+    docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
+    unfired = ("PreCompact", "PostCompact", "SubagentStop")
+    names = iter(with_stable_names([d for d in docs if d.get("trigger") not in unfired]))
+    for doc in docs:
         trigger = doc.get("trigger")
         raw_action = doc.get("action")
         action: dict = raw_action if isinstance(raw_action, dict) else {}
         command = action.get("command")
-        if trigger in ("PreCompact", "PostCompact"):  # unnumbered: policy names are by index
+        # kept out of numbering and name uniqueness: other hooks' policy names are as without it
+        if trigger in unfired:
             _reject(agent_id, trigger, command, "no Crew hook event can run this trigger or action")
             continue
+        spec_name = next(names)[1]
         index += 1
         if past_cap is not None and len(out) >= _MAX_SPEC_HOOKS:
             past_cap.append(str(trigger))
@@ -1070,23 +1010,23 @@ def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> lis
     """*base_hooks* (the spec's own hooks) plus the user's standalone files, on KAS.
 
     The ONE place every KAS turn -- dashboard, sub-agent and task-runner -- folds
-    :func:`user_hook_files` into the hooks it fires, so a user's
-    ``~/.kiro/hooks/*.json`` hook runs on each of them and the projection's
-    auto-approve withhold (which also lists these files) always has a hook to fire.
-    Returns *base_hooks* unchanged where the harness lacks
-    ``SessionCapabilities.crew_merges_user_hook_files`` (KAS has it): goose and
-    opencode are in ``crew_fires_spec_hooks`` too but do not read a user's
-    standalone files.
+    :func:`user_hook_files` into the hooks it fires, so a user's ``~/.kiro/hooks/*.json`` hook runs
+    on each of them and the projection's auto-approve withhold (which also lists these files)
+    always has a hook to fire. Returns *base_hooks* unchanged where the harness lacks
+    ``SessionCapabilities.crew_merges_user_hook_files`` (KAS has it): goose and opencode are in
+    ``crew_fires_spec_hooks`` too but do not read a user's standalone files.
 
-    A user-file hook whose ``(event, command, matcher)`` already appears in
-    *base_hooks* is dropped -- the spec / Hooks-page hook wins -- so a JSON file
-    whose command is a ``*.sh`` script the autoimport already folded into the spec
-    is not fired twice.
+    A user-file hook whose ``(event, command, matcher)`` already appears in *base_hooks*, in either
+    form the spec writes it (``_spec_hook_script``), is dropped (the spec / Hooks-page hook wins),
+    so an autoimported ``*.sh`` script that a JSON file also names is not fired twice.
     """
     # A capability, false by default, so a harness added later does not inherit
     # the fold by an inequality (harness gate H5).
     if capabilities_of(provider).crew_merges_user_hook_files:
+        from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
+
         seen = {(h.event, h.command, h.matcher) for h in base_hooks}
+        seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
         merged = list(base_hooks)
         for hook in user_hook_files():
             key = (hook.event, hook.command, hook.matcher)
@@ -1142,6 +1082,7 @@ def _agent_spec(
     session_key: str = "",
     *,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> dict[str, Any]:
     """*agent_id*'s spec, or ``{}`` when it has none on disk.
 
@@ -1151,8 +1092,8 @@ def _agent_spec(
     commands, so they are read only when the checkout is trusted to choose them
     (``session_mcp.trusted_project_agent_spec``, the verdict that also gates its
     ``mcpServers``). An untrusted one yields the user-level spec of that name, and
-    a project spec that cannot be read raises. KAS reads the user level alone, so
-    it passes none.
+    a project spec that cannot be read raises. KAS passes none: past its user level
+    it reads *kas_folder* and *kas_checkout* (:func:`_kas_folder_spec`).
 
     A KAS mode switch can move a session to one of KAS's own built-in modes
     (``vibe``), which has no Crew spec: it carries no spec hooks, and the Hooks
@@ -1164,12 +1105,10 @@ def _agent_spec(
     session's merged spec (``mate_worker.mate_service_scope_spec``), the one its
     projection was handed, so the hooks its crewmate's file carries are the ones
     that fire.
-
-    *kas_checkout* is a KAS session's own folder (:func:`kas_hook_checkout`): a
-    project-only agent's ``hooks`` are read from it when the folder's project-hooks
-    choice is on (:func:`_consented_kas_project_hooks`).
     """
-    return _agent_spec_with_origin(agent_id, project_dir, session_key, kas_checkout=kas_checkout)[0]
+    return _agent_spec_with_origin(
+        agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
+    )[0]
 
 
 def _agent_spec_with_origin(
@@ -1178,6 +1117,7 @@ def _agent_spec_with_origin(
     session_key: str = "",
     *,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """:func:`_agent_spec` and where it came from: ``"project"`` or ``"user"``."""
     # circular import: the ACP layer imports the config loader, which sits below
@@ -1207,11 +1147,7 @@ def _agent_spec_with_origin(
             return spec, "project"
     agents_dir = spec_dir_for(agent_id)
     if agent_spec_absent(agents_dir, agent_id):
-        if kas_checkout:
-            consented = _consented_kas_project_hooks(agent_id, kas_checkout)
-            if consented is not None:
-                return consented, "project"
-        return {}, "user"
+        return _kas_folder_spec(agent_id, kas_folder, kas_checkout)
     return load_agent_spec(agents_dir, agent_id), _user_dir_origin(agents_dir)
 
 
@@ -1319,6 +1255,7 @@ def crew_fired_spec_hooks(
     governance_session_key: str = "",
     governance_app: str | None = None,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> tuple[list[ScriptHook], list[str], int]:
     """The active agent spec's hooks as script hooks, the keys nothing carries, and
     how many ``confirm: true`` hooks are skipped.
@@ -1340,14 +1277,14 @@ def crew_fired_spec_hooks(
     reads a crewmate's worker as that session's merged spec (:func:`_agent_spec`).
     *governance_session_key* and *governance_app* are the session and app the KAS
     projection judged a ``trustedAgents`` allow for, so the notice judges it alike.
-    *kas_checkout* is :func:`kas_hook_checkout` of the session.
+    *kas_checkout* / *kas_folder* are :func:`kas_hook_checkout` / :func:`kas_session_folder`.
     """
     # circular import: the ACP layer imports the config loader, which sits below
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
 
     spec, origin = _agent_spec_with_origin(
-        agent_id, project_dir, session_key, kas_checkout=kas_checkout
+        agent_id, project_dir, session_key, kas_checkout=kas_checkout, kas_folder=kas_folder
     )
     hooks, unconfirmable = _convert(agent_id, spec)
     lost = spec_keys_without_carrier(
@@ -1595,8 +1532,11 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     (``kas_unread_commands.over_limit_notice``), and so do the read and write
     ``allowedPaths`` past theirs (``kas_unread_commands.allowed_paths_notice``).
     A Bot's worker gets its own deny wording (``kas_tool_view.deny_sentences``).
+    No sentence says a command runs or is not refused for an agent whose own rules
+    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``).
     """
     from kiro_crew.acp.kas_deny_cli_forms import split_sent_as_cli
+    from kiro_crew.acp.kas_shell_refused import keys_say_shell_refused
     from kiro_crew.acp.kas_unread_commands import allowed_paths_notice, over_limit_notice
     from kiro_crew.agent_sdk.kas_tool_view import (
         allow_exclude_limit,
@@ -1608,6 +1548,7 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     from kiro_crew.mcp_oauth_projection import oauth_servers_in
     from kiro_crew.platform.allowed_commands import UNREADABLE_ENTRY_MARK as MARK
 
+    shell_refused = keys_say_shell_refused(keys)
     # A deny entry sent as kiro-cli sends it says what it refuses, never "no effect".
     sent_as_cli, keys = split_sent_as_cli(agent, keys, agent == MATE_WORKER_AGENT)
     judged, deny_rest, keys = split_deny_notices(keys)
@@ -1651,7 +1592,8 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             "receive. Kiro Crew's own approval gate still enforces them: it refuses what "
             "they do not cover, and what they cover may ask for approval."
         )
-    sentences.extend(deny_sentences(agent, judged, deny_rest if worker else [], worker))
+    unjudged = deny_rest if worker else []
+    sentences.extend(deny_sentences(agent, judged, unjudged, worker, shell_refused))
     if unmet:
         matchers = [k[len(_UNMET_POST_TOOL_KEY_PREFIX) : -1] for k in unmet]
         sentences.append(unmet_post_tool_matchers_sentence(agent, matchers))
@@ -1675,7 +1617,7 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             f"or one whose exclude list has more than {allow_exclude_limit()} "
             "patterns, is not sent, so what it allows asks for approval."
         )
-    if any(".deniedCommands: " in key for key in rest):
+    if not shell_refused and any(".deniedCommands: " in key for key in rest):
         notice += (
             " Kiro Crew does not check those deniedCommands entries, so a command only they "
             "name is not refused on this backend."
@@ -1728,7 +1670,7 @@ async def turn_spec_hooks(
     spec that cannot be read leaves it with none.
 
     *project_hooks* false (a cron turn) never reads a KAS folder agent's own
-    hooks, whatever the folder's choice; the user-level spec's hooks still fire.
+    hooks, whatever the folder's choice; a user-level or crewmate spec's hooks still fire.
     """
     if _fires_observer_spec_hooks_only(provider):
         return await _observer_turn_spec_hooks(provider, agent_id)
@@ -1759,6 +1701,7 @@ async def turn_spec_hooks(
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(provider),
                 session_key=session_key,
                 kas_checkout=kas_hook_checkout(provider) if project_hooks else None,
+                kas_folder=kas_session_folder(provider),
             )
         )
     except Exception:  # noqa: BLE001 - the caller fails permission requests closed
@@ -1827,6 +1770,9 @@ async def hook_projection_stale(
     as the provider's own session's merged spec (:func:`_agent_spec`). Each entry
     of the batch is checked on its own, a registered sub-agent target's included:
     its calls run inside this agent's turn under its own entry's permissions.
+    Stale too when a registered target's own PreToolUse hooks, as its file stands
+    now, are not all ones this agent's turn fires
+    (``kas_target_hooks.native_targets_stale``).
     """
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return False
@@ -1834,14 +1780,17 @@ async def hook_projection_stale(
     if approved is None:
         return False
     from kiro_crew.acp.kas_subagent_targets import registered_unprompted
+    from kiro_crew.acp.kas_target_hooks import native_targets_stale
 
+    agent_id = session_agent(provider, agent_id)
+    session_key = provider_session_key(provider)
+    if await asyncio.to_thread(native_targets_stale, provider, agent_id, session_key):
+        return True
     parts = registered_unprompted(approved, getattr(provider, "kas_registered_agents", None))
     if not parts:
         return False
-    agent_id = session_agent(provider, agent_id)
     if not agent_id:
         return True
-    session_key = provider_session_key(provider)
 
     def _covered() -> set[str]:
         # circular import: the ACP layer imports the config loader, which sits
@@ -1856,8 +1805,9 @@ async def hook_projection_stale(
 
         # A built-in mode with no spec: only the Hooks page's hooks count.
         checkout = kas_hook_checkout(provider) if project_hooks else None
-        spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout)
-        matchers = pre_tool_hook_matchers(agent_id, spec)
+        folder = kas_session_folder(provider)
+        spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
+        matchers = pre_tool_hook_matchers(agent_id, spec, session_key=session_key or "")
         still: set[str] = set()
         for part in parts:
             covered = hook_gated_capabilities(

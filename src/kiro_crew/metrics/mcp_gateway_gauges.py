@@ -102,6 +102,8 @@ def _empty() -> dict[str, int]:
 
 def read_pool(
     rss_kb_for_pid: Optional[Callable[[Optional[int]], int]] = None,
+    *,
+    with_rss: bool = True,
 ) -> Optional[dict[str, dict[str, int]]]:
     """Per-class ``live`` / ``attached`` / ``rss`` sums, or ``None`` when unbound.
 
@@ -116,11 +118,17 @@ def read_pool(
     its tree could not be measured) adds 0 and is
     skipped, and a class where NO backend could be read is left out: a gap,
     never a fake zero. A class with no live backend reports a true 0.
+
+    ``with_rss=False`` runs no probe and returns ``rss`` empty. The probe walks
+    each backend's process tree and one collection runs all three gauge
+    callbacks, so the two that read only the population pass it.
     """
     pool = _pool
     if pool is None:
         return None
-    if rss_kb_for_pid is None:
+    if not with_rss:
+        rss_kb_for_pid = None
+    elif rss_kb_for_pid is None:
         # Imported only here: the gateway package is loaded in gatewayd (the one
         # process that binds a pool), never by a recorder build elsewhere.
         from kiro_crew.mcp_gateway.pool import backend_rss_kb
@@ -128,7 +136,7 @@ def read_pool(
         rss_kb_for_pid = backend_rss_kb
     live = _empty()
     attached = _empty()
-    rss = _empty()
+    rss = _empty() if rss_kb_for_pid is not None else {}
     unread: set[str] = set()
     read_any: set[str] = set()
     for backend in pool.live_pooled_backends():
@@ -137,6 +145,8 @@ def read_pool(
         cls = classify(backend.pool_key.server_name)
         live[cls] = live.get(cls, 0) + 1
         attached[cls] = attached.get(cls, 0) + max(0, int(refcount))
+        if rss_kb_for_pid is None:
+            continue
         reading_kb = rss_kb_for_pid(pid) if pid else -1
         if reading_kb > 0:
             rss[cls] = rss.get(cls, 0) + int(reading_kb) * 1024
@@ -154,7 +164,7 @@ def _per_class(field: str) -> "Callable[[CallbackOptions], Iterable[Observation]
 
     def _callback(options: "CallbackOptions") -> "Iterator[Observation]":
         try:
-            data = read_pool()
+            data = read_pool(with_rss=field == "rss")
         except Exception:  # noqa: BLE001 -- never let a probe break the exporter
             logger.debug("mcp gateway pool read failed", exc_info=True)
             return

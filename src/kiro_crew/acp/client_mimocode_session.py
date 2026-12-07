@@ -29,7 +29,16 @@ if TYPE_CHECKING:
     from kiro_crew.acp.client import MimocodeAcpClient
 
 
-# The ``AcpClient`` hook ``MimocodeAcpClient`` fills.
+# The ``AcpClient`` hooks ``MimocodeAcpClient`` fills.
+
+#: What the unasked-call tripwire tells the person on a MiMo Code session: the two
+#: ways MiMo Code itself can answer an approval without Kiro Crew's gate.
+MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY = (
+    "Start a new chat. Something answered or switched off the harness's "
+    "approvals mid-session -- for MiMo Code, a request to its own loopback "
+    "permission route, or an approval it stored earlier -- so its tool calls "
+    "no longer reach Kiro Crew's gate."
+)
 
 
 def _refuse_harness_default_model(self: MimocodeAcpClient) -> None:

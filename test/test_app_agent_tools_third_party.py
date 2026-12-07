@@ -1181,7 +1181,6 @@ def test_third_party_rows_use_the_callers_transport(monkeypatch, location):
                     "kirocrew",
                     code="",
                     place="",
-                    private_member=False,
                 )
             )
             listed = body[mcp_listing_relay.LISTING_KEY]["tools"]

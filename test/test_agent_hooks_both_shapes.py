@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import (
@@ -155,6 +156,8 @@ class TestArrayFormRoundTrip:
             "preCompact",
             "PostCompact",
             "postCompact",
+            "SubagentStop",
+            "subagentStop",
         ],
     )
     def test_triggers_kiro_cli_cannot_name_are_dropped_on_emission_only(
@@ -213,7 +216,8 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
     `2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`. The table there is
     case-sensitive; Crew lowercases the key, so it accepts every spelling
     kiro-agent does plus casings of them. The four compaction rows are read from
-    the same table in the pinned engine's (0.66.117) published bundle.
+    the same table in engine 0.66.117's published bundle, and the SubagentStop row
+    from engine 0.66.127's.
     """
 
     ALIAS_TABLE = {
@@ -248,6 +252,7 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
         "PostCompact": "PostCompact",
         "preCompact": "PreCompact",
         "postCompact": "PostCompact",
+        "SubagentStop": "SubagentStop",
     }
 
     def test_every_spelling_normalizes_to_its_canonical_trigger(self) -> None:
@@ -263,7 +268,7 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             )
             assert doc["trigger"] == canonical, spelling
 
-    def test_the_fourteen_canonical_triggers_are_all_reachable(self) -> None:
+    def test_the_fifteen_canonical_triggers_are_all_reachable(self) -> None:
         assert set(self.ALIAS_TABLE.values()) == {
             "SessionStart",
             "SessionEnd",
@@ -279,9 +284,10 @@ class TestTheTriggerVocabularyMatchesKiroAgent:
             "Manual",
             "PreCompact",
             "PostCompact",
+            "SubagentStop",
         }
 
-    def test_five_of_the_fourteen_reach_kiro_cli(self) -> None:
+    def test_five_of_the_fifteen_reach_kiro_cli(self) -> None:
         emitted = {}
         for canonical in set(self.ALIAS_TABLE.values()):
             document = {

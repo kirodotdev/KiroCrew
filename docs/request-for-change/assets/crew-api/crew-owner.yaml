@@ -156,8 +156,10 @@ paths:
       - None; new work.
       x-crew-coverage: done
       description: revoked grants are not listed by default. Served for grants made through local authorization
-        (amendment, 2026-11-24), oldest first. Such a grant is active or gone, so any other `status` lists
-        nothing. A grant that has expired, or whose refresh token has run out unused and so can mint no token
+        (amendment, 2026-11-24), oldest first. Such a grant is active, paused or gone. Without `status` the list
+        holds the active and the paused ones; `status` active or paused holds those alone, and throttled or revoked
+        holds nothing (proposed in the pause amendments, 2026-12-04). A paused row carries `pause` with `by` and
+        `at`; any other row carries a null `pause`. A grant that has expired, or whose refresh token has run out unused and so can mint no token
         again, is gone too. Last use and usage are not kept for such a grant, so despite this operation's summary a
         row carries neither. `created_at` is when the app redeemed its code and the grant began. Each row carries `kind`, `namespace`, `client_id`, `app`, `scopes`, `bots`, `status`, `created_at`
         and `expires_at`.
@@ -198,6 +200,8 @@ paths:
           $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
         '404':
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
@@ -207,11 +211,44 @@ paths:
       x-crew-tier: owner
       x-crew-scope: grants:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-body:
+        - quota
+        - wake_limits
+        - monitor
+        - notify_per_hour
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
       description: 'Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved
-        part.'
+        part.
+
+
+        Pause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner''s
+        credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses,
+        resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`,
+        `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422
+        capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another
+        field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404.
+        (2) `bots.ids` is the grant''s new list of Bots and must name only Bots the grant holds; naming another is
+        403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant''s
+        from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and
+        holds across a gateway restart. From the next request, every operation that serves the grant''s app
+        credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was
+        stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the
+        operation reads anything, so it is the same answer whichever resource the request names. A token that is
+        not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The
+        app''s refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the
+        app can still give up the grant at `/oauth/revoke`. (4) This replaces "a turn in flight finishes its
+        reserved part" for a pause: a pause stops the grant''s running turns as a revoke does, once the pause is
+        stored, because the tool error grant_paused that would hold a running turn''s tool calls is not built. A
+        stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason
+        `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant''s
+        clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A
+        revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends
+        an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.'
       requestBody:
         required: true
         content:
@@ -268,9 +305,12 @@ paths:
       x-crew-coverage: done
       description: Takes effect locally first (status=revoked), then the issuer of the grant is told over the control
         channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization
-        (amendment, proposed), the host owner's credential is required and Shared Crew teammates and app tokens receive
+        (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive
         403 owner_only; every access and refresh token under the grant is refused from the next request; a second call
         answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
+        For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and
+        no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`,
+        2026-12-04).
   /v1/crew/owner/grants/{grant_id}/resume:
     post:
       operationId: post_v1_crew_owner_grants_grant_id_resume
@@ -317,12 +357,18 @@ paths:
       x-crew-tier: owner
       x-crew-scope: grants:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to: owner
       x-crew-reuses:
       - None; new work.
       x-crew-coverage: done
       description: paused or throttled goes back to active. A grant with pause.by=reconsent gets 409 and recovers
         only through a new consent; one with pause.by=entitlement gets 409 and recovers by itself when the app's
-        entitlement is back.
+        entitlement is back. For a grant made through local authorization (proposed in the pause amendments of
+        PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04), the same credential is required as for that
+        operation. A paused grant goes back to active and `pause` is cleared, from the next request; an active
+        grant is answered unchanged; a grant that is revoked or past its expiry is 404. Such a grant is never
+        throttled, nor paused by reconsent or entitlement, so it never gets 409.
   /v1/crew/owner/grants/{grant_id}/decisions:
     get:
       operationId: get_v1_crew_owner_grants_grant_id_decisions
@@ -470,7 +516,7 @@ paths:
       - none, new
       x-crew-coverage: done
       description: Returns one grant request by its id, answered or not, so the owner can see how it was answered and
-        which grant it led to (amendment, proposed). The request stays readable until it and its authorization code
+        which grant it led to (amendment, accepted by a maintainer on 2026-12-02). The request stays readable until it and its authorization code
         have expired, or for as long as the grant it led to exists; after that it is 404. The host owner's credential
         is required; Shared Crew teammates and app tokens receive 403 owner_only.
   /v1/crew/owner/grant-requests/{request_id}/decision:
@@ -1236,12 +1282,12 @@ components:
           type:
           - integer
           - 'null'
-          description: When the owner answered (amendment, proposed)
+          description: When the owner answered (amendment, accepted by a maintainer on 2026-12-02)
         decided_by:
           type:
           - object
           - 'null'
-          description: 'Who answered: the kind of caller, never a token (amendment, proposed)'
+          description: 'Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02)'
           properties:
             kind:
               type: string
@@ -1253,7 +1299,40 @@ components:
           type: array
           items:
             type: string
-          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, proposed)
+          description: Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
+        scope_notices:
+          type: object
+          additionalProperties:
+            type: string
+          description: 'What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when
+            the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits
+            for the owner''s answer, that the Bot replies and does not act when nobody answers, and what each memory
+            setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the
+            app sees each chat''s title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a
+            title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else
+            written in a chat is shown (amendment, 2026-12-06, proposed).'
+        granted_memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: Only when approved; the memory setting given with bots:chat, null when that scope was not
+            given (amendment, accepted by a maintainer on 2026-12-03)
+        sample_titles:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+          description: Only on a pending request that asks for chats:list; up to three titles of the newest chats the
+            scope would list, redacted and cut as the app would get them, so the owner sees what titles show
+            (amendment, 2026-12-06, proposed).
+        granted_chat_titles:
+          type:
+          - boolean
+          - 'null'
+          description: Only when approved; whether chat rows carry titles, null when chats:list was not given
+            (amendment, 2026-12-06, proposed)
         granted_bots:
           type: array
           items:
@@ -1273,7 +1352,7 @@ components:
           - string
           - 'null'
           pattern: ^grt_
-          description: The grant this request led to, set once the app redeemed its code (amendment, proposed)
+          description: The grant this request led to, set once the app redeemed its code (amendment, accepted by a maintainer on 2026-12-02)
     GrantRequestList:
       allOf:
       - $ref: ./components.yaml#/components/schemas/ListEnvelope
@@ -1298,7 +1377,18 @@ components:
           items:
             type: string
           description: 'Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested
-            scopes.'
+            scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).'
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          description: 'Only with approve: the memory setting of a grant that is given bots:chat. Left out: read.
+            Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
+        chat_titles:
+          type: boolean
+          description: 'Only with approve: whether a grant that is given chats:list lists titles. Left out: true. Kept
+            only with chats:list. A value that is not a boolean is 400 invalid_request (amendment, 2026-12-06, proposed).'
         bots:
           type: array
           items:
@@ -1487,6 +1577,21 @@ components:
             type: string
         bots:
           $ref: '#/components/schemas/GrantBots'
+        chat_titles:
+          type:
+          - boolean
+          - 'null'
+          description: Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed).
+        memory:
+          enum:
+          - read
+          - read_write
+          - none
+          - null
+          description: 'The memory setting of this grant''s conversations with a Bot: read (the Bot reads its memory and
+            the conversation changes none of it), read_write (the conversation can also become part of the Bot''s
+            memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat
+            (amendment, accepted by a maintainer on 2026-12-03).'
         wake_limits:
           $ref: '#/components/schemas/WakeLimits'
         memory_global:

@@ -220,12 +220,16 @@ class TestRecallLessonShare:
     the block's frame, the marker and one character of text.
     """
 
+    # A NEW lesson is capped at MAX_SHORT_STRING characters; these rows stand for
+    # longer lessons already stored, which only the legacy import still writes.
+    STORED_LONG = "migration"
+
     def test_short_lessons_are_returned_when_the_top_match_is_too_long(
         self, store: VectorMemoryStore
     ) -> None:
         for rule in SHORT_RULES:
             store.write_lesson(rule)
-        store.write_lesson(long_lesson(900))
+        store.write_lesson(long_lesson(900), source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=RECALL_CAP)
 
@@ -235,7 +239,7 @@ class TestRecallLessonShare:
         self, store: VectorMemoryStore
     ) -> None:
         long = long_lesson(1200)
-        store.write_lesson(long)
+        store.write_lesson(long, source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=RECALL_CAP)
 
@@ -261,7 +265,7 @@ class TestRecallLessonShare:
         self, store: VectorMemoryStore, cap: int, kept: bool
     ) -> None:
         """The spec's 717 is the smallest cap whose share fits one in-scope lesson's frame."""
-        store.write_lesson(long_lesson(1200))
+        store.write_lesson(long_lesson(1200), source=self.STORED_LONG)
 
         result = store.recall(CERTIFICATE, cap=cap)
 
@@ -281,9 +285,9 @@ class TestRecallLessonShare:
     ) -> None:
         """The spec's 885, or 879 for a query with no recall terms, is the
         smallest cap whose share also fits the counts line."""
-        store.write_lesson(long_lesson(1200))
+        store.write_lesson(long_lesson(1200), source=self.STORED_LONG)
         other = TABS + " " + " ".join(f"padding{index}" for index in range(1200))
-        store.write_lesson(other[:1200])
+        store.write_lesson(other[:1200], source=self.STORED_LONG)
 
         result = store.recall(query, cap=cap)
 
@@ -292,6 +296,28 @@ class TestRecallLessonShare:
         if kept:
             assert f"Showing 1 of 2 lessons, {order} first" in lessons
             assert len(lessons) <= cap // 3
+
+
+class TestRecallLessonTotal:
+    def test_lessons_count_is_the_total_the_counts_line_names(
+        self, store: VectorMemoryStore
+    ) -> None:
+        """One reply, one lesson total: a lesson withheld from this session is in neither."""
+        for rule in ALL_RULES:
+            store.write_lesson(rule)
+        # Scoped to a repository; a recall with no project withholds it.
+        assert store.write_lesson(
+            "Regenerate the protobuf bindings after a schema edit",
+            "knowledge",
+            repo_scope="src/pkg",
+        )
+
+        result = store.recall(CERTIFICATE, cap=900)
+
+        assert f"of {len(ALL_RULES)} lessons" in result["lessons_context"]
+        assert result["lessons_count"] == len(ALL_RULES)
+        # The stored total other readers use is unchanged.
+        assert store.count_lessons() == len(ALL_RULES) + 1
 
 
 class TestRuleBlockAuthority:

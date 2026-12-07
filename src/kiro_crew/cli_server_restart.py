@@ -34,6 +34,7 @@ from kiro_crew.cli_server_peer import (
     _owner_verified_secret_urlopen,
 )
 from kiro_crew.cli_server_stop import (
+    EXIT_HELD_OFF,
     _config_dir_owner,
     _force_stop_command,
     _refuse_desktop_supervised,
@@ -1287,8 +1288,10 @@ def _restart(cli_port: int | None = None) -> None:
         try:
             _stop(cli_port)
             stop_returned = True
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            # A removal or a cutover held the stop off: nothing stopped, nothing to spawn.
+            if exc.code == EXIT_HELD_OFF:
+                raise
         wait_for_incumbents = True
         if not incumbents and stop_returned:
             # The stop returned while the argv filter named nobody to wait for:

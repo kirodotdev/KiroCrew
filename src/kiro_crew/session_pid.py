@@ -1553,6 +1553,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rss_mb_from_tree,
         _session_member_pids,
         _warn_rss_ceiling_inert_once,
+        _windows_tree_and_job_mb,
         end_session_leftovers,
         find_session_leftovers,
         get_session_rss_mb,

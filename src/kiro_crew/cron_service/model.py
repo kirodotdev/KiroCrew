@@ -215,6 +215,11 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): set by the gateway when THIS run was
+    # skipped before anything ran (its Bot is paused), so the run leaves the
+    # previous run's outcome and the failure count as they were. Reset at the
+    # start of every run.
+    run_skipped: bool = False
     # Runtime-only (never serialized): the end of what THIS script run printed,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
@@ -718,7 +723,7 @@ class CronJob:
     def record_success(self) -> None:
         """Reset the failure counter and lift any execution auto-pause.
 
-        Clearing an auto-pause also re-enables the job: :func:`_job_enabled`
+        Clearing an auto-pause also re-enables the job: ``store._record_is_enabled``
         rebuilds ``enabled`` on load as ``not user_paused and not auto_paused``,
         so leaving it False would pause the job in memory only, until a restart
         silently resumed it. A user pause stays: ``user_paused`` is never changed

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { screen, waitFor, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SystemPage from '../pages/SystemPage'
+import { pressMouse } from './mousePress'
 
 // ResizeObserver stub for jsdom
 globalThis.ResizeObserver = class {
@@ -83,7 +84,7 @@ describe('SystemPage URL handling (finding 2)', () => {
     // activates on mousedown, and `fireEvent.click` does not synthesise it.
     const perfTab = screen.getAllByRole('tab').find(t => t.textContent?.includes('Performance'))
     expect(perfTab).toBeDefined()
-    fireEvent.mouseDown(perfTab!)
+    pressMouse(perfTab!)
     await waitFor(() => {
       const active = screen.getAllByRole('tab').find(t => t.getAttribute('aria-selected') === 'true')
       expect(active!.textContent).toContain('Performance')
@@ -115,7 +116,7 @@ describe('SystemPage keeps Performance history across plane flips', () => {
     const goTo = async (label: string) => {
       const tab = screen.getAllByRole('tab').find(t => t.textContent?.includes(label))
       expect(tab).toBeDefined()
-      await act(async () => { fireEvent.mouseDown(tab!) })
+      await act(async () => { pressMouse(tab!) })
       await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       const active = screen.getAllByRole('tab').find(t => t.getAttribute('aria-selected') === 'true')
       expect(active!.textContent).toContain(label)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -163,7 +164,7 @@ def test_repo_ssh_command_does_not_run(checkout, monkeypatch, tmp_path):
         "trusted_system_bin",
         lambda name: str(stub) if name == "ssh" else real(name),
     )
-    _git(work, "config", "core.sshCommand", str(program))
+    _git(work, "config", "core.sshCommand", shlex.quote(str(program)))
     _git(work, "remote", "set-url", "origin", "ssh://git.example.invalid/repo.git")
     info = _run_check(work)
     assert not marker.exists(), "repo-local core.sshCommand ran on the host"
@@ -182,8 +183,8 @@ def test_a_commondir_redirect_is_refused(checkout, tmp_path):
     evil = tmp_path / "evilcommon"
     evil.mkdir()
     _git(evil, "init", "-q", "--bare")
-    _git(evil, "config", "core.sshCommand", str(program))
-    _git(evil, "config", "core.fsmonitor", str(program))
+    _git(evil, "config", "core.sshCommand", shlex.quote(str(program)))
+    _git(evil, "config", "core.fsmonitor", shlex.quote(str(program)))
     (work / ".git" / "commondir").write_text(f"{evil}\n")
     info = _run_check(work)
     assert not marker.exists(), "a .git/commondir redirect ran the attacker's config"
@@ -234,7 +235,7 @@ def test_a_redirected_common_dir_is_refused_without_the_file_check(checkout, tmp
 
 def test_a_textconv_driver_named_by_gitattributes_does_not_run(checkout):
     work, program, marker = checkout
-    _git(work, "config", "diff.pwn.textconv", str(program))
+    _git(work, "config", "diff.pwn.textconv", shlex.quote(str(program)))
     info = _run_check(work)
     assert not marker.exists(), "a .gitattributes diff driver ran on the host"
     assert info["check_status"] == updates.CHECK_FAILED
@@ -245,13 +246,15 @@ def test_included_config_is_read_by_the_guards(checkout):
     """``include.path`` reaches both the pins (fixed keys) and the refusal (named ones)."""
     work, program, marker = checkout
     included = work / ".git" / "extra.cfg"
-    included.write_text(f"[core]\n\tfsmonitor = {program}\n[diff]\n\texternal = {program}\n")
+    included.write_text(
+        f"[core]\n\tfsmonitor = {shlex.quote(str(program))}\n[diff]\n\texternal = {shlex.quote(str(program))}\n"
+    )
     _git(work, "config", "include.path", str(included))
     info = _run_check(work)
     assert not marker.exists()
     assert info["check_status"] == updates.CHECK_SUCCEEDED
 
-    included.write_text(f'[diff "pwn"]\n\ttextconv = {program}\n')
+    included.write_text(f'[diff "pwn"]\n\ttextconv = {shlex.quote(str(program))}\n')
     info = _run_check(work)
     assert not marker.exists(), "an included textconv driver ran on the host"
     assert info["check_status"] == updates.CHECK_FAILED
@@ -260,7 +263,7 @@ def test_included_config_is_read_by_the_guards(checkout):
 def test_include_if_config_is_read_by_the_refusal(checkout):
     work, program, marker = checkout
     included = work / ".git" / "cond.cfg"
-    included.write_text(f'[diff "pwn"]\n\ttextconv = {program}\n')
+    included.write_text(f'[diff "pwn"]\n\ttextconv = {shlex.quote(str(program))}\n')
     _git(work, "config", "includeIf.onbranch:main.path", str(included))
     info = _run_check(work)
     assert not marker.exists(), "an includeIf textconv driver ran on the host"
@@ -275,7 +278,7 @@ def test_a_remote_upload_pack_program_does_not_run(checkout, remote):
         _git(work, "remote", "add", remote, str(work.parent / "up.git"))
         _git(work, "fetch", "-q", remote)
         _git(work, "branch", "-q", f"--set-upstream-to={remote}/main")
-    _git(work, "config", f"remote.{remote}.uploadpack", str(program))
+    _git(work, "config", f"remote.{remote}.uploadpack", shlex.quote(str(program)))
     info = _run_check(work)
     assert not marker.exists(), f"remote.{remote}.uploadpack ran on the host"
     assert info["check_status"] == updates.CHECK_FAILED
@@ -284,7 +287,7 @@ def test_a_remote_upload_pack_program_does_not_run(checkout, remote):
 def test_fetch_all_cannot_reach_another_remotes_upload_pack(checkout):
     work, program, marker = checkout
     _git(work, "remote", "add", "extra", str(work.parent / "up.git"))
-    _git(work, "config", "remote.extra.uploadpack", str(program))
+    _git(work, "config", "remote.extra.uploadpack", shlex.quote(str(program)))
     _git(work, "config", "fetch.all", "true")
     _run_check(work)
     assert not marker.exists(), "fetch.all reached another remote's uploadpack"
@@ -311,15 +314,15 @@ def _plant_after_the_refusal(work: Path, program: Path, vector: str, monkeypatch
     monkeypatch.setattr(updates, "repo_exec_config_reason", lambda _proj: "")
     upstream = str(work.parent / "up.git")
     if vector == "origin-uploadpack":
-        _git(work, "config", "remote.origin.uploadpack", str(program))
+        _git(work, "config", "remote.origin.uploadpack", shlex.quote(str(program)))
     elif vector == "tracked-uploadpack":
         _git(work, "remote", "add", "fork", upstream)
         _git(work, "fetch", "-q", "fork")
         _git(work, "branch", "-q", "--set-upstream-to=fork/main")
-        _git(work, "config", "remote.fork.uploadpack", str(program))
+        _git(work, "config", "remote.fork.uploadpack", shlex.quote(str(program)))
     elif vector == "fetch-all-uploadpack":
         _git(work, "remote", "add", "extra", upstream)
-        _git(work, "config", "remote.extra.uploadpack", str(program))
+        _git(work, "config", "remote.extra.uploadpack", shlex.quote(str(program)))
         _git(work, "config", "fetch.all", "true")
     elif vector == "git-proxy":
         _git(work, "config", "core.gitProxy", str(program))
@@ -334,7 +337,7 @@ def _plant_after_the_refusal(work: Path, program: Path, vector: str, monkeypatch
         else:
             _git(work, "remote", "set-url", "origin", "pwn::anything")
     elif vector == "textconv":
-        _git(work, "config", "diff.pwn.textconv", str(program))
+        _git(work, "config", "diff.pwn.textconv", shlex.quote(str(program)))
     elif vector == "hooks-path":
         hooks = work / ".git" / "evil-hooks"
         hooks.mkdir()
@@ -346,7 +349,7 @@ def _plant_after_the_refusal(work: Path, program: Path, vector: str, monkeypatch
         # them, so isolating the fetch is the only close. The ref write fires
         # reference-transaction; a non-isolated fetch runs these.
         for ev in ("reference-transaction", "post-index-change"):
-            _git(work, "config", f"hook.{ev}.command", str(program))
+            _git(work, "config", f"hook.{ev}.command", shlex.quote(str(program)))
     else:
         raise AssertionError(vector)
 

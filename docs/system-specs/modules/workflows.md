@@ -887,6 +887,10 @@ Two distinct serializations:
   rides only on the detail view, exactly like `events` and `source`. The full
   form adds `result`, `events`, `source`, `partial_results`, `agent_results` and
   `agent_errors`.
+  The derived progress and `ended_at` are walked from the events once per
+  change: a later snapshot of a run whose event list, its length, its last event
+  and the run's status are unchanged reuses that walk, so a list poll does not
+  walk every retained run's events again.
   The `on_done` completion snapshot keeps `include_result=True`, so
   result-to-chat injection is unaffected. Partials are keyed on
   **status**, not on `result is None`: a run can finish and legitimately return
@@ -905,7 +909,9 @@ Two distinct serializations:
   finished run's `agent_results` stays a record of every call, a failed one as
   `None`. The
   `workflow_result` MCP projection includes these outputs through the same
-  recursive redaction as the aggregate result and errors. The completion message
+  recursive redaction as the aggregate result and errors. It sends a finished
+  run's result once, as `result`: its `run_finished` event goes out without the
+  copy of the result it holds, unless that copy differs. The completion message
   names the recorded-call count and this field, and explicitly separates a
   returned workflow function from verified required artifacts.
 - `to_store_json()` / `from_store_json()` is the **durable** round-trip of the
@@ -960,6 +966,12 @@ source publication uses the same queue. The synchronous `ctx.log`/`ctx.phase` co
 and immediate in-memory agent-result settlement are unchanged. `record_agent_result`
 does not force a separate write: durability rides the five-event cadence plus the
 terminal flush. A hard gateway kill can lose payloads no flush has covered yet.
+A checkpoint queued while none of the run's writes is in flight copies the run
+record at once and writes that copy in turn, even if a newer checkpoint follows.
+One queued while a write is in flight copies the record only once it holds the
+run's write lock and is still the newest, so one that a newer checkpoint
+replaced while it waited copies nothing. Every copy a checkpoint builds is
+written.
 A raising `on_event` / `on_done` subscriber is swallowed.
 
 Dynamic registration and host registration both await off-loop eviction and initial
@@ -1668,9 +1680,14 @@ never spawns `kiro-cli` in tests. Two production adapters:
   through `StepStopWatch`, in both executors, so its cut-off text never becomes the
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
-  `run_finished`. Every executor path (cold, pooled worker, unpooled overflow)
-  writes the turn's usage row before that raise, so a cut-off turn's spend is still
-  recorded. Otherwise the output passes
+  `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
+  `refusal`, any other `error:` reason or an unknown one: the failed classes of
+  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  naming the stop, so that step resolves to `None` with its stop on the
+  `agent_finished` error and the run is not marked interrupted; `end_turn` and an
+  absent reason keep their text. Every executor path (cold, pooled worker, unpooled
+  overflow) writes the turn's usage row before either raise, so a cut-off turn's
+  spend is still recorded. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -1945,7 +1962,7 @@ webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
 two optional arguments that apply ONLY to that fallback slot: `title` sets its
 title (so many runs of one workflow are told apart) and `folder` files it under
-an EXISTING sidebar folder (id or `/`-path, like session_create's `folder`). The
+an EXISTING sidebar folder (an id or a `/`-path). The
 folder is resolved to an id server-side in the `/api/workflows/run` handler,
 AFTER the run body validates and BEFORE the run starts, through the one
 read-only resolver (`_resolve_chat_folder_id`) — NOTHING is created, and a
@@ -2003,7 +2020,17 @@ that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too.
+as its `str()` form, in a `text` block too. The message also lists the files the
+result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
+whose folder names may hold a space between words, parentheses, `~` or a dot
+(`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
+folders as it can and then the file, so prose after a file (`and/or`, `km/h`) never
+drops it. The trade-off: a relative path written after a space has a folder's shape,
+so `C:\a\x.py and test\y.py` is listed as one path. A file name with a space is not
+listed, since it cannot be told from prose that names a file further on. On Windows
+a POSIX path right after a drive colon is not listed either, so a drive path or URL
+the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by
@@ -2021,7 +2048,12 @@ as a success: the run ended inside it, so the phase did not complete. So does an
 earlier phase the run ended inside: `pipeline()` has no barrier between stages, so a
 later phase can start while an earlier one still has an agent in flight, and that
 phase reads **stopped** rather than ok beside its stopped row. A `finished`
-run's current phase is ok and a `failed` run's is failed. The tree
+run's current phase is ok and a `failed` run's is failed. A resumed host run reuses
+each step's agent id (`taskrunner:<index>`), so a step a pause or a gateway restart
+cut has no finish and then a second `agent_started`: the fold marks the earlier row
+`stopped` when the same id starts again, that row reads **stopped** whatever the run
+status, and both phase verdicts skip it so the retry decides them (pinned by
+`website/src/test/workflowRunModel.cutStep.test.tsx`). The tree
 (`WorkflowRunTree.tsx`) and the graph (`planModel.ts`, `WorkflowRunGraph.tsx`) share
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,
@@ -2085,16 +2117,24 @@ task-plan source lands there, having no `workflow(ctx)` entrypoint.
 
 Deriving the plan parses the script, and only the graph mode draws it, so it is
 **opt-in**: `GET /api/workflows/runs/{run_id}` reads it only under `?plan=1`. The run
-panel polls that endpoint every couple of seconds, and the tree mode must not pay for
-a parse it never renders.
+panel polls that endpoint every couple of seconds while the run can still change, and
+the tree mode must not pay for a parse it never renders. A workflow run that has ended
+is read once, and again only if its Runs list row then reports another checkpoint
+error; a listed run whose last detail read failed keeps polling until a read
+succeeds, so a transient error notice clears; a run gone from the list is read until a
+read fails, so a deleted run shows its 404, and then not again. A running or paused
+run, a host run (a TaskRunner project, which its host can retry or re-plan under the
+same id), and any run while the list cannot be read keep the poll. Pinned by
+`website/src/components/workflows/WorkflowsRuns.detailPoll.test.tsx`.
 
 Every retained field is bounded. `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound how MANY
 rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title, and a
 node label is bounded by whichever cut the RUN will apply to it. A literal `label=` is
 the runner's own label, which it never cuts, so `MAX_LABEL_CHARS` bounds it. A label
 that falls back to the prompt is cut by the runner at `RUNNER_PROMPT_LABEL_CHARS`,
-because the runner emits `label or prompt[:40]` -- and each word of that expression is
-mirrored: a falsy `label=""` loses to the prompt exactly as a missing one does, and
+because the runner emits `label or _fallback_label(str(prompt))`, which cuts the redacted
+prompt at forty characters -- and its `or` and its `prompt` are mirrored: a falsy
+`label=""` loses to the prompt exactly as a missing one does, and
 `prompt` is read under both its positional and keyword spellings. Drawing a label the
 run will not emit makes a planned box rename itself the moment it lights up. Both cuts go through `_bounded`, which
 **redacts first and cuts second**. The order is load-bearing: the response-level
@@ -2195,6 +2235,11 @@ driver; there is no user-facing engine choice. The Customize →
 Workflows tab is the human management surface. Its Workflow library view owns
 listing, authoring unsaved drafts, lineage, source edits as new revisions,
 removal behind a confirmation that names the workflow, and exact saved runs; its Runs view owns common history and explicit promotion.
+The library editor holds unsaved source, so picking another workflow, starting a
+new one, switching the Customize rail to another tab or unloading the page asks
+first through the shared confirm dialog, and Discard loads the saved text as it
+stands when the person answers. After a revision conflict, picking the same
+workflow again asks too, since that reload drops source Save can no longer write.
 
 The `workflows` builtin app (`apps/builtins/workflows/`) is `defaultEnabled:
 false` and `hidden: true`; it exposes `/validate`, `/run` and `/examples` over its

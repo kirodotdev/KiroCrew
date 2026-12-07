@@ -15,6 +15,7 @@
  * behaviour under test belongs to the card and the surrounding tab would only
  * add rows a query has to be disambiguated against.
  */
+import { i18nT } from '../i18n/t'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
@@ -34,7 +35,8 @@ function StoreHeader({ store, onStoreChange }: { store: string; onStoreChange: (
   return <><MemoryStoreSwitcher store={store} onStoreChange={onStoreChange} />{row && <MemoryStoreStats selected={row} />}</>
 }
 
-const { api } = vi.hoisted(() => ({
+const { api, viewport } = vi.hoisted(() => ({
+  viewport: { mobile: false },
   api: {
     memoryStores: vi.fn(),
     memberMemoryPage: vi.fn(),
@@ -120,7 +122,10 @@ class Refusal extends Error {
   }
 }
 
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.mobile }))
+
 beforeEach(() => {
+  viewport.mobile = false
   vi.clearAllMocks()
   window.history.replaceState({}, '', '/')
   // useSortableTable persists the lessons sort here; a leaked order would make
@@ -162,7 +167,7 @@ async function pickerSeeded(): Promise<HTMLElement> {
   // the same as naming it on the wire: the active store is sent as no parameter at
   // all, so the reads below assert `undefined`.
   // The trigger shows the short name; its title keeps the list's full label.
-  await waitFor(() => expect(picker).toHaveAttribute('title', 'Shared · Global Memory V1'))
+  await waitFor(() => expect(picker).toHaveAttribute('title', 'Global memory'))
   expect(picker).toHaveTextContent('Global memory')
   return picker
 }
@@ -209,12 +214,12 @@ describe('memory store picker — the listing', () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     const picker = await pickerSeeded()
 
-    expect(picker).toHaveAttribute('title', 'Shared · Global Memory V1')
+    expect(picker).toHaveAttribute('title', 'Global memory')
     expect(screen.queryByText('Shared default store')).toBeNull()
 
     fireEvent.click(picker)
     const options = (await screen.findAllByRole('option')).map(o => o.textContent)
-    expect(options).toEqual(['Shared · Global Memory V1', CREW_STORE, UNREAD_STORE])
+    expect(options).toEqual([i18nT('memoryPage.global_memory'), CREW_STORE, UNREAD_STORE])
   })
 
   it('names the V2 owner while re-reading every card under the selected store', async () => {
@@ -234,8 +239,8 @@ describe('memory store picker — the listing', () => {
     await waitFor(() => expect(api.memoryBackups).toHaveBeenCalledWith(undefined))
     vi.clearAllMocks()
 
-    await pickStore(picker, 'finance-reviewer · Member memory (V2)')
-    await waitFor(() => expect(screen.getByRole('combobox', { name: PICKER_LABEL })).toHaveAttribute('title', 'finance-reviewer · Member memory (V2)'))
+    await pickStore(picker, 'finance-reviewer')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: PICKER_LABEL })).toHaveAttribute('title', 'finance-reviewer'))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
 
     // Every store-scoped read on the page, re-issued under the new name. The
@@ -271,7 +276,7 @@ describe('memory store picker — the listing', () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
 
     const notice = await screen.findByText(
-      'Only the signed-in owner can choose a store. No selection means Global Memory V1.',
+      'Only the signed-in owner can choose a store. Without one, this page shows Global memory.',
     )
     expect(notice.closest('[role="alert"]')).not.toBeNull()
 
@@ -352,7 +357,7 @@ describe('memory store picker — a store whose schema has no facets', () => {
     expect(narrow).toHaveClass('sm:hidden')
     expect(within(narrow).getByText('Experience')).toBeVisible()
     expect(within(narrow).getByText('A long remembered correction that must wrap inside the narrow card')).toHaveClass('break-words')
-    expect(within(narrow).getByText('Member')).toBeVisible()
+    expect(within(narrow).getByText('Bot')).toBeVisible()
     expect(within(narrow).getByText('reviewer-with-a-long-name')).toHaveClass('break-words')
     expect(within(narrow).getByText('Channel')).toBeVisible()
     expect(within(narrow).getByText('slack-thread-with-a-long-name')).toHaveClass('break-words')
@@ -441,5 +446,23 @@ describe('global retired memory restoration', () => {
     await waitFor(() => expect(api.memoryRestoreRetired)
       .toHaveBeenCalledExactlyOnceWith(retired.id, undefined))
     await waitFor(() => expect(queryClient.getQueryState(globalStatsKey)?.isInvalidated).toBe(true))
+  })
+})
+
+describe('memory store header on a phone', () => {
+  it('shows New memory as an icon with its name, and lets the store name wrap', async () => {
+    viewport.mobile = true
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await pickerSeeded()
+    const create = screen.getByRole('button', { name: i18nT('memoryPage.new_memory') })
+    expect(create.textContent).toBe('')
+    expect(screen.getByTestId('memory-store-name')).not.toHaveClass('truncate')
+  })
+
+  it('keeps the labelled New memory button and the cut name on a wide layout', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await pickerSeeded()
+    expect(screen.getByRole('button', { name: i18nT('memoryPage.new_memory') }).textContent).toBe(i18nT('memoryPage.new_memory'))
+    expect(screen.getByTestId('memory-store-name')).toHaveClass('truncate')
   })
 })

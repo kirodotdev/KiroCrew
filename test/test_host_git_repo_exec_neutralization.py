@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -82,9 +83,9 @@ def _marker_programs(tmp: Path) -> tuple[Path, Path]:
 
 def _plant(repo: Path, prog: Path, *, drivers: bool) -> None:
     """Plant fixed-key exec vectors, plus repo-NAMED drivers when *drivers*."""
-    _g(repo, "config", "core.fsmonitor", str(prog))
-    _g(repo, "config", "core.pager", str(prog))
-    _g(repo, "config", "diff.external", str(prog))
+    _g(repo, "config", "core.fsmonitor", shlex.quote(str(prog)))
+    _g(repo, "config", "core.pager", shlex.quote(str(prog)))
+    _g(repo, "config", "diff.external", shlex.quote(str(prog)))
     hooks = repo / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
     for name in _HOOKS:
@@ -92,9 +93,9 @@ def _plant(repo: Path, prog: Path, *, drivers: bool) -> None:
         hook.write_text(f'#!/bin/sh\nexec "{prog}" hook-{name} </dev/null\n')
         hook.chmod(0o755)
     if drivers:
-        _g(repo, "config", "filter.pwn.clean", str(prog))
-        _g(repo, "config", "filter.pwn.smudge", str(prog))
-        _g(repo, "config", "diff.pwn.textconv", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
+        _g(repo, "config", "filter.pwn.smudge", shlex.quote(str(prog)))
+        _g(repo, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
 
 
 def _repo(path: Path) -> Path:
@@ -139,7 +140,7 @@ class TestRepoExecDriverReason:
         _plant(repo, prog, drivers=False)
         # Fixed-name keys are pinned, not refused.
         assert repo_exec_driver_reason(str(repo)) == ""
-        _g(repo, "config", "filter.pwn.clean", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo))
         # Answered from a subdirectory too: read-only callers run below the top.
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo / "website"))
@@ -154,7 +155,7 @@ class TestRepoExecDriverReason:
 
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "filter..clean", str(prog))
+        _g(repo, "config", "filter..clean", shlex.quote(str(prog)))
         (repo / ".gitattributes").write_text("* filter=\n")
         (repo / "a.txt").write_text("edited\n")
         _prove_planted_vector_fires(repo, marker, "diff", "--no-ext-diff", "--no-textconv", "HEAD")
@@ -168,7 +169,7 @@ class TestRepoExecDriverReason:
     async def test_dashboard_diff_refuses_an_empty_named_filter(self, tmp_path):
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "filter..clean", str(prog))
+        _g(repo, "config", "filter..clean", shlex.quote(str(prog)))
         (repo / ".gitattributes").write_text("* filter=\n")
         (repo / "a.txt").write_text("edited\n")
 
@@ -204,7 +205,7 @@ def _with_nested_filter_repo(repo: Path, prog: Path) -> Path:
     _g(nested, "commit", "-qm", "n")
     _g(repo, "add", "vendor/n")
     _g(repo, "commit", "-qm", "gitlink")
-    _g(nested, "config", "filter.pwn.clean", str(prog))
+    _g(nested, "config", "filter.pwn.clean", shlex.quote(str(prog)))
     # SAME size as the committed "x\n", with a changed mtime: git cannot call the
     # file modified from its stat, so it must hash it, and hashing runs the clean
     # filter. A size change lets git skip the hash, and the filter then runs only
@@ -361,7 +362,7 @@ class TestTransportPins:
         assert repo_exec_driver_reason(str(repo)) != "", "no git at all still refuses"
         assert repo_exec_driver_reason(str(repo), git="git") == ""
         assert repo_exec_config_reason(str(repo), git="git") == ""
-        _g(repo, "config", "filter.pwn.clean", str(prog))
+        _g(repo, "config", "filter.pwn.clean", shlex.quote(str(prog)))
         assert "filter.pwn.clean" in repo_exec_driver_reason(str(repo), git="git")
 
 
@@ -470,7 +471,7 @@ class TestCloudSourceTarball:
 
         marker, prog = _marker_programs(tmp_path)
         repo = _repo(tmp_path / "r")
-        _g(repo, "config", "tar.tar.gz.command", str(prog))
+        _g(repo, "config", "tar.tar.gz.command", shlex.quote(str(prog)))
         _prove_planted_vector_fires(repo, marker, "archive", "--format=tar.gz", "HEAD")
 
         staged = source.build_source_tarball(repo)
@@ -656,13 +657,13 @@ class TestDashboardFileDiff:
         repo = tmp_path / "r"
         _g(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", up.as_uri(), str(repo))
         (repo / "a.txt").write_text("edited\n")
-        _g(repo, "config", "remote.origin.uploadpack", str(prog))
+        _g(repo, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         _prove_planted_vector_fires(repo, marker, "show", "HEAD:a.txt")
         # The proof fetched the blob; drop it again so the handler would refetch.
         repo2 = tmp_path / "r2"
         _g(tmp_path, "clone", "-q", "--filter=blob:none", "--no-checkout", up.as_uri(), str(repo2))
         (repo2 / "a.txt").write_text("edited\n")
-        _g(repo2, "config", "remote.origin.uploadpack", str(prog))
+        _g(repo2, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
 
         body = await self._diff(repo2 / "a.txt")
         assert body["status"] == "error"
@@ -808,7 +809,7 @@ class TestCliUpdate:
         prog.write_text(f'#!/bin/sh\necho "$0 $*" >> "{marker}"\nexit 1\n')
         prog.chmod(0o755)
         proj = _behind_checkout(tmp_path)
-        _g(proj, "config", "remote.origin.uploadpack", str(prog))
+        _g(proj, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         _prove_planted_vector_fires(proj, marker, "fetch", "origin")
         self._arm(monkeypatch, proj)
 
@@ -825,7 +826,7 @@ class TestCliUpdate:
         prog.write_text(f'#!/bin/sh\necho "$0 $*" >> "{marker}"\nexit 1\n')
         prog.chmod(0o755)
         proj = _behind_checkout(tmp_path)
-        _g(proj, "config", "remote.origin.uploadpack", str(prog))
+        _g(proj, "config", "remote.origin.uploadpack", shlex.quote(str(prog)))
         self._arm(monkeypatch, proj)
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.repo_exec_config_reason",
@@ -889,7 +890,7 @@ class TestCliUpdate:
         proj = _behind_checkout(tmp_path)
         (proj / ".git" / "info").mkdir(exist_ok=True)
         (proj / ".git" / "info" / "attributes").write_text("* diff=pwn\n")
-        _g(proj, "config", "diff.pwn.textconv", str(prog))
+        _g(proj, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
         _g(proj, "fetch", "-q", "origin")
         _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
         self._arm(monkeypatch, proj)
@@ -933,7 +934,7 @@ class TestNestedProbeFailures:
         nested = _with_nested_filter_repo(repo, prog)
         _g(nested, "config", "--unset", "filter.pwn.clean")
         user = tmp_path / "gitconfig"
-        user.write_text(f'[filter "pwn"]\n\tclean = {prog}\n')
+        user.write_text(f'[filter "pwn"]\n\tclean = {shlex.quote(str(prog))}\n')
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
         (nested / ".git" / "config").unlink()
         # The index a slow shard writes: no racily clean entry, so only the

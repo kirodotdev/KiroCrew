@@ -61,6 +61,7 @@ function l2Assets(overrides: Record<string, unknown> = {}) {
 
 function setTheme(opts: {
   colorTheme?: string
+  paintedTheme?: string
   theme?: 'dark' | 'light'
   level?: number
   assets?: Record<string, unknown> | null
@@ -79,6 +80,7 @@ function setTheme(opts: {
   mockTheme = {
     theme: opts.theme ?? 'dark',
     colorTheme: opts.colorTheme ?? `custom-${slug}`,
+    paintedTheme: opts.paintedTheme ?? opts.colorTheme ?? `custom-${slug}`,
     customThemeDataMap: map,
     setColorTheme,
   }
@@ -86,6 +88,8 @@ function setTheme(opts: {
 
 const frames = (c: HTMLElement) =>
   Array.from(c.querySelectorAll<HTMLIFrameElement>('iframe[data-theme-frame="1"]'))
+
+const originalAudio = (globalThis as unknown as { Audio: unknown }).Audio
 
 describe('ThemeExperienceLayer', () => {
   beforeEach(() => {
@@ -98,6 +102,9 @@ describe('ThemeExperienceLayer', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    // The vitest config leaves unstubGlobals off, so a test that swaps in a fake Audio
+    // would otherwise hand it to every later test in this worker.
+    ;(globalThis as unknown as { Audio: unknown }).Audio = originalAudio
   })
 
   it('renders nothing for a built-in (non-L2) theme', () => {
@@ -379,6 +386,38 @@ describe('ThemeExperienceLayer', () => {
     const { container } = render(<ThemeExperienceLayer />)
     act(() => saveExperienceChoice('other-pack', { overlays: true }, null))
     expect(frames(container)).toHaveLength(0)
+  })
+
+  it('draws no pack overlay or top-bar strip while High Contrast is painted', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    setTheme({ paintedTheme: 'highcontrast' })
+    const { container, rerender } = render(<ThemeExperienceLayer />)
+    expect(frames(container)).toHaveLength(0)
+    expect(muteButton()).not.toBeInTheDocument()
+    // Contrast off again: the same stored pick draws overlay + top-bar strip.
+    setTheme()
+    act(() => {
+      rerender(<ThemeExperienceLayer />)
+    })
+    expect(frames(container)).toHaveLength(2)
+  })
+
+  it('still asks for the persona grant while High Contrast is painted, and keeps overlays and the strip off', () => {
+    // What the Persona switch in Theme settings stores: wanted, no grant yet.
+    localStorage.setItem('mc-theme-experience-bikini-bottom', JSON.stringify({ sounds: false, overlays: true, persona: true }))
+    setTheme({ paintedTheme: 'highcontrast' })
+    const { container } = render(<ThemeExperienceLayer />)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(frames(container)).toHaveLength(0)
+    expect(muteButton()).not.toBeInTheDocument()
+  })
+
+  it('draws a pack the same under Normal, where the painted theme is the stored pick', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    setTheme({ paintedTheme: 'custom-bikini-bottom' })
+    const { container } = render(<ThemeExperienceLayer />)
+    expect(frames(container).map((f) => f.getAttribute('src'))).toContain('/api/theme/bikini-bottom/topbar/dark')
+    expect(frames(container)).toHaveLength(2)
   })
 
   it('suppresses motion overlays under prefers-reduced-motion (topbar still shown)', () => {
@@ -674,6 +713,68 @@ describe('ThemeExperienceLayer', () => {
     window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
     expect(AudioMock).not.toHaveBeenCalled()
     unmount()
+  })
+
+  it('plays no theme notification sound while notification sound is switched off', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: false, perCategory: { all: 'chime' } }))
+    const AudioMock = vi.fn(() => ({
+      loop: false,
+      play: () => Promise.resolve(),
+      pause() {},
+      addEventListener() {},
+    }))
+    ;(globalThis as unknown as { Audio: unknown }).Audio = AudioMock
+    setTheme({
+      assets: l2Assets({
+        audio: {
+          triggers: { notification: { src: 'audio/chime.wav', volume: 0.5 } },
+          ambient: null,
+        },
+      }),
+    })
+    const { unmount } = render(<ThemeExperienceLayer />)
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    expect(AudioMock).not.toHaveBeenCalled()
+    // Switched back on, the same notification plays the theme's sound once.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: true, perCategory: { all: 'chime' } }))
+    window.dispatchEvent(new CustomEvent('mc-notification', { detail: { kind: 'cron' } }))
+    expect(AudioMock).toHaveBeenCalledTimes(1)
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/chime.wav'))
+    unmount()
+  })
+
+  it('plays no theme message-received sound while notification sound is switched off', () => {
+    localStorage.setItem('mc-theme-consent-bikini-bottom', 'consented-v2')
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: false, perCategory: { all: 'chime' } }))
+    const AudioMock = vi.fn(() => ({
+      loop: false,
+      play: () => Promise.resolve(),
+      pause() {},
+      addEventListener() {},
+    }))
+    ;(globalThis as unknown as { Audio: unknown }).Audio = AudioMock
+    setTheme({
+      assets: l2Assets({
+        audio: {
+          triggers: { 'message-received': { src: 'audio/reply.wav', volume: 0.4 } },
+          ambient: null,
+        },
+      }),
+    })
+    const { unmount } = render(<ThemeExperienceLayer />)
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).not.toHaveBeenCalled()
+    // Switched back on, the next reply plays the theme's sound once.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ enabled: true, perCategory: { all: 'chime' } }))
+    window.dispatchEvent(new CustomEvent('mc-theme-sound', { detail: { trigger: 'message-received' } }))
+    expect(AudioMock).toHaveBeenCalledTimes(1)
+    expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/reply.wav'))
+    unmount()
+  })
+
+  it('sees the original Audio constructor after the app-event sound tests', () => {
+    expect((globalThis as unknown as { Audio: unknown }).Audio).toBe(originalAudio)
   })
 
   // ── §3.1 manifest-driven overlay placement ──
@@ -1104,6 +1205,7 @@ describe('ThemeExperienceLayer', () => {
       mockTheme = {
         theme: 'dark',
         colorTheme: 'custom-alpha-town',
+        paintedTheme: 'custom-alpha-town',
         customThemeDataMap: mapA,
         setColorTheme,
       }
@@ -1116,6 +1218,7 @@ describe('ThemeExperienceLayer', () => {
       mockTheme = {
         theme: 'dark',
         colorTheme: 'custom-beta-town',
+        paintedTheme: 'custom-beta-town',
         customThemeDataMap: mapB,
         setColorTheme,
       }

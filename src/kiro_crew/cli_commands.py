@@ -947,6 +947,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,
+        _refuse_sandboxed_app_cron_write,
         _refuse_session_approval_from_cli,
         _refuse_unsafe_app_name,
         _register_app_crons_to_scheduler,
@@ -1027,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_KEYWORD_ONLY_STALE_SPACE,
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
+        _dream_row_texts,
         _finding_store_suffix,
         _forget_shown_value,
         _import_skip_hint,
@@ -1037,6 +1039,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_cmd,
         _memory_create_store,
         _memory_dream,
+        _memory_dream_label,
         _memory_forget,
         _memory_forget_file,
         _memory_search_embedding,
@@ -1063,7 +1066,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _policy_fetch,
         _print_denied_command_summary,
         _print_policy_source,
+        _print_type_counts,
         _security,
+        _window_text,
         parse_time_selector,
     )
     from kiro_crew.cli_commands_usage import (  # noqa: F401

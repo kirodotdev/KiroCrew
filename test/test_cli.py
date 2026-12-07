@@ -308,6 +308,63 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "ssh -NL" in out
 
+    @pytest.mark.parametrize(
+        ("connection", "ssm", "expected"),
+        [
+            (None, False, None),
+            # Session Manager sets no SSH variable: a placeholder, the machine's own
+            # name and the port-forward document.
+            (
+                None,
+                True,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you reach this box on>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                    "     or Session Manager: AWS-StartPortForwardingSession"
+                    " (localPortNumber=9999, portNumber=9999)",
+                ],
+            ),
+            # A routable server address is the host the laptop reached.
+            (
+                "10.0.0.1 50000 52.10.20.30 22",
+                False,
+                ["     ssh -NL 9999:localhost:9999 52.10.20.30"],
+            ),
+            (
+                "10.0.0.1 50000 10.0.0.2 22",
+                False,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you ssh to>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                ],
+            ),
+        ],
+        ids=["local", "session-manager", "ssh-routable", "ssh-private"],
+    )
+    def test_doctor_remote_access_hint_names_a_host_the_laptop_can_reach(
+        self, monkeypatch, capsys, connection, ssm, expected
+    ):
+        import kiro_crew.cli_doctor as _doc
+        from kiro_crew.doctor_checks import services
+
+        for name in ("SSH_CONNECTION", "SSH_CLIENT"):
+            monkeypatch.delenv(name, raising=False)
+        if connection:
+            monkeypatch.setenv("SSH_CONNECTION", connection)
+        monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: ssm)
+        monkeypatch.setattr(_doc, "machine_hostname", lambda: "ip-10-0-0-2")
+        services._doctor_remote_access_hint(9999)
+        out = capsys.readouterr().out
+        if expected is None:
+            assert out == ""
+        else:
+            assert out.splitlines() == [
+                "",
+                "  💡 Remote access: Run on your LOCAL machine:",
+                *expected,
+                "     Then run: kirocrew token",
+            ]
+
     def test_doctor_slack_workspace_allowed_ok(self, tmp_path, capsys):
         """Slack configured + the bot token in the configured workspace
         allowlist -> doctor reports the workspace OK. validate_enterprise is

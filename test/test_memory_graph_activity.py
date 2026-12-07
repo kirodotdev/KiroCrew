@@ -137,6 +137,42 @@ async def test_a_recall_announces_the_stored_id_of_a_key_that_redaction_changes(
 
 
 @pytest.mark.asyncio
+async def test_a_recall_lights_only_the_rows_its_reply_kept_when_two_keys_redact_alike(
+    env, monkeypatch
+):
+    from kiro_crew.testing import synthetic_credentials
+
+    kept_key = "user." + synthetic_credentials.github_classic(seed=1)
+    dropped_key = "user." + synthetic_credentials.github_classic(seed=2)
+    keys = [kept_key, *(f"user.filler{i}" for i in range(12)), dropped_key]
+
+    async def recall(fn, *args, **kwargs):
+        # Ranked best first; the reply's budget drops whole rows off the tail.
+        rows = [
+            {"id": f"fact-{i}", "key": key, "snippet": "zebra stripes " + "x" * 240}
+            for i, key in enumerate(keys)
+        ]
+        return {"retrieval": {"facts": rows, "episodes": []}}
+
+    monkeypatch.setattr(memory_member, "run_in_embed_pool", recall)
+    announced: list[list[str]] = []
+    monkeypatch.setattr(
+        activity, "announce", lambda state, store, kind, ids: announced.append(list(ids))
+    )
+    _Sockets().attach(env.state)
+
+    response = await memory_member.api_memory_recall(
+        request(env, query={"q": "zebra stripes", "store": "default"}, owner=True)
+    )
+
+    assert response.status == 200
+    returned = {row["id"] for row in json.loads(response.text)["retrieval"]["facts"]}
+    assert "fact-0" in returned and f"fact-{len(keys) - 1}" not in returned
+    # Both keys redact to one text; only the row the reply carried may light.
+    assert announced and kept_key in announced[0] and dropped_key not in announced[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lessons_kept", [True, False])
 async def test_a_recall_lights_its_lessons_only_when_the_reply_still_carries_them(
     env, monkeypatch, lessons_kept

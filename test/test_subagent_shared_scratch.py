@@ -1214,9 +1214,6 @@ class TestEveryProcessSpawnSeamIsAccountedFor:
     # Processes that belong to no session tree: nothing spawned them on a
     # session's behalf, so there is no parent directory to share.
     _STANDALONE = {
-        "apps/builtins/code_review_sage/sage_lib/review_pool.py": (
-            "app-owned review workers; no chat session is their parent"
-        ),
         "knowledge/llm_pool.py": "knowledge-indexing helper process; no session parent",
     }
 

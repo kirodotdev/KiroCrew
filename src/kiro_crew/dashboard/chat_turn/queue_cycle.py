@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         effective_session_key,
         generate_session_summary,
         logger,
+        signout_hold_active,
         spawn_guarded_turn,
         synthesis_fire_verdict,
         teardown_hold_active,
@@ -384,7 +385,7 @@ async def _finish_queue_cycle(
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
-        if not will_synthesize and drain and slot._queue and not slot._last_turn_auth_required:
+        if not will_synthesize and drain and slot._queue and not signout_hold_active(slot):
             # A message the user sent while the fire gate read the store found
             # the turn still running and was queued behind it. Drain it as a
             # normal turn end does (`_start_next_queued_turn` keeps its own hold
@@ -466,7 +467,7 @@ async def _finish_queue_cycle(
         and state._slots.get(slot.key) is slot
         and effective_session_key(slot) == stop_session_key
         and not slot.is_closing
-        and not slot._last_turn_auth_required
+        and not signout_hold_active(slot)
     ):
         from kiro_crew.dashboard import responsive_chat
 
@@ -549,7 +550,26 @@ async def _send_chat_done(
     if payload is None:
         payload = await chat_done_payload(state, slot, continuing=continuing, ends_turn=ends_turn)
     _report_run_seconds(slot, payload)
+    _report_run_automation(slot, payload)
     state.broadcast_ws("chat_done", payload)
+
+
+def _report_run_automation(slot: _ChatSlot, payload: dict[str, Any]) -> None:
+    """Report sound provenance only on the frame that reports ``run_seconds``.
+
+    The run boundary is :func:`_report_run_seconds`'s. ``automation_started`` is
+    true only when every turn and steer was positively established as automation.
+    Missing or unknown provenance therefore fails toward the chime. The flag
+    resets at every terminal run boundary, including one with no duration field,
+    so the next run cannot inherit the prior verdict.
+    """
+    if "turn" not in payload or (payload.get("continuing") and not payload.get("needs_input")):
+        return
+    # A slot no turn or steer folded a verdict into has none to report: it chimes.
+    automation_started = getattr(slot, "_run_automation_started", False)
+    slot._run_automation_started = True
+    if "run_seconds" in payload:
+        payload["automation_started"] = automation_started
 
 
 def _report_run_seconds(slot: _ChatSlot, payload: dict[str, Any]) -> None:
@@ -910,7 +930,7 @@ async def _end_turn_tail(
     await _hand_off_queue(
         state,
         slot,
-        drain=memory_admitted and not slot._last_turn_auth_required and not setup_failed,
+        drain=memory_admitted and not signout_hold_active(slot) and not setup_failed,
         allow_automatic_successor=memory_admitted and not setup_failed,
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
@@ -977,7 +997,7 @@ async def _end_unstarted_cycle(state: DashboardState, slot: _ChatSlot) -> None:
         await _hand_off_queue(
             state,
             slot,
-            drain=memory_admitted and not slot._last_turn_auth_required,
+            drain=memory_admitted and not signout_hold_active(slot),
             allow_automatic_successor=memory_admitted,
         )
     except Exception:

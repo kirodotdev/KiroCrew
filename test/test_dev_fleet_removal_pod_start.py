@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 import kiro_crew
 from kiro_crew.apps.builtins.dev_fleet import (
@@ -332,12 +333,20 @@ asyncio.run(main(int(sys.argv[1]), sys.argv[2], sys.argv[3]))
 async def _gateway(monkeypatch):
     """The gateway's real removal-lease routes on 127.0.0.1, served by this process.
 
-    Two pieces of gateway plumbing that are not under test are stand-ins, as in
-    ``test_dev_fleet_gateway_routes.py``: the app-secret token exchange, and the token
-    middleware that marks a request carrying Dev Fleet's app token as that app.
+    Three pieces of gateway plumbing that are not under test are stand-ins, as in
+    ``test_dev_fleet_gateway_routes.py``: the app-secret token exchange, the token
+    middleware that marks a request carrying Dev Fleet's app token as that app, and the
+    read of its approved exact ``permissions.api`` entry, which needs an installed record.
     """
-    monkeypatch.setattr(gateway_routes, "is_app_enabled", lambda name: name == "dev-fleet")
-    monkeypatch.setattr(gateway_routes, "sel", lambda: MagicMock())
+    from kiro_crew.apps import core_route_grants
+    from kiro_crew.dashboard.handlers import gateway_cutover as core_routes
+
+    monkeypatch.setattr(
+        core_route_grants,
+        "app_holds_exact_entry",
+        lambda name, path: name == gateway_routes.APP_NAME and path == core_routes.LEASE_PATH,
+    )
+    monkeypatch.setattr(core_routes, "sel", lambda: MagicMock())
 
     @web.middleware
     async def stamp(request, handler):
@@ -352,7 +361,7 @@ async def _gateway(monkeypatch):
 
     app = web.Application(middlewares=[stamp])
     app.router.add_post(f"{gateway_routes.API_PREFIX}/token", token)
-    gateway_routes.register_routes(app)
+    core_routes.register(app)
     server = TestServer(app, host="127.0.0.1")
     await await_until(asyncio.ensure_future(server.start_server()), what="test server started")
     try:

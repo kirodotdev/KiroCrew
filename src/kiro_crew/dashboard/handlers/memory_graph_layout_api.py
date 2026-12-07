@@ -1,7 +1,10 @@
 """The memory graph over every memory in a store, served from its layout file.
 
-``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, or
-``{"status": "building"}`` while the first build runs.
+``GET /api/memory/graph/overview`` -- clusters, per-kind totals and bounds, and
+the ``revision`` its node pages were read at, or ``{"status": "building"}``
+while the first build runs, with ``progress``, how far that build is from 0
+to below 1, and its ``phase``, ``rows`` and, in a counted phase,
+``done``/``total``, once it wrote its status.
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list's default word search finds.
@@ -17,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import secrets
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,6 +28,7 @@ from aiohttp import web
 
 from kiro_crew import memory_edit
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
@@ -31,10 +36,12 @@ from kiro_crew.dashboard.handlers._shared import (
     vector_memory_for_store,
 )
 
-# The graph service imports numpy, so it loads on the first graph request, not
-# with the dashboard (no-new-work-on-gateway-boot-path).
+# The graph service imports numpy, so it loads on the first graph request or in
+# the memory loop's build pass after boot, not with the dashboard
+# (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
-from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
+from kiro_crew.memory_graph_progress import share
+from kiro_crew.memory_record_facets import BOX_IDS, BOX_KINDS, FacetError, parse_box, record_ref
 
 logger = logging.getLogger(__name__)
 
@@ -48,18 +55,76 @@ def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
 
     The revision is read before and after, so a rebuild adopted by another
     request mid-read is reported as :data:`LAYOUT_CHANGED`, never as either side.
+    Rows placed mid-read under the same build name the newer placement: every
+    other row kept its place. A read that names the revision it used (a box
+    count, which its hand-off reads under) keeps it.
     """
     before = graph.sidecar.revision()
     body = read()
     after = graph.sidecar.revision()
-    return {**body, "layout": before if before == after else LAYOUT_CHANGED}
+    same = before == after or (bool(before) and _build_of(before) == _build_of(after))
+    if not same:
+        return {**body, "layout": LAYOUT_CHANGED}
+    return {"layout": after, **body}
+
+
+def _build_of(revision: str) -> str:
+    """The build part of a layout revision (``built_at.positions``)."""
+    return revision.rsplit(".", 1)[0]
+
+
+#: This gateway process. A node page's label and record text come from code
+#: (``memory_graph_service.node_labels``, ``record_ref``) that an upgrade can
+#: change with the layout file untouched, so a new process reads them again once.
+_PROCESS = secrets.token_hex(4)
+
+
+def _nodes_revision(graph: Any) -> str:
+    """What a node page was read under: the layout file's counters
+    (:meth:`~kiro_crew.memory_graph_sidecar.LayoutSidecar.nodes_revision`), this
+    process, and a digest of the redaction chain's inputs besides the text
+    (:func:`kiro_crew.memory_graph_redact.exemptions`: its code and the installed
+    context's two exemption sets). A redacted label and the salted ids depend on
+    those, so a rule that masks more moves it and the browser asks again."""
+    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{_exempt_digest()}"
+
+
+def _exempt_digest() -> str:
+    """A digest of the redaction chain's inputs besides the text: a change spells
+    the salted ids differently."""
+    return hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4).hexdigest()
+
+
+def _gone(graph: Any, since: str | None) -> dict:
+    """``gone_at``, the token a later overview names its removals from, and with
+    *since* (an earlier ``gone_at``) ``gone``: the page ids, spelled as the nodes
+    route spells them, of every row that left the layout after it, or None when
+    that cannot be told (another build, process or redaction set, a token older
+    than the kept removals, or one this route did not write). The page drops a
+    gone row from every cached picture at once and reloads on None."""
+    exempt = _exempt_digest()
+    parts = (since or "").rsplit(".", 3)
+    mine = len(parts) == 4 and parts[1].isdigit() and parts[2:] == [_PROCESS, exempt]
+    built_at, removals, raws = graph.sidecar.removed_since(int(parts[1]) if mine else None)
+    if mine and parts[0] != built_at:
+        raws = None
+    body: dict = {"gone_at": f"{built_at}.{removals}.{_PROCESS}.{exempt}"}
+    if since is not None:
+        salt = graph.sidecar.id_salt() if raws else b""
+        # Through this process's redaction memory only: a forgotten row files nothing.
+        body["gone"] = (
+            None
+            if raws is None
+            else [
+                _salted(r, s, salt)
+                for r, s in zip(raws, graph_redact.redact_many([(r, None) for r in raws]))
+            ]
+        )
+    return body
 
 
 #: A graph node kind -> the Memories list's record kind for the same row.
 _RECORD_KIND = {"episode": "episode", "fact": "fact", "lesson": "directive"}
-
-#: Most search matches one reply carries; ``total`` still counts all of them.
-SEARCH_CAP = 50_000
 
 
 def _redacted(text: str, cut: int | None = None) -> str:
@@ -106,8 +171,9 @@ def _kinds(request: web.Request) -> list[str] | None:
     return kinds or None
 
 
-async def _ready_graph(request: web.Request):
-    """``(graph, tier, status)`` for the store the request names, or a refusal."""
+async def _ready_graph(request: web.Request, force: bool = False):
+    """``(graph, tier, status)`` for the store the request names, or a refusal;
+    *force* asks the layout for a reconcile whatever the store's stamps say."""
     state = request.app["state"]
     store, denial = await resolve_requested_memory_store(request, state, "graph.read")
     if denial is not None:
@@ -126,7 +192,7 @@ async def _ready_graph(request: web.Request):
 
     graph = graph_for(Path(db_path))
     try:
-        status = await asyncio.to_thread(graph.refresh, tier)
+        status = await asyncio.to_thread(graph.refresh, tier, force=force)
     except (OSError, sqlite3.Error):
         logger.exception("memory graph: layout refresh failed for %s", db_path)
         return None, None, None, _unavailable()
@@ -134,18 +200,45 @@ async def _ready_graph(request: web.Request):
 
 
 async def api_memory_graph_overview(request: web.Request) -> web.Response:
-    graph, _tier, status, refusal = await _ready_graph(request)
+    # ``reconcile=1`` (Refresh, and the tab's periodic full re-read) reconciles
+    # the layout whatever the store's stamps say, rate-limited per store; any
+    # other value is the plain poll.
+    force = request.query.get("reconcile") == "1"
+    graph, _tier, status, refusal = await _ready_graph(request, force=force)
     if refusal is not None:
         return refusal
     if status != STATUS_READY:
-        return web.json_response({"status": status})
+        # How far the running build is, as one share from 0 to below 1
+        # (memory_graph_progress.share), or nothing before the build's first write.
+        # Beside it, what the status file says (a phase id, the row count and a
+        # counted phase's done/total: numbers only), for the tab's stage list.
+        state = await asyncio.to_thread(graph.build_progress)
+        done = share(state)
+        return web.json_response(
+            {"status": status} if done is None else {"status": status, "progress": done, **state}
+        )
+
+    since = request.query.get("gone_since")
 
     def read() -> dict:
+        # First, so a row that leaves while the rest is read is named next time.
+        gone = _gone(graph, since)
         clusters = graph.sidecar.clusters()
         for c in clusters:
             if c["label"] is not None:
                 c["label"] = _redact_memory_field(c["label"])
-        return {"status": STATUS_READY, "clusters": clusters, **graph.sidecar.summary()}
+        # ``revision`` moves whenever a node page could differ, so the browser
+        # reads its memories again only when it does. It is read before the
+        # summary: a row placed in between then shows as a newer revision at
+        # the next poll, instead of new-revision counters over the old bounds.
+        revision = _nodes_revision(graph)
+        return {
+            "status": STATUS_READY,
+            "clusters": clusters,
+            **graph.sidecar.summary(),
+            "revision": revision,
+            **gone,
+        }
 
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
 
@@ -225,20 +318,19 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
 
     def read() -> dict:
-        ranked = sorted(scores, key=lambda i: -scores[i])
-        at = graph.sidecar.placed(ranked, kinds)
+        ranked, at = selection.placed_matches(graph, scores, kinds)
         matches = [
             {"id": i, "x": at[i][0], "y": at[i][1], "cluster": at[i][2], "score": scores[i]}
             for i in ranked
-            if i in at
         ]
         # Only the id is text; the numbers and the cluster index carry none.
         salt = graph.sidecar.id_salt()
-        for m in matches[:SEARCH_CAP]:
+        # ``total`` still counts every match; one reply carries the first SEARCH_CAP.
+        for m in matches[: selection.SEARCH_CAP]:
             m["id"] = _graph_id(m["id"], salt)
         return {
             "status": STATUS_READY,
-            "matches": matches[:SEARCH_CAP],
+            "matches": matches[: selection.SEARCH_CAP],
             "total": len(matches),
             "meaning": meaning,
         }
@@ -260,11 +352,17 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
         return web.json_response({"status": status, "count": 0})
 
     def read() -> dict:
-        ids = graph.sidecar.ids_in_box(box, kinds)
-        if q:
-            matches = set(memory_edit.matching_scores(tier, {"q": q})[0])
-            ids = [node_id for node_id in ids if node_id in matches]
-        return {"status": STATUS_READY, "count": len(ids)}
+        # The box as every other reader resolves it (``memory_edit._with_box``): the
+        # list it hands off to and a Copy of it take this same set.
+        filters = {
+            "box": list(box),
+            "box_layout": graph.sidecar.revision(),
+            "box_kinds": kinds or [],
+        }
+        ids = memory_edit._with_box(tier, filters, q)[BOX_IDS]
+        # The count names the revision it was counted at: its hand-off reads the
+        # box at exactly that one, and refuses it once a placement moved it.
+        return {"status": STATUS_READY, "count": len(ids), "layout": filters["box_layout"]}
 
     try:
         return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))

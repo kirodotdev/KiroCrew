@@ -228,15 +228,13 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "slot is closing", "code": "slot_closing"}, status=409
             )
-        from kiro_crew import crew_pause
+        from kiro_crew import bot_pause, crew_pause
 
         if crew_pause.holds_slot(slot):
             # Nothing is truncated: a rewind whose replacement turn cannot run
             # while the crew is paused would leave a rewritten chat unanswered.
-            return web.json_response(
-                {"error": "this crew is paused; resume it from the Board", "code": "crew_paused"},
-                status=409,
-            )
+            text = bot_pause.paused_text(slot, "turn")
+            return web.json_response({"error": text, "code": "crew_paused"}, status=409)
         if not kiro_turn:
             signed_out = refuse_rerun_after_signed_out_turn(slot)
             if signed_out is not None:

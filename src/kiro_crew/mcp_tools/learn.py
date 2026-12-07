@@ -18,22 +18,30 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
 from kiro_crew.lesson_validation import LESSON_REFUSED_AT_CAPACITY
-from kiro_crew.mcp_tools.catalog.learn import (  # noqa: F401
-    schemas,
-)
+from kiro_crew.mcp_tools.catalog.learn import schemas  # noqa: F401
 from kiro_crew.validation import MAX_RESPONSE_LEN
+
+_FILTERS_REFUSED = "Error: kind, since, until and as_of apply to mode=auto only"
+
+
+def _filtered(args: dict[str, Any]) -> bool:
+    """Whether *args* carry a recall filter, which only ``mode: auto`` takes."""
+    return any(args.get(name) not in (None, "") for name in ("kind", "since", "until", "as_of"))
 
 
 def memory_recall(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.memory_recall import recall_json
     from kiro_crew.memory_recall_filters import parse_filters
 
+    if args.get("mode") == "open":
+        return _memory_open(args)
     query = args.get("query")
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
@@ -43,14 +51,60 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if not session:
         return refusal
     params = {"q": query.strip()}
+    mode = args.get("mode") or "auto"
+    if mode != "auto":
+        # The other modes answer with one bounded text the route already built.
+        params["mode"] = str(mode)
+        if _filtered(args):
+            return _FILTERS_REFUSED
+        result, seconds = _timed_recall(params, session)
+        took = TOOK.format(seconds)
+        if not isinstance(result, dict) or not isinstance(result.get("context"), str):
+            error = result.get("error") if isinstance(result, dict) else None
+            return f"Error: {error or 'memory recall failed'}\n{took}"
+        return f"{result['context']}\n{took}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
-    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    result, seconds = _timed_recall(params, session)
+    if isinstance(result, dict):
+        # A field of the document, so the reply stays one JSON value and the
+        # field is counted against the reply's size like the rest of it.
+        result["took_seconds"] = round(seconds, 1)
     text = recall_json(
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
     return f"{text}\n{warning}" if warning else text
+
+
+TOOK = "Took {:.1f} s."
+_monotonic = time.monotonic
+
+
+def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
+    """The gateway's answer, and how many seconds the caller waited for it (the
+    time the request spent queued included)."""
+    started = _monotonic()
+    result = mcp_core._get("/api/memory/recall?" + urlencode(params), session_key=session)
+    return result, _monotonic() - started
+
+
+def _memory_open(args: dict[str, Any]) -> str:
+    """``memory_recall`` ``mode: open``: one memory and the turns it was recorded from."""
+    from kiro_crew.memory_recall_open_render import render_open
+
+    record_id = args.get("id")
+    if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
+        return "Error: open needs the id of one memory, as shown in [memory:<id>]"
+    if _filtered(args):
+        return _FILTERS_REFUSED
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: memory recall requires an established session"
+    )
+    if not session:
+        return refusal
+    result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
+    return f"{render_open(result)}\n{TOOK.format(seconds)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an
@@ -112,6 +166,30 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
     if applies:
         payload["applies"] = applies
     d = mcp_core._post("/api/lessons", payload)
+    return _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+
+
+_AUTO_PIN_NOTES = {
+    "pinned": " Pinned to this chat: a person taught it here, so it is sent again after "
+    "every compaction.",
+    "already_pinned": " It was already pinned to this chat.",
+}
+
+
+def _with_pin_note(d: Any, reply: str) -> str:
+    """*reply* with what pinning a lesson a person taught did, when the route asked.
+
+    The route asks only on a turn a person sent, with pinned memory on; ``pin`` is
+    absent otherwise, and so is the note.
+    """
+    pin = d.get("pin") if isinstance(d, dict) else None
+    if not isinstance(pin, str) or not pin:
+        return reply
+    return reply + _AUTO_PIN_NOTES.get(pin, f" Saved, but not pinned to this chat ({pin}).")
+
+
+def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
+    """The ``learn_add`` answer for the lessons route's reply *d*."""
     err_val = d.get("error")
     if err_val:
         # The gateway's 400 ``missing_session_key`` is the same missing identity
@@ -651,10 +729,249 @@ def learn_update(name: str, args: dict[str, Any]) -> str:
     return reply.format(**payload)
 
 
+#: What ``pinned_memory`` answers for each refusal the route names.
+_PIN_REFUSALS = {
+    "off": "Pinned memory is off (memory.pinned_memory).",
+    "restricted_session": "Pinned memory cannot be changed in this session mode.",
+    "unsupported_chat": (
+        "Pinned memory is not available in this chat: it works in ordinary chats and "
+        "bot chats, not in scheduled or other automated sessions. Use an ordinary chat."
+    ),
+    "channel_chat": (
+        "Pinned memory is not available in a chat connected to Slack or another channel. "
+        "Use an ordinary chat."
+    ),
+    "binding_unknown": (
+        "Nothing changed: this chat's memory store cannot be confirmed, so pinned memory "
+        "is not available here. Use an ordinary chat."
+    ),
+    "no_identity": (
+        "Nothing pinned: this memory store is too old to keep pins. Use an ordinary chat."
+    ),
+    "store_unavailable": "Nothing changed: this chat's memory store is not available right now.",
+    "store_changed": (
+        "Nothing changed: the pins were taken while this chat used another memory store. "
+        "Unpin them first: op=list shows their kind and id."
+    ),
+    "store_mismatch": (
+        "Nothing changed: this chat's saved memory binding and its session disagree on "
+        "which memory it uses, so pinned memory is not available here. Pins already "
+        "listed can still be unpinned."
+    ),
+    "provider_memory": (
+        "Pinned memory is not available in this chat: another memory provider serves " "its memory."
+    ),
+    "no_transcript": (
+        "Nothing changed: this chat has no saved transcript that can keep pins (none yet, "
+        "or one in an old format). Use an ordinary chat."
+    ),
+    "not_in_bot_memory": (
+        "Nothing pinned: that memory is not in this bot's memory. If it is a Global "
+        "memory, copy it into this bot's memory first, then pin the copy."
+    ),
+    "already_pinned": "That memory is already pinned.",
+    "pins_full": (
+        "Nothing pinned: this chat holds as many pins as its saved transcript can keep. "
+        "Unpin the ones it no longer needs first (op=list shows them, op=unpin removes one)."
+    ),
+    "not_live": (
+        "Nothing pinned: no memory with that kind and id is live in this chat's memory. "
+        "Use the id the Memory page or memory_recall shows."
+    ),
+    "not_pinned": "That memory is not pinned. List the pins with op=list.",
+    "not_your_worker": (
+        "Refused: chat must be a chat this chat started with session_create, using the "
+        "same memory."
+    ),
+    "pinned_by_starter": (
+        "Refused: the chat that started this one pinned that memory. Only that chat can "
+        "unpin it, or you on a turn the person sent asking you to."
+    ),
+    "not_saved": (
+        "Nothing changed: the chat's saved transcript could not be updated (it may have "
+        "been deleted, or another change landed first). Try again."
+    ),
+    "writes_off": "Nothing saved or pinned: persistent memory writes are turned off.",
+    "already_saved": (
+        "Nothing saved or pinned: a memory like this one already exists. Find its id "
+        "with memory_recall, then pin it with op=pin."
+    ),
+    "not_remembered": "Nothing pinned: the memory store did not save it ({detail}).",
+    "saved_not_pinned": (
+        "Saved as {kind} {id}, but not pinned ({detail}). It is in memory now; pin it "
+        "later with op=pin, or remove it if it was only meant for this chat."
+    ),
+}
+
+
+def _pin_answer(op: Any, d: dict[str, Any]) -> str:
+    """The tool's text for one route answer *d* to *op*."""
+    if not isinstance(d, dict):
+        return "Error: the gateway did not answer."
+    if d.get("error"):
+        return f"Error: {d['error']}"
+    if d.get("ok") is not True:
+        reason = str(d.get("reason") or "")
+        text = _PIN_REFUSALS.get(reason, f"Refused: {reason or 'unknown reason'}")
+        return text.format(
+            detail=str(d.get("detail") or "refused"),
+            kind=str(d.get("kind") or ""),
+            id=str(d.get("id") or ""),
+        )
+    if op == "list":
+        rows = d.get("pins") or []
+        listed = (
+            "\n".join(
+                f"[{row.get('kind')} {row.get('id')}] "
+                + (str(row.get("text") or "") if row.get("live") else "(no longer live)")
+                for row in rows
+            )
+            if rows
+            else "Nothing is pinned in this chat."
+        )
+        upkeep = _upkeep_lines(d.get("upkeep"))
+        return listed + ("\n\n" + upkeep if upkeep else "")
+    if d.get("outcome") == "pinned":
+        before = "Already saved, so nothing new was saved. " if d.get("existing") else ""
+        after = (
+            " Your pins on that chat no longer all fit what one block sends; unpin the "
+            "ones it no longer needs."
+            if d.get("fits") is False
+            else ""
+        )
+        return f"{before}Pinned {d.get('kind')} {d.get('id')}.{after}"
+    return "Unpinned."
+
+
+def _lesson_rule_max() -> int:
+    """The longest rule the lessons route accepts, read from its own schema."""
+    from kiro_crew.validation import LEARN_ADD_SCHEMA
+
+    return next(f.max_len for f in LEARN_ADD_SCHEMA.fields if f.name == "rule")
+
+
+def _upkeep_lines(upkeep: Any) -> str:
+    """The ``list`` answer's upkeep part: the block's size against what one block sends."""
+    if not isinstance(upkeep, dict):
+        return ""
+    chars, total = upkeep.get("chars"), upkeep.get("total")
+    if isinstance(chars, int) and isinstance(total, int) and total:
+        return f"Block: {chars:,} of {total:,} characters ({chars * 100 // total}%)."
+    return ""
+
+
+def _remember_lesson_and_pin(sk: str, content: str) -> str:
+    """Save *content* as a lesson through the lessons route, then pin the lesson it landed on.
+
+    The pin route checks every refusal first (``ready``), so nothing is written when the
+    pin would be refused. The caller checked the memory-writes governance, as
+    ``learn_add`` checks it.
+    """
+    body = {"op": "remember_and_pin", "kind": "directive", "content": content}
+    ready = mcp_core._post("/api/pinned-memory", body, session_key=sk)
+    if not isinstance(ready, dict) or ready.get("outcome") != "ready":
+        return _pin_answer("remember_and_pin", ready)
+    lesson = {"rule": content, "scope": "global", "pin_follows": True}
+    saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
+    if not isinstance(saved, dict):
+        return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
+    lost = _replaced_note(saved) + _swept_warning(saved)
+    if saved.get("transport_error"):
+        return (
+            "Nothing pinned: the lesson may still be saved. Check learn_list before retrying."
+            + lost
+        )
+    if saved.get("error"):
+        return f"Nothing pinned: the lesson was not saved ({saved['error']})." + lost
+    if saved.get("ok") is not True:
+        return (
+            f"Nothing pinned: the lesson was not saved ({saved.get('outcome') or 'refused'})."
+            + lost
+        )
+    key = saved.get("key")
+    if not isinstance(key, str) or not key:
+        # The lessons file has no record id to pin.
+        return (
+            "Saved as a lesson, but it cannot be pinned: this memory keeps lessons in a "
+            "file with no id to pin." + lost
+        )
+    d = mcp_core._post(
+        "/api/pinned-memory", {"op": "pin", "kind": "directive", "id": key}, session_key=sk
+    )
+    if not isinstance(d, dict) or d.get("ok") is not True:
+        # The lesson is saved whatever this answer is, so its key is never lost to an
+        # error from the pin request.
+        failed = d if isinstance(d, dict) else {}
+        detail = str(failed.get("reason") or failed.get("error") or "the gateway did not answer")
+        d = {
+            "ok": False,
+            "reason": "saved_not_pinned",
+            "kind": "directive",
+            "id": key,
+            "detail": detail,
+        }
+    return _pin_answer("pin", d) + lost
+
+
+def _replaced_note(saved: dict[str, Any]) -> str:
+    """The lessons the save removed, named in full, as ``learn_add`` names them."""
+    raw = saved.get("superseded")
+    dropped = [x for x in raw if isinstance(x, str) and x.strip()] if isinstance(raw, list) else []
+    if not dropped:
+        return ""
+    shown = "".join(f"\n  - {x}" for x in dropped)
+    return (
+        f"\n\nWARNING -- saving this lesson REMOVED {len(dropped)} stored "
+        f"lesson{'s' if len(dropped) != 1 else ''} it contains or overlaps:{shown}\n"
+        "Tell the user which ones were dropped."
+    )
+
+
+def pinned_memory(name: str, args: dict[str, Any]) -> str:
+    sk, err = mcp_core.require_strict_session_key(
+        "Refused: this session's identity could not be verified strictly, so its "
+        "pinned memory cannot be read or changed. Sub-agents have none of their own."
+    )
+    if err:
+        return err
+    op = args.get("op")
+    if "chat" in args and op == "remember_and_pin":
+        # Refused before any save: the content would land in this chat, not the other.
+        return (
+            "Error: remember_and_pin does not take chat. Save the memory in this chat, "
+            "then pin it on the other chat with op=pin."
+        )
+    if op == "remember_and_pin":
+        _gov_mem = mcp_core._vet_memory_writes_governance(sk, "pinned_memory")
+        if _gov_mem:
+            return f"Error: {_gov_mem}"
+        if args.get("kind") == "directive":
+            content = _strip_wrapper_tags(args.get("content", ""))
+            if not content:
+                return "Error: content is required"
+            rule_max = _lesson_rule_max()
+            if not rule_max or len(content) <= rule_max:
+                return _remember_lesson_and_pin(sk, content)
+            # A lesson rule is kept short because lessons reach every chat's
+            # context; a pin is sent whole to this chat only, so a longer
+            # directive is saved as a fact and pinned instead of refused.
+            body = {"op": "remember_and_pin", "kind": "fact", "content": content}
+            answer = _pin_answer(op, mcp_core._post("/api/pinned-memory", body, session_key=sk))
+            if answer.startswith("Pinned"):
+                return (
+                    f"Saved as a fact, because it is longer than the {rule_max} "
+                    f"characters a lesson holds. {answer}"
+                )
+            return answer
+    payload = {k: args[k] for k in ("op", "kind", "id", "content", "chat") if k in args}
+    return _pin_answer(op, mcp_core._post("/api/pinned-memory", payload, session_key=sk))
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "memory_recall": memory_recall,
     "learn_add": learn_add,
     "learn_list": learn_list,
     "learn_remove": learn_remove,
     "learn_update": learn_update,
+    "pinned_memory": pinned_memory,
 }

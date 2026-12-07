@@ -1,5 +1,6 @@
 /**
- * While remote crews are off, the `['instances']` read is asked once.
+ * While remote crews are off, the `['instances']` read is asked once; the
+ * viewport's poll also stops for a caller the list refuses (`owner_only`).
  *
  * `/api/instances` answers `403 {"code":"instances_disabled"}` and writes a
  * denied row to the security event log on every ask. The viewport's poll, the
@@ -107,5 +108,19 @@ describe('the instances read while the feature is off', () => {
     focusWindow()
     await elapse(0)
     expect(list).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('the instances read a caller is refused (owner_only, a Shared Crew teammate)', () => {
+  it('is not polled while the list refuses this caller', async () => {
+    list.mockImplementation(async () => {
+      throw new ApiError(403, 'owner authorization required', JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }))
+    })
+    mount()
+    await elapse(2_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    await elapse(POLL_MS)
+    await elapse(POLL_MS)
+    expect(list).toHaveBeenCalledTimes(1)
   })
 })

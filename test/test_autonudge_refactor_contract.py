@@ -262,6 +262,8 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_write_state": ("method", "b02c548f23ec"),
     "add": ("method+async", "85b1ff9d88ec"),
     "add_monitor": ("method+async", "cce6b5b1161a"),
+    # Credits a suspend or a wall-clock step back to a watch's budget under the lock.
+    "align_monitor_budget_clock": ("method+async", "250fc074e6a3"),
     "apply_monitor_probe": ("method+async", "50806bdda985"),
     "clear_terminal_monitor": ("method+async", "82db71923663"),
     "commit_monitor_replacement": ("method", "f7956b1e6531"),
@@ -1210,6 +1212,7 @@ _BINDINGS = {
     "_apply_staged_monitor": "monitor_records",
     "_persist_staged_monitor_locked": "monitor_records",
     "apply_monitor_probe": "monitor_records",
+    "align_monitor_budget_clock": "monitor_records",
     "stop_monitor_if_budget_exhausted": "monitor_records",
     "_set_monitor_deadline": "monitor_records",
     "stop_monitor": "monitor_records",

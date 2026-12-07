@@ -59,6 +59,10 @@ _PATCHED_WITHOUT_A_GLOBAL_READ = {
     # Imported inside the update paths that use it, never bound on the facade: the
     # one patch is ``create=True`` and asserts the method-local import wins.
     "respawn_executable": "method-local import; the patch creates the name",
+    # ``cli_server.run_gateway`` imports it from the facade when the gateway starts,
+    # so the CLI never loads the gateway process; test_cli_server_import_weight.py
+    # patches it here to check that call-time import forwards to it.
+    "run_gateway": "read by cli_server.run_gateway's call-time import from the facade",
 }
 
 

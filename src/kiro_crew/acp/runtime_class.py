@@ -174,6 +174,8 @@ class AcpRuntime:
     session_activity_at = _rt_registry.session_activity_at
     unregister_session = _rt_registry.unregister_session
     mark_turn_active = _rt_registry.mark_turn_active
+    session_prompt_unanswered = _rt_registry.session_prompt_unanswered
+    forget_routed_request = _rt_registry.forget_routed_request
     terminate_session = _rt_registry.terminate_session
     evict_session = _rt_registry.evict_session
     can_release = _rt_registry.can_release
@@ -410,6 +412,10 @@ class AcpRuntime:
         # declared ``secretStorage`` (``agent.kas_persist_mcp_sign_in``); None
         # otherwise, and those requests then get -32601. Set at each handshake.
         self._mcp_secret_server: kas_secret_storage.SecretStorageServer | None = None
+        # Whether this process's handshake declared ``mcpApps`` (``kas_mcp_apps``),
+        # so its engine names MCP Apps and takes ``_kiro/mcp/callTool``. Set at each
+        # handshake.
+        self._mcp_apps_declared = False
         # Per MCP OAuth client (url, client id), the digest (never the value) of the
         # last secret this process's engine took through ``setClientSecret``
         # (``kas_client_secret``). Reset at each handshake.
@@ -444,6 +450,9 @@ class AcpRuntime:
         # Per session, the hook offered its consent frame before it is queued, so
         # a link that lands between turns reaches the chat -- see set_mcp_consent_hook.
         self._mcp_consent_hooks: dict[str, Callable[[JsonRpcMessage], bool]] = {}
+        # Per (session, app tool call), the route that takes the elicitations an
+        # MCP App view's calls raise off the queue -- see AppChannel.ask_route.
+        self._mcp_app_ask_routes: dict[tuple[str, str], Callable[[JsonRpcMessage], None]] = {}
         if model is not None:
             if not MODEL_ID_RE.fullmatch(model):
                 raise ValueError(
@@ -615,6 +624,8 @@ class AcpRuntime:
         # Maps req_id → sessionId for responses that should be routed to a session queue
         # (e.g. session/prompt response signals turn completion and must reach the session)
         self._routed_requests: dict[int, str] = {}
+        # The routed ids that are ``session/prompt`` requests (runtime_wire.send_request).
+        self._prompt_request_ids: set[int] = set()
         self._session_queues: dict[str, asyncio.Queue[JsonRpcMessage | None]] = {}
         # Whether the host's MCP connect queue is moving, across every session
         # on this process. Fed by the reader loop; read by the managed-readiness

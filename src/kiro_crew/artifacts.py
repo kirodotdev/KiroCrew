@@ -18,7 +18,8 @@ point the oldest are pruned.
 
 Security
 ~~~~~~~~
-- Slugs are validated against ``_SLUG_RE`` to block path-traversal attempts.
+- Slugs are validated against the store's slug grammar (``artifact_store.rules._SLUG_RE``)
+  to block path-traversal attempts.
 - All filesystem writes go through ``Path.resolve()`` + a parent-directory
   check to prevent escapes.
 - The sensitive-path fence is queried before any read/write, so the store
@@ -85,6 +86,7 @@ from typing import Iterable as _Iterable
 from typing import List as _List
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import artifacts_canvas_assets as _artifacts_canvas_assets
 from kiro_crew import artifacts_comments as _artifacts_comments
 from kiro_crew import artifacts_disk as _artifacts_disk
 from kiro_crew import artifacts_scans as _artifacts_scans
@@ -223,7 +225,6 @@ _FORWARDS: dict[str, str] = {
     "_HTML_SNIFF_MARKERS": "kiro_crew.artifact_store.rules",
     "_MD_HEADING_RE": "kiro_crew.artifact_store.rules",
     "_SLUG_NORMALIZE_RE": "kiro_crew.artifact_store.rules",
-    "_SLUG_RE": "kiro_crew.artifact_store.rules",
     "_SVG_ROOT_RE": "kiro_crew.artifact_store.rules",
     "_strip_session_scope": "kiro_crew.artifact_store.rules",
 }
@@ -561,6 +562,17 @@ class ArtifactStore:
                 meta.live_dirty = True
             return meta
 
+    def get_meta(self, slug: str) -> Artifact:
+        """Return an artifact's record without its content, and write nothing.
+
+        For a caller that must decide whether it may read an artifact before any of
+        it is opened: unlike :meth:`get` it reads no body and no linked file, and
+        backfills no event log.
+        """
+        slug = _validate_slug(slug)
+        with self._lock:
+            return self._load_meta(slug)
+
     # The live ``source_path`` pointer: ``kiro_crew.artifacts_source_link``.
     allowed_source_roots = _artifacts_source_link.allowed_source_roots
     _try_read_source_path = _artifacts_source_link._try_read_source_path
@@ -627,6 +639,8 @@ class ArtifactStore:
     _is_sweepable_auto_widget = _artifacts_scans._is_sweepable_auto_widget
     prune_auto_widgets = _artifacts_scans.prune_auto_widgets
     migrate_kinds = _artifacts_scans.migrate_kinds
+    add_canvas_asset = _artifacts_canvas_assets.add_canvas_asset
+    read_canvas_asset = _artifacts_canvas_assets.read_canvas_asset
     find_by_artifact_id = _artifacts_scans.find_by_artifact_id
     artifact_index_key = staticmethod(_artifacts_scans.artifact_index_key)
     index_by_artifact_id = _artifacts_scans.index_by_artifact_id
@@ -1074,6 +1088,7 @@ def get_default_folder_store() -> "ArtifactFolderStore":
 #: The store's owner modules, lowest layer first.
 _OWNERS: tuple[str, ...] = (
     "kiro_crew.artifacts_disk",
+    "kiro_crew.artifacts_canvas_assets",
     "kiro_crew.artifacts_source_link",
     "kiro_crew.artifacts_comments",
     "kiro_crew.artifacts_scans",
@@ -1122,7 +1137,6 @@ if TYPE_CHECKING:  # every forwarded name, for type checkers and IDEs
         _HTML_SNIFF_MARKERS,
         _MD_HEADING_RE,
         _SLUG_NORMALIZE_RE,
-        _SLUG_RE,
         _SVG_ROOT_RE,
         ALLOWED_KINDS,
         ALLOWED_SOURCES,

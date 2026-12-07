@@ -712,6 +712,8 @@ def _listed(raw: Any) -> Iterable[Any]:
 
 #: No block was built: no mark, no server spelled out.
 _UNTOLD: tuple[str, frozenset[str]] = ("", frozenset())
+#: No block was built: no text to find in a prompt, nothing to build again.
+_NO_BLOCK: tuple[str, Callable[[], str] | None] = ("", None)
 
 
 @dataclass
@@ -726,6 +728,10 @@ class McpSessionReport:
     #: Empty means Kiro Crew injected none — NOT that the session has none, since
     #: the backend also starts the agent spec's own servers.
     configured: tuple[str, ...] = ()
+    #: The names on the session's ``mcpServers`` wire array that are gateway stubs:
+    #: servers gatewayd connects, whose MCP Apps the gateway renders. Uncut. Set by
+    #: the runtime as each attempt opens (``kas_mcp_apps.gateway_stub_names``).
+    gateway_stub_names: frozenset[str] = frozenset()
     #: Agent-spec ``@server`` refs that named no server in Crew's projection for
     #: this session, as :mod:`kiro_crew.acp.mcp_ref_guard` found them. Crew's
     #: projection delivers none of them; the harness may still mount a same-named
@@ -838,6 +844,11 @@ class McpSessionReport:
     #: (``session_handle_mcp.turn_is_told``). One value, so a reader never sees
     #: half of it.
     turn_told: tuple[str, frozenset[str]] = _UNTOLD
+    #: The last built ``[MCP SERVERS]`` block as its prompt carries it, and the
+    #: call that builds it again from the states as they are then
+    #: (:meth:`note_turn_block`). Read when a prompt is written
+    #: (``mcp_block_refresh.refresh``). One value, so a reader never sees half of it.
+    turn_block: tuple[str, Callable[[], str] | None] = _NO_BLOCK
     #: Set each time a folded frame changed this report, for a waiter that must
     #: read no queue (``session_handle_mcp.hold_untold_first_turn`` makes it).
     moved: asyncio.Event | None = None
@@ -916,6 +927,7 @@ class McpSessionReport:
         self._heard = False
         self.left_to_turn, self.left_omitted = (), 0
         self.turn_told = _UNTOLD
+        self.turn_block = _NO_BLOCK
         self._reported.clear()
         self._host_disabled.clear()
         self._host_pending.clear()
@@ -1161,6 +1173,10 @@ class McpSessionReport:
     def note_turn_told(self, mark: str, named: Iterable[str]) -> None:
         """A block marked *mark* spells out the servers *named* as still starting."""
         self.turn_told = (mark, frozenset(named))
+
+    def note_turn_block(self, block: str, again: Callable[[], str]) -> None:
+        """A turn's context carries *block*; *again* builds it from the states as they are then."""
+        self.turn_block = (block, again)
 
     def fold_frame(self, msg: JsonRpcMessage) -> bool:
         """Fold in one frame this session OWNS, as it arrives. True when the report changed.

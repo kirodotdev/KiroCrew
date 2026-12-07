@@ -118,6 +118,11 @@ The app clones into its own scratch directory and immediately **disables push** 
 clone (both the fetch and push URLs are neutralized). It then re-checks this before every
 run and refuses to start if the check does not hold.
 
+When `gh` or `glab` is set to use SSH (its `git_protocol` is `ssh`), the clone goes over
+SSH. If SSH refuses every key or cannot verify the host key, the app tries the HTTPS
+address of the same repository once. When both fail, the error names each transport and
+what it said.
+
 Two refusals you may hit, both deliberate:
 
 * **An unsupported-host refusal** — the host list is an allowlist, not a denylist.

@@ -18,6 +18,7 @@ import ctypes.util
 import functools
 import importlib
 import logging
+import struct
 import subprocess
 import threading
 import time
@@ -292,6 +293,88 @@ setattr(  # noqa: B010 -- binds a name below this layer without adding one here
     "_adopt_job",
     adopt_windows_tree_job,
 )
+
+
+#: ``JOBOBJECTINFOCLASS.JobObjectBasicProcessIdList``.
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
+#: ``ERROR_MORE_DATA``: the pid list outgrew the buffer.
+_ERROR_MORE_DATA = 234
+#: The pids a first read of a job's member list makes room for.
+_JOB_MEMBER_READ_CAPACITY = 64
+
+
+def _query_job_member_pids(job: int, capacity: int) -> tuple[int, list[int]] | None:
+    """``(NumberOfAssignedProcesses, the listed pids)`` of *job*, or None on a failure.
+
+    ``JOBOBJECT_BASIC_PROCESS_ID_LIST`` is two DWORD counts then ``ULONG_PTR``
+    pids, read off a raw buffer: its pid array has no fixed length. A buffer too
+    small for every member still fills the counts (``ERROR_MORE_DATA``).
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    pid_size = ctypes.sizeof(ctypes.c_size_t)
+    header = 2 * ctypes.sizeof(wintypes.DWORD)
+    buffer = ctypes.create_string_buffer(header + capacity * pid_size)
+    ok = kernel32.QueryInformationJobObject(
+        wintypes.HANDLE(job),
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+        buffer,
+        len(buffer),
+        None,
+    )
+    if not ok and _windows_last_error() != _ERROR_MORE_DATA:
+        return None
+    assigned, listed = struct.unpack_from("=II", buffer, 0)
+    listed = min(listed, capacity)
+    return assigned, list(
+        struct.unpack_from(f"={listed}{'Q' if pid_size == 8 else 'I'}", buffer, header)
+    )
+
+
+def windows_tree_job_member_pids(root_pid: int) -> list[int] | None:
+    """The live members of the Job object the admitted tree pinned at *root_pid* keeps.
+
+    Every process the root starts joins its job and stays in it after its parent
+    exits, where the parent-PID walk cannot reach it. None when no admitted,
+    unretired tree pins *root_pid*, when that tree keeps no job (its ceiling was
+    not applied), when the list read is incomplete, or on any Win32 failure.
+
+    The registry lock is held across the lookup AND the query: retirement swaps
+    the job out under that lock and closes it after, so a handle copied out of
+    the lock could be closed and reused by then. ``state.lock`` is never taken
+    (its order is ``state.lock`` before the registry lock).
+    """
+    if not IS_WINDOWS or type(root_pid) is not int or root_pid <= 1:
+        return None
+    with _PENDING_WINDOWS_TREE_CLEANUPS_LOCK:
+        job = next(
+            (
+                state.job
+                for state in _WINDOWS_TREE_ADMISSIONS
+                if state.root_pid == root_pid and root_pid in state.handles and not state.retired
+            ),
+            None,
+        )
+        if job is None:
+            return None
+        try:
+            read = _query_job_member_pids(job, _JOB_MEMBER_READ_CAPACITY)
+            if read is not None and read[0] > len(read[1]):
+                # The buffer held fewer pids than the job has: one retry, sized to it.
+                read = _query_job_member_pids(job, read[0] + _JOB_MEMBER_READ_CAPACITY)
+        except Exception:
+            logger.debug("Job member read failed for root pid %d", root_pid, exc_info=True)
+            return None
+    if read is None or read[0] != len(read[1]):
+        return None
+    return read[1]
 
 
 def _terminate_windows_tree_job(job: int) -> None:

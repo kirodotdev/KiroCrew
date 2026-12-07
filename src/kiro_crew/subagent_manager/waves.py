@@ -423,6 +423,66 @@ class WaveDigestCoordinator(ManagerComponent):
                 # hold aged with no report in flight: force the flush below
             self._force_digest_flush_for(hold)
 
+    def arm_digest_hold_deadline_impl(self, info: SubagentInfo) -> None:
+        """Run the hold-deadline sweep once the hold on *info* reaches its deadline.
+
+        The completion consumer calls this when it holds a finished member and has
+        stamped its ``_digest_held_at``. The reaper sweeps once every
+        ``_REAPER_INTERVAL``, so on its own a held result waited for the deadline
+        plus up to one interval, and more when a tick ran long. This one-shot timer
+        runs the same sweep at the deadline; the reaper's stays the backstop, as it
+        is for the task queue's wait deadlines. A member whose chunk already fired
+        has its stamp cleared, so its timer sweeps nothing. Each pending timer sits
+        in ``_digest_hold_timers`` until it fires, so ``cancel_all`` can cancel it.
+
+        The sweep ages the stamp with ``time.monotonic``, but a loop timer may run
+        up to one clock tick EARLY (15.6 ms on Windows), and a sweep that finds the
+        hold still young forces nothing. So the timer is armed one tick past the
+        deadline, and one that still finds the deadline ahead re-arms for the rest,
+        as the memory wait's ``arm_memory_wait`` does.
+        """
+        from kiro_crew import subagent as _facade
+
+        hold = _facade.DIGEST_HOLD_SECS
+        manager = self._manager
+        if hold <= 0 or manager._on_done is None or manager._shutting_down:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no running loop (sync/test context): the reaper sweeps it
+        timers = manager._digest_hold_timers
+        tick = time.get_clock_info("monotonic").resolution
+
+        def _remaining() -> float:
+            return info._digest_held_at + hold - time.monotonic()
+
+        def _arm(delay: float) -> None:
+            handle: asyncio.TimerHandle
+
+            def _at_deadline() -> None:
+                timers.discard(handle)
+                if info._digest_held_at <= 0.0:
+                    return  # released by its chunk before the deadline
+                remaining = _remaining()
+                if remaining > 0:
+                    _arm(remaining + tick)
+                    return
+                sweep = asyncio.ensure_future(manager._sweep_digest_holds_async(time.monotonic()))
+                self._hold_announce_task(f"hold-deadline-{id(sweep)}", sweep)
+
+            handle = loop.call_later(delay, _at_deadline)
+            timers.add(handle)
+
+        _arm(max(0.0, _remaining()) + tick)
+
+    def _cancel_digest_hold_timers_impl(self) -> None:
+        """Cancel every hold-deadline timer still pending (shutdown)."""
+        timers = self._manager._digest_hold_timers
+        for handle in timers:
+            self._manager._cancel_task_intentionally(handle, reason="shutdown digest hold deadline")
+        timers.clear()
+
     def _expired_digest_holds(self, now: float) -> list[tuple[str, float, str, int]]:
         """``(batch id, hold age, parent session key, batch total)`` for every
         wave whose OLDEST hold is past the deadline."""

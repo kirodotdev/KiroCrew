@@ -117,6 +117,10 @@ HOOK_CREATE_SCHEMA = ToolSchema(
         # ``ScriptHook.from_dict`` still defaults an absent value to True, so a
         # hook on a live event is unaffected.
         FieldSpec("enabled", bool),
+        # Where the hook fires (``kiro_crew.hook_scope``). No default, so an
+        # edit that leaves them out keeps the stored scope.
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_create,
 )
@@ -134,6 +138,8 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
         FieldSpec("skills", list, item_type=str, item_max_len=100),
         FieldSpec("timeout", int, min_val=1, max_val=300),
         FieldSpec("enabled", bool),
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_update,
 )

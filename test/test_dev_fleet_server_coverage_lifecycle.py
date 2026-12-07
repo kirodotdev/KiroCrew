@@ -25,13 +25,13 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
 from kiro_crew.apps.builtins.dev_fleet import (
-    gateway_service,
     http_api,
     live,
     repository,
     runtime,
     worktree_ops,
 )
+from kiro_crew.service import gateway_backends as gateway_service
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 

@@ -706,7 +706,9 @@ def rmtree_force(
     such as a Go module cache.
 
     Entries that could not be removed are logged as ONE warning with their
-    count, so a large stuck tree costs one line. A caller passing *failures*
+    count and the first refusal (its class and error, where ``[WinError 32]``
+    is a file another process holds open), so a large stuck tree costs one line
+    that says why. A caller passing *failures*
     gets the paths appended there instead and logs them itself. A caller passing
     *expect*, the ``(st_dev, st_ino)`` of the directory it chose, gets the tree
     left alone (counted as stuck) when *path* names a different directory.
@@ -714,9 +716,18 @@ def rmtree_force(
     The return value is what lets a caller tell a real deletion from a partial
     one; the boolean is derived from the filesystem rather than from the hook,
     because a surviving file is the only thing that actually matters.
+
+    On Windows the walk uses the extended-length spelling of *path* (``\\\\?\\``):
+    git writes entries past 260 characters under ``core.longpaths``, and without it
+    Win32 refuses them unless the machine turned long path support on.
     """
     failed: list[str] = []
     root = os.fspath(path)
+    # The path flavour, not ``IS_WINDOWS``: a test that patches that flag on POSIX
+    # must keep a POSIX path.
+    if os.name == "nt" and not root.startswith(("\\\\?\\", "\\\\.\\")):
+        root = os.path.abspath(root)
+        root = "\\\\?\\UNC\\" + root[2:] if root.startswith("\\\\") else "\\\\?\\" + root
     root_fd, refused = _open_root(root, expect)
     if refused:
         failed.append(root)
@@ -726,8 +737,13 @@ def rmtree_force(
             logger.warning("Cannot remove %s: it is not the directory chosen", path)
         return False
 
+    first_refusal: list[str] = []  # kept as text, so no traceback outlives the walk
+
     def _hook(func: Any, target: str, exc: BaseException) -> None:
+        stuck = len(failed)
         _clear_readonly_and_retry(func, target, exc, root=root, root_fd=root_fd, failed=failed)
+        if len(failed) > stuck and not first_refusal:
+            first_refusal.append(f"{type(exc).__name__}: {exc}")
 
     # `onexc` replaced `onerror` in 3.12 and the old name warns; this project
     # still supports 3.9+, so pick by capability rather than by version number.
@@ -738,14 +754,14 @@ def rmtree_force(
             def _legacy(func: Any, target: str, exc_info: Any) -> None:
                 _hook(func, target, exc_info[1])
 
-            shutil.rmtree(path, onerror=_legacy)
+            shutil.rmtree(root, onerror=_legacy)
         else:
-            shutil.rmtree(path, onexc=_hook)  # type: ignore[call-arg]
-        gone = not os.path.lexists(path)
+            shutil.rmtree(root, onexc=_hook)  # type: ignore[call-arg]
+        gone = not os.path.lexists(root)
     except FileNotFoundError:
         # A missing ROOT is success. A nested entry can disappear during rmtree while
         # the root survives, especially through the Python <3.12 onerror path.
-        gone = not os.path.lexists(path)
+        gone = not os.path.lexists(root)
     except OSError:
         failed.append(root)
         gone = False
@@ -757,7 +773,8 @@ def rmtree_force(
     if failures is not None:
         failures.extend(failed)
     elif failed:
-        logger.warning("Cannot remove %d entries under %s", len(failed), path)
+        why = f" ({first_refusal[0]})" if first_refusal else ""
+        logger.warning("Cannot remove %d entries under %s%s", len(failed), path, why)
     return gone
 
 

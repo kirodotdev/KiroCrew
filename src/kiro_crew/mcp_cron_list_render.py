@@ -92,7 +92,7 @@ def _sanitize(s: str) -> str:
     """Redact credentials and exfiltration URLs from a string.
 
     Routes through the context-aware ``redact`` shim so a loaded companion's
-    extra regexes apply; standalone is byte-for-byte today's two-pass.
+    extra regexes apply; standalone it is the plain ``security.redact``.
     """
     return redact(s)
 
@@ -419,7 +419,12 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         # paused job stays "paused": resuming it would not make it run either,
         # but pausing is what the reader did and what the token reports.
         never_runs = j.enabled and never_fires(j.schedule)
-        status = "paused" if not j.enabled else "never runs" if never_runs else "active"
+        if not j.enabled:
+            status = "paused"
+        elif never_runs:
+            status = "never runs"
+        else:
+            status = "active"
         sched = format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)
         next_line = (
             _format_never_runs(j) if never_runs else _sanitize(_format_next_run(j, now, local_tz))

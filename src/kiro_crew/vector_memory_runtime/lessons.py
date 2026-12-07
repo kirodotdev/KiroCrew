@@ -408,19 +408,18 @@ def resolve_exact_rule(
             stored_rule, stored_negative = fields
             if stored_rule.lower() != rule_norm:
                 continue
+            match_key = existing["key"]
             base = stored_rule
             stored_clause = stored_negative is not None
         elif isinstance(decoded, str):
             existing_val = decoded
-            # Key equality FIRST: md5(rule) identifies THIS lesson exactly,
-            # whatever the stored value contains. Otherwise defer to
-            # _split_stored, which confirms a candidate prefix against the row's
-            # own key rather than guessing a reading of the in-band separator.
+            legacy_base, stored_clause = _split_stored(existing_val, rule_norm, existing["key"])
+            match_key = existing["key"] if legacy_base is not None else None
+            # The key still determines how to write a legacy row. Only its current
+            # text can confirm that an unchanged row is safe to pin.
             if existing["key"] == key:
-                legacy_base: str | None = rule.strip()
+                legacy_base = rule.strip()
                 stored_clause = existing_val != legacy_base
-            else:
-                legacy_base, stored_clause = _split_stored(existing_val, rule_norm, existing["key"])
             if legacy_base is None:
                 continue
             base = legacy_base
@@ -436,7 +435,11 @@ def resolve_exact_rule(
                 existing["key"],
             )
             return ExactRuleMatch(
-                vm.LessonWriteResult(vm.LessonWriteOutcome.UNCHANGED, "kept_stored_clause")
+                vm.LessonWriteResult(
+                    vm.LessonWriteOutcome.UNCHANGED,
+                    "kept_stored_clause",
+                    match_key=match_key,
+                )
             )
         if fields is not None:
             # Mapping row: a re-submit that changes nothing the fields express
@@ -446,7 +449,9 @@ def resolve_exact_rule(
             # (correcting a category means delete + re-add). The string form
             # never stored a category for anything to have depended on.
             if negative == stored_negative:
-                return ExactRuleMatch(vm.LessonWriteResult(vm.LessonWriteOutcome.UNCHANGED))
+                return ExactRuleMatch(
+                    vm.LessonWriteResult(vm.LessonWriteOutcome.UNCHANGED, match_key=match_key)
+                )
             stored_category = decoded.get("category")
             enriched: dict[str, object] = {
                 "rule": stored_rule,
@@ -477,7 +482,9 @@ def resolve_exact_rule(
             # rewrites it as a mapping, upgrading the row in place.
             target_text = base if not negative else f"{base}{_LESSON_NEGATIVE_SEP}{negative}"
             if target_text == existing_val:
-                return ExactRuleMatch(vm.LessonWriteResult(vm.LessonWriteOutcome.UNCHANGED))
+                return ExactRuleMatch(
+                    vm.LessonWriteResult(vm.LessonWriteOutcome.UNCHANGED, match_key=match_key)
+                )
             target = {"rule": base, "category": category, "negative": negative}
         # The caller's preflight validated the value built from the SUBMITTED rule;
         # this one differs, so validate what is actually written.
@@ -635,6 +642,9 @@ def find_contradiction_candidates(
                 "similarity": sim,
                 "applies": _lesson_applies(decoded),
                 "value_json": existing["value_json"],
+                # The row's writer, so the sweep can refuse to let a model verdict
+                # retire a lesson a person saved on purpose.
+                "source": existing.get("source"),
             }
         )
     candidates.sort(key=lambda x: x["similarity"], reverse=True)
@@ -714,7 +724,7 @@ def count_lessons(store: VectorMemoryStore) -> int:
     seconds per client) must not pull every lesson row into memory just to
     ``len()`` it. Same predicate and ``_db_lock`` serialization as
     ``get_lessons``, so it is safe from executor threads and the loop
-    alike and always agrees with ``len(get_lessons())``. Every recall reports it, so the
+    alike and always agrees with ``len(get_lessons())``. The status paths poll it, so the
     answer is kept until a write moves the store's change token (:mod:`count_cache`).
     """
 
@@ -725,6 +735,26 @@ def count_lessons(store: VectorMemoryStore) -> int:
         return int(rows[0]["n"]) if rows else 0
 
     return _count_cache.cached_count(store, "lessons", count)
+
+
+def count_session_lessons(store: VectorMemoryStore, project_dir: str | Path | None) -> int:
+    """The lessons a session on *project_dir* may be shown.
+
+    The same rows :func:`get_lessons_context` counts as its ``Showing N of M
+    lessons`` total: eligible now, decoding to non-empty text, and in scope for
+    *project_dir*. :func:`count_lessons` counts every stored row instead, so a
+    reply carrying both would give two totals for one word. Eligibility is judged
+    at recall time (validity windows, a recall's ``as_of``), so this is not kept
+    in the count cache. Reads only ``key`` and ``value_json``, not the embedding
+    blobs ``get_lessons()`` carries.
+    """
+    with store._db_lock:
+        rows = store._fetch_all_locked(
+            "SELECT key, value_json FROM semantic_memory "
+            "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        lesson_rows = store._eligible_rows(rows, "directive")
+    return len(_renderable_entries(lesson_rows, project_dir))
 
 
 def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
@@ -966,6 +996,7 @@ def get_lessons_context(
     lesson_fold: str = "off",
     relevance_rule: str = "off",
     lesson_topic_index: str = "off",
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> str:
     """Format lessons for prompt injection, most relevant first.
 
@@ -1016,6 +1047,9 @@ def get_lessons_context(
             ``shadow`` records the index on the receipt and adds nothing;
             ``enforce`` adds the index of the rules the budget left out after the
             rule block. What the rule block keeps is the same under every mode.
+        exclude_keys: lesson keys already sent whole in the same prompt (the
+            session's pinned memory). They are left out before ranking, so their
+            budget goes to the next lessons and they are not counted as omitted.
     """
     # Scope is applied BEFORE the counts are taken, so a lesson withheld as
     # out-of-scope is not reported as "omitted" -- omitted means "did not fit
@@ -1033,6 +1067,8 @@ def get_lessons_context(
             # against the stale vector. Explicit recall retries in ``recall``.
             recall_query = _RecallQuery(None, None, None)
         lesson_rows = store._eligible_rows(store.get_lessons(), "directive")
+        if exclude_keys:
+            lesson_rows = [row for row in lesson_rows if row.get("key") not in exclude_keys]
         fold_mode = lesson_fold_mode_from(lesson_fold) if background else _lesson_fold.MODE_OFF
         # Read with the rows, under the same lock, so the vectors and the space
         # they are compared in come from one snapshot.

@@ -125,7 +125,13 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
     rels = sorted(
         {
             spec.split(":", 1)[0].replace(".", "/") + ".py"
-            for key in ("on_startup", "on_shutdown", "routes", "on_browser_media_ended")
+            for key in (
+                "on_startup",
+                "on_shutdown",
+                "routes",
+                "on_browser_media_ended",
+                "on_session_title_ready",
+            )
             if (spec := hooks.get(key, ""))
             if spec.split(":", 1)[0]
         }

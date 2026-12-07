@@ -74,6 +74,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_side_read_denies: tuple[str, ...] = ()
         # Credential-path ask rules (_prepare_claude_credential_asks); empty if unbuilt.
         self._claude_credential_asks: tuple[str, ...] = ()
+        # Write-protected ask rules (_prepare_claude_write_asks); empty if unbuilt.
+        self._claude_write_asks: tuple[str, ...] = ()
         # A Bot worker session's held-limit asks, read off the loop before each
         # envelope (_prepare_claude_held_asks).
         self._claude_held_asks: tuple[str, ...] = ()
@@ -89,6 +91,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # not author, so Crew never owns the undo for someone else's project
         # settings -- see _write_claude_local_settings.
         self._claude_settings_authored = False
+        # The (st_dev, st_ino) of <work_dir>/.claude when this session's seed write
+        # created it, so the teardown removes that same folder once nothing else is
+        # left in it; None when the folder was already there.
+        self._claude_settings_dir_identity: tuple[int, int] | None = None
         # True while the project owns settings.local.json and this session leaves
         # that file out of its setting sources, carrying Crew's settings inline in
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.

@@ -953,9 +953,9 @@ class GatewayManager:
             argv += ["--keep-alive-server", name]
         # Admission: the spawn gate's fixed capacity and bounds, the queue wait
         # and initialize budgets, and the host-budget ceilings. Ceilings left at
-        # 0 are derived in the daemon from ``--host-available-mb``, which is
-        # sampled HERE: the gateway process already runs the memory probe for
-        # its own sub-agent cap, and the daemon must not import that machinery.
+        # 0 are derived in the daemon from ``--host-memory-mb``, which is
+        # read HERE: the gateway process already carries the memory and cgroup
+        # probes for its own sub-agent cap, and the daemon must not import them.
         argv += [
             "--spawn-concurrency", str(self._spec.spawn_concurrency_initial),
             "--spawn-concurrency-min", str(self._spec.spawn_concurrency_min),
@@ -965,7 +965,7 @@ class GatewayManager:
             "--host-budget-max-procs", str(self._spec.host_budget_max_procs),
             "--host-budget-max-rss-mb", str(self._spec.host_budget_max_rss_mb),
             "--host-budget-max-fds", str(self._spec.host_budget_max_fds),
-            "--host-available-mb", str(await asyncio.to_thread(self._host_available_mb)),
+            "--host-memory-mb", str(await asyncio.to_thread(self._host_memory_mb)),
         ]
         # Credential-rotation drain (seam-routed): the daemon is a separately
         # spawned process that never boots the platform, so the already-booted
@@ -1060,23 +1060,23 @@ class GatewayManager:
             logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
 
     @staticmethod
-    def _host_available_mb() -> float:
-        """Available host memory in MiB from the ``resource_status`` probe, or
-        ``-1.0`` when it is unavailable (the daemon then uses its floors).
+    def _host_memory_mb() -> float:
+        """MiB this gateway may use, or ``-1.0`` when it cannot be read (the daemon
+        then uses its floors): the total half of ``session_transfer_intake._gateway_memory``,
+        host RAM clamped to its cgroup's limit, the one figure import admission reads.
 
-        Blocking (reads ``/proc`` or calls the platform API); callers offload
-        it. Never raises: a failed sample must not stop the daemon spawning.
+        Total, not available: a free-memory sample moved the derived process
+        ceiling on every broker start and put it lowest when the host was busy.
+        Blocking; callers offload it. Never raises.
         """
         try:
-            from kiro_crew.resource_status import probe
+            from kiro_crew.dashboard.session_transfer_intake import _gateway_memory
 
-            available_gb = probe().available_gb
+            total_bytes = _gateway_memory()[0]
         except Exception:
-            logger.debug("host memory sample for the daemon's host budget failed", exc_info=True)
+            logger.debug("memory read for the daemon's host budget failed", exc_info=True)
             return -1.0
-        if available_gb is None or available_gb < 0:
-            return -1.0
-        return float(available_gb) * 1024.0
+        return total_bytes / (1024.0 * 1024.0) if total_bytes else -1.0
 
     @staticmethod
     def _credential_watch_paths() -> list[Path]:
@@ -1444,8 +1444,17 @@ class GatewayManager:
         applied = reply.get("capacity")
         return int(applied) if isinstance(applied, int) and not isinstance(applied, bool) else None
 
-    async def stats(self) -> dict:
-        """Return the daemon's pool snapshot, or ``{}`` on any error."""
+    async def stats(self, *, include_fallbacks: bool = True, include_backends: bool = True) -> dict:
+        """Return the daemon's pool snapshot, or ``{}`` on any error.
+
+        With *include_fallbacks* false the request asks the daemon to leave the
+        stub-fallback counts out of the reply, so it skips reading and parsing
+        the whole stub fallback log. With *include_backends* false it also leaves
+        out the per-backend snapshot, so the daemon skips the /proc RSS walk. The
+        adaptive controller samples this frame every few seconds and reads only
+        ``admission``, so it passes both false; callers that want the counts or
+        the backend rows leave the defaults true.
+        """
         try:
             reader, writer = await asyncio.wait_for(
                 transport.connect(
@@ -1458,7 +1467,12 @@ class GatewayManager:
             logger.warning("mcp-gateway stats connect failed: %s", exc)
             return {}
         try:
-            writer.write(b'{"type":"stats"}\n')
+            req: dict[str, object] = {"type": "stats"}
+            if not include_fallbacks:
+                req["fallbacks"] = False
+            if not include_backends:
+                req["backends"] = False
+            writer.write(json.dumps(req, separators=(",", ":")).encode("utf-8") + b"\n")
             await asyncio.wait_for(writer.drain(), timeout=_PING_TIMEOUT_SECS)
             line = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=_PING_TIMEOUT_SECS)
             msg = json.loads(line.decode("utf-8"))

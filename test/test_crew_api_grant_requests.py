@@ -243,6 +243,13 @@ async def test_a_denial_and_a_second_answer(client, clock):
             {"decision": "approve", "scopes": "all"}, 400, "invalid_request", id="bad-scopes"
         ),
         pytest.param(["approve"], 400, "invalid_request", id="not-an-object"),
+        # A null must not read as "left out", which would turn titles on.
+        pytest.param(
+            {"decision": "approve", "chat_titles": None}, 400, "invalid_request", id="null-titles"
+        ),
+        pytest.param(
+            {"decision": "approve", "chat_titles": "no"}, 400, "invalid_request", id="text-titles"
+        ),
     ],
 )
 async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, body, status, code):
@@ -550,7 +557,10 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "app": {"name": row["app"]["name"], "icon_url": None},
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "memory": None,
+        "chat_titles": None,
         "status": "active",
+        "pause": None,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -1010,3 +1020,87 @@ async def test_explicit_null_bots_is_refused_but_omitting_bots_gives_none(client
     assert response.status == 200
     assert (await response.json())["granted_bots"] == []
     roster.assert_not_called()
+
+
+# -- what the owner is told about bots:chat, and the memory setting ---------------
+
+
+CHAT_ASK = {**ASK, "scope": "responses:write bots:chat"}
+
+
+async def _ask_to_chat(client) -> str:
+    asked = await client.get(
+        "/oauth/authorize", params=CHAT_ASK, headers={"Accept": "application/json"}
+    )
+    assert asked.status == 202
+    return str((await asked.json())["request_id"])
+
+
+@pytest.mark.asyncio
+async def test_the_owner_is_told_what_bots_chat_means_before_answering(client):
+    plain = await (await client.get(_one(await _ask(client)), headers=AS_OWNER)).json()
+    assert plain["scope_notices"] == {}
+    request_id = await _ask_to_chat(client)
+
+    read = await (await client.get(_one(request_id), headers=AS_OWNER)).json()
+
+    _valid("GrantRequest", read)
+    assert list(read["scope_notices"]) == ["bots:chat"]
+    notice = read["scope_notices"]["bots:chat"]
+    assert notice == la.BOTS_CHAT_NOTICE
+    assert "every tool call waits for your answer" in notice
+    assert "When nobody answers, the Bot replies and does not act." in notice
+    for setting in la.MEMORY_SETTINGS:
+        assert setting in notice
+
+
+@pytest.mark.asyncio
+async def test_an_approval_that_names_no_scope_does_not_give_bots_chat(client):
+    request_id = await _ask_to_chat(client)
+
+    answered = await client.post(
+        _decision(request_id), json={"decision": "approve"}, headers=AS_OWNER
+    )
+    body = await answered.json()
+
+    assert answered.status == 200
+    _valid("GrantRequest", body)
+    assert body["granted_scopes"] == ["responses:write"]
+    assert body["granted_memory"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [({}, "read"), ({"memory": "read_write"}, "read_write"), ({"memory": "none"}, "none")],
+)
+async def test_the_owner_gives_bots_chat_by_name_with_a_memory_setting(client, clock, sent, kept):
+    request_id = await _ask_to_chat(client)
+    decision = {"decision": "approve", "scopes": CHAT_ASK["scope"].split(), **sent}
+    _valid("GrantRequestDecision", decision)
+
+    answered = await client.post(_decision(request_id), json=decision, headers=AS_OWNER)
+    body = await answered.json()
+
+    assert answered.status == 200
+    _valid("GrantRequest", body)
+    assert "bots:chat" in body["granted_scopes"]
+    assert body["granted_memory"] == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [None, "write", "", 1, False, ["read"], {"setting": "read"}])
+async def test_a_memory_setting_nobody_knows_answers_nothing(client, memory):
+    request_id = await _ask_to_chat(client)
+
+    answered = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "scopes": CHAT_ASK["scope"].split(), "memory": memory},
+        headers=AS_OWNER,
+    )
+    body = await answered.json()
+
+    assert answered.status == 400
+    _valid("Error", body)
+    assert body["error"]["code"] == "invalid_request"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]

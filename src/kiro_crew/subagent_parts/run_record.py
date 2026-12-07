@@ -43,6 +43,12 @@ CREW_OWN_TOOLS = "Crew's own tools (its MCP servers, spawn_run and cron_add amon
 #: fact without the remedy, since the parent is a model and the remedy is the person's.
 CREW_TOOLS_WITHHELD_NOTE = f"ran without {CREW_OWN_TOOLS} because {{reason}}."
 
+#: Watchdog provenance is advisory: earlier tool calls may already have taken effect.
+STALE_TURN_END_NOTE = (
+    "stopped producing output for {idle_secs:.0f} seconds, so the watchdog ended the turn. "
+    "Any file or step still in progress may be incomplete; verify the artifact."
+)
+
 
 class _BareStateView(MutableMapping[str, Any]):
     """Live ``{toolCallId: ToolCallState}`` view over an :class:`InFlightToolTracker`.
@@ -606,6 +612,11 @@ class SubagentInfo:
     # wall-clock step or a respawned process never settles a warming row.
     _first_stream_mono: float | None = None
     _first_stream_generation: int = -1
+    # The adaptive controller's id for the timed-out ``session/new`` this execution's
+    # session start failed with (``AcpSessionStartTimeout.start_sample``), or 0. Set by
+    # ``acquire_session`` when the start fails and reset by ``_run_inner`` for every
+    # execution, so the run's failure counts once with that start.
+    _timed_out_start_sample: int = 0
     # ``runtime_global`` frames this execution received while still in
     # startup; named in the startup reap's error. Reset with the marker.
     _startup_cotenant_frames: int = 0
@@ -841,6 +852,7 @@ class SubagentInfo:
     # ended, not only whether ``error`` is set. Empty until the run completes.
     stop_reason: str = ""
     stop_class: str = ""
+    stale_idle_secs: float | None = None
     # True when the delivered ``result`` is a PARTIAL: text streamed before a
     # non-success completion (stall, cancel, error). The parent must not read
     # it as a finished answer.
@@ -879,6 +891,32 @@ class SubagentInfo:
         """The note on this run's result when its session had no Crew tools, else ``""``."""
         reason = self.crew_tools_withheld
         return CREW_TOOLS_WITHHELD_NOTE.format(reason=reason) if reason else ""
+
+    @property
+    def stale_turn_end_note(self) -> str:
+        """Keep watchdog provenance beside the result, outside its truncation cap."""
+        if self.stale_idle_secs is None:
+            return ""
+        return STALE_TURN_END_NOTE.format(idle_secs=self.stale_idle_secs)
+
+    @staticmethod
+    def stale_turn_end_note_from_state(state: dict) -> str:
+        """The same note from a run's ``state.json``, for a run the registry does not hold.
+
+        ``state.json`` is agent-writable, so only a finite, non-negative number counts.
+        """
+        import math
+
+        stale = state.get("stale_idle_secs")
+        if not isinstance(stale, (int, float)) or isinstance(stale, bool):
+            return ""
+        try:
+            idle = float(stale)  # a JSON integer can be too large for a float
+        except OverflowError:
+            return ""
+        if math.isfinite(idle) and idle >= 0:
+            return STALE_TURN_END_NOTE.format(idle_secs=idle)
+        return ""
 
     @property
     def served_model_unverified(self) -> bool:

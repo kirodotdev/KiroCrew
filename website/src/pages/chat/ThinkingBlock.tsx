@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type WheelEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ChevronRight, Sparkles } from 'lucide-react'
-import { useRowDisclosure } from './rowDisclosure'
+import { useRowDisclosure, useRowScroll } from './rowDisclosure'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from './rowPill'
 import { useStreamIdle } from './ChatFooter'
 import { loadChatConfig } from './ChatSettings'
@@ -61,6 +61,26 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // The body's position as of the last scroll event or pin, so a scroll event
   // can tell an upward move from a downward one. null = nothing observed yet.
   const lastPos = useRef<TailPosition | null>(null)
+  // The two refs above, kept outside the row like the open state.
+  const { read: readScroll, write: writeScroll } = useRowScroll(disclosureKey)
+  const remember = useCallback((el: HTMLElement) => {
+    writeScroll({ top: el.scrollTop, following: autoScroll.current })
+  }, [writeScroll])
+
+  // The row remounts while open when its turn regroups (the first tool call
+  // wraps a loose reasoning row into TurnBlock, a different parent) and when
+  // the virtualiser recycles it. Fresh refs would put a following box at its
+  // top, where the latch effect below reads a settled trace and releases, so
+  // the box goes back where it was with its latch. A layout effect: a row that
+  // mounts open has no height animation to hide a frame painted at the top.
+  useLayoutEffect(() => {
+    const el = bodyRef.current
+    const saved = readScroll()
+    if (!el || !saved) return
+    el.scrollTop = saved.following ? el.scrollHeight : saved.top
+    autoScroll.current = saved.following
+    lastPos.current = tailPosition(el)
+  }, [readScroll])
 
   // Liveness is derived from the content GROWING rather than from the slot's
   // running flag: one turn keeps a single reasoning block, so a burst that
@@ -122,25 +142,30 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
     if (el && autoScroll.current) {
       el.scrollTop = el.scrollHeight
       lastPos.current = tailPosition(el)
+      remember(el)
     }
-  }, [expanded, content, shown, streaming])
+  }, [expanded, content, shown, streaming, remember])
 
   // Latch on where the reader IS -- deliberately NOT on `content`: an append
   // commits a taller box before liveness flips, so re-deriving would stop follow.
   // It only releases: a pause between bursts must not re-arm a reader who
   // scrolled up inside the slack, or the next burst pins them back down.
   useEffect(() => {
-    if (!expanded) { autoScroll.current = true; lastPos.current = null; return }
+    if (!expanded) { autoScroll.current = true; lastPos.current = null; writeScroll(undefined); return }
     const el = bodyRef.current
-    if (el && !streaming) autoScroll.current = autoScroll.current && isAtTailEnd(el)
-  }, [expanded, streaming])
+    if (el && !streaming) {
+      autoScroll.current = autoScroll.current && isAtTailEnd(el)
+      remember(el)
+    }
+  }, [expanded, streaming, writeScroll, remember])
 
   const onBodyScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
     autoScroll.current = followsAfterScroll(el, lastPos.current, autoScroll.current)
     lastPos.current = tailPosition(el)
-  }, [])
+    remember(el)
+  }, [remember])
 
   // An upward wheel is the reader leaving the end before its scroll event
   // lands: a chunk committing in that gap would otherwise pin them back down
@@ -149,8 +174,11 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // pinch-zoom, which scrolls nothing either.
   const onBodyWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
     const el = e.currentTarget
-    if (e.deltaY < 0 && !e.ctrlKey && el.scrollHeight > el.clientHeight) autoScroll.current = false
-  }, [])
+    if (e.deltaY < 0 && !e.ctrlKey && el.scrollHeight > el.clientHeight) {
+      autoScroll.current = false
+      remember(el)
+    }
+  }, [remember])
 
   if (!content) return null
 

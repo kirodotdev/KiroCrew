@@ -81,7 +81,7 @@ interface ChatPageResourcesComposerPorts {
   drafts: MutableRef<Record<string, string>>
   currentProjectRef: MutableRef<string | undefined>
   voiceCaretRef: MutableRef<{ start: number; end: number } | null>
-  voicePendingCaretRef: MutableRef<number | null>
+  voicePendingCaretRef: MutableRef<number | { start: number; end: number } | null>
   saveDrafts: () => void
   /** True while the composer is locked (a memory-mode switch in flight):
    *  composer drops, pastes and attachments are refused. */

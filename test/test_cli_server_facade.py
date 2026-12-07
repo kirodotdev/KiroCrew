@@ -143,9 +143,7 @@ def patched_names(source: str) -> set[str]:
     return facade_mirror_scan.patched_names(source, {FACADE: FACADE}).get(FACADE, set())
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -206,9 +204,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -257,9 +253,7 @@ def test_a_facade_write_of_the_time_module_reaches_every_reader() -> None:
     assert all(vars(m)["time"] is not sentinel for m in readers)
 
 
-# --------------------------------------------------------------------------- #
 # The owners and their layering
-# --------------------------------------------------------------------------- #
 
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
@@ -315,9 +309,7 @@ def test_the_layering_check_can_fail() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _home_imports() -> dict[str, tuple[str, str]]:
@@ -367,9 +359,7 @@ def test_every_served_name_type_checks_through_the_facade() -> None:
     assert sorted(set(_index().exports) - _statically_bound(_tree(cli_server))) == []
 
 
-# --------------------------------------------------------------------------- #
 # The logger and the import inventory
-# --------------------------------------------------------------------------- #
 
 
 def _logger_names(tree: ast.Module) -> list[str]:
@@ -444,9 +434,7 @@ def test_the_inventory_check_reports_a_planted_import() -> None:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # The inline-payload mint fence
-# --------------------------------------------------------------------------- #
 
 
 def _mint_spellings(module: str) -> list[str]:

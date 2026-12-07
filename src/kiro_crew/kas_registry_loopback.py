@@ -160,7 +160,8 @@ class _Runtime:
 _TABLE: dict[int, _Runtime] = {}
 _LOCK = threading.Lock()
 #: Set while this gateway holds the loopback listener (the site sets and clears
-#: it). The site binds only where ``agent.mcp_registry_mode`` is declared.
+#: it). The site binds only where ``agent.mcp_registry_mode`` or the security
+#: policy's ``mcp_registry_mode`` declares registry mode.
 _LISTENING = threading.Event()
 
 
@@ -399,7 +400,8 @@ def host_is_registry_governed() -> bool:
     """Whether this gateway serves Crew's servers to KAS under an MCP registry.
 
     True while it holds the loopback listener, which it binds at start only
-    where ``agent.mcp_registry_mode`` is declared. An in-memory flag: the sharing
+    where ``agent.mcp_registry_mode`` or the security policy's ``mcp_registry_mode``
+    declares registry mode. An in-memory flag: the sharing
     decisions that ask run on the event loop.
     """
     return _LISTENING.is_set()

@@ -137,18 +137,20 @@ def judge(
     tier: list[str],
     failing: list[str] | None = None,
     functions: dict[str, set[str] | None] | None = None,
+    added: dict[str, set[str] | str] | None = None,
 ) -> dict[str, Any]:
     """One sample's verdict: full or not, share, and (for a red run) what was missed.
 
     `map_share` and `missed_by_map` leave the guard tier out, to show what the map
     alone picks and what only the tier caught. `functions` is
-    `ci_test_map.changed_functions` of the sample, so a function-level miss counts.
+    `ci_test_map.changed_functions` of the sample, so a function-level miss counts,
+    and `added` its `ci_test_map.added_module_tests`.
     """
     changes = ctm.parse_name_status(name_status)
-    result = ctm.select(changes, test_map, tier, functions)
+    result = ctm.select(changes, test_map, tier, functions, added=added)
     # The same selection with a stand-in tier, which select needs non-empty: keeps a
     # changed test file that is also in the tier, drops only what the tier added.
-    by_map = ctm.select(changes, test_map, [_NO_TIER], functions)
+    by_map = ctm.select(changes, test_map, [_NO_TIER], functions, added=added)
     by_map = by_map._replace(tests=[t for t in by_map.tests if t != _NO_TIER])
     row: dict[str, Any] = {
         "full": result.full,
@@ -365,12 +367,15 @@ def evaluate(
         if not _ensure_commit(row["head"], root):
             continue
         base = (
-            row.get("base") or _run(["git", "merge-base", "origin/main", row["head"]], root).strip()
+            row.get("base")
+            or _run(["git", "merge-base", "refs/remotes/origin/main", row["head"]], root).strip()
         )
         name_status = ctm.git_name_status(base, row["head"], root)
         changes = ctm.parse_name_status(name_status)
         functions = ctm.changed_functions(base, row["head"], changes, test_map, root)
-        out.append({**row, **judge(name_status, test_map, tier, row.get("failing"), functions)})
+        added = ctm.added_module_tests(changes, test_map, ctm.head_reader(root, row["head"]))
+        judged = judge(name_status, test_map, tier, row.get("failing"), functions, added)
+        out.append({**row, **judged})
     for row in out:
         if row.get("missed"):
             others = {

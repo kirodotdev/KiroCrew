@@ -31,7 +31,6 @@ _ENCODERS = frozenset({"quote", "quote_plus", "urlencode"})
 #: ``(file under src/kiro_crew, query name)``: why that raw value needs no encoding.
 _LISTED_RAW_VALUES = {
     ("app_lifecycle_client.py", "token"): "``encoded_credential`` is quote()d where it is made",
-    ("apps/builtins/code_review_sage/sage_lib/review_driver.py", "tag"): "a constant tag",
     ("cli_commands_gateway_api.py", "wait_secs"): "a number",
     ("cli_server.py", "token"): "quote()d on the line before",
     ("cli_server_requests.py", "ttl"): "a duration the CLI already checked: digits, h or m",

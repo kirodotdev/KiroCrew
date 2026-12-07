@@ -93,7 +93,8 @@ def test_a_security_or_channel_key_is_never_edited_here(path: str) -> None:
         ("agent.sandbox", {"tab": "developer", "sub": "config"}),
         ("slack.show_thinking", {"tab": "channels", "sub": "slack"}),
         ("slack.command", {"tab": "channels", "sub": "slack"}),
-        ("memory.embedding_dim", {"tab": "developer", "sub": "memory"}),
+        ("memory.embedding_dim", {"tab": "memory", "params": {"focus": "settings"}}),
+        ("memory.embed_model_path", {"tab": "memory", "params": {"focus": "settings"}}),
         ("stt.transcribe_region", {"tab": "voice", "highlight": "voice.aws-region-transcribe"}),
     ],
 )
@@ -106,8 +107,8 @@ _PANEL_WRITTEN_LINKS = {
     # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
     "agent.strands_provider": {"tab": "agent"},
     "agent.strands_model": {"tab": "agent"},
-    # Settings -> Overview -> Memory, the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "overview"},
+    # Settings -> Memory -> Failures, the repeated-failures card's toggle.
+    "memory.repeated_failures_notice": {"tab": "memory", "params": {"focus": "failures"}},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -179,7 +180,7 @@ def test_every_owning_page_link_names_a_real_tab_and_control() -> None:
 
     registry = Path(kiro_crew.__file__).parent / "docs" / "settings-registry.generated.json"
     rows = json.loads(registry.read_text(encoding="utf-8"))["settings"]
-    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "overview"}
+    tabs = {r["tab"] for r in rows} | {"agent", "people", "developer", "memory"}
     ids = {r["id"] for r in rows}
     for path, page in all_settings._OWNING_PAGES.items():
         assert path in _BY_PATH, path
@@ -279,6 +280,9 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether an authenticated caller's traceparent header parents the turn it
         # starts. It adds no listener, route or credential and needs Traces Enabled.
         "telemetry.accept_traceparent",
+        # A threshold for one local bell notice about the user's own credit use. It
+        # sends nothing out and reads no credential.
+        "telemetry.day_spike_factor",
     }
 )
 
@@ -633,6 +637,33 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     assert "unset is not allowed" in body["error"]
 
 
+def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+    resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
+    assert resettable == {"memory.pinned_memory"}
+
+
+async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    path = "memory.pinned_memory"
+    # The Memory page's switch owns the key, so its Advanced row is a link to it.
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": "memory.pinned-memory",
+    }
+    status, body = await _send({"path": path, "value": "enforce"})
+    assert status == 200, body
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+
+    status, body = await _send({"path": path, "unset": True})
+    assert status == 200, body
+    assert "pinned_memory" not in _stored(tmp_config)["memory"]
+    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    # Unset together with if_unset stays refused, as for a schema-derived key.
+    status, body = await _send({"path": path, "unset": True, "if_unset": True})
+    assert status == 400 and "unset is not allowed" in body["error"]
+
+
 async def test_schema_route_carries_the_descriptor() -> None:
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.get("/api/config/schema")
@@ -736,8 +767,8 @@ async def test_patch_refuses_a_key_whose_control_lives_on_another_page(tmp_confi
 #: that route's control. A generic write here would skip the route's rule.
 _ROUTE_OWNED_LINKS = {
     # PUT /api/memory/settings floors these at 7 days and 0.5 hours.
-    "memory.history_max_days": {"tab": "overview"},
-    "memory.history_idle_hours": {"tab": "overview"},
+    "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
+    "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
     # POST /api/logs/level, from Settings -> Developer -> Logs.
     "agent.log_level": {"tab": "developer", "sub": "logs"},
 }
@@ -761,24 +792,6 @@ def test_the_embedding_provider_is_read_only_because_the_memory_setup_owns_it() 
     assert all_settings.generic_spec("memory.embedding_provider") is None
 
 
-@pytest.mark.parametrize(
-    "path,value",
-    [
-        # 0 days would prune every past day's history on the next heartbeat.
-        ("memory.history_max_days", 0),
-        ("memory.history_max_days", 6),
-        ("memory.history_idle_hours", 0.0),
-        ("agent.log_level", "DEBUG"),
-        ("memory.embedding_provider", "ollama_http"),
-    ],
-)
-async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
-    section, key = path.split(".")
-    status, body = await _send({"path": path, "value": value})
-    assert status == 400, body
-    assert key not in _stored(tmp_config).get(section, {})
-
-
 #: The MCP safety switches: written only by the owner-gated
 #: ``/api/security/safety-switches`` route, from Settings -> Security -> Safety switches.
 _SAFETY_SWITCH_LINKS = {
@@ -799,9 +812,20 @@ def test_a_safety_switch_links_to_its_security_control(path: str) -> None:
     assert _editable_config_spec(path) is None
 
 
-@pytest.mark.parametrize("path", sorted(_SAFETY_SWITCH_LINKS))
-@pytest.mark.parametrize("value", [True, False])
-async def test_patch_refuses_a_safety_switch(tmp_config, path: str, value: bool) -> None:
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        # 0 days would prune every past day's history on the next heartbeat.
+        ("memory.history_max_days", 0),
+        ("memory.history_max_days", 6),
+        ("memory.history_idle_hours", 0.0),
+        ("agent.log_level", "DEBUG"),
+        ("memory.embedding_provider", "ollama_http"),
+        # A safety switch is written only by its owner-gated security route.
+        *[(path, value) for path in sorted(_SAFETY_SWITCH_LINKS) for value in (True, False)],
+    ],
+)
+async def test_patch_refuses_a_key_another_route_writes(tmp_config, path, value) -> None:
     section, key = path.split(".")
     status, body = await _send({"path": path, "value": value})
     assert status == 400, body

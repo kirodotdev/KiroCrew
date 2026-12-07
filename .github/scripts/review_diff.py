@@ -1,16 +1,30 @@
 #!/usr/bin/env python3
-"""Build the unified diff an AI review lane reads, with whole-file deletion bodies omitted.
+"""Build the unified diff an AI review lane reads, with pure-removal bodies omitted.
 
 A pull request that deletes a large tree (a built-in app's copy, say) produces a
 diff that is mostly removed lines, and every review lane that caps its diff fails
 closed past 1,000,000 bytes. A deleted file has no behaviour left to judge line by
-line, so this prints ``git diff --no-color <range>`` with ONE difference: each
-whole-file deletion (``--diff-filter=D``, so never a rename, a copy or a type
-change) keeps its git header, through ``+++ /dev/null``, and its body is replaced
-by one stub line naming the path and its removed-line count from
-``git diff --numstat`` (``-`` for a binary file). One line at the top says how many
-bodies were omitted. Every other file keeps every hunk, removed lines included, and
-with nothing to omit the output is exactly git's.
+line, so this prints ``git diff --no-color <range>`` with two differences:
+
+* each whole-file deletion (``--diff-filter=D``, so never a rename, a copy or a
+  type change) keeps its git header, through ``+++ /dev/null``, and its body is
+  replaced by one stub line naming the path and its removed-line count from
+  ``git diff --numstat`` (``-`` for a binary file);
+* in a locale catalog (a file matching ``website/src/i18n/locales/*.json``), each
+  hunk that removes lines and adds none is replaced by one stub line naming the
+  path and its removed-line count, and the key paths those hunks remove are listed
+  once at the top, names only, never values. A hunk with even one added line keeps
+  its full body.
+
+One line at the top says how many bodies were omitted, per rule. Every other file
+keeps every hunk, removed lines included, and with nothing to omit the output is
+exactly git's.
+
+A catalog hunk is stubbed only when the catalog before the change (the blob its
+``index`` line names) parses as a JSON object, the hunk's lines are that blob's
+lines at the numbers its header gives, and each run of removed lines is whole,
+consecutive members of one object, so the key list names every key the hunk
+removes. Anything else keeps the hunk's body.
 
 Every git call that renders or counts content reads attributes from the base
 commit (``git --attr-source=<base-commit>``), never from the checkout. A git too
@@ -30,8 +44,8 @@ It is the union of:
 
 Both gate lists are read with git from ``--base-commit`` (the base commit) and
 parsed, never imported or executed, so a pull request cannot narrow the set that
-decides which of its own deletions get read. When either list cannot be read,
-nothing is omitted.
+decides which of its own deletions get read. A catalog on that set keeps every
+hunk too. When either list cannot be read, nothing is omitted.
 
 The lanes run this file from its base-commit blob, never from the checkout: the
 checkout holds the change under review, and the program that decides which of
@@ -46,10 +60,12 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import functools
+import json
 import re
 import subprocess
 import sys
-from typing import Mapping, NamedTuple, Optional, Sequence
+from typing import Callable, Mapping, NamedTuple, Optional, Sequence
 
 GLOBS_SOURCE = ".github/scripts/sensitive_change_review.py"
 GLOBS_NAME = "SENSITIVE_GLOBS"
@@ -114,6 +130,21 @@ _SECTION_START = re.compile(rb"(?m)^(?=diff --git )")
 # Where a section's header ends and its body begins.
 _BODY_START = (b"@@ ", b"Binary files ", b"GIT binary patch")
 
+#: The locale catalogs whose removal-only hunks are stubbed: each JSON file directly
+#: in this directory, as the shell glob ``website/src/i18n/locales/*.json`` has it.
+CATALOG_DIR = "website/src/i18n/locales/"
+_CATALOG_PATH = re.escape(CATALOG_DIR.encode("ascii")) + rb"[^/]+\.json"
+# A catalog's section names it on both sides: never a rename, a copy or a new path.
+_CATALOG_HEADER = re.compile(rb"diff --git a/(" + _CATALOG_PATH + rb") b/(" + _CATALOG_PATH + rb")")
+# A hunk begins at a line starting "@@ ". No other body line can: every hunk line
+# starts with " ", "+", "-" or "\".
+_HUNK_START = re.compile(rb"(?m)^(?=@@ )")
+_HUNK_HEADER = re.compile(rb"@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
+# The blob the section's old side is, as git abbreviates it.
+_INDEX_LINE = re.compile(rb"(?m)^index ([0-9a-f]+)\.\.[0-9a-f]+(?: [0-7]+)?$")
+_JSON_WS = " \t\n\r"
+_JSON_SCALAR = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|true|false|null")
+
 
 class GitError(Exception):
     """git could not produce what was asked for."""
@@ -146,6 +177,36 @@ class KeptPaths(NamedTuple):
             if path == root or path.startswith(root + "/"):
                 return True
         return False
+
+
+class CatalogMember(NamedTuple):
+    """One ``"key": value`` member of a JSON object, placed in the catalog's text."""
+
+    #: The keys from the root to this member, each spelled as between its quotes.
+    path: tuple[str, ...]
+    #: Offset of the enclosing object's ``{``, which every sibling shares.
+    parent: int
+    #: Its position among those siblings.
+    index: int
+    #: Offset of the key's opening quote.
+    start: int
+    #: Offset just past the member: past its trailing comma when it has one.
+    end: int
+    #: Whether a comma follows it.
+    comma: bool
+
+
+class Removal(NamedTuple):
+    """What a hunk that removes lines and adds none shows of the file before it."""
+
+    #: Each run of consecutive removed lines, as 1-based inclusive line numbers.
+    runs: tuple[tuple[int, int], ...]
+    #: Every line the hunk shows, context and removed, with its line number.
+    lines: tuple[tuple[int, bytes], ...]
+
+    @property
+    def removed(self) -> int:
+        return sum(last - first + 1 for first, last in self.runs)
 
 
 def sensitive_globs_from_source(text: str) -> tuple[str, ...]:
@@ -327,15 +388,255 @@ def _stub(section: bytes, path: bytes, removed: str) -> bytes:
     return b"\n".join(header + [note]) + b"\n"
 
 
-def _summary(count: int) -> bytes:
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i] in _JSON_WS:
+        i += 1
+    return i
+
+
+def _string_end(text: str, i: int) -> int:
+    if text[i : i + 1] != '"':
+        raise ValueError(f"no string at offset {i}")
+    # Strict: a raw control character in a string is refused, as json.loads does.
+    return json.decoder.scanstring(text, i + 1)[1]
+
+
+def _value_end(
+    text: str, i: int, path: tuple[str, ...], members: Optional[list[CatalogMember]]
+) -> int:
+    """Offset just past the JSON value at ``i``, recording its object members.
+
+    ``members`` is None inside an array: an element's keys are not key paths, so a
+    run of removed lines inside one finds no member and keeps its body.
+    """
+    char = text[i : i + 1]
+    if char == "{":
+        return _object_end(text, i, path, members)
+    if char == "[":
+        i = _skip_ws(text, i + 1)
+        if text[i : i + 1] == "]":
+            return i + 1
+        while True:
+            i = _skip_ws(text, _value_end(text, i, path, None))
+            if text[i : i + 1] == "]":
+                return i + 1
+            if text[i : i + 1] != ",":
+                raise ValueError(f"no ',' or ']' at offset {i}")
+            i = _skip_ws(text, i + 1)
+    if char == '"':
+        return _string_end(text, i)
+    match = _JSON_SCALAR.match(text, i)
+    if match is None:
+        raise ValueError(f"no JSON value at offset {i}")
+    return match.end()
+
+
+def _object_end(
+    text: str, opened: int, path: tuple[str, ...], members: Optional[list[CatalogMember]]
+) -> int:
+    i = _skip_ws(text, opened + 1)
+    if text[i : i + 1] == "}":
+        return i + 1
+    index = 0
+    while True:
+        start = i
+        key_end = _string_end(text, start)
+        key_path = path + (text[start + 1 : key_end - 1],)
+        colon = _skip_ws(text, key_end)
+        if text[colon : colon + 1] != ":":
+            raise ValueError(f"no ':' at offset {colon}")
+        value_end = _value_end(text, _skip_ws(text, colon + 1), key_path, members)
+        i = _skip_ws(text, value_end)
+        comma = text[i : i + 1] == ","
+        if members is not None:
+            end = i + 1 if comma else value_end
+            members.append(CatalogMember(key_path, opened, index, start, end, comma))
+        if not comma:
+            if text[i : i + 1] != "}":
+                raise ValueError(f"no ',' or '}}' at offset {i}")
+            return i + 1
+        i = _skip_ws(text, i + 1)
+        index += 1
+
+
+def catalog_members(text: str) -> list[CatalogMember]:
+    """Every object member of the JSON object ``text``, in source order.
+
+    Raises ValueError (or RecursionError) when ``text`` is not one JSON object.
+    """
+    members: list[CatalogMember] = []
+    i = _skip_ws(text, 0)
+    if text[i : i + 1] != "{":
+        raise ValueError("the catalog is not a JSON object")
+    end = _skip_ws(text, _object_end(text, i, (), members))
+    if end != len(text):
+        raise ValueError(f"text after the catalog's object at offset {end}")
+    members.sort(key=lambda member: member.start)
+    return members
+
+
+def removal_of(hunk: bytes) -> Optional[Removal]:
+    """What ``hunk`` removes, when it removes lines, adds none and counts its lines right."""
+    lines = hunk.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    header = _HUNK_HEADER.match(lines[0]) if lines else None
+    if header is None:
+        return None
+    number = int(header[1])
+    old_count = 1 if header[2] is None else int(header[2])
+    new_count = 1 if header[4] is None else int(header[4])
+    runs: list[tuple[int, int]] = []
+    shown: list[tuple[int, bytes]] = []
+    context = 0
+    for line in lines[1:]:
+        tag = line[:1]
+        if tag == b"\\":
+            continue  # "\ No newline at end of file" counts no line
+        if tag not in (b" ", b"-"):
+            return None
+        if tag == b" ":
+            context += 1
+        elif runs and runs[-1][1] == number - 1:
+            runs[-1] = (runs[-1][0], number)
+        else:
+            runs.append((number, number))
+        shown.append((number, line[1:]))
+        number += 1
+    removal = Removal(tuple(runs), tuple(shown))
+    if not runs or context + removal.removed != old_count or context != new_count:
+        return None
+    return removal
+
+
+def removed_keys(
+    text: str, members: Sequence[CatalogMember], lo: int, hi: int
+) -> Optional[list[str]]:
+    """The key paths ``text[lo:hi]`` holds, when it is whole consecutive sibling members.
+
+    Whole means nothing in the range but those members and whitespace, and the
+    object stays valid without them: a last member carries no comma, so it may go
+    only with every sibling before it.
+    """
+    inside = [member for member in members if lo <= member.start < hi]
+    if not inside:
+        return None
+    top = [member for member in inside if member.parent == inside[0].parent]
+    whole = (
+        not text[lo : top[0].start].strip(_JSON_WS)
+        and top[-1].end <= hi
+        and not text[top[-1].end : hi].strip(_JSON_WS)
+        and [m.index for m in top] == list(range(top[0].index, top[0].index + len(top)))
+        and (top[-1].comma or top[0].index == 0)
+    )
+    return [".".join(member.path) for member in inside] if whole else None
+
+
+def stub_catalog_hunks(
+    section: bytes, path: str, read_before: Callable[[], bytes]
+) -> tuple[bytes, int, set[str]]:
+    """``section`` with each hunk that removes whole catalog entries and adds none stubbed.
+
+    ``read_before`` returns the catalog before the change, and is called only when a
+    hunk removes lines and adds none. Returns the section, how many hunks were
+    stubbed and the key paths they remove. Fails toward MORE content: a hunk that
+    adds a line, shows lines the catalog does not hold, or removes anything but
+    whole entries keeps its body, and so does every hunk when the catalog cannot be
+    read or is not a JSON object.
+    """
+    header, *hunks = _HUNK_START.split(section)
+    removals = [removal_of(hunk) for hunk in hunks]
+    if not any(removals):
+        return section, 0, set()
+    try:
+        before = read_before()
+        text = before.decode("utf-8")
+        members = catalog_members(text)
+    except (GitError, RecursionError, UnicodeDecodeError, ValueError) as exc:
+        _warn(f"{path} could not be read before the change ({exc}); no hunk of it is omitted")
+        return section, 0, set()
+    before_lines = before.split(b"\n")
+    starts = [0] + [match.end() for match in re.finditer("\n", text)]
+    out = [header]
+    stubbed = 0
+    keys: set[str] = set()
+    for hunk, removal in zip(hunks, removals):
+        found: Optional[list[str]] = None
+        if removal is not None and all(
+            0 < number <= len(before_lines) and before_lines[number - 1] == line
+            for number, line in removal.lines
+        ):
+            found = []
+            for first, last in removal.runs:
+                hi = starts[last] if last < len(starts) else len(text)
+                run_keys = removed_keys(text, members, starts[first - 1], hi)
+                if run_keys is None:
+                    found = None
+                    break
+                found += run_keys
+        if found is None:
+            if removal is not None:
+                _warn(f"a removal-only hunk of {path} is not whole entries and keeps its body")
+            out.append(hunk)
+            continue
+        out.append(
+            b"%s hunk omitted: %s removes lines and adds none (removed lines: %d)\n"
+            % (MARKER, quote_path(path.encode("utf-8")), removal.removed)
+        )
+        stubbed += 1
+        keys.update(found)
+    return b"".join(out), stubbed, keys
+
+
+def _catalog_path(first_line: bytes) -> Optional[str]:
+    """The catalog a section's ``diff --git`` line names on both sides, else None."""
+    match = _CATALOG_HEADER.fullmatch(first_line)
+    if match is None or match[1] != match[2]:
+        return None
+    return match[1].decode("utf-8", "surrogateescape")
+
+
+def _blob_before(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, str]]) -> bytes:
+    """The blob a section's ``index`` line names as its old side."""
+    index = _INDEX_LINE.search(_HUNK_START.split(section, maxsplit=1)[0])
+    if index is None:
+        raise GitError("its section has no index line")
+    return _git(["cat-file", "blob", index[1].decode("ascii")], cwd, env)
+
+
+def _deletion_summary(count: int) -> bytes:
     if count == 1:
         what = b"1 whole-file deletion below shows only its git header"
     else:
         what = b"%d whole-file deletions below show only their git header" % count
     return (
         b"%s %s and a stub line naming the path and its removed-line count "
-        b'("-" for a binary file), not its removed lines. Every other change, and every '
-        b"deletion on a security-relevant path, is shown in full.\n" % (MARKER, what)
+        b'("-" for a binary file), not its removed lines. Every deletion on a '
+        b"security-relevant path, and every change no %s line names, is shown in full.\n"
+        % (MARKER, what, MARKER)
+    )
+
+
+def _catalog_summary(count: int, keys: set[str]) -> bytes:
+    catalogs = b"the locale catalogs (%s*.json)" % CATALOG_DIR.encode("ascii")
+    if count == 1:
+        what = b"1 hunk in %s below removes lines and adds none, so it shows" % catalogs
+    else:
+        what = b"%d hunks in %s below remove lines and add none, so each shows" % (count, catalogs)
+    summary = (
+        b"%s %s only a stub line naming the path and its removed-line count, not its removed "
+        b'lines. Every key path removed is listed once on the "removed key" lines that '
+        b"follow, names only, never values. A catalog hunk that adds a line, and every change "
+        b"no %s line names, is shown in full.\n" % (MARKER, what, MARKER)
+    )
+    return summary + b"".join(
+        b"%s removed key: %s\n" % (MARKER, key.encode("utf-8")) for key in sorted(keys)
+    )
+
+
+def _summary(omitted: int, stubbed: int, keys: set[str]) -> bytes:
+    return (_deletion_summary(omitted) if omitted else b"") + (
+        _catalog_summary(stubbed, keys) if stubbed else b""
     )
 
 
@@ -345,7 +646,7 @@ def build(
     cwd: Optional[str] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bytes:
-    """The review diff for ``rng``: git's patch with whole-file deletion bodies omitted."""
+    """The review diff for ``rng``: git's patch with pure-removal bodies omitted."""
     render = rendering(base_commit, cwd, env)
     patch = _git([*render.prefix, "diff", "--no-color", *render.patch, rng], cwd, env)
     kept = _kept_paths(base_commit, render, cwd, env)
@@ -355,34 +656,41 @@ def build(
         deleted = _deleted_files(rng, render, cwd, env)
     except (UnicodeDecodeError, ValueError) as exc:
         _warn(f"could not read the deleted-file list ({exc}); omitting no deletion body")
-        return patch
+        deleted = {}
     omit = {
         deletion_header(path): (path, removed)
         for path, removed in deleted.items()
         if not kept.keeps(path.decode("utf-8", "surrogateescape"))
     }
-    if not omit:
-        return patch
     sections: list[bytes] = []
-    omitted = 0
+    omitted = stubbed = 0
+    keys: set[str] = set()
     for section in _SECTION_START.split(patch):
-        hit = omit.get(section.split(b"\n", 1)[0])
+        first_line = section.split(b"\n", 1)[0]
+        hit = omit.get(first_line)
+        catalog = _catalog_path(first_line)
         if hit is not None and _is_deletion(section):
             sections.append(_stub(section, *hit))
             omitted += 1
+        elif catalog is not None and not kept.keeps(catalog):
+            read_before = functools.partial(_blob_before, section, cwd, env)
+            section, count, removed = stub_catalog_hunks(section, catalog, read_before)
+            sections.append(section)
+            stubbed += count
+            keys |= removed
         else:
             sections.append(section)
     if omitted < len(omit):
         # Fails toward MORE content: an unmatched deletion keeps its whole body.
         _warn(f"{len(omit) - omitted} deleted file(s) not found in the patch keep their body")
-    if not omitted:
+    if not omitted and not stubbed:
         return patch
-    return _summary(omitted) + b"".join(sections)
+    return _summary(omitted, stubbed, keys) + b"".join(sections)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Print the review diff for RANGE, whole-file deletion bodies omitted."
+        description="Print the review diff for RANGE, pure-removal bodies omitted."
     )
     parser.add_argument(
         "--base-commit",

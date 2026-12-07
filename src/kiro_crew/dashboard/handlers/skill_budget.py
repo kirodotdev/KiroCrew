@@ -31,6 +31,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.skills_discovery import _within_any
+from kiro_crew.skills_selection import _SHIPPED_ROOT_MEMO_MAX
 
 from ._shared import _get_skills
 
@@ -67,23 +68,60 @@ def _safe_description(meta: dict[str, str]) -> str:
     return _redacted(meta.get("description", "").strip())
 
 
-def _origin(skills_loader: Any, key: str, skill_file: Path, confine_root: Any) -> str:
+def _apps_root() -> str | None:
+    """The resolved ``<data home>/apps``, or ``None`` when the data home cannot resolve."""
+    try:
+        return os.path.realpath(config_dir() / "apps")
+    except Exception:  # noqa: BLE001 — an unresolvable data home has no installed apps
+        return None
+
+
+def _origin(
+    skills_loader: Any,
+    key: str,
+    skill_file: Path,
+    confine_root: Any,
+    fingerprint: str = "",
+    apps_root: str | None = None,
+) -> str:
     """Where this skill came from: ``"builtin"``, ``"app"`` or ``"user"``.
 
     The loader's own ``_is_user_authored`` decides the user's skills from the
     rest, so the tag never disagrees with it. Of the rest, a skill resolving
     into ``<data home>/apps`` was registered by an app the user installed, not
     shipped with Kiro Crew, so it gets its own answer instead of "builtin".
+
+    *fingerprint* is the file's stat in the spelling ``list_skills()`` rows
+    carry. With it, ``_is_user_authored`` answers from the loader's ``(path,
+    fingerprint)`` memo and the apps test from ``_budget_realpath_memo`` beside
+    it, so an unchanged skill costs no path resolution on a repeat request;
+    without it, both resolve every time. Both memos are emptied on every catalog
+    invalidation, and both share the shortcut ``_is_user_authored`` documents.
+    *apps_root* is resolved once per request by the caller; left out, it is
+    resolved here.
     """
-    if skills_loader._is_user_authored(
-        {"key": key, "path": str(skill_file), "confine_root": confine_root}
-    ):
+    row: dict[str, Any] = {"key": key, "path": str(skill_file), "confine_root": confine_root}
+    if fingerprint:
+        row["fingerprint"] = fingerprint
+    if skills_loader._is_user_authored(row):
         return "user"
-    try:
-        apps_root = os.path.realpath(config_dir() / "apps")
-    except Exception:  # noqa: BLE001 — an unresolvable data home has no installed apps
-        return "builtin"
-    if _within_any(os.path.realpath(skill_file), (apps_root,)):
+    if apps_root is None:
+        apps_root = _apps_root()
+        if apps_root is None:
+            return "builtin"
+    path = str(skill_file)
+    if not fingerprint:
+        resolved = os.path.realpath(path)
+    else:
+        memo = skills_loader._budget_realpath_memo
+        cached = memo.get((path, fingerprint))
+        if cached is None:
+            cached = os.path.realpath(path)
+            if len(memo) >= _SHIPPED_ROOT_MEMO_MAX:
+                memo.clear()
+            memo[(path, fingerprint)] = cached
+        resolved = cached
+    if _within_any(resolved, (apps_root,)):
         return "app"
     return "builtin"
 
@@ -134,6 +172,7 @@ def _compute_budget(
             logger.warning("skill-budget: alias map build failed", exc_info=True)
 
     now = time.time()
+    apps_root = _apps_root()
     rows: list[dict[str, Any]] = []
     total_chars = 0
 
@@ -146,10 +185,13 @@ def _compute_budget(
     for key, skill_file in skill_pairs:
         if key in folded_away:
             continue
-        # Size
+        # Size, and the stat fingerprint in ``skill_runtime.listing``'s spelling,
+        # which ``_origin`` keys its memos on. A failed stat leaves it empty.
+        fingerprint = ""
         try:
             st = skill_file.stat()
             size_bytes = st.st_size
+            fingerprint = f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
         except OSError:
             size_bytes = 0
 
@@ -224,7 +266,9 @@ def _compute_budget(
             "key": key,
             "name": _safe_display_name(meta, key),
             "description": _safe_description(meta),
-            "origin": _origin(skills_loader, key, skill_file, confine_by_key.get(key)),
+            "origin": _origin(
+                skills_loader, key, skill_file, confine_by_key.get(key), fingerprint, apps_root
+            ),
             "size_bytes": size_bytes,
             "deliveries": deliveries,
             "chars": chars,

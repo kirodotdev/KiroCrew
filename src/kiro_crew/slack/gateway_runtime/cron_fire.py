@@ -177,6 +177,28 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         cap = await self._cron_capture(job)
 
+        # ── A paused Bot's own schedule skips ──
+        # Every kind of job (message, script, command), before anything is
+        # dispatched, and after the capture, which freezes the job's selectors
+        # before any await. Not a failure and not a success: no alert, and the
+        # previous outcome and the failure count stand (`run_skipped`). The
+        # runtime-only denial mark makes a one-time `at` job park and keeps a
+        # delete-after-run one (`run_parks_one_shot`).
+        from kiro_crew import bot_pause
+
+        if await _skips_for_paused_bot(job, live.snapshot() or getattr(self, "_cfg", None)):
+            job.fire_time_denied = True
+            job.run_skipped = True
+            # A recurring persistent message job keeps `last_result`: the next
+            # run's do-not-repeat context, as `_defer_cron_before_dispatch` keeps
+            # it. With no result of its own it writes no row, or the row reads
+            # blank. A one-time job parks, so its result says why.
+            if job.command or job.script or not job.persistent_session or job.schedule.kind == "at":
+                job.set_run_result(bot_pause.PAUSED_SKIP)
+            else:
+                job.quiet_run = True
+            return bot_pause.PAUSED_SKIP
+
         # ── An app's job never runs as a Bot ──
         # Every kind of job, before anything is dispatched: a script or command
         # job's tool calls take the captured store too. A policy denial like the
@@ -380,6 +402,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
     self._cron_reconciled = False
     self._cron_armed = False
+    # A store at the pre-directory location stays put here: readers resolve it
+    # through store_path, and the first writer moves it under the store lock.
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
@@ -456,7 +480,7 @@ async def _record_bound_script_failure(self: GatewayOrchestrator, job: CronJob) 
     """
     import asyncio as _asyncio
 
-    from kiro_crew.dashboard.handlers.agent_panel_record import record_cron_failure
+    from kiro_crew.dashboard.handlers.agent_panel import record_cron_failure
 
     member_id = str(getattr(job, "member_id", "") or "")
     if not member_id:
@@ -733,6 +757,18 @@ APP_JOB_BOT_REFUSAL = (
 def _job_is_an_apps(job: CronJob) -> bool:
     """Whether *job* carries an app's creator tag."""
     return str(getattr(job, "created_by", "") or "").startswith("app:")
+
+
+async def _skips_for_paused_bot(job: CronJob, cfg: Any) -> bool:
+    """Whether *job* runs as one Bot alone whose thread is paused (``bot_pause``)."""
+    import asyncio
+
+    from kiro_crew import bot_pause, crew_pause
+
+    await crew_pause.ensure_loaded()
+    if cfg is None or not crew_pause.paused_roots():
+        return False
+    return bool(await asyncio.to_thread(bot_pause.paused_bot_for_job, job, cfg))
 
 
 def _app_job_runs_as_bot(
@@ -1213,7 +1249,7 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
         "The schedule file was not a readable schedule (invalid JSON, or no jobs "
         f"list), so Kiro Crew moved it to {moved} and started with no scheduled "
         "tasks. Nothing was deleted. To restore: fix that copy, stop Kiro Crew, "
-        f"move it back to {data_home() / 'crons.json'}, and start again. "
+        f"move it back to {data_home() / 'cron-store' / 'crons.json'}, and start again. "
         "`kirocrew doctor` shows the same steps.",
     )
 

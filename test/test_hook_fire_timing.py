@@ -426,3 +426,42 @@ async def test_a_hop_runs_on_the_hook_pool_not_the_default_executor():
     pool = hook_fire_timing.hook_hop_executor()
     assert pool is hook_fire_timing.hook_hop_executor()
     assert pool._max_workers == hook_fire_timing._MAX_HOOK_HOP_WORKERS
+
+
+@pytest.mark.asyncio
+async def test_a_script_hook_prepare_runs_on_its_own_pool_in_the_callers_scope(monkeypatch):
+    from kiro_crew.hooks import ScriptHook, run_script_hook
+    from kiro_crew.platform import context as platform_context
+
+    # One worker, so the scoped and the unscoped prepare share a thread. Not
+    # raising keeps a tree without the pool reaching the assertions below.
+    monkeypatch.setattr(hook_fire_timing, "_MAX_HOOK_PREPARE_WORKERS", 1, raising=False)
+    monkeypatch.setattr(hook_fire_timing, "_prepare_pool", None, raising=False)
+    seen: list[tuple[str, object]] = []
+
+    def prepare(argv, *, env):
+        seen.append((threading.current_thread().name, platform_context.active_scope()))
+        return list(argv), env, None
+
+    monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv", prepare)
+    loop = asyncio.get_running_loop()
+    default = _RefusingExecutor()
+    loop.set_default_executor(default)
+    hook = ScriptHook(id="guard", name="guard", event=HOOK_EVENT_PRE_TOOL_USE, command="exit 0")
+    try:
+        with platform_context.scoped_context(platform_context.current_context()):
+            scope = platform_context.active_scope()
+            scoped = await asyncio.wait_for(run_script_hook(hook, "tool context"), 30)
+        unscoped = await asyncio.wait_for(run_script_hook(hook, "tool context"), 30)
+    finally:
+        default.shutdown(wait=True)
+        if hook_fire_timing._prepare_pool is not None:
+            hook_fire_timing._prepare_pool.shutdown(wait=True)
+
+    assert default.submitted == 0
+    assert (scoped.exit_code, unscoped.exit_code) == (0, 0)
+    (scoped_thread, scoped_seen), (unscoped_thread, unscoped_seen) = seen
+    assert scoped_thread.startswith("mc-hookprep")
+    assert unscoped_thread == scoped_thread
+    assert scope is not None and scoped_seen is scope
+    assert unscoped_seen is None

@@ -1,4 +1,5 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { useLayoutEffect, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -12,9 +13,9 @@ import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 
 /* A Split View pane's composer draws the chips the main chat's
- * composer draws for the same session: the project chip (the folder and the
- * picker it opens, switching THIS pane's session; no branch, which would put a
- * third button in the chip group), on a new session the Conductor Mode chip
+ * composer draws for the same session: the project chip (the folder, the
+ * branch with its copy button, and the picker it opens, switching THIS pane's
+ * session), on a new session the Conductor Mode chip
  * above it (switching THIS pane's session) and, when the host can put another
  * session in the pane's place, the Memory mode chip (replacing THIS pane's
  * session), and, on a conductor mode chat or a crew member, the conductor mode
@@ -123,6 +124,11 @@ function renderPane(paneKey: string, slots: ReturnType<typeof row>[], props: Par
   return store
 }
 
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults({ ...api, projectGit, chatSlotProject, chatSlotAgent })
+beforeEach(restoreApiDefaults)
+
 describe('ChatPane composer chips in Split View', () => {
   afterEach(() => {
     resetCrewModeCatalog()
@@ -131,22 +137,33 @@ describe('ChatPane composer chips in Split View', () => {
     vi.clearAllMocks()
   })
 
-  it("draws the project chip without the branch, and a pick there switches the pane's own session", async () => {
-    const store = renderPane('p1', [row('p1', { title: 'Pane', project: '/work/demo' })])
-    const chip = await screen.findByTestId('composer-project-chip')
-    expect(chip).toHaveTextContent(/^demo$/)
-    // The mock has a branch to give, so its absence is the pane never asking.
-    expect(projectGit).not.toHaveBeenCalled()
-    expect(screen.queryByRole('button', { name: /Copy branch/ })).toBeNull()
-    expect(chip.getAttribute('aria-label')).not.toMatch(/feat\/pane-chips/)
-    expect(screen.queryByTestId('crew-mode-composer-chip')).toBeNull()
-    fireEvent.click(chip)
-    expect(screen.getByTestId('project-picker')).toHaveAttribute('data-start', '/work/demo')
-    fireEvent.click(screen.getByRole('button', { name: 'pick other' }))
-    await waitFor(() => expect(chatSlotProject).toHaveBeenCalledWith('p1', '/work/other'))
-    await waitFor(() => expect(store.getState().dashboard.slots.find(s => s.key === 'p1')?.project).toBe('/real/work/other'))
-    expect(screen.queryByTestId('project-picker')).toBeNull()
-    expect(store.getState().dashboard.slots.find(s => s.key === 'main')?.project).toBe('/work/main')
+  it("draws the project chip with its branch, which copies, and a pick there switches the pane's own session", async () => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    try {
+      const store = renderPane('p1', [row('p1', { title: 'Pane', project: '/work/demo' })])
+      const chip = await screen.findByTestId('composer-project-chip')
+      expect(chip).toHaveTextContent(/^demo$/)
+      // The pane's own folder's branch: the main chat holds '/work/main'.
+      const copy = await screen.findByRole('button', { name: 'Copy Git branch feat/pane-chips' })
+      expect(projectGit.mock.calls).toEqual([['/work/demo']])
+      expect(chip.getAttribute('aria-label')).toMatch(/feat\/pane-chips/)
+      fireEvent.click(copy)
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('feat/pane-chips'))
+      expect(screen.queryByTestId('project-picker')).toBeNull()
+      expect(screen.queryByTestId('crew-mode-composer-chip')).toBeNull()
+      fireEvent.click(chip)
+      expect(screen.getByTestId('project-picker')).toHaveAttribute('data-start', '/work/demo')
+      fireEvent.click(screen.getByRole('button', { name: 'pick other' }))
+      await waitFor(() => expect(chatSlotProject).toHaveBeenCalledWith('p1', '/work/other'))
+      await waitFor(() => expect(store.getState().dashboard.slots.find(s => s.key === 'p1')?.project).toBe('/real/work/other'))
+      expect(screen.queryByTestId('project-picker')).toBeNull()
+      expect(store.getState().dashboard.slots.find(s => s.key === 'main')?.project).toBe('/work/main')
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else delete (navigator as { clipboard?: unknown }).clipboard
+    }
   })
 
   it("offers the Conductor Mode chip on a new session, and it switches the pane's own session on and off", async () => {

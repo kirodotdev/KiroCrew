@@ -552,8 +552,27 @@ describe('the open chat is exempt from the status chips', () => {
     expect(keys(build(unreadOnly).filteredSlots)).not.toContain('inst-a:open')
   })
 
-  it('gets no pass from a chip that opening a chat does not change', () => {
-    expect(keys(build({ status: { active: new Set<SessionFilterKey>(['running']) } }).filteredSlots)).toEqual([])
+  it('stays listed under In progress after its turn ended, and is not counted on the chip', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+    expect(rows.statusCounts.running).toBe(0)
+  })
+
+  it('stays listed under Recent once it is outside the Recent window', () => {
+    const rows = buildSidebarRows(inputs([opened, unreadRow], {
+      local: { openKey: 'open' }, filters: { status: { active: new Set<SessionFilterKey>(['recent']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+  })
+
+  it('gets no pass from Pinned or Conductor mode, which being in a chat does not change', () => {
+    for (const key of ['pinned', 'crew'] as const) {
+      const rows = build({ status: { active: new Set<SessionFilterKey>([key]) } })
+      expect(keys(rows.filteredSlots)).toEqual([])
+      expect(rows.revealBlockingFilters[2].hides(opened)).toBe(true)
+    }
   })
 
   it('is not blamed on the status chips when the search drops it, so a reveal clears only the search', () => {

@@ -69,6 +69,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     build_provider_factory,
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
+from kiro_crew.config.superseded_defaults import hold_auto_adoption
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -131,11 +132,6 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _headless_ssh_skips_browser_here() -> bool:
-    """Whether an SSH session with no display skips the browser here (not on macOS)."""
-    return not platform_compat.IS_MACOS
-
-
 def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
 
@@ -162,16 +158,9 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     # exits 2 with its usual message here too, before anything binds.
     gw = _resolve_gateway_args(args)
     cfg = KiroCrewConfig.load()
-    # Open a browser only when the normal gateway would: not with `--no-open` or
-    # `dashboard.auto_open_browser` off, and not on a headless SSH session, where
-    # a console browser would take over the terminal (service_boot.py).
-    is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    no_open = (
-        bool(gw["no_open"])
-        or not cfg.dashboard.auto_open_browser
-        or (is_ssh and not has_display and _headless_ssh_skips_browser_here())
-    )
+    # Not with `--no-open` or `dashboard.auto_open_browser` off; the sign-in app
+    # also skips a headless remote shell when it opens the browser.
+    no_open = bool(gw["no_open"]) or not cfg.dashboard.auto_open_browser
     _host, port = parse_dashboard_url(cfg.dashboard.url)
     override = gw["port_override"]
     if override is not None:
@@ -334,6 +323,8 @@ def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
         except PendingEditBlocksSave as exc:
             print(f"❌ {exc}", file=sys.stderr)
             raise SystemExit(1) from None
+        finally:
+            hold_auto_adoption(False)  # ``config defaults`` holds it for its own run
 
     return run
 
@@ -614,6 +605,7 @@ def main() -> None:
     cli_parser_gateway.register_sandbox_parser(sub)
     cli_parser_gateway.register_kas_parser(sub)
     cli_parser_admin.register_cloud_parser(sub)
+    cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
@@ -809,6 +801,12 @@ def main() -> None:
         from kiro_crew.config.validation import prime_extension_config_keys
 
         prime_extension_config_keys()
+    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+        # Where the auto-adopting superseded defaults are answered by name: no load
+        # before ``--keep`` or the listing may adopt one, or restamp the file
+        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+        # so its boot load adopts every row first, as any other command's does.
+        hold_auto_adoption()
     _setup_cli_logging(args.command, args.verbose)
     platform_compat.log_malloc_arena_cap(arena_cap)
 
@@ -1070,11 +1068,14 @@ def main() -> None:
         # stdout is block-buffered, so a record lands inside a half-written
         # row; written line by line, a record can fall only between rows.
         platform_compat.ensure_line_buffered_stdout()
-        _doctor(
-            platform_boot_error=_platform_boot_error,
-            bundle=getattr(args, "bundle", False),
-            reconcile_memory=getattr(args, "reconcile_memory", False),
-        )
+        try:
+            _doctor(
+                platform_boot_error=_platform_boot_error,
+                bundle=getattr(args, "bundle", False),
+                reconcile_memory=getattr(args, "reconcile_memory", False),
+            )
+        finally:  # doctor ends in sys.exit(1) when it found an issue
+            print_doctor_held_back_line()
     elif args.command == "ledger-sweep":
         # Lazy on purpose, through ``importlib`` like ``secrets`` above: the
         # store modules behind the sweep are not part of the CLI's start-up cost.
@@ -1336,7 +1337,14 @@ def main() -> None:
 
         sys.exit(kas_cmd(args))
     elif args.command == "cloud":
-        sys.exit(handle_cloud(args))
+        try:
+            sys.exit(handle_cloud(args))
+        finally:  # a verb can also end in sys.exit(1)
+            print_cloud_held_back_line()
+    elif args.command == "crew-bundle":
+        from kiro_crew.crew_packaging.build import main as crew_bundle_main
+
+        sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
         from kiro_crew.cli_server import _logs_cmd
 
@@ -1446,7 +1454,12 @@ from kiro_crew.cli_gateway_boot import (  # noqa: E402
 )
 from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
 from kiro_crew.cli_knowledge import _consolidate_cmd, _knowledge  # noqa: E402
-from kiro_crew.cli_logging import _setup_cli_logging, _start_gateway_log_after_lock  # noqa: E402
+from kiro_crew.cli_logging import (  # noqa: E402
+    _setup_cli_logging,
+    _start_gateway_log_after_lock,
+    print_cloud_held_back_line,
+    print_doctor_held_back_line,
+)
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
 from kiro_crew.cli_setup import (  # noqa: E402, F401
     _fix_shell_profiles,
@@ -1487,7 +1500,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_argv,
         _refuse_unjailed,
     )
-    from kiro_crew.cli_knowledge import _knowledge_stats  # noqa: F401
+    from kiro_crew.cli_knowledge import _PEER_LEASE_POLL_SECS, _knowledge_stats  # noqa: F401
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_OFF_LOOP_COMMANDS,
@@ -1505,10 +1518,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CliLogQueueHandler,
         _ConsoleQueueHandler,
         _ConsoleQueueListener,
+        _CountingConsoleFilter,
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
         _forget_at_shutdown,
+        _held_back_by,
+        _kept_on_console,
         _move_console_echo_off_loop,
         _own_stream,
         _prune_older_boot_logs,
@@ -1521,4 +1537,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
     from kiro_crew.messaging.tables import display_width  # noqa: F401

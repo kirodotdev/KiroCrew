@@ -75,14 +75,55 @@ export const SET_POINT_ACTIVITY = `  setPointActivity(at, strength) {
   }
 `
 
+/**
+ * Link colours for the links already drawn, on the GPU at once and with one draw
+ * asked for. cosmos.gl's own `setLinkColors` only stages them for the next
+ * `render()`, so a caller that recolours links on frames a running motion already
+ * draws has no call that leaves that motion alone. The next draw uses exactly
+ * these as the links' own colours; hover, focus and greying apply on top, as they
+ * do after `setLinkColors`. cosmos.gl keeps the colours it replaced as the start
+ * of a colour tween, so both ends get them, and a tween of link colours that is
+ * running uses them from then on while its clock and every other motion run on.
+ * Colours a `setLinkColors` staged and no `render()` has taken yet are replaced
+ * by these. When it cannot upload (no device yet, links still waiting for a `render()`,
+ * another link count) it keeps nothing and returns false: the caller tries again
+ * on a later frame.
+ */
+export const SET_LINK_COLORS_NOW = `  setLinkColorsNow(colors) {
+    if (this._isDestroyed || !this.lines || this.isLinksUpdateNeeded || this.graph.linksNumber * 4 !== colors.length) return false;
+    this.graph.inputLinkColors = this.graph.linkColors = colors;
+    this.lines.updateColor();
+    const from = this.lines.sourceColorBuffer;
+    if (from && !from.destroyed) from.write(colors);
+    this.requestRender();
+    return true;
+  }
+`
+
+/** cosmos.gl's pointerenter, rewritten: a finger is no hover pointer, and its entry clears the stored hover. */
+export const TOUCH_ENTER = 'this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, i.pointerType === "touch" && (this.currentEvent = i, this.processHoverResult(null, null)), this.requestRender()'
+/** cosmos.gl's pointermove, rewritten: a finger is no hover pointer. */
+export const TOUCH_MOVE = 'if (this._isPointerOnCanvas = i.pointerType !== "touch", this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i,'
+
 const REWRITES = [
   ['  setPointImageSizes(e) {\n', SET_POINT_ACTIVITY + '  setPointImageSizes(e) {\n'],
+  ['  setLinkColors(e) {\n', SET_LINK_COLORS_NOW + '  setLinkColors(e) {\n'],
   // After each drawn frame (and each empty clear) the tab moves the names with the marks.
   ['x.end(), this.device.submit();', 'x.end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw();'],
   ['}).end(), this.device.submit()));', '}).end(), this.device.submit(), this.config.kcAfterDraw && this.config.kcAfterDraw()));'],
   // A finger, or a press that is not the primary mouse button, starts a pan far more
   // often than it taps a mark: the blocking pick waits for the click it would serve.
   ['this.updateMousePosition(i), this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"', 'this.updateMousePosition(i), this._kcPickOnClick = i.pointerType !== "mouse" || i.button !== 0, this._kcPickOnClick || this.findHoveredItem(!0), this.requestRender(), i.pointerType !== "mouse"'],
+  // A finger has no hover. Left as a pointer on the canvas, every few frames of a pan it
+  // asks for a hover pick, whose GPU read holds the next frames until it returns (on a
+  // 3x phone canvas, several frames: the marks and names stand still mid-pan). A tap
+  // still picks its mark, at its click, through the blocking pick above. A finger that
+  // enters drops what a mouse or pen left hovered (ring, the tab's hover state): an
+  // uninterrupted tap whose pick cannot run then clicks the background, not that older
+  // mark. A mouse that moves between the finger's entry and its click stores a hover
+  // again, and that click goes to the mark under the mouse.
+  ['this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.requestRender()', TOUCH_ENTER],
+  ['if (this._isPointerOnCanvas = !0, this._lastMouseX = i.clientX, this._lastMouseY = i.clientY, this.currentEvent = i,', TOUCH_MOVE],
   // A finger resting mid-pan fires the long press: with no context-menu handler its
   // blocking pick serves nothing.
   ['this._longPressTimerId = void 0, !this._isDestroyed && (this.findHoveredItem(!0),', 'this._longPressTimerId = void 0, !this._isDestroyed && ((this.config.onContextMenu || this.config.onPointContextMenu || this.config.onLinkContextMenu || this.config.onBackgroundContextMenu) && this.findHoveredItem(!0),'],

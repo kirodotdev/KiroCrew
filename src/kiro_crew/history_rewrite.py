@@ -612,6 +612,15 @@ class HistoryRewriteCoordinator:
         kept = message_lines[-keep_count:]
         dropped = message_lines[:-keep_count]
         before = _file_identity(path)
+        # What this rotation may add to the chat's record of archived rows, judged
+        # against the files as they are before it writes. The record is derived
+        # data a page read checks again, so a failure here only leaves it out.
+        from kiro_crew import history_archive_text
+
+        try:
+            plan = history_archive_text.rotation_plan(self._log._dir, path, dropped, kept)
+        except (OSError, RecursionError):
+            plan = None
         try:
             archived = _facade_archive_lines(
                 path.stem,
@@ -654,6 +663,11 @@ class HistoryRewriteCoordinator:
             raise
         _history_facade()._restore_mtime(path, prev_mtime)
         self._log._invalidate_cache(key)
+        # Recorded only after the rewrite above took these rows out of the live
+        # file. A rotation cut off before this line leaves its segment out of the
+        # record, and the read that finds one takes the archive-reading path.
+        if plan is not None and archived is not None:
+            history_archive_text.record_rotation(self._log._dir, path.stem, archived, plan)
         _HISTORY_LOGGER.info(
             "Rotated session file %s (%d → %d lines)",
             path.name,

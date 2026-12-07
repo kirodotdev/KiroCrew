@@ -54,6 +54,8 @@ from kiro_crew.slack.code_channels.store import (
 
 #: Part A's own on-check, read before the fixtures replace it.
 _REAL_ON = cc_binding.thread_conductor_on
+#: The scrubber's real host-name read, taken at import: the suite pins it per test.
+_REAL_HOST_NAMES = model._host_names
 OWNER = "U0OWNER0001"
 TEAM = "T0TEAM00001"
 CHANNEL = "G0PRIVATE01"
@@ -326,6 +328,22 @@ def test_two_threads_of_one_channel_keep_their_own_message(world, slack):
     store = surface_store.store()
     assert store.get(thread_key(CHANNEL, ANCHOR)).board_ts == "100.1"
     assert store.get(thread_key(CHANNEL, OTHER_ANCHOR)).board_ts == "100.2"
+
+
+def test_a_refresh_never_asks_dns_for_this_machines_names(world, slack, monkeypatch):
+    """The board takes this machine's names out of every row. The names a test's
+    board uses are the suite's pinned ones, so no refresh waits on a reverse DNS
+    lookup of this machine's name."""
+
+    def no_reverse_lookup(*_args):
+        raise AssertionError("a board refresh asked DNS for this machine's name")
+
+    monkeypatch.setattr(model.socket, "getfqdn", no_reverse_lookup)
+    # Drop what an earlier test's read cached: only a fresh read reaches DNS.
+    _REAL_HOST_NAMES.cache_clear()
+    world.worker("it_00000001")
+    world.refresh()
+    assert len(slack.of("post_blocks")) == 1
 
 
 # ── details stay in the dashboard ─────────────────────────────────────────

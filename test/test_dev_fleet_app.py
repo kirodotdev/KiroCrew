@@ -54,9 +54,7 @@ def test_is_pr_merged():
     assert mod._is_pr_merged({}) is False
 
 
-# =============================================================================
 # Redaction (sync)
-# =============================================================================
 
 
 def test_redact_pr_redacts_strings():
@@ -71,9 +69,7 @@ def test_redact_pr_none():
     assert mod._redact_pr(None) is None
 
 
-# =============================================================================
 # _get_owner_repo retry logic (R35c)
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -121,9 +117,7 @@ async def test_get_owner_repo_retries_on_failure():
         fleet_state_mod._OWNER_REPO_RETRY_AT = 0.0
 
 
-# =============================================================================
 # _discover_worktrees sandbox error (QA finding)
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -313,9 +307,7 @@ def test_bin_override_var_derivation():
     assert "KIROCREW_DEVFLEET_BIN_GIT" in mod._unresolved_tool_message("git")
 
 
-# =============================================================================
 # HMAC middleware tests
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -420,9 +412,7 @@ async def test_hmac_gateway_signed_no_query_target_passes():
             assert resp.status == 200, await resp.text()
 
 
-# =============================================================================
 # R35(b): worktree removal verdict_oid gate
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -452,9 +442,7 @@ async def test_worktree_remove_refuses_cherry_ahead_at_pinned_oid():
         assert "OID diverged" in result["error"]
 
 
-# =============================================================================
 # Fleet handler catches sandbox RuntimeError
-# =============================================================================
 
 
 @pytest.mark.asyncio
@@ -507,9 +495,7 @@ async def test_fleet_handler_missing_repo_returns_error_payload():
             assert "KIROCREW_DEVFLEET_REPO" in body["error"]
 
 
-# =============================================================================
 # main-checkout discovery (no invented default path)
-# =============================================================================
 
 
 def _make_checkout(root: Path) -> Path:
@@ -907,9 +893,7 @@ def test_repo_source_hint_offers_both_when_neither_is_set(monkeypatch):
     assert "KIROCREW_DEVFLEET_REPO" in hint and "config.json" in hint
 
 
-# =============================================================================
 # GIT_CONFIG_COUNT env neutralizers
-# =============================================================================
 
 
 def test_git_env_neutralizers_present():
@@ -1060,9 +1044,7 @@ def test_the_neutralizers_answer_from_the_real_object_graph(tmp_path, monkeypatc
     assert list(decoy.iterdir()) == [], "an inherited GIT_DIR retargeted the fixture"
 
 
-# =============================================================================
 # _audited decorator exists and is applied
-# =============================================================================
 
 
 def test_the_object_graph_test_carries_its_git_skip():
@@ -1095,9 +1077,7 @@ def test_audited_decorator_applied_to_mutations():
         assert inspect.iscoroutinefunction(fn), f"{name} is not async"
 
 
-# =============================================================================
 # create_app / main structure
-# =============================================================================
 
 
 def test_create_app_returns_aiohttp_application():
@@ -1129,16 +1109,21 @@ def test_backend_spawn_env_includes_kirocrew_home(monkeypatch):
     assert "KIROCREW_HOME" not in registry.minimal_env()
 
 
-def test_backend_spawn_env_passes_project_dir(monkeypatch):
+def test_backend_spawn_env_passes_project_dir(monkeypatch, tmp_path):
     """KIROCREW_PROJECT_DIR is a platform var like KIROCREW_HOME — backends
     (e.g. dev-fleet worktree discovery) need the gateway's source checkout."""
     import inspect
 
     import kiro_crew.apps.backend as backend_mod
+    from kiro_crew.apps.backend_settings_env import backend_settings_env
 
     src = inspect.getsource(backend_mod)
     assert "KIROCREW_HOME=str(config_dir())" in src
-    assert '"KIROCREW_PROJECT_DIR"' in src
+    # The spawn adds the settings its owner names, the project checkout among them.
+    assert "backend_settings_env()" in src
+    checkout = str(tmp_path / "checkout")
+    monkeypatch.setenv("KIROCREW_PROJECT_DIR", checkout)
+    assert backend_settings_env()["KIROCREW_PROJECT_DIR"] == checkout
 
 
 def test_app_secret_loader_does_not_cache_empty(monkeypatch, tmp_path):

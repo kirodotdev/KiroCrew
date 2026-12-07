@@ -15,10 +15,16 @@ This is the part every backend shares, and where the guarantees live:
 - **One embedding space.** A build records the store's embedding signature; a
   store whose signature changed rebuilds.
 
-``memory.index.mode`` decides whether any of it runs: ``off`` (default) never
-builds and keeps no change log, ``shadow`` builds and compares the index's
-candidates with the scan's answer without changing it, ``on`` answers from the
-index whenever it is ready.
+``memory.index.mode`` decides whether any of it runs: ``on`` (the config default)
+answers from the index whenever it is ready, ``off`` never builds and keeps no
+change log, ``shadow`` builds and compares the index's candidates with the scan's
+answer without changing it. A store opened without settings reads ``off``.
+
+**Follower.** A store opened with ``_index_follower`` set (a recall-pool child,
+:mod:`kiro_crew.recall_pool_v2`) keeps its index in memory and never writes the
+store for it: it does not take the index directory, install, trim or strip the
+change log. It reads the log the owning process keeps and catches up from it like
+the owner does; with no log installed it scans.
 """
 
 from __future__ import annotations
@@ -39,9 +45,10 @@ from kiro_crew.memory_index.contract import (
     IndexDoc,
     IndexQuery,
     MemoryIndex,
+    MemoryIndexError,
     StoreRef,
 )
-from kiro_crew.memory_index.registry import create_index_backend
+from kiro_crew.memory_index.registry import create_index_backend, missing_dependency
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -65,6 +72,9 @@ TERMS_K: Final = 4096
 #: candidate from the store's float32 vector.
 FLOOR_MARGIN: Final = 0.02
 _EMBED_SIG_KEY: Final = "embedding_space_sig"
+#: The store connection's own busy timeout (``vector_memory_lifecycle._BUSY_TIMEOUT_MS``),
+#: put back after the change-log install's no-wait attempt.
+_STORE_BUSY_TIMEOUT_MS: Final = 5000
 _INDEX_DIR_SUFFIX: Final = ".index"
 
 # One background build at a time per process, across stores: a build is CPU-heavy
@@ -197,6 +207,8 @@ class StoreIndex:
         #: Build in a spawned child (its own interpreter lock) when the backend can
         #: adopt a generation written elsewhere; otherwise on this thread.
         self.in_child = True
+        #: Read-only on the store: see "Follower" in the module docstring.
+        self.follower = bool(getattr(store, "_index_follower", False))
         #: Bound the wait for a child independently of the caller's deadline.
         self.child_timeout = CHILD_TIMEOUT_SECS
         #: ``shadow`` comparisons: kind -> [rows checked, rows the index missed].
@@ -228,6 +240,8 @@ class StoreIndex:
         )
 
     def _index_dir(self) -> str | None:
+        if self.follower:
+            return None
         path = getattr(self._store, "_db_path", None)
         return str(path) + _INDEX_DIR_SUFFIX if path else None
 
@@ -236,15 +250,21 @@ class StoreIndex:
         with store._db_lock:
             if changelog.is_installed(store.db, store._lineage):
                 return True
+            if self.follower:
+                return False  # the owner installs it; until then this process scans
             if store.db.in_transaction:
                 return False  # never install inside, or roll back, someone else's write
+            # This runs on a recall's path, so it never waits for another
+            # connection's write lock: a busy store scans now and installs the log on a
+            # later recall.
+            store.db.execute("PRAGMA busy_timeout=0")
             try:
                 store.db.execute("BEGIN IMMEDIATE")
             except Exception:
-                logger.warning(
-                    "memory index: change log install skipped (store busy)", exc_info=True
-                )
+                logger.debug("memory index: change log install skipped (store busy)", exc_info=True)
                 return False
+            finally:
+                store.db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
             try:
                 changelog.install(store.db, store._lineage)
                 store.db.execute("COMMIT")
@@ -260,6 +280,46 @@ class StoreIndex:
             self._space = self._current_space()
             self._drop_backend()
         return True
+
+    def _dependency_missing(self) -> bool:
+        """Whether the backend cannot open here; marks the open failed when so.
+
+        Checked before the change log is installed, so a host without the backend's
+        package never writes to the store for an index it cannot open. Logged once
+        per store, as a failed open is, and retried after an install
+        (:func:`note_backend_installed`).
+        """
+        # Read before the probe: an install that finishes during it must still
+        # read as newer than this failure, so the next recall retries the open.
+        installs = _backend_installs
+        missing = missing_dependency(self.settings.backend)
+        if not missing:
+            return False
+        self._failed = missing
+        self._open_failed = True
+        self._open_failed_at = installs
+        logger.info("memory index: %s; recall scans this store", missing)
+        return True
+
+    def _strip_log_now(self) -> None:
+        """Strip a change log an earlier run installed, never waiting for the write lock.
+
+        For the owner of a store whose backend cannot open: nothing would trim the log,
+        and every write would grow it. Creates nothing.
+        shortcut: a busy store keeps its log until the next start or install retries
+        the open; retry on later recalls if a log left that way is seen to grow.
+        """
+        # Every statement on the store's shared connection runs under its lock; the
+        # caller (``_usable``) holds it already, and the lock is reentrant.
+        with self._store._db_lock:
+            db = self._store.db
+            if not changelog.is_present(db):
+                return
+            db.execute("PRAGMA busy_timeout=0")
+            try:
+                changelog.strip_now(db)
+            finally:
+                db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
 
     def _drop_backend(self) -> None:
         """Forget the open backend and close it, best effort: a derived index that
@@ -302,6 +362,8 @@ class StoreIndex:
             return None
         if not self._own_index_dir():
             return None
+        # Read before the open, for the reason _dependency_missing gives.
+        installs = _backend_installs
         try:
             backend = create_index_backend(self.settings.backend)
             backend.open(
@@ -314,14 +376,18 @@ class StoreIndex:
         except Exception as exc:
             self._failed = f"{type(exc).__name__}: {exc}"
             self._open_failed = True
-            self._open_failed_at = _backend_installs
+            self._open_failed_at = installs
             logger.warning(
-                "memory index: backend %r did not open", self.settings.backend, exc_info=True
+                "memory index: backend %r did not open",
+                self.settings.backend,
+                # A missing dependency is one line, not a traceback per store.
+                exc_info=not isinstance(exc, MemoryIndexError),
             )
             # This process owns the index, so nothing else reads the log: drop it
             # rather than let every write grow it with no index to trim it.
-            with self._store._db_lock:
-                changelog.strip_now(self._store.db)
+            if not self.follower:
+                with self._store._db_lock:
+                    changelog.strip_now(self._store.db)
             return None
         self._backend = backend
         status = backend.status()
@@ -382,6 +448,10 @@ class StoreIndex:
                 return False  # trimmed past what this index saw
             changes = changelog.changes_after(store.db, applied, CATCH_UP_MAX + 1)
         if len(changes) > CATCH_UP_MAX:
+            return False
+        if not changes or changes[0][0] != applied + 1:
+            # Seqs are gapless, so a missing first row was trimmed by the owner
+            # before this index saw it (a follower lags the owner): rebuild.
             return False
         live, gone = self._docs_for(changes)
         last = changes[-1][0] if changes else current
@@ -447,6 +517,8 @@ class StoreIndex:
                 self._building = False
 
     def _trim(self, upto: int) -> None:
+        if self.follower:
+            return  # the owner trims what its own index applied
         store = self._store
         with store._db_lock:
             if store.db.in_transaction:
@@ -494,6 +566,9 @@ class StoreIndex:
                 # Only the owner reads and trims the log, so only the owner installs
                 # it: a second process on the store scans and leaves the file alone.
                 if not self._own_index_dir():
+                    return None
+                if self._backend is None and self._dependency_missing():
+                    self._strip_log_now()
                     return None
                 if not self._ensure_log():
                     return None
@@ -568,6 +643,15 @@ class StoreIndex:
             logger.warning("memory index: search failed; scanning", exc_info=True)
             return None
         return found
+
+    def warm_state(self) -> str:
+        """``ready`` when a search now is answered by the index (caught up first),
+        ``building`` while a build runs (one is started if needed), ``scan`` when
+        this process cannot use an index (it did not open, or no change log)."""
+        if self._usable() is not None:
+            return "ready"
+        with self._lock:
+            return "building" if self._building else "scan"
 
     def record_fallback(self, kind: str) -> None:
         """Count a search the index handed back to the scan."""
@@ -666,6 +750,8 @@ def index_log_unwanted(store: VectorMemoryStore) -> bool:
     the change log: nothing trims it any more, so ``init()`` strips it. A store
     opened with no config must not strip the log another process relies on."""
     settings = getattr(store, "_index_settings", None)
+    if getattr(store, "_index_follower", False):
+        return False
     return settings is not None and settings.mode == "off" and changelog.is_present(store.db)
 
 
@@ -680,7 +766,8 @@ def index_for(store: VectorMemoryStore) -> StoreIndex | None:
                 store._memory_index = None
                 # Switched off while running: nothing trims the log from here on.
                 # An index turned back on reinstalls it and rebuilds.
-                changelog.strip_now(store.db)
+                if not current.follower:
+                    changelog.strip_now(store.db)
             return None
         if (
             current is None

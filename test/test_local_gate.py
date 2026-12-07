@@ -66,9 +66,7 @@ def test_script_exists(gate) -> None:
     assert _SCRIPT.is_file()
 
 
-# ---------------------------------------------------------------------------
 # classify(): the three-bucket rules
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     ("path", "expected"),
@@ -195,9 +193,7 @@ def test_classify_ignores_blank_lines(gate) -> None:
     assert gate.classify(["", "  "]) == (False, False, False)
 
 
-# ---------------------------------------------------------------------------
 # CI parity: the buckets MUST be the ones ci.yml uses
-# ---------------------------------------------------------------------------
 
 def test_bucket_prefixes_match_ci_changes_job(gate) -> None:
     """The bucket rules must be exactly ci.yml's — in BOTH directions.
@@ -288,9 +284,7 @@ def test_electron_filter_is_still_mirrored_from_ci(gate) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # build_plan(): never a full suite unless asked; fail closed on doubt
-# ---------------------------------------------------------------------------
 
 def _plan_labels(plan) -> list[str]:
     return [label for label, _cmd, _cwd in plan.commands]
@@ -524,9 +518,7 @@ def test_selector_failure_fails_closed(gate, monkeypatch) -> None:
         gate.build_plan(_args())
 
 
-# ---------------------------------------------------------------------------
 # build_plan(): the related shapes
-# ---------------------------------------------------------------------------
 
 def test_frontend_only_diff_runs_related_on_both_surfaces(gate, monkeypatch) -> None:
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
@@ -699,9 +691,7 @@ def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:
     assert fe_cmd[-1] == "src/test/AcpAdapter.defaults.test.ts"
 
 
-# ---------------------------------------------------------------------------
 # admission: a selected target must never reach a runner as an option
-# ---------------------------------------------------------------------------
 
 HOSTILE_TARGETS = [
     "--config=evil.ini",       # reaches pytest as an OPTION, not a path
@@ -778,9 +768,7 @@ def test_vitest_targets_are_not_preceded_by_a_double_dash(gate, monkeypatch) -> 
     assert "--" not in cmd
 
 
-# ---------------------------------------------------------------------------
 # execution: Node's Windows launchers are .cmd shims
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ["npm", "npx"])
 def test_node_command_resolves_platform_launcher(gate, monkeypatch, name: str) -> None:
@@ -879,9 +867,7 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
     assert "1 of 3 batch(es) failed: batch 2 rc=2" in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------------------
 # End-to-end dry run against the real repo (no tests executed)
-# ---------------------------------------------------------------------------
 
 def test_dry_run_full_exits_zero_and_prints_plan(gate, capsys) -> None:
     rc = gate.main(["--dry-run", "--full"])
@@ -938,9 +924,7 @@ def test_the_reference_scan_reads_each_test_file_once_and_drops_it(gate) -> None
     )
 
 
-# ---------------------------------------------------------------------------
 # selection: a platform's collect-ignore list reaches the related set
-# ---------------------------------------------------------------------------
 
 _LISTED = "test_posix_only_suite.py"
 
@@ -1006,9 +990,7 @@ def test_an_empty_platform_list_drops_nothing(
     assert "not collected" not in verdict
 
 
-# ---------------------------------------------------------------------------
 # selection: a fixture tree is read from disk, never from a walk kept by its path
-# ---------------------------------------------------------------------------
 
 
 def test_a_second_tree_at_the_same_path_is_walked_afresh(
@@ -1033,6 +1015,26 @@ def test_a_second_tree_at_the_same_path_is_walked_afresh(
     both = ["test/test_widget.py", "test/test_widget_extra.py"]
     assert selector.related_targets("backend", diff, root=root)[0] == both
     assert selector.tree_scan_targets(root) == both
+
+
+def test_a_python_change_reaches_a_vitest_spec_only_through_its_path(tmp_path, monkeypatch) -> None:
+    """A vitest spec cannot import a Python module, so a ``.py`` file's bare stem
+    selects no spec, by name or by text: ``render.py`` once selected every spec
+    that calls ``render(``. A spec that reads the file names its path."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "cross_surface_targets", lambda surface: ())
+    root = tmp_path / "repo"
+    specs = root / "website" / "src" / "test"
+    specs.mkdir(parents=True)
+    (specs / "Widget.test.tsx").write_text("render(<Widget />)\n", encoding="utf-8")
+    (specs / "render.labels.test.ts").write_text("it('labels', () => {})\n", encoding="utf-8")
+    (specs / "doctorSource.test.ts").write_text(
+        "read('src/kiro_crew/doctor_checks/render.py')\n", encoding="utf-8"
+    )
+    targets, _verdict = selector.related_targets(
+        "frontend", ["src/kiro_crew/doctor_checks/render.py"], root=root
+    )
+    assert targets == ["src/test/doctorSource.test.ts"]
 
 
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
@@ -1153,10 +1155,8 @@ def test_a_windows_excluded_suite_is_not_re_enabled_by_the_related_set(
     assert rel in targets
 
 
-# ---------------------------------------------------------------------------
 # selection: a test that reaches a changed module through a facade
 # (the re-export parser these reach is scripts/run_scoped_tests_facades.py)
-# ---------------------------------------------------------------------------
 
 
 def _facade_repo(tmp_path: Path) -> Path:

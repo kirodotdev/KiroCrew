@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_channel_tree_helpers import channel_tree
 from slack_code_channels_helpers import store_channel_binding
 from slack_code_workspace_repo import build_repo_template
 
@@ -256,7 +257,7 @@ def test_git_project_gets_a_fresh_worktree_off_main_despite_a_dirty_checkout(
     _git("checkout", "-q", "-b", "elsewhere", cwd=repo)
     h = Harness(tmp_path)
     rec = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
-    wt_path = Path(rec.worktree)
+    wt_path = channel_tree(rec)
     assert wt_path.is_dir() and wt_path != repo
     assert rec.branch.startswith("slack/fix-the-widget-")
     assert _git("symbolic-ref", "--short", "HEAD", cwd=wt_path) == rec.branch
@@ -284,7 +285,7 @@ def test_a_project_subdirectory_points_the_session_at_the_same_subdirectory(tmp_
     h = Harness(tmp_path)
     rec = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo / "pkg"))))
     assert rec.subdir == "pkg"
-    assert h.projects == [("chat-1", os.path.join(rec.worktree, "pkg"))]
+    assert h.projects == [("chat-1", os.path.join(channel_tree(rec), "pkg"))]
 
 
 def test_a_binding_without_a_project_isolates_the_sessions_default_git_project(
@@ -336,7 +337,7 @@ def test_a_rewritten_record_never_steers_a_read(tmp_path, repo, audits):
 def test_a_sensitive_untracked_path_is_never_read(tmp_path, repo, audits, monkeypatch):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text("visible change\n", newline="\n")
     (tree / "id_ed25519").write_text("PRIVATE KEY MATERIAL\n", newline="\n")
     real = service.is_sensitive_path
@@ -351,22 +352,24 @@ def test_two_channels_on_one_repo_get_distinct_worktrees_and_branches(tmp_path, 
     a = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     b = h.run(h.svc.ensure(FakeBinding("C2", project_dir=str(repo))))
     assert a.branch != b.branch and a.worktree != b.worktree
-    assert Path(a.worktree).is_dir() and Path(b.worktree).is_dir()
+    assert channel_tree(a).is_dir() and channel_tree(b).is_dir()
 
 
 def test_rebinding_is_idempotent_and_a_lost_record_adopts_the_same_worktree(tmp_path, repo, audits):
     h = Harness(tmp_path)
     first = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
-    (Path(first.worktree) / "new.txt").write_text("work in progress\n", newline="\n")
+    (channel_tree(first) / "new.txt").write_text("work in progress\n", newline="\n")
     again = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     assert again.worktree == first.worktree
     assert len(h.client.of("set_context_bar")) == 1  # turn start on a known channel: no call
     (tmp_path / "store.json").unlink()  # the record is lost (a wiped data home)
     adopted = h.run(h.svc.ensure(FakeBinding("C1", project_dir=str(repo))))
     # The adopted path is git's registered entry, case-folded where the OS folds.
-    assert git_ops._canonical(adopted.worktree) == git_ops._canonical(first.worktree)
+    assert git_ops._canonical(str(channel_tree(adopted))) == git_ops._canonical(
+        str(channel_tree(first))
+    )
     assert adopted.base_sha == first.base_sha
-    assert (Path(adopted.worktree) / "new.txt").exists()
+    assert (channel_tree(adopted) / "new.txt").exists()
 
 
 def test_a_host_without_a_sandbox_degrades_to_no_worktree(tmp_path, repo, audits, monkeypatch):
@@ -421,7 +424,7 @@ def test_a_turn_that_edits_files_publishes_committed_staged_unstaged_and_new_fil
 ):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "pkg" / "mod.py").write_text("x = 2\n", newline="\n")
     _git("commit", "-q", "-am", "bump", cwd=tree)
     (tree / "README.md").write_text("hello\nworld\n", newline="\n")  # unstaged
@@ -443,7 +446,7 @@ def test_a_turn_that_edits_files_publishes_committed_staged_unstaged_and_new_fil
 def test_an_unchanged_turn_republishes_nothing(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     before = list(h.client.calls)
     h.run(h.svc.refresh(binding))
@@ -460,7 +463,7 @@ def test_an_empty_diff_publishes_no_view(tmp_path, repo, audits):
 def test_reverting_every_change_removes_the_published_diff_tab(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     readme.write_text("hello\n", newline="\n")
@@ -479,11 +482,11 @@ def test_an_untracked_only_change_keeps_the_tab_where_files_cannot_be_read(
     monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     readme.write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     readme.write_text("hello\n", newline="\n")
-    (Path(rec.worktree) / "notes.txt").write_text("UNREAD-CONTENT\n", newline="\n")
+    (channel_tree(rec) / "notes.txt").write_text("UNREAD-CONTENT\n", newline="\n")
     h.run(h.svc.refresh(binding))
     body = h.client.of("set_diff_view")[-1]["content"]
     assert body.startswith("Diff truncated")
@@ -494,7 +497,7 @@ def test_an_untracked_only_change_keeps_the_tab_where_files_cannot_be_read(
 def test_an_oversized_diff_is_cut_under_the_limit_with_a_note(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     for i in range(3):
         (tree / f"big{i}.txt").write_text(
             "".join(f"line {n} {'x' * 60}\n" for n in range(9000)), newline="\n"
@@ -510,7 +513,7 @@ def test_an_oversized_diff_is_cut_under_the_limit_with_a_note(tmp_path, repo, au
 def test_a_tracked_binary_change_renders_as_git_does(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "img.png").write_bytes(b"\x89PNG\x00\x00data")
     _git("add", "img.png", cwd=tree)
     h.run(h.svc.refresh(binding))
@@ -524,7 +527,7 @@ def test_an_untracked_symlink_is_shown_as_a_link_never_followed(tmp_path, repo, 
     secret.write_text("TOP-SECRET-VALUE\n", newline="\n")
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    os.symlink(secret, Path(rec.worktree) / "leak.txt")
+    os.symlink(secret, channel_tree(rec) / "leak.txt")
     h.run(h.svc.refresh(binding))
     body = h.client.of("set_diff_view")[-1]["content"]
     assert "TOP-SECRET-VALUE" not in body
@@ -567,7 +570,7 @@ def test_gh_signed_out_keeps_the_last_known_pr_and_drops_its_ci(tmp_path, repo, 
     binding, _rec = _bound(h, repo)
     h.run(h.svc.refresh(binding))
     h.pr = PrLookup("unavailable", reason="auth")
-    (Path(h.store.get("T1", "C1").worktree) / "README.md").write_text("more\n", newline="\n")
+    (channel_tree(h.store.get("T1", "C1")) / "README.md").write_text("more\n", newline="\n")
     h.run(h.svc.refresh(binding))
     keys = {i["key"] for i in _bar(h.client)}
     assert "pr" in keys and "ci" not in keys
@@ -583,7 +586,7 @@ def test_gh_signed_out_never_shows_another_checkouts_pr(tmp_path, repo, audits, 
     h.run(h.svc.refresh(binding))
     assert "pr" in {i["key"] for i in _bar(h.client)}
     h.pr = PrLookup("unavailable", reason="auth")
-    tree = Path(h.store.get("T1", "C1").worktree)
+    tree = channel_tree(h.store.get("T1", "C1"))
     if moved == "branch":
         _git("checkout", "-q", "-b", "other-work", cwd=tree)
     else:
@@ -684,7 +687,7 @@ def test_a_channel_specific_slack_error_turns_publishing_off_for_that_channel(
     h.client.fail["set_context_bar"] = code
     binding, rec = _bound(h, repo)
     assert rec.worktree  # the worktree still works without Slack's views
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert [m for m, _c, _k in h.client.calls] == ["set_context_bar"]
     assert h.store.get("T1", "C1").slack_off == code
@@ -706,7 +709,7 @@ def test_a_transient_slack_error_is_retried_next_turn(tmp_path, repo, audits):
     h = Harness(tmp_path)
     h.client.fail["set_diff_view"] = "ratelimited"
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     h.client.fail.clear()
     h.run(h.svc.refresh(binding))
@@ -733,7 +736,7 @@ def test_no_slack_client_yet_publishes_nothing_and_retries(tmp_path, repo, audit
     binding, rec = _bound(h, repo)
     assert rec.worktree and h.store.get("T1", "C1").bar_hash == ""
     h.svc._client = lambda: h.client
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_context_bar") and h.client.of("set_diff_view")
 
@@ -762,7 +765,7 @@ def test_register_is_the_only_entry_point_and_attaches_the_turn_hooks(tmp_path):
 def test_turn_end_returns_at_once_and_coalesces_into_one_rerun(tmp_path, repo, audits, monkeypatch):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     runs: list[int] = []
     real_refresh = h.svc.refresh
 
@@ -905,7 +908,7 @@ def test_a_caller_timing_out_leaves_one_bind_that_the_next_caller_joins(
         return await asyncio.wait_for(second, FALLBACK_TIMEOUT_SECS)
 
     rec = h.run(scenario())
-    assert len(started) == 1 and rec is not None and Path(rec.worktree).is_dir()
+    assert len(started) == 1 and rec is not None and channel_tree(rec).is_dir()
 
 
 def test_a_git_error_at_bind_is_retried_a_bounded_number_of_times(
@@ -1004,7 +1007,7 @@ def test_a_malformed_stored_field_is_normalized_on_load_not_crashed_on(
     assert again is not None and again.worktree == rec.worktree and again.folder_id == "FCH"
     assert again.base_sha == rec.base_sha and again.worktree_skipped == ""
     assert h.projects == [("chat-1", rec.worktree)]  # never pointed a second time
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_diff_view")  # the diff is live again
 
@@ -1039,7 +1042,7 @@ def test_git_reads_of_stored_refs_end_option_parsing_first(monkeypatch):
 def test_a_turn_start_does_not_wait_on_a_running_refresh(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -1073,7 +1076,7 @@ def test_a_bar_sent_by_a_turn_start_mid_refresh_is_resent_with_the_refreshed_sta
     stored = h.store.get("T1", "C1")
     stored.bar_hash = ""  # the bind's own bar never landed (Slack not connected yet)
     h.store.put(stored)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.pr = PrLookup(
         "found", PullRequest(7, "https://github.com/acme/widgets/pull/7", "open", "passed")
     )
@@ -1196,7 +1199,7 @@ def test_prepare_finishes_the_bind_and_points_the_session_before_returning(
     monkeypatch.setattr(core, "_SERVICE", h.svc)
     h.run(core.prepare(FakeBinding("C1", project_dir=str(repo))))
     rec = h.store.get("T1", "C1")
-    assert Path(rec.worktree).is_dir() and rec.pointed_session == "chat-1"
+    assert channel_tree(rec).is_dir() and rec.pointed_session == "chat-1"
     assert h.projects == [("chat-1", rec.worktree)]
     monkeypatch.setattr(core, "_SERVICE", None)
     h.run(core.prepare(FakeBinding("C9")))  # no service: a no-op
@@ -1703,7 +1706,7 @@ _FAKE_KEY = github_classic(seed=141)  # a bare 40-character run is no credential
 def test_a_credential_written_into_a_file_never_reaches_slack(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text(f"aws_access_key_id = {_FAKE_KEY}\n", newline="\n")
     (tree / "creds.txt").write_text(f"key={_FAKE_KEY}\n", newline="\n")
     h.run(h.svc.refresh(binding))
@@ -1739,7 +1742,7 @@ def test_an_edit_in_the_middle_of_a_tracked_private_key_never_reaches_slack(tmp_
     )
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     edited = list(_PEM_BODY)
     edited[10] = "ZZ" + edited[10][2:]
     (tree / "fixtures" / "test_key.txt").write_text(_pem(edited), newline="\n")
@@ -1756,7 +1759,7 @@ def test_an_untracked_encrypted_key_with_no_end_line_never_reaches_slack(tmp_pat
     """Line redaction of the "+"-prefixed new-file lines misses this body; the screen does not."""
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     header = _BEGIN + "\nProc-Type: 4,ENCRYPTED\n"
     header += "DEK-Info: AES-128-CBC,ABCDEF0123456789\n\n"
     (tree / "enc_key.txt").write_text(header + "\n".join(_PEM_BODY) + "\n", newline="\n")
@@ -1816,7 +1819,7 @@ def test_a_sensitive_tracked_path_is_withheld_like_an_untracked_one(
 ):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "pkg" / "mod.py").write_text("x = 'tracked secret value'\n", newline="\n")
     (tree / "README.md").write_text("visible change\n", newline="\n")
     real = service.is_sensitive_path
@@ -1914,8 +1917,8 @@ def test_the_installed_credential_policy_applies_to_every_slack_bound_string(
     binding, rec = _bound(h, repo)
     # No label the base table reads, so only the companion's pattern can mask it: a
     # ``token:`` label would let the rule table mask the value first.
-    (Path(rec.worktree) / "README.md").write_text(f"see {house}\n", newline="\n")
-    (Path(rec.worktree) / "new.txt").write_text(f"{house}\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text(f"see {house}\n", newline="\n")
+    (channel_tree(rec) / "new.txt").write_text(f"{house}\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert house not in repr(h.client.calls)
     assert "[REDACTED-HOUSE]" in h.client.of("set_diff_view")[-1]["content"]
@@ -1984,7 +1987,7 @@ def test_invalid_utf8_near_the_limit_is_cut_with_the_note():
 def test_a_new_file_too_large_to_show_marks_the_diff_truncated(tmp_path, repo, audits):
     h = Harness(tmp_path)
     binding, rec = _bound(h, repo)
-    tree = Path(rec.worktree)
+    tree = channel_tree(rec)
     (tree / "README.md").write_text("small change\n", newline="\n")
     (tree / "big.txt").write_text("y" * 1_200_000, newline="\n")
     h.run(h.svc.refresh(binding))

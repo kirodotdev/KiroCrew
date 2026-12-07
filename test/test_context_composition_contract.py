@@ -105,11 +105,11 @@ _STABLE_TEXT = {
 }
 
 _STABLE_TEXT_SHA256 = {
-    "aws_access_note": "0fa621a657babfa9abed299a0a4d4336aac32c2d8f8234d989adf757d27ec8c9",
+    "aws_access_note": "d4581a727e2b41ef84f0d8a30221ec5463aa2a77f727e71829e06c3bcb62b390",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
-    "critical_rules": "6855abfb1405aae01adb08312066821307dac894b15586548b34e8c4cbd6cde3",
-    "critical_rules_channel": "a55668069ebcf5a45055d59028c2b57f39e86546b2639fe88385f765e7ef6257",
-    "critical_rules_subagent": "89db6c776715d0b6358e140b8b13afba64bfe287e6e862e57b978baa09844d1b",
+    "critical_rules": "f11e1a96e8aa3a942407b313ab1e15365007f389c9abd71c3afe5b1b4d6e06c7",
+    "critical_rules_channel": "50ed60271b0deeaaecef8614f1d3b27ca2b69443363e6f34b598ac18495ecb6e",
+    "critical_rules_subagent": "65872c4bcdf6a0f140c7e41383226605210eb304e5216f418f4d1c1b1d7879c3",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
     "member_how_you_work": "f0e7cb96c704aca40a3b4a7c386d65591698eb48fa718563bbd16c77a2d7d227",
     "member_how_you_work_unavailable": "238b04903bf3021556dea3ea0af603d2e4e97eaabb49475a357402258d8165ca",
@@ -702,7 +702,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "c11fa1a995ef95a16fad3785704c6b2b68c0a62b0c672d151a156557b79d0a66",
+        "ffba6d926c1b1e22a65df8a9a2a2af49dbcd63e31b497da939c97da4637cef7d",
         [
             ("unclassified", 19),
             ("reply_format_rules", 1282),
@@ -902,7 +902,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "user_range_with_prefix": (
-        "e42348bbbbb8096c824b53454fd8f1bef01a318b02b8b625777d2d77071a4573",
+        "c1514ec0050da852a6864e937550224a5d8efecfffaf5d0b24dbb723205b87bc",
         [
             ("unclassified", 19),
             ("reply_format_rules", 1282),

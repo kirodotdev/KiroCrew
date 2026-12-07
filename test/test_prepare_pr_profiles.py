@@ -86,9 +86,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -471,6 +469,13 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # gate; its inputs (a run's token and the published bundle) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
@@ -506,6 +511,11 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # lives under .github/scripts). It judges no code and its input exists
         # only once the review workflows have run on a pushed head.
         "scripts/ai-block-hold.sh",
+        # Decides whether ci.yml's Backend Lint needs to run, from the event name
+        # and the merge commit GitHub checks out for a pull request (it lives
+        # under .github/scripts). It judges no code, and its input, that merge
+        # commit, exists only once the pull_request event fires.
+        "scripts/backend_lint_scope.py",
         # Computes which test_*.py files a non-leaf PR added or modified (via git
         # diff against base.sha from the pull_request event payload). The scope
         # depends on the PR base commit, which only exists once the PR event
@@ -841,9 +851,11 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
     manifest away from its own build, or write a fresh one first.
 
     The gate must also leave what the earlier build made in working order: a
-    source-tree gateway serves `website/dist` live, and an unstamped bundle there
-    refuses every auto guide. So after the gate, passing or failing, the manifest is
-    still there and `website/dist` holds no unstamped build.
+    source-tree gateway serves `website/dist` live. An analyze build published there
+    replaces the whole tree: an unstamped one refuses every auto guide, and a stamped
+    one still drops the files only `npm run build` writes, such as
+    `vendor/kirocrew-app-sdk.d.ts`. So after the gate, passing or failing, the
+    manifest is still there and `website/dist` is unchanged.
 
     The fake `node` fails the analyze build on the manifest planted here, writes its
     build (a stamp marker and a report) into the `--outDir` it is given, and writes a
@@ -945,6 +957,7 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
             control.returncode == 1
         ), f"{gate_name}: the fake build must fail on the planted manifest"
         calls.unlink()
+        before = served_files(served)
 
         result = run(["bash", "-c", gate], passing)
 
@@ -958,9 +971,9 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
         assert (
             manifest.is_file()
         ), f"{gate_name}: the gate lost the stamp manifest the earlier build left"
-        assert (served / "stamp").read_text(
-            encoding="utf-8"
-        ) == "stamped\n", f"{gate_name}: the gate left an unstamped build in the served dist"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: the gate wrote its analyze build into the served dist"
 
         failing = gate_root / "failing"
         website, manifest, served = plant(failing)
@@ -1226,9 +1239,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1286,9 +1297,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"

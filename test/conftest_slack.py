@@ -122,7 +122,10 @@ def _reset_thread_board():
     one left over would keep the next test's board from moving. The canvas of a
     channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
     refusal or a section left over would make the next test edit an old canvas, or
-    none. Looked up in
+    none. The board package's crew-log subscription (``board._bus``) is taken on the
+    event loop of whichever test first prepared a workspace or read a board: left
+    over, its loop is closed and ``board.subscribe()`` returns early on it, so the
+    next test that subscribes is told of no ledger write. Looked up in
     ``sys.modules`` so a run that never imported them pays nothing.
     """
 
@@ -137,12 +140,39 @@ def _reset_thread_board():
         canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
         if canvas is not None:
             canvas.reset_for_tests()
+        board = sys.modules.get("kiro_crew.slack.code_channels.board")
+        subscription = getattr(board, "_bus", None)
+        if subscription is not None and subscription["dispose"] is not None:
+            subscription["dispose"]()
+            subscription["dispose"] = subscription["loop"] = None
 
     clear()
     try:
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
+    """Pin the board scrubber's host names for every test, so none asks DNS for them.
+
+    ``board.model._host_names`` reads this machine's names once per process, to take
+    them out of every code-channel and Conductor-thread board row, and its
+    ``socket.getfqdn`` is a reverse DNS lookup. Unpinned, the first test on a worker
+    to render a row waits on the host's resolver, and later ones read the names it
+    cached, a stubbed lookup's names too. The pinned names are made up (``.invalid``
+    is a reserved name) and no test's text holds them, so a row reads as it does on a
+    machine whose names are not in it. Patched by dotted name rather than looked up
+    in ``sys.modules``: a test can reach the board through a lazy import. A test about
+    particular names pins its own on top of this one; the lookup's own test captures
+    the real function at import and patches it back.
+    """
+    _floor_monkeypatch.setattr(
+        "kiro_crew.slack.code_channels.board.model._host_names",
+        lambda: ("suite-host.invalid", "suite-host"),
+        raising=True,
+    )
 
 
 @per_test_guard

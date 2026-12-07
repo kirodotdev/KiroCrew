@@ -115,7 +115,7 @@ describe('ChatDropOverlay', () => {
     const dataTransfer = fileTransfer()
 
     fireEvent.dragEnter(target, { dataTransfer })
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('chat-drop-overlay')).not.toBeInTheDocument())
 
     fireEvent.dragOver(target, { dataTransfer })

@@ -1,12 +1,12 @@
-"""The live gateway's cutover and restart, and the pointer state they share.
+"""The live gateway's cutover, and the pointer state it reads.
 
 Runs in the gateway, the process that owns the live-target pointer
 (``service/live_target.py``, its only writer) and reads it at boot. :func:`make_live`
 is the cutover: it checks its target, writes the pointer, restages the service
 definition when the gateway runs under a manager this process can drive, and
-restarts the gateway into the new checkout. ``_restart_gateway`` is that restart
-alone, under the same single-flight lock and committed latch. Both refuse while a
-removal lease (``leases``) is live.
+restarts the gateway into the new checkout, under one single-flight lock and a
+committed latch. It refuses while a removal lease (``leases``) is live. The restart
+on its own is the dashboard's ``POST /api/restart``, not this module's.
 
 A process that is not the gateway but imports this module (an app backend run from
 the same install) installs a pointer provider (:func:`install_pointer_provider`): its
@@ -146,10 +146,16 @@ def acquire_removal_lease(path: str, *, check_cutover: bool = True) -> str | Non
     would refuse the very holder.
 
     Also refused while a start from *path* is running in this process
-    (``leases._POD_STARTS``): it would run from the checkout the removal deletes. The
-    removal refuses itself and is retried later, as for a cutover.
+    (``leases._POD_STARTS``): it would run from the checkout the removal deletes, and,
+    whoever asks, while a restart of the gateway is claimed or pending
+    (:mod:`kiro_crew.restart_pending`): its successor reaps the app backend mid-removal.
+    The removal refuses itself and is retried later, as for a cutover.
     """
     if check_cutover and (_MAKE_LIVE_LOCK.locked() or _MAKE_LIVE_COMMITTED):
+        return None
+    from kiro_crew import restart_pending
+
+    if restart_pending.held():
         return None
     if leases._POD_STARTS.get(leases._worktree_key(path)):
         return None
@@ -164,8 +170,8 @@ def acquire_removal_lease(path: str, *, check_cutover: bool = True) -> str | Non
     return token
 
 
-# Which checkout powers the live gateway (the upstream reference showed this
-# per-row as is_live; users need to see what occupies the main instance).
+# ``_live_worktree_path``'s cached answer: the checkout the live gateway runs from,
+# reused for ``_LIVE_TTL`` seconds after ``_LIVE_CHECK_AT``.
 _LIVE_WORKTREE: str | None = None
 # False only when ``_LIVE_WORKTREE`` is the pointer's target taken on trust because
 # the running checkout could not be resolved (see ``_live_worktree_path``).
@@ -265,10 +271,10 @@ async def _service_live_worktree() -> str | None:
         subprocess_executor(), _service_manager
     )
     if manager == "launchd":
-        # launchd has no WorkingDirectory to query: the live target IS whatever
-        # the agent's ProgramArguments symlink currently points at. Reading the
-        # link is authoritative, needs no service query, and reflects a make-live
-        # swap immediately.
+        # launchd has no WorkingDirectory to query: the live target IS the binary
+        # the agent's live-gateway launcher script execs. Reading the launcher is
+        # authoritative, needs no service query, and reflects a make-live rewrite
+        # of it immediately.
         return await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(), service._launchd_live_worktree
         )
@@ -282,9 +288,9 @@ async def _service_live_worktree() -> str | None:
     # Prefer WorkingDirectory: make-live always writes it alongside ExecStart,
     # and the baseline unit sets it too. ``--value`` prints the bare path with
     # no ``WorkingDirectory=`` prefix and, crucially, NO truncation at spaces —
-    # so a checkout path containing a space resolves correctly. The old
-    # ExecStart parse below is only the fallback for a unit that does not answer
-    # with a checkout here.
+    # so a checkout path containing a space resolves correctly. The ExecStart
+    # parse below is only the fallback for a unit that does not answer with a
+    # checkout here.
     path = None
     rc, out, _err = await host_tools.run_tool(
         [
@@ -323,7 +329,7 @@ async def _service_live_worktree() -> str | None:
     return await off(subprocess_executor(), service._service_checkout, path)
 
 
-# --- gateway service detection + restart ---
+# --- the single-flight cutover ---
 
 # Single-flights the make-live cutover. Two concurrent cutovers would race on
 # the shared drop-in (snapshot -> atomic-write -> daemon-reload -> systemd-run
@@ -371,125 +377,19 @@ async def _staged_cancel_available() -> bool:
     return await service._staged_cancel_available_local()
 
 
-async def _restart_gateway() -> dict:
-    """Restart the gateway, preferring the service backend with foreground fallback.
-
-    Tries the platform service manager first (systemd/launchd). When that is
-    unavailable or inactive, falls through to the foreground backend — the same
-    detach-and-respawn path a cutover uses on hosts without a drivable
-    service manager.
-
-    Returns the pre-restart ``start_id`` so the frontend can poll until a
-    DIFFERENT identity appears.
-    """
-    # Reject while a cutover is in-flight: restarting mid-staging would tear the
-    # gateway down between the pointer write and the reload, leaving persisted
-    # and loaded targets diverged. Acquire the lock to prevent a concurrent
-    # cutover from starting while we restart.
-    global _MAKE_LIVE_COMMITTED
-    if _MAKE_LIVE_COMMITTED:
-        return {
-            "ok": False,
-            "error": "a cutover is in progress — retry after it completes",
-        }
-    if _MAKE_LIVE_LOCK.locked():
-        return {
-            "ok": False,
-            "error": "a cutover is in progress — retry after it completes",
-        }
-    async with _MAKE_LIVE_LOCK:
-        if _MAKE_LIVE_COMMITTED:
-            return {
-                "ok": False,
-                "error": "a cutover is in progress — retry after it completes",
-            }
-        # A restart tree-kills every app backend, so it must not land while one
-        # is mid-``git worktree remove``. Checked under the lock: with the lock held
-        # no new lease can be granted (``acquire_removal_lease`` refuses), so this
-        # answer holds for the rest of the block.
-        if leases.removal_in_progress():
-            return {
-                "ok": False,
-                "error": "a worktree removal is in progress — retry once it has completed",
-            }
-
-        svc = service._gateway_backend()
-        service_active = False if svc is None else await svc.active()
-
-        if service_active:
-            assert svc is not None  # narrowing: service_active implies svc is not None
-            start_id = await service._gateway_start_id()
-            ok, err = await svc.restart_detached()
-            if not ok:
-                return {"ok": False, "error": redact(err)}
-            _MAKE_LIVE_COMMITTED = True
-            return {"ok": True, "start_id": start_id}
-
-        # Foreground fallback: hosts without a drivable service manager (e.g. AL2
-        # with broken sudo, no systemd --user bus) can still restart via the
-        # detach-and-respawn path — but only when not confined (status check
-        # mirrors _make_live_inner and service._gateway_service_active).
-        status = await service._live_user_unit_status()
-        if service._foreground_eligible(status):
-            fg = service._foreground_backend()
-            if fg is not None:
-                fg_status = await fg.status()
-                if fg_status == backends.STATUS_OK:
-                    start_id = await service._gateway_start_id()
-                    ok, err = await fg.restart_detached()
-                    if not ok:
-                        return {"ok": False, "error": redact(err)}
-                    _MAKE_LIVE_COMMITTED = True
-                    return {"ok": True, "start_id": start_id}
-                if fg_status == backends.STATUS_DESKTOP_SUPERVISED:
-                    # The CLI refuses this gateway, so its command is no remedy.
-                    return {
-                        "ok": False,
-                        "error": (
-                            "the Kiro Crew desktop app runs this gateway — restart it"
-                            " from the app (Settings → About → Restart gateway)"
-                        ),
-                    }
-                # Foreground eligible but confined/broken — surface the
-                # foreground's own refusal reason plus the manual remedy.
-                return {
-                    "ok": False,
-                    "error": (
-                        f"foreground gateway cannot restart ({fg_status})"
-                        f" — run `{_plan._manual_restart_command()}` to apply the build"
-                    ),
-                }
-
-        # Neither the service backend nor the foreground fallback can drive the
-        # restart — surface the specific reason plus the manual remedy. The reason
-        # names the live unit, which a stat picks, so it renders off the loop.
-        reason = await backends._off_loop(_plan._make_live_status_error, status)
-        return {
-            "ok": False,
-            "error": f"{reason} — run `{_plan._manual_restart_command()}` to apply the build",
-        }
-
-
-#: A cutover's target check: ``(path) -> (target, code, error)``. ``target`` is the
-#: checkout to cut over to, or ``None`` with the refusal's ``code`` and ``error``.
-TargetCheck = Callable[[str], Awaitable[tuple[Path | None, str, str]]]
-
-
 async def make_live(
     path: str,
     dry_run: bool = False,
     expected_staged: str | None = None,
     *,
     undo: bool = False,
-    target_check: TargetCheck | None = None,
 ) -> dict:
     """Repoint the live gateway at *path* — the cutover's one entry point.
 
-    *target_check* decides which paths are cutover targets; ``None`` is the gateway's
-    own (:func:`kiro_crew.gateway_cutover.target.verify_cutover_target`), which the
-    cutover route always uses. Two duties sit here, around :func:`_make_live_inner`,
-    which carries the whole validation and cutover sequence (including the ``undo``
-    binding):
+    The gateway's own check decides which paths are cutover targets
+    (:func:`kiro_crew.gateway_cutover.target.verify_cutover_target`). Two duties sit
+    here, around :func:`_make_live_inner`, which carries the whole validation and
+    cutover sequence (including the ``undo`` binding):
 
     * **Process boundary.** Only the gateway may WRITE the pointer. In a sandboxed
       process the pointer is a bind-masked file (``os.replace`` onto it is EBUSY) —
@@ -513,11 +413,7 @@ async def make_live(
         }
     if dry_run:
         return await _make_live_inner(
-            path,
-            dry_run=True,
-            expected_staged=expected_staged,
-            undo=undo,
-            target_check=target_check,
+            path, dry_run=True, expected_staged=expected_staged, undo=undo
         )
     if leases.removal_in_progress():
         return {
@@ -525,9 +421,7 @@ async def make_live(
             "code": "busy",
             "error": "a worktree removal is in progress — retry once it has completed",
         }
-    return await _make_live_inner(
-        path, dry_run=False, expected_staged=expected_staged, undo=undo, target_check=target_check
-    )
+    return await _make_live_inner(path, dry_run=False, expected_staged=expected_staged, undo=undo)
 
 
 async def _make_live_inner(
@@ -536,11 +430,8 @@ async def _make_live_inner(
     expected_staged: str | None = None,
     *,
     undo: bool = False,
-    target_check: TargetCheck | None = None,
 ) -> dict:
     """Repoint the live gateway at *path* by staging the live-target pointer.
-
-    *target_check* is :func:`make_live`'s: ``None`` is the gateway's own.
 
     ``undo=True`` binds the request to the pointer's validated
     ``previous_checkout``. The binding is checked before validation and again
@@ -557,7 +448,8 @@ async def _make_live_inner(
     different stage, or fall through to the cutover path and restart the
     gateway into a checkout that is not the live one.
 
-    Validation order (all enforced for ``dry_run`` too): the target check accepts
+    Validation order (all enforced for ``dry_run`` too): the gateway's target check
+    (:func:`~kiro_crew.gateway_cutover.target.verify_cutover_target`) accepts
     the path (its own codes, ``unknown_path`` among them) and it still exists
     (``missing_path``); NOT inside a pod, fail-CLOSED on indeterminate pod status
     (``pod`` / ``pod_indeterminate``); not already live (``already_live``); the
@@ -569,7 +461,7 @@ async def _make_live_inner(
 
     A real cutover writes the pointer, then bounces the gateway through the
     service manager when there is one we can drive (DETACHED, so it survives our
-    own death — mirroring ``_restart_gateway``). When there is not, the pointer
+    own death). When there is not, the pointer
     still stands and the response carries ``staged_only`` plus the one command
     that finishes it: the gateway reads the pointer on ITS next start, whoever
     performs it. Staging deliberately does NOT require a drivable service, which
@@ -589,9 +481,15 @@ async def _make_live_inner(
                 "retry after it comes back"
             ),
         }
-    if target_check is None:
-        target_check = target.verify_cutover_target
-    real, refusal_code, refusal = await target_check(path)
+    # A restart of the gateway is claimed or pending (``kiro_crew.restart_pending``): it
+    # could land between the writes below, or after they had to be unwound. Read again
+    # right after ``_MAKE_LIVE_LOCK`` is taken, as the committed latch is.
+    from kiro_crew import restart_pending
+
+    restarting = restart_pending.cutover_refusal()
+    if restarting is not None:
+        return restarting
+    real, refusal_code, refusal = await target.verify_cutover_target(path)
     if real is None:
         return {"ok": False, "code": refusal_code or "unknown_path", "error": refusal}
 
@@ -780,7 +678,7 @@ async def _make_live_inner(
             return {
                 "ok": False,
                 "code": "busy",
-                "error": ("another make-live cutover is in progress"),
+                "error": "another make-live cutover is in progress",
             }
         async with _MAKE_LIVE_LOCK:
             if _MAKE_LIVE_COMMITTED:
@@ -792,6 +690,9 @@ async def _make_live_inner(
                         "retry after it comes back"
                     ),
                 }
+            restarting = restart_pending.cutover_refusal()
+            if restarting is not None:
+                return restarting
             if leases.removal_in_progress():
                 # Granted between the wrapper's check and this lock; none can be
                 # granted from here on, so the refusal is complete.
@@ -936,7 +837,7 @@ async def _make_live_inner(
         if not kcbin.is_file():
             return (
                 "missing_venv",
-                (f"{real.name} has no {kcbin_rel} — provision it first " "before making it live"),
+                f"{real.name} has no {kcbin_rel} — provision it first before making it live",
             )
         # A present-but-non-executable binary is worse than a missing one: the
         # drop-in gets written and the old gateway is stopped, but the
@@ -1014,7 +915,7 @@ async def _make_live_inner(
     # acquire are atomic here (no ``await`` between them on the single-threaded
     # event loop), so the busy response cannot itself race the lock.
     if _MAKE_LIVE_LOCK.locked():
-        return {"ok": False, "code": "busy", "error": ("another make-live cutover is in progress")}
+        return {"ok": False, "code": "busy", "error": "another make-live cutover is in progress"}
     async with _MAKE_LIVE_LOCK:
         # Re-check the committed latch now that we hold the lock. A request
         # that passed the entry check just before the WINNING cutover latched
@@ -1030,6 +931,9 @@ async def _make_live_inner(
                     "retry after it comes back"
                 ),
             }
+        restarting = restart_pending.cutover_refusal()
+        if restarting is not None:
+            return restarting
         if leases.removal_in_progress():
             # Granted between the wrapper's check and this lock; none can be granted
             # from here on, so the refusal is complete.
@@ -1268,7 +1172,6 @@ __all__ = (
     "PointerProvider",
     "PointerState",
     "PointerUnavailable",
-    "TargetCheck",
     "acquire_removal_lease",
     "install_pointer_provider",
     "make_live",

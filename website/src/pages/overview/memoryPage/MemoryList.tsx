@@ -36,6 +36,7 @@ import { ActiveFilters, FilterPanel, KindPills, RecordRow, SavedTopics, SearchMo
 import { useMemoryTopics } from './memoryTopics'
 import { firstOfEach } from './memoryPaging'
 import { MemoryRecordDetail } from './MemoryRecordDetail'
+import { CopyToMenu, useMemoryCopy } from './MemoryCopyTo'
 
 const PAGE_SIZE = 50
 // The next page starts loading while the list's end is this far below the view.
@@ -51,7 +52,8 @@ export const LIST_MIN = 480
 // Narrowest toolbar that keeps the mode switch inside the search box (32rem).
 export const SWITCH_INLINE_MIN = 512
 const clampRail = (width: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(width)))
-const SELECT_ALL_LIMIT = 10000
+/** Rows one bulk edit takes (`memory_edit.MAX_BATCH_ROWS`); a copy takes any number. */
+const EDIT_LIMIT = 10000
 
 export default function MemoryList({ jump, store, botName, privateMemory, focusKey, focusLessons = false, selecting, onSelectingChange, onDirtyChange, onRecovery, onSaveAsLesson, emptyActions, storeName }: {
   /** Copy an experience into a new lesson, which never fades: the global page only. */
@@ -234,6 +236,8 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onApplied: changed => { setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); onSelectingChange(false); refresh() },
     selection: picked.forEdit,
   })
+  const copy = useMemoryCopy(store, refresh)
+  const editTooLarge = !!all && selectedCount > EDIT_LIMIT
   const dirty = !!edit.intent || !!all || selectedCount > 0
   useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false) }, [dirty, onDirtyChange])
   // Leaving select mode drops the picks.
@@ -330,23 +334,30 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const toolbar = <div className="space-y-3">
     {selecting ? <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2" role="toolbar" aria-label={t('memoryPage.selection_toolbar')}>
       {listed.rows.length > 0 && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={listed.rows.every(isSelected)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && listed.rows.every(isSelected)} onChange={() => picked.choosePage(listed.rows)} />{t('memoryEditing.select_page')}</label>}
-      <span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
-      {!all && !meaning && selectedCount > 0 && total > rows.length && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error || total > SELECT_ALL_LIMIT} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
-      {!all && <span className="text-[12px] text-muted">{t('memoryPage.select_limit_hint', { limit: fmtNumber(MANUAL_LIMIT) })}</span>}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
+      {/* Cancel leaves select mode; it sits with the count, apart from the two actions on the right. */}
+      <span className="flex items-center gap-2"><span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
+        <Btn className="min-h-11 border-transparent" onClick={stopSelecting}>{t('pages.overview.memoryTab.cancel')}</Btn></span>
+      {/* Also once every page is loaded: a hand selection stops at MANUAL_LIMIT. */}
+      {!all && !meaning && selectedCount > 0 && (total > rows.length || total > MANUAL_LIMIT) && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
+      <div className="ml-auto flex flex-wrap items-center gap-2" data-testid="memory-selection-actions">
         {/* Two controls a row: the bulk edits share one menu, so Forget is never one stray click away. */}
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Btn className="min-h-11" disabled={!selectedCount}>{t('memoryV2.edit_action')}<ChevronDown className="lucide-inline text-muted" aria-hidden="true" /></Btn></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild><Btn className="min-h-11" disabled={!selectedCount || editTooLarge}>{t('memoryV2.edit_action')}<ChevronDown className="lucide-inline text-muted" aria-hidden="true" /></Btn></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => edit.begin({ type: 'replace_text' })}><Replace className="lucide-inline text-muted" aria-hidden="true" />{t('memoryEditing.replace')}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => edit.begin({ type: 'forget' })}><span className="contents text-danger-text"><Trash2 className="lucide-inline" aria-hidden="true" />{t('memoryEditing.forget_count', { count: fmtNumber(selectedCount) })}</span></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Btn className="min-h-11" onClick={stopSelecting}>{t('pages.overview.memoryTab.cancel')}</Btn>
+        <CopyToMenu store={store} count={selectedCount} disabled={copy.running} onPick={target => {
+          const chosen = picked.forEdit.current()
+          const what = 'query' in chosen ? { selection: chosen, count: selectedCount } : { items: chosen.items.map(({ kind, id }) => ({ kind, id })) }
+          stopSelecting()
+          void copy.start(target, what)
+        }} />
       </div>
       {all && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.all_scope', { query: all.query.q || t('memoryV2.filter_all') })}</p>}
       {!all && selectedCount >= MANUAL_LIMIT && <p role="status" className="basis-full text-[12px] text-muted">{t('memoryEditing.selection_limit')}</p>}
-      {total > SELECT_ALL_LIMIT && selectedCount > 0 && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.narrow_selection')}</p>}
+      {editTooLarge && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.narrow_selection')}</p>}
     </div> : searchRow}
     {!selecting && topicsRow}
     <KindPills bot={botName} wrap={!phone} kind={view.kind} counts={facets?.kind} disabled={locked} onChange={stable.setKind} />
@@ -354,6 +365,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   </div>
 
   const list = <div className="space-y-3">
+    {copy.status}
     {feedback && <div role="status" className="flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text">{feedback}<IconButton aria-label={t('components.errorNotice.dismiss')} className="ml-auto flex h-8 w-8 items-center justify-center" onClick={() => setFeedback('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>}
     {/* No hand-off: cross-page selection and editing drafts must stay attached to this store. */}
     <ErrorNotice title={t(meaningUnavailable ? 'memoryPage.meaning_unavailable' : 'memoryPage.read_failed', { store: storeName })} message={errorText(records.error)} />
@@ -363,7 +375,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     {meaningUnavailable && <Btn className="min-h-11 w-fit" onClick={() => setMode('words')}>{t('memoryPage.search_words_instead')}</Btn>}
     {queryReadFailed(records) && <div className="flex flex-wrap gap-2"><Btn className="min-h-11 aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={records.isFetching || undefined} onClick={() => { if (!records.isFetching) void records.refetch() }}>{t('memoryV2.retry_read')}</Btn>{onRecovery && <Btn className="min-h-11" onClick={onRecovery}>{t('memoryPage.open_recovery')}</Btn>}</div>}
     {!listed.searching && !records.error && !listed.rows.length && !weaker && <Card className="mb-0 py-6">
-      <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t(privateMemory ? 'memoryV2.empty_title' : 'memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
+      <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t('memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
       <div className="mt-3 flex flex-wrap justify-center gap-2">{narrowed ? <>{view.q && <Btn className="min-h-11" onClick={clearSearch}>{t('memoryV2.clear_search')}</Btn>}{(activeFilterCount(view.filters) > 0 || !!view.range) && <Btn className="min-h-11" onClick={clearFilters}>{t('memoryPage.clear_all')}</Btn>}</> : emptyActions}</div>
     </Card>}
     {!records.error && <RecordList rows={listed.rows} loading={listed.searching} busy={listed.narrowing} onWindowed={setWindowed}

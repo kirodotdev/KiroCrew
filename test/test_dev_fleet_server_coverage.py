@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _pin_module_state,
     _same,
@@ -41,13 +42,13 @@ from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fix
 
 from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
-    gateway_service,
     live,
     repository,
     runtime,
     worktree_ops,
     worktree_ops_pods,
 )
+from kiro_crew.service import gateway_backends as gateway_service
 from kiro_crew.testing.wait import async_wait_until
 
 # The launchd label derivation imports the pod launchd module for its label
@@ -148,7 +149,7 @@ async def test_load_fallback_repos_collects_ancestor_remotes(monkeypatch):
         if cmd[-1] == "remote":
             return 0, "origin\nold\nstale\n", ""
         if "--is-ancestor" in cmd:
-            return (0 if "old/main" in cmd else 1), "", ""
+            return (0 if "refs/remotes/old/main" in cmd else 1), "", ""
         if "get-url" in cmd:
             remote = cmd[-1]
             # The ancestor remote is a genuinely different REPOSITORY — a

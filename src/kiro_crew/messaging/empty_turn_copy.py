@@ -65,10 +65,13 @@ UNFINISHED_TURN_NOTICE = (
     "⏱️ The agent did not finish its answer before this turn's time limit, so the "
     "turn was stopped. Your next message starts the agent again."
 )
+#: The step limit in the words every notice about it uses, a cron run's
+#: failure reason included.
+STEP_LIMIT_WHAT = "the agent's step limit (the most model requests one turn can make)"
 #: Posted after whatever text streamed when the backend ended a turn at its
 #: per-turn request cap (``STOP_REASON_MAX_TURN_REQUESTS``). The steps before
 #: the cap ran, so the remedy is to continue, never to resend.
 STEP_LIMIT_TURN_NOTICE = (
-    "⚠️ This turn hit the agent's step limit (the most model requests one turn can "
-    f"make), so it stopped before it finished. {EMPTY_TURN_CONTINUE}"
+    f"⚠️ This turn hit {STEP_LIMIT_WHAT}, so it stopped before it finished. "
+    f"{EMPTY_TURN_CONTINUE}"
 )

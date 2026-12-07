@@ -405,6 +405,21 @@ describe('RemoteFilesPanel', () => {
     expect(unloadBlocked()).toBe(false)
   })
 
+  it('reads the buffers for the unload guard only on a buffers query event', async () => {
+    mockTree()
+    wrap(panel())
+    expect(await screen.findByText('Files on Remote')).toBeInTheDocument()
+    const qc = clients[clients.length - 1]
+    const findAll = vi.spyOn(qc.getQueryCache(), 'findAll')
+    qc.setQueryData(['unrelated', 1], 1)
+    expect(findAll).not.toHaveBeenCalled()
+    qc.setQueryData(['remote-file-buffers', 'chat-1'], { selected: 'README.md', drafts: { 'README.md': { content: 'b', expected: 'a' } } })
+    expect(findAll).toHaveBeenCalled()
+    expect(unloadBlocked()).toBe(true)
+    qc.setQueryData(['remote-file-buffers', 'chat-1'], { selected: 'README.md', drafts: { 'README.md': { content: 'a', expected: 'a' } } })
+    expect(unloadBlocked()).toBe(false)
+  })
+
   it('does not enable editing or saving undecodable guest content', async () => {
     mockTree().mockResolvedValue({ ...ROOT, path: 'README.md', content: '', binary: true })
     const u = userEvent.setup()

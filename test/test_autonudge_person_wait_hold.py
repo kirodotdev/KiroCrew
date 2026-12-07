@@ -107,9 +107,7 @@ async def _drain(svc: AutoNudgeService) -> None:
         await asyncio.gather(*timers, return_exceptions=True)
 
 
-# --------------------------------------------------------------------------- #
 # The hold on the timer
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -493,9 +491,7 @@ async def test_a_manual_fire_is_not_held(svc, _nosleep, ledger):
     await _drain(svc)
 
 
-# --------------------------------------------------------------------------- #
 # The person-wait read on a real ledger
-# --------------------------------------------------------------------------- #
 
 
 def _item(title: str) -> str:
@@ -622,9 +618,7 @@ def test_the_fingerprint_is_none_without_a_ledger_or_open_items():
     assert probe.person_wait_fingerprint(CONDUCTOR) is None
 
 
-# --------------------------------------------------------------------------- #
 # The reason field
-# --------------------------------------------------------------------------- #
 
 
 def test_reason_is_stored_and_cleared_by_the_next_report():

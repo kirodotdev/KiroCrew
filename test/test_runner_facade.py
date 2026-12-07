@@ -91,9 +91,7 @@ def test_the_owners_are_every_runner_sibling_in_layer_order() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the facade, and import each other in one direction.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module, package: str = _PACKAGE) -> set[str]:
@@ -245,9 +243,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, frozenset(runner_module._RUNNER_OWNERS)) == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners log under the facade's logger; the refusals keep the facade's name.
-# --------------------------------------------------------------------------- #
 
 
 def _foreign_loggers(tree: ast.Module) -> list[str]:
@@ -316,9 +312,7 @@ def test_a_refusal_renders_under_the_facade_path(name: str) -> None:
     assert text == f"{_FACADE}.{name}: no slot\n"
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -339,9 +333,7 @@ def test_the_star_export_is_the_one_module_files() -> None:
     assert [name for name in runner_module.__all__ if not hasattr(runner_module, name)] == []
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:

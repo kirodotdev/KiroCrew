@@ -40,7 +40,6 @@ from kiro_crew.instances.ssh_tunnel_manager_child_text import (
     _SSH_TRANSPORT_DROP_SIGNALS,
     _SSM_BIND_SIGNALS,
     _SSM_CREDENTIAL_SIGNALS,
-    _SSM_DENIAL_DETAIL_MAX_CHARS,
     _SSM_DENIAL_SIGNALS,
     _SSM_PLUGIN_SIGNALS,
     _SSM_TARGET_SIGNALS,
@@ -278,7 +277,15 @@ class _SshTunnel:
         # process -- and ``os.getpgid`` of the reaped child cannot name
         # it, so _terminate addresses a survivor through this id.
         self._child_pgid: int | None = None
+        # Windows SSM only: the wrapper's creation time, read at spawn. Windows
+        # records no group, and ``taskkill /T`` cannot walk a tree whose root has
+        # exited, so _reap_recorded_group drains what the exited wrapper still
+        # anchors through this identity instead.
+        self._child_start_time: str | None = None
         self._child_path = ""  # the PATH the last spawned child was given
+        # The environment ssh_spawn_argv_env returned with the ssh argv. _build_argv
+        # leaves it here and _spawn_argv_env takes it off again.
+        self._ssh_spawn_env: dict[str, str] | None = None
         self._refused_plugin = ""  # refused_plugin_message() at the last ssh spawn
         self._refused_aws = RefusedAws("", "")  # refused_aws_message() at the last ssh spawn
         self._refused_plugin_dir = RefusedAws("", "")  # refused_plugin_folder() likewise
@@ -302,7 +309,11 @@ class _SshTunnel:
         return self._transport
 
     def _build_argv(self) -> list[str]:
-        """Build the transport-specific supervised child argv."""
+        """Build the transport-specific supervised child argv.
+
+        For ssh it also leaves the environment ``ssh_spawn_argv_env`` returned on
+        ``_ssh_spawn_env``, for :meth:`_spawn_argv_env` to spawn with.
+        """
         if self._transport == "ssm":
             return _build_ssm_tunnel_argv(
                 self._ssm_target,
@@ -311,7 +322,7 @@ class _SshTunnel:
                 profile=self._aws_profile,
                 region=self._aws_region,
             )
-        argv, _env = ssh_spawn_argv_env(
+        argv, self._ssh_spawn_env = ssh_spawn_argv_env(
             _build_ssh_tunnel_argv(
                 self._ssh_host, self._local_port, self._remote_port, compression=self._compression
             )
@@ -321,6 +332,33 @@ class _SshTunnel:
         self._refused_aws = refused_aws_message()
         self._refused_plugin_dir = refused_plugin_folder(self._refused_plugin)
         return argv
+
+    def _spawn_argv_env(self) -> tuple[list[str], dict[str, str]]:
+        """The child's argv and the environment to spawn it with, as one worker-thread step.
+
+        The ssh child starts with the environment ``ssh_spawn_argv_env`` returned
+        with its argv. The SSM child starts with ``tool_spawn_env`` of the resolved
+        ``aws`` head, without the gateway's Python interpreter settings: aws-cli v1
+        is Python, and they would make it import the gateway's packages instead.
+
+        ``_build_argv`` leaves the ssh environment on ``_ssh_spawn_env`` and this
+        takes it off again, so ``_build_argv`` keeps returning only the argv. Two
+        starts of one tunnel object at the same time would share that field; every
+        connection attempt builds its own object.
+        """
+        self._ssh_spawn_env = None
+        try:
+            argv = self._build_argv()
+            env = self._ssh_spawn_env
+        finally:
+            # Only the child needs it: nothing stays on the tunnel, also when
+            # _build_argv raises after leaving it here.
+            self._ssh_spawn_env = None
+        if env is None:
+            env = tool_spawn_env(argv[0])
+        if self._transport == "ssm":
+            env = without_python_env(env)
+        return argv, env
 
     async def start(self) -> bool:
         """Spawn the tunnel child and wait until the local forward is reachable.
@@ -339,8 +377,9 @@ class _SshTunnel:
         # absolutely (aws: PATH scan + well-known install dirs; ssh: PATH scan),
         # which probes the filesystem — synchronous work that must not run on the
         # gateway event loop, where a stalled network mount on PATH would
-        # freeze every request and heartbeat.
-        argv = await asyncio.to_thread(self._build_argv)
+        # freeze every request and heartbeat. The environment to spawn with comes
+        # back from the same step.
+        argv, spawn_env = await asyncio.to_thread(self._spawn_argv_env)
         target = self._ssm_target if self._transport == "ssm" else self._ssh_host
         logger.info(
             "Opening %s tunnel for %s: 127.0.0.1:%d -> %s:%d",
@@ -350,11 +389,6 @@ class _SshTunnel:
             target,
             self._remote_port,
         )
-        spawn_env = tool_spawn_env(argv[0])
-        if self._transport == "ssm":
-            # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME would make
-            # it import the gateway's packages instead.
-            spawn_env = without_python_env(spawn_env)
         # Kept for the exit classifier: a ProxyCommand whose program is missing
         # is reported with the PATH this child actually searched.
         self._child_path = spawn_env.get("PATH", "")
@@ -428,6 +462,7 @@ class _SshTunnel:
             return False
 
         self._child_pgid = self._spawned_group(self._proc)
+        self._child_start_time = self._spawned_start_time(self._proc, self._transport)
 
         # Started BEFORE the readiness wait, so a child that closes during
         # startup still has its reason captured: _wait_until_ready can conclude
@@ -466,7 +501,7 @@ class _SshTunnel:
         """Poll the forward end-to-end while CONNECTED; tear down on repeated failure.
 
         Sleeps ``_PROBE_INTERVAL`` between probes (interruptible by ``stop()``).
-        A successful check resets the failure counter and fires ``on_healthy``
+        A successful check resets the failure counter and fires ``_on_healthy``
         (so the manager clears the self-heal attempt counter on proven
         end-to-end health); after ``_PROBE_FAILS`` consecutive failures the
         tunnel is treated as a zombie (alive child, no forwarding) and the child
@@ -879,7 +914,9 @@ class _SshTunnel:
             )
         hit = _first_hit(low, _SSM_DENIAL_SIGNALS)
         if hit is not None:
-            detail = _sanitize_banner(tail, anchor=hit, limit=_SSM_DENIAL_DETAIL_MAX_CHARS)
+            # Whole, up to the buffer's own bound: the dashboard folds a StartSession
+            # denial under a plain sentence, and a cut loses the resource to grant.
+            detail = _sanitize_banner(tail, anchor=hit, limit=_MAX_STDERR_CHARS)
             # Only a refusal AWS names as StartSession: an AssumeRole denial matches
             # the same signals, and its fix is not this permission.
             if "startsession" in low:
@@ -1231,8 +1268,8 @@ class _SshTunnel:
         leaves unread data that keeps ``at_eof()`` False. Without a recorded
         group there is nothing further to signal, so the child counts as settled,
         except for SSM on Windows, which never records a group: there the pipe
-        test alone decides, so a plugin still holding them reaches the warning in
-        :meth:`_reap_recorded_group`.
+        test alone decides, so a plugin still holding them reaches the pinned
+        drain in :meth:`_reap_recorded_group`.
         """
         if proc.returncode is None:
             return False
@@ -1260,18 +1297,25 @@ class _SshTunnel:
         """Signal the group recorded at spawn until the child settles (POSIX).
 
         Reached only for a child that has not settled, which needs a recorded
-        group with a live member or, with no group, a child still running or on
-        Windows an SSM pipe still open; those two are only logged. SIGTERM first
-        unless this teardown already sent one, then SIGKILL, each followed by a
-        bounded wait to settle. The id was read while the leader was un-reaped
-        and a group id is not reused while any member lives, so it still names
-        this tunnel's group.
+        group with a live member or, with no group, a child still running (only
+        logged) or on Windows an SSM pipe still open. SIGTERM first unless this
+        teardown already sent one, then SIGKILL, each followed by a bounded wait
+        to settle. The id was read while the leader was un-reaped and a group id
+        is not reused while any member lives, so it still names this tunnel's
+        group.
+
+        On Windows the open pipes name a live descendant of the exited wrapper,
+        the ``session-manager-plugin``. *proc* still holds the wrapper's process
+        object, so :func:`platform_compat.kill_process_tree_pinned` against the
+        creation time read at spawn ends what it anchors. One warning naming the
+        port is logged only when that identity is missing, cannot be pinned, or
+        the forward still has not settled after the drain.
         """
         pgid = self._child_pgid
         if pgid is None:
-            # Windows records no group, so nothing is signalled here; the open
-            # pipes still name a live descendant of this tunnel's wrapper.
             if platform_compat.IS_WINDOWS and self._transport == "ssm":
+                if await self._drain_pinned_tree(proc):
+                    return
                 logger.warning(
                     "SSM forwarder for %s still holds its pipes after stop; "
                     "port 127.0.0.1:%d may still be held",
@@ -1311,6 +1355,38 @@ class _SshTunnel:
             self._id,
             self._local_port,
         )
+
+    async def _drain_pinned_tree(self, proc: asyncio.subprocess.Process) -> bool:
+        """End what the exited Windows wrapper anchors; whether the forward settled.
+
+        The drain opens handles and waits for exits, so it runs off the loop. An
+        ``OSError`` (an incomplete or refused cleanup) counts as not drained.
+        """
+        token = self._child_start_time
+        pid = getattr(proc, "pid", None)
+        if not token or type(pid) is not int or pid <= 1:
+            return False
+        drained = False
+        with contextlib.suppress(OSError):
+            drained = await asyncio.to_thread(
+                platform_compat.kill_process_tree_pinned, pid, token, platform_compat.SIGKILL
+            )
+        return drained and await self._wait_settled(proc, _TERMINATE_WAIT_SECS)
+
+    @staticmethod
+    def _spawned_start_time(proc: asyncio.subprocess.Process, transport: str) -> str | None:
+        """The creation identity of a just-spawned Windows SSM wrapper, or ``None``.
+
+        Read right after spawn, while *proc* holds the wrapper's process object so
+        its pid still names it. Only Windows SSM tunnels need it: POSIX records
+        the group instead, and the ssh tunnel is unsupported on Windows.
+        """
+        pid = getattr(proc, "pid", None)
+        if not platform_compat.IS_WINDOWS or transport != "ssm":
+            return None
+        if type(pid) is not int or pid <= 1:
+            return None
+        return platform_compat.process_start_time(pid)
 
     @staticmethod
     def _spawned_group(proc: asyncio.subprocess.Process) -> int | None:

@@ -53,6 +53,16 @@ value back to you: a login lists its username and websites, nothing else, so a
 screenshot of the panel leaks nothing. On a phone the list is the page and a
 row opens its pane.
 
+The add and edit forms also take an optional **Rotate by** date. The pane then
+shows "Rotate by" with that date, and once the date has passed, a **Rotation
+due** chip appears on the entry's row and in its pane, so a key you meant to
+replace does not go stale unnoticed. The date is written the way the dashboard
+writes dates in its language, and the chip appears when your local day turns
+over, without a reload. The date sits beside the encrypted value, never inside
+it, and it changes nothing about how the entry is used. Saving a new value
+without a date clears it. Nothing changes until you set one, so there is no
+setting for it.
+
 If a value fails to save, the form keeps what you typed rather than clearing it,
 so you do not have to fetch the credential again.
 
@@ -62,7 +72,11 @@ starts that server. On an MCP registry-governed install
 `secret://` reference is resolved for them while that mode is on, and Kiro
 Crew does not start such a server. Turning on routing for it does not change
 that. Only a server the organization's MCP registry lists runs in that mode:
-remove the server, or ask the registry's administrator to list it.
+remove the server, or ask the registry's administrator to list it. A listed
+server does not get a vault value either: nothing resolves a `secret://`
+reference in its env, a `"type": "registry"` entry in `~/.kiro/crew/mcp.json`
+or `~/.kiro/settings/mcp.json` included, so while that mode is on no
+`secret://` reference is resolved for any of your MCP servers.
 
 ## Signing in to a website from the vault
 

@@ -2,7 +2,9 @@
 
 ``_stop`` asks a running gateway for an authenticated shutdown first, and signals a pid
 only once it is shown to be this home's gateway (its lock, its loopback listener, its
-command line); it then stops the MCP gateway daemon. The service-alias and lock-holder
+command line); it then stops the MCP gateway daemon. Before it ends a gateway it asks
+whether a worktree removal or a cutover is in progress, and stops nothing while one
+is (:func:`_refuse_if_held_off`). The service-alias and lock-holder
 refusals live here because ``kirocrew restart`` makes the same checks.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
@@ -111,6 +113,74 @@ def _request_gateway_shutdown(port: int) -> bool:
     return bool(isinstance(payload, dict) and payload.get("ok") and payload.get("shutting_down"))
 
 
+#: Seconds the held-off ask may take; a gateway that has not answered by then is stopped.
+_HELD_OFF_ASK_TIMEOUT_SECS = 5
+
+#: The codes every restart inside the gateway is refused with while a worktree removal
+#: or a cutover runs (``kiro_crew.restart_pending.refusal``), each with the work it names.
+HELD_OFF_WORK = {"removal_in_progress": "a worktree removal", "cutover_in_progress": "a cutover"}
+
+#: Exit status of a stop or a restart held off that way (``EX_TEMPFAIL``): nothing was
+#: stopped, and a later try may succeed.
+EXIT_HELD_OFF = 75
+
+
+def _refuse_if_held_off(port: int) -> None:
+    """Exit without stopping anything while the gateway reports a removal or a cutover.
+
+    Ending the gateway cuts that work: an app backend's ``git worktree remove`` half
+    way, or a cutover between its live-target pointer and service definition writes.
+    Every restart inside the gateway refuses then (``kiro_crew.restart_pending``),
+    and the plain ``POST /api/restart/when-idle`` read names the code as
+    ``held_off``. Any other outcome returns and the stop goes on as before: no
+    secret, no answer, a refused peer, an older gateway without the field. So a
+    wedged gateway that does not answer is still stopped, and the refusal names the
+    command that stops it anyway, for work that does not finish.
+    """
+    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    if not secret:
+        return
+    request = urllib.request.Request(
+        f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle",
+        method="POST",
+        headers={"X-Internal-Secret": secret, "Content-Type": "application/json"},
+        data=b"{}",
+    )
+    try:
+        with _owner_verified_secret_urlopen(
+            request, port, timeout=_HELD_OFF_ASK_TIMEOUT_SECS, operation="gateway_stop"
+        ) as response:
+            answer = json.loads(response.read())
+    except (
+        _GatewayPeerRefused,
+        http.client.HTTPException,
+        OSError,
+        RecursionError,
+        UnicodeError,
+        ValueError,
+        urllib.error.URLError,
+    ):
+        return
+    code = answer.get("held_off") if isinstance(answer, dict) else None
+    work = HELD_OFF_WORK.get(code) if isinstance(code, str) else None
+    if work is None:
+        return
+    sel().log_api_access(
+        caller="cli",
+        operation="gateway_stop",
+        outcome="denied",
+        source="cli",
+        resources=f"port={port} reason={code}",
+    )
+    pid = _recorded_gateway_pid(port)
+    anyway = "" if pid is None else f"\n   To stop it anyway, run: {_manual_stop_command(pid)}"
+    print(
+        f"❌ Not stopping the gateway on port {port}: {work} is in progress. "
+        f"Try again once it has finished.{anyway}"
+    )
+    sys.exit(EXIT_HELD_OFF)
+
+
 def _report_authenticated_shutdown(port: int, reason: str = "listener_lookup_empty") -> bool:
     """Request, audit, and report an authenticated graceful shutdown.
 
@@ -118,7 +188,9 @@ def _report_authenticated_shutdown(port: int, reason: str = "listener_lookup_emp
     found nobody (the default), it found a listener no argv pattern classifies
     (``argv_declined_listener``), or it found this home's gateway on Windows,
     which has no SIGTERM (``windows_found_listener``). The SEL record separates them.
+    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`).
     """
+    _refuse_if_held_off(port)
     if not _request_gateway_shutdown(port):
         return False
     sel().log_api_access(
@@ -590,7 +662,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
             resources=f"port={port} via=service",
         )
         _refuse_if_gateway_outlived_service_stop()
-        print("✅ Stopped kirocrew service. To remove it: kirocrew service uninstall")
+        print("✅ Stopped kirocrew service.")
+        print("   An enabled service starts again at the next boot or login.")
+        print("   To keep it stopped, remove it: kirocrew service uninstall")
         _stop_mcp_gateway_daemon()
         return
 
@@ -757,6 +831,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
     graceful = platform_compat.IS_WINDOWS and _report_authenticated_shutdown(
         port, "windows_found_listener"
     )
+    if not platform_compat.IS_WINDOWS:
+        # SIGTERM ends the gateway without asking it, so ask first.
+        _refuse_if_held_off(port)
     if graceful:
         # Classify each survivor again: once the gateway exits, an unrelated
         # process may get its pid before the wait looks again.

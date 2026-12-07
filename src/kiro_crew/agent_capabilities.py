@@ -460,8 +460,12 @@ def _align_permissions(base: dict, spec: dict) -> None:
     if _alternate_shortcuts(base.get("toolsSettings", {})) or base.get("autoAllowReadonly"):
         raise CapabilityError("alternate_permissions_require_review")
     if "permissions" in base:
-        prior = derived_agent_permissions(base.get("allowedTools"), str(base.get("name", "")))
-        if base["permissions"] != prior:
+        # The second derivation is the block this publication writes: approvals changed
+        # outside the editor, block still the reviewed one, written back unchanged.
+        if base["permissions"] not in (
+            derived_agent_permissions(base.get("allowedTools"), str(base.get("name", ""))),
+            derived_agent_permissions(spec.get("allowedTools"), str(spec.get("name", ""))),
+        ):
             raise CapabilityError("alternate_permissions_require_review")
         _write_derived_permissions(spec, spec.get("allowedTools"), str(spec.get("name", "")))
 
@@ -1878,8 +1882,8 @@ def prepare_member_capabilities(member: str, project_dir: str | Path | None = No
         raise moved
     if intent.get("status") != "saved":
         raise CapabilityError("materialization_pending")
-    if intent.get("governance_generation") != governance_answer_generation():
-        raise CapabilityError("governance_reconciliation_pending")
+    # The governance generation is compared last, after the file: only a save stamps it
+    # and the fork refresh never saves a changed file, so that file must read as changed.
     lineage = agent_state.get_fork_info(binding.kiro_agent, strict=True)
     if not lineage or lineage["private_to"] != member:
         raise CapabilityError("foreign_private_copy")

@@ -2,6 +2,7 @@ import { AlarmClock, ChevronRight, ExternalLink, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { CronJob } from '../../types'
 import { isAutoPaused as autoPaused, isHealthSignal } from '../../appRunState'
+import { isCancelledByUser } from '../../utils/cronCancelled'
 import { fmtDateTimeNumeric, fmtDuration } from '../../i18n/format'
 import { timeAgo } from '../../utils/timeAgo'
 import { cn } from '../../lib/utils'
@@ -34,6 +35,14 @@ function lastRunFailed(job: CronJob): boolean {
     && job.last_status !== 'ok'
     && job.last_status !== 'success'
     && job.last_status !== 'pending'
+    && !isCancelledByUser(job)
+}
+
+/** Whether a paused Bot skips *job*, one this list already attributes to it: it
+ *  runs as the Bot alone, unless a message job's sequence runs several agents in
+ *  turn; a script or command job ignores its sequence (`bot_pause.runs_as_bot_alone`). */
+function runsAsBotAlone(job: CronJob): boolean {
+  return !!job.script || !!job.command || (job.agent_sequence || []).length <= 1
 }
 
 
@@ -45,7 +54,7 @@ function lastRunFailed(job: CronJob): boolean {
  * opens that job's detail on the Schedule page (`/schedule?job=<id>`), where it
  * is edited, paused or run; the footer opens the create form.
  */
-export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, checkInsOn = false }: {
+export default function CrewScheduleList({ jobs, loading, error = false, nowTs, onOpenAll, onOpenJob, onCreate, selfWaking = false, botPaused = false }: {
   jobs: CronJob[]
   loading: boolean
   error?: boolean
@@ -54,16 +63,16 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
   /** Open one job's detail on the Schedule page; `logs` opens its run log. */
   onOpenJob: (id: string, tab?: 'logs') => void
   onCreate: () => void
-  /** The mate already wakes on its own (its Heartbeat is on, the row above
-   *  this list): the empty line then says only that there are no schedules. */
+  /** The mate already wakes on its own (a Proactive row above this list is
+   *  on): the empty line then says only that there are no schedules. */
   selfWaking?: boolean
-  /** A goal check-in is on. It wakes the mate but is listed only on the Goals
-   *  tab, so the empty line points there. */
-  checkInsOn?: boolean
+  /** The Bot is paused: a schedule that runs as it alone skips, so it reads Paused. */
+  botPaused?: boolean
 }) {
   const { t } = useTranslation()
   const sorted = [...jobs].sort((a, b) => (a.next_run_ts ?? Infinity) - (b.next_run_ts ?? Infinity))
-  const next = sorted.find((j) => j.enabled && (j.next_run_ts ?? 0) > nowTs)
+  const skipped = (j: CronJob) => botPaused && runsAsBotAlone(j)
+  const next = sorted.find((j) => j.enabled && !skipped(j) && (j.next_run_ts ?? 0) > nowTs)
   // The notice follows the app health rule (`isHealthSignal`): a job the user
   // paused is not something to act on, but a job Kiro Crew paused after failing
   // is the worst case, so it is named first.
@@ -100,15 +109,13 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
       ) : jobs.length === 0 ? (
         !error && (
           <div className="rounded-2xl border border-dashed border-border-strong bg-bg px-4 py-8 text-center text-[13px] text-muted" data-testid="crew-schedule-empty">
-            {t(checkInsOn
-              ? 'pages.membersPage.schedule_none_check_ins'
-              : selfWaking ? 'pages.membersPage.schedule_none_self_waking' : 'pages.membersPage.schedule_none')}
+            {t(selfWaking ? 'pages.membersPage.schedule_none_self_waking' : 'pages.membersPage.schedule_none')}
           </div>
         )
       ) : (
         <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
           {sorted.map((j) => {
-            const state = j.is_running ? 'running' : j.enabled ? (j.never_runs ? 'never-runs' : 'on') : autoPaused(j) ? 'auto-paused' : 'paused'
+            const state = j.is_running ? 'running' : j.enabled ? (j.never_runs ? 'never-runs' : skipped(j) ? 'paused' : 'on') : autoPaused(j) ? 'auto-paused' : 'paused'
             const last = j.last_run_ts ? timeAgo(j.last_run_ts) : null
             const failed = lastRunFailed(j)
             return (
@@ -148,7 +155,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                           : t('pages.membersPage.schedule_never_ran')}
                         {last && failed && <span className="text-danger"> · {t('pages.membersPage.schedule_failed')}</span>}
                       </span>
-                      {j.enabled && (j.next_run_ts ?? 0) > nowTs && (
+                      {j.enabled && !skipped(j) && (j.next_run_ts ?? 0) > nowTs && (
                         <span title={fmtDateTimeNumeric(j.next_run_ts!)}>
                           {t('pages.membersPage.schedule_next_run', { time: inDuration(j.next_run_ts! - nowTs) })}
                         </span>

@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 158,
+    "nightly": 157,
     "native-only": 11,
-    "needs-secret": 25,
+    "needs-secret": 22,
     "excluded": 23,
-    "total": 259
+    "total": 255
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 153,
-    "P3": 59
+    "P2": 152,
+    "P3": 56
   },
   "per_feature": {
     "chat": {
@@ -123,9 +123,9 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 5,
+      "nightly": 4,
       "native-only": 0,
-      "needs-secret": 5,
+      "needs-secret": 2,
       "excluded": 1
     },
     "task-runner": {
@@ -2660,7 +2660,7 @@
       "title": "WakaTime coding activity and export",
       "user_story": "As a freelancer, I want coding stats and project-grouped hours exported as CSV/JSON, so that I can invoice billable time.",
       "start_url": "/settings/overview",
-      "entry_path": "Settings → Overview → WakaTime drill-in (?view=wakatime)",
+      "entry_path": "Settings → Secrets → WAKATIME_API_KEY → Open WakaTime report (?view=wakatime)",
       "preconditions": {
         "seed": "rich",
         "members": [],
@@ -3378,34 +3378,6 @@
       "component": "website/src/pages/apps/LibraryPage.tsx"
     },
     {
-      "id": "app-file-explorer-browse",
-      "feature": "apps",
-      "title": "Files: open a folder, browse the tree, and read a file",
-      "user_story": "As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard.",
-      "start_url": "/file-explorer",
-      "entry_path": "Enable Files > Rail > Files > path bar > open folder > click file in tree",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Read-only backend on an auto port proxied at /apps/file-explorer/api; reachable paths limited to home, /tmp, /opt. git/ripgrep optional."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "Fully local and read-only; separate backend process and filesystem fixture make it a nightly check rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/file_explorer/app.json",
-        "src/kiro_crew/apps/builtins/file_explorer/server.py",
-        "website/src/apps/file-explorer/FileExplorerPage.tsx",
-        "website/src/apps/file-explorer/PathBar.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-file-explorer-browse"
-      ],
-      "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
-    },
-    {
       "id": "app-workflows-validate-run",
       "feature": "apps",
       "title": "Workflows: load an example script, validate it, and run it",
@@ -3572,89 +3544,6 @@
         "app-aws-control-drive"
       ],
       "component": "website/src/apps/aws-control/AwsControlPage.tsx"
-    },
-    {
-      "id": "app-code-review-sage-review-pr",
-      "feature": "apps",
-      "title": "Code Review Sage: add a repo and review a pull request",
-      "user_story": "As a reviewer, I want to add a GitHub repository and run a deep review of a pull request, so that I get a prioritized Focus Report before reading the diff myself.",
-      "start_url": "/code-review-sage",
-      "entry_path": "Enable Code Review Sage > Rail > Code Review Sage > Add repos > pick PR > Review",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Requires an authenticated `gh` CLI on the gateway host and a real GitHub repository with open pull requests."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub.",
-      "source": [
-        "src/kiro_crew/apps/builtins/code_review_sage/app.json",
-        "website/src/apps/code-review-sage/CodeReviewSagePage.tsx",
-        "website/src/apps/code-review-sage/Workspace.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-code-review-sage-review-pr"
-      ],
-      "component": "website/src/apps/code-review-sage/CodeReviewSagePage.tsx"
-    },
-    {
-      "id": "app-issue-radar-connect-triage",
-      "feature": "apps",
-      "title": "Issue Radar: connect a repository and triage issues",
-      "user_story": "As a maintainer, I want to connect a GitHub/GitLab/Azure repo and triage issues with AI-suggested labels, so that nothing is re-investigated.",
-      "start_url": "/issue-radar",
-      "entry_path": "Enable Issue Radar > Rail > Issue Radar > Welcome carousel > Connect repository > pick issue > investigate",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs an authenticated provider CLI (gh, glab, or az) on the gateway host and a real repository. WelcomeCarousel renders with no repos connected."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them.",
-      "source": [
-        "src/kiro_crew/apps/builtins/issue_radar/app.json",
-        "website/src/apps/issue-radar/IssueRadarPage.tsx",
-        "website/src/apps/issue-radar/WelcomeCarousel.tsx",
-        "website/src/apps/issue-radar/ConnectRepoModal.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-issue-radar-connect-triage"
-      ],
-      "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
-    },
-    {
-      "id": "app-ops-mission-control-board",
-      "feature": "apps",
-      "title": "Ops Mission Control: configure a provider and work an incident on the board",
-      "user_story": "As an on-call engineer, I want alarms claimed and investigated automatically, so that the second occurrence resolves faster than the first.",
-      "start_url": "/ops-mission-control",
-      "entry_path": "Enable Ops Mission Control > Rail > Mission Control > Settings tab > add provider > Board tab > open incident chat",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Providers are AWS CloudWatch, PagerDuty, Datadog, GitHub Issues, or a signed-webhook POST. App ships crons (dispatch, reconcile, rotation-check, ledger-hygiene). Slack output reuses an existing Slack connection."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider.",
-      "source": [
-        "src/kiro_crew/apps/builtins/ops_mission_control/app.json",
-        "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx",
-        "website/src/apps/ops-mission-control/SettingsPanel.tsx",
-        "website/src/apps/ops-mission-control/SignalsPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-ops-mission-control-board"
-      ],
-      "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
     },
     {
       "id": "apps-migration",

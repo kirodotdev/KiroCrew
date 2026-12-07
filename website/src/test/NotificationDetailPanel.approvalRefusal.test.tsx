@@ -329,7 +329,8 @@ describe('NotificationDetailPanel approval decisions', () => {
       )
       const list = screen.getByTestId('notification-feed-list')
       await userEvent.click(within(list).getByRole('button', { name: i18nT('components.notifications.notificationFeed.dismiss_notification') }))
-      await waitFor(() => { expect(api.deleteNotification).toHaveBeenCalledWith(stored.ts) })
+      // Behind the feed's import() of the dismiss effect (lib/disintegrate), so 5000 ms.
+      await waitFor(() => { expect(api.deleteNotification).toHaveBeenCalledWith(stored.ts) }, { timeout: 5000 })
       await waitFor(() => {
         expect(screen.getAllByText(i18nT('components.notifications.notificationFeed.clear_failed'))).toHaveLength(1)
       })

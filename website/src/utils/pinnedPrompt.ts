@@ -656,6 +656,14 @@ export interface PinnedPromptState {
    * state only changes at the two edges where the marker flips.
    */
   stripUncovered?: boolean
+  /**
+   * The row's pinned mark (`data-message-pinned-mark`), which sits between the
+   * bubble and the strip, is under the card while the strip is still
+   * uncovered. The hosts write that stretch as the `strip` value of the marker,
+   * which re-shows the strip alone, so the covered mark stays hidden and out of
+   * the tab order. False when the row has no mark.
+   */
+  markCovered?: boolean
 }
 
 /** What the scroll recompute knows before any derivation is done. */
@@ -675,6 +683,8 @@ export interface PinnedPromptInput {
   maxH?: number
   /** See `PinnedPromptState.stripUncovered`. Recomputed every scroll frame. */
   stripUncovered?: boolean
+  /** See `PinnedPromptState.markCovered`. Recomputed every scroll frame. */
+  markCovered?: boolean
 }
 
 /**
@@ -694,16 +704,18 @@ export function nextPinnedPromptState(
   prev: PinnedPromptState | null,
   input: PinnedPromptInput,
 ): PinnedPromptState {
-  const { idx, ts, raw, pastes, meta, push, bannerH, liveH, maxH, stripUncovered } = input
+  const { idx, ts, raw, pastes, meta, push, bannerH, liveH, maxH, stripUncovered, markCovered } = input
   const sameMsg = prev !== null && prev.idx === idx && prev.raw === raw && prev.ts === ts
   if (sameMsg && prev.push === push && prev.bannerH === bannerH && prev.liveH === liveH
-    && prev.maxH === maxH && prev.stripUncovered === stripUncovered) return prev
+    && prev.maxH === maxH && prev.stripUncovered === stripUncovered
+    && prev.markCovered === markCovered) return prev
   // `liveH` DOES move every frame — that is the fold. It is carried on the
   // same-message path for exactly that reason, unlike `push`/`bannerH` which only
   // change when the geometry does. `stripUncovered` flips on a later frame of
   // the same pin (the strip slides under the resting card), so it rides here too,
-  // as does `maxH`, which moves when the pane or the dock does.
-  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered }
+  // as do `markCovered`, which flips a strip's height of scroll before it, and
+  // `maxH`, which moves when the pane or the dock does.
+  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered, markCovered }
   const { text, body: full, images } = derivePinnedPromptText(raw, pastes, meta)
   return {
     idx,
@@ -721,6 +733,7 @@ export function nextPinnedPromptState(
     liveH,
     maxH,
     stripUncovered,
+    markCovered,
   }
 }
 

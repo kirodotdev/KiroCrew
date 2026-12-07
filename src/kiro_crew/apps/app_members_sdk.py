@@ -23,7 +23,9 @@ level 36) is that shape, on the owners the dashboard's Bots already run through:
   is published (``mate_config.write_mate_config``) and the binding named after the Bot,
   a private memory store and workspace, and the one locked publish. So the Bot runs the
   conductor and its worker as every Bot does, and the startup crewmate move treats it as
-  any Bot on its own file.
+  any Bot on its own file. With ``agent`` (level 63), one of the app's own agents, the
+  Bot is then given that agent's abilities as the Bot editor's Add abilities gives them
+  (``app_members_agent``), or is not kept.
 * :meth:`AppMembersSDK.run` runs one turn of the Bot's work for the app, on a session of
   the app's own keyed under the Bot's thread (``members.member_app_turn_session_key``),
   never the thread the person shares with the Bot, so the turn inherits none of that
@@ -49,6 +51,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.apps import flag_grant
 from kiro_crew.apps.agent_turn_sdk import DEFAULT_CANCEL_ACK_SECS, AgentTurnSDK
 from kiro_crew.loop_lock import LoopBoundLock
 
@@ -58,11 +61,11 @@ logger = logging.getLogger(__name__)
 PERMISSION = "members"
 
 #: The live manifest does not declare ``permissions.members``.
-NOT_DECLARED = "not_declared"
+NOT_DECLARED = flag_grant.NOT_DECLARED
 #: An update or a re-registration added the grant, and the owner has not approved it.
-NOT_APPROVED = "not_approved"
+NOT_APPROVED = flag_grant.NOT_APPROVED
 #: The owner's enable marker is absent, or the grant cannot be read.
-NOT_ENABLED = "not_enabled"
+NOT_ENABLED = flag_grant.NOT_ENABLED
 #: The app's name is a ``source`` core writes on a person's Bot, so no Bot is its own.
 RESERVED_NAME = "reserved_name"
 #: The roster (``config.json``'s Bots or memory stores) could not be read whole.
@@ -95,6 +98,11 @@ SESSION_NOT_MEMBER = "session_not_member"
 INVALID_TEXT = "invalid_text"
 #: Provisioning, publishing or deleting the Bot failed part way (a ``failed`` row).
 WRITE_FAILED = "write_failed"
+#: The ``agent`` a create names is not one of the app's own agents.
+NOT_OWN_AGENT = "not_own_agent"
+#: The Bot's worker cannot carry the agent's abilities as Add abilities would add them,
+#: or the add would grant anything; the Bot made for it is not kept.
+AGENT_UNCARRIED = "agent_uncarried"
 
 #: Most Bots one app may own at a time. A proposal, to be confirmed.
 MAX_OWNED_MEMBERS = 64
@@ -159,28 +167,22 @@ def _core_sources() -> frozenset[str]:
 def grant_refusal(app_name: str) -> str:
     """Why *app_name* may not use ``ctx.members`` now, or ``""``. Blocking; fails closed.
 
-    The live manifest first, then the owner's approval of it (``members_grant``: an
-    install approves what its trust prompt listed, an update that adds the grant waits
-    for the owner), then the owner's sealed enable marker. An app named like a core
-    source never holds the grant: every Bot a person makes names that source.
+    An app named like a core source never holds the grant: every Bot a person makes
+    names that source. Otherwise the flag grant's one reading (``members_grant.MEMBERS``,
+    ``flag_grant.FlagGrant.refusal``): the live manifest first, then the owner's
+    approval of it (an install approves what its trust prompt listed, an update that
+    adds the grant waits for the owner), then the owner's sealed enable marker.
     """
     try:
         if app_name in _core_sources():
             return RESERVED_NAME
-        from kiro_crew.apps import host_exec_grants
-        from kiro_crew.apps.manager import get_app_manifest
-        from kiro_crew.apps.members_grant import members_approved
-
-        manifest = get_app_manifest(app_name)
-        if manifest is None or getattr(manifest.permissions, PERMISSION, False) is not True:
-            return NOT_DECLARED
-        if not members_approved(app_name):
-            return NOT_APPROVED
-        return "" if host_exec_grants.host_exec_granted(app_name) else NOT_ENABLED
     except Exception:  # noqa: BLE001 - an unreadable grant is no grant
         # A constant line: the caller's denial row names the app and the refusal.
         logger.warning("an app's members grant could not be read; every call is refused")
         return NOT_ENABLED
+    from kiro_crew.apps.members_grant import MEMBERS
+
+    return MEMBERS.refusal(app_name)
 
 
 def _load_roster() -> Any:
@@ -552,7 +554,7 @@ class AppMembersSDK:
         )
         return members
 
-    async def create(self, name: str, *, description: str = "") -> AppMember:
+    async def create(self, name: str, *, description: str = "", agent: str = "") -> AppMember:
         """Create a Bot of the app's own, as the dashboard's create makes one.
 
         *name* is held to the create route's rules (credential shape, the display-name
@@ -561,10 +563,21 @@ class AppMembersSDK:
         memory store and a workspace of its own, runs the conductor and its worker as
         every Bot does, and names the app as its source. A name another Bot has or shows
         is never taken over (``name_taken``), and nor is an agent's
-        (``name_is_an_agent``). Raises :class:`AppMemberRefused`.
+        (``name_is_an_agent``).
+
+        *agent* (level 63), when given, is one of the app's own agents, by the name its
+        spec declares (``not_own_agent`` otherwise, and no Bot is made). The new Bot is
+        given that agent's abilities as the Bot editor's Add abilities gives them: its
+        servers, skills, resources and directions on the Bot's own file, its limits
+        joined to the file's, and its hooks, permissions and tool settings on the Bot's
+        worker, never the Bot's chat. An add the worker cannot carry exactly, on a harness
+        that applies none of them, or that would grant anything (an approval, or a tool
+        setting that lets a tool run without a prompt) is ``agent_uncarried``, and the
+        Bot made for it is deleted again. The make, the add or its undo, and the audit
+        row are one step a cancellation waits for, so a create cut off is either a
+        whole Bot on its agent or no Bot. Raises :class:`AppMemberRefused`.
         """
-        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
-        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+        from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
         from kiro_crew.members import SelfUpdateError, clean_description
 
         operation = "app_member_create"
@@ -577,6 +590,19 @@ class AppMembersSDK:
         refused = await asyncio.to_thread(grant_refusal, self._app)
         if refused:
             raise self._refuse(operation, refused)
+        if agent != "":
+            from kiro_crew.apps.app_members_agent import is_own_agent
+
+            # Asked before anything is made: the common refusal leaves no Bot to undo.
+            if not await asyncio.to_thread(is_own_agent, self._app, agent):
+                raise self._refuse(operation, NOT_OWN_AGENT)
+        return await run_to_completion(self._make(name, description, agent, operation))
+
+    async def _make(self, name: str, description: str, agent: str, operation: str) -> AppMember:
+        """:meth:`create` past its up-front checks: the make, the add and the audit row."""
+        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+        from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
         try:
             # The dashboard create's lock, so the count, the keying and the publish see
             # one roster; the grant is read again inside it.
@@ -589,15 +615,104 @@ class AppMembersSDK:
                 _audit(self._app, operation, "failed", resources="", error=WRITE_FAILED)
                 raise
             raise self._refuse(operation, exc.code) from None
+        resources = f"member={member.member_id} name={member.name!r}"
+        if agent:
+            await self._give_agent(member, agent, operation)
+            resources = f"{resources} agent={agent!r}"
         await self._refresh_defaults()
-        _audit(
-            self._app,
-            operation,
-            "allowed",
-            resources=f"member={member.member_id} name={member.name!r}",
-            error="",
-        )
+        _audit(self._app, operation, "allowed", resources=resources, error="")
         return member
+
+    async def _give_agent(self, member: AppMember, agent: str, operation: str) -> None:
+        """Give the new Bot *member* the abilities of the app's own *agent*, or delete it.
+
+        The add runs as the Bot editor's does: under the MCP overlay refresh and the
+        dashboard's config lock (``save_and_refresh_overlays``), so a gateway-routed
+        server it copies reaches the Bot's overlay, then announced as a write into the
+        agents folder. A refused or failed add deletes the Bot through
+        :meth:`_undo_create`, so no Bot is left without the agent it was made for.
+        """
+        from kiro_crew.apps.app_members_agent import (
+            MEMBER_CHANGED,
+            AgentAbilitiesRefused,
+            add_agent_abilities,
+        )
+        from kiro_crew.dashboard.handlers.agent_capabilities import save_and_refresh_overlays
+
+        try:
+            await save_and_refresh_overlays(
+                lambda: add_agent_abilities(self._app, member.name, member.member_id, agent)
+            )
+        except AgentAbilitiesRefused as exc:
+            await self._undo_create(member)
+            code = {"not_own_agent": NOT_OWN_AGENT, MEMBER_CHANGED: WRITE_FAILED}.get(
+                exc.code, AGENT_UNCARRIED
+            )
+            detail = f"{exc.code}: {exc.detail}" if exc.detail else exc.code
+            _audit(
+                self._app,
+                operation,
+                "denied",
+                resources=f"member={member.member_id} agent={agent!r} reason={detail}",
+                error=code,
+            )
+            raise AppMemberRefused(code, detail) from None
+        except BaseException as exc:
+            await self._undo_create(member)
+            if not isinstance(exc, Exception):
+                raise
+            logger.warning("app %s: giving a Bot its agent failed", self._app, exc_info=True)
+            _audit(self._app, operation, "failed", resources="", error=WRITE_FAILED)
+            raise AppMemberRefused(WRITE_FAILED, "the bot could not be created") from None
+        await self._announce_agents_written()
+
+    async def _undo_create(self, member: AppMember) -> None:
+        """Delete the Bot :meth:`create` just made, as :meth:`retire` deletes one. Never raises.
+
+        Armed as a retire is, so only the Bot this create made is deleted. The grant is
+        not asked again: the undo is the create's own, and a grant revoked meanwhile must
+        not keep its half-made Bot. A delete that cannot finish is logged: the Bot is
+        still the app's own to retire.
+        """
+        from kiro_crew.dashboard.handlers.agents import _delete_crew_member
+
+        try:
+            cfg = await asyncio.to_thread(_load_roster)
+            rows = [
+                (name, record)
+                for name, record in _own_rows(cfg, self._app)
+                if record.member_id == member.member_id
+            ]
+            if len(rows) != 1:
+                return
+            name, record = rows[0]
+            await _delete_crew_member(
+                self._state(),
+                name,
+                expected_member_id=member.member_id,
+                armed=True,
+                expected_source=self._app,
+                expected_store=record.memory_store,
+                caller=f"app:{self._app}",
+                source="app_context",
+            )
+        except Exception:  # noqa: BLE001 - the refusal stands; the Bot stays retirable
+            logger.warning("app %s: a Bot made for an agent was not deleted", self._app)
+            return
+        # Defaults that named the Bot for a moment are rebuilt, as after a retire.
+        await self._refresh_defaults()
+
+    async def _announce_agents_written(self) -> None:
+        """Tell the dashboard a Bot's file changed, as the Add abilities route does."""
+        state = self._state()
+        if state is None:
+            return
+        from kiro_crew.dashboard import agent_folders
+
+        try:
+            await agent_folders.announce_written(state)
+        except Exception:  # noqa: BLE001 - the write is durable; staleness only
+            logger.debug("app %s: agents folder announce failed", self._app, exc_info=True)
 
     async def run(
         self,
@@ -731,6 +846,7 @@ class AppMembersSDK:
 
 
 __all__ = [
+    "AGENT_UNCARRIED",
     "HARNESS_UNSUPPORTED",
     "INVALID_DESCRIPTION",
     "INVALID_MEMBER",
@@ -746,6 +862,7 @@ __all__ = [
     "NOT_DECLARED",
     "NOT_ENABLED",
     "NOT_OWNED",
+    "NOT_OWN_AGENT",
     "PERMISSION",
     "RESERVED_NAME",
     "ROSTER_UNREADABLE",

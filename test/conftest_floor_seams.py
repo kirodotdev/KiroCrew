@@ -305,6 +305,42 @@ def _pin_kill_and_reap_group_probe(_floor_monkeypatch):
 
 
 @floor_guard
+def _pin_own_host_names(_floor_monkeypatch):
+    """Keep the ssh self-target floor's own-host set off this machine's network.
+
+    The first read of ``argv_floor._own_host_names`` in a process seeds the set with
+    ``_own_interface_addresses`` (a datagram ``connect`` to two documentation peers to
+    learn the outbound address) and starts the ``kirocrew-own-host-resolve`` worker,
+    which runs ``socket.getfqdn()`` and ``socket.getaddrinfo`` on this host's names.
+    Any shell command a test vets can reach it, and every gateway boot warms it, so
+    whichever test read it first on a worker paid for a resolver it never asked about,
+    and every later test read what that host's DNS answered.
+
+    The pin is the set a packet-less seed gives: the hostname forms
+    ``socket.gethostname()`` reports (a local call, no lookup) and the loopback
+    addresses. The worker's backoff is pushed out so it never starts, and the
+    address table counts as read, so an IP literal is judged against this set and
+    the kernel probe rather than refused while a worker that never runs is awaited.
+    A test of the seed, the worker or the unread-table window sets those names
+    itself; its patch is applied after this one and wins.
+    """
+    import socket
+
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    names = {"127.0.0.1", "::1"}
+    with contextlib.suppress(OSError):
+        short = socket.gethostname().strip().lower()
+        names |= {short, short.split(".", 1)[0]} - {""}
+    monkeypatch = _floor_monkeypatch
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset(names))
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
+    monkeypatch.setattr(argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
+
+
+@floor_guard
 def _no_credential_env_residue():
     """Restore the credential env vars a test may have had INJECTED into it.
 

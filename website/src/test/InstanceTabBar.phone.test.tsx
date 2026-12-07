@@ -2,7 +2,7 @@
  * A remote crew wears its icon in the badge's disc, whose outline names the
  * state; a chip with no icon keeps its letters there. Every other surface, on a
  * phone or a desktop, keeps the name. */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders, createTestStore } from './helpers'
@@ -144,6 +144,81 @@ describe('InstanceTabBar on a phone', () => {
     expect(chip.querySelector('svg')).not.toBeNull()
     expect(chip).not.toHaveTextContent(/Local/)
     expect(chip.getAttribute('aria-label')).toMatch(/Local/)
+  })
+})
+
+describe('a pinned crew the row has no room for', () => {
+  // jsdom lays nothing out: give every chip a width and the row none, so the row
+  // measures each pinned chip as cut.
+  const native = new Map<string, PropertyDescriptor | undefined>()
+  beforeEach(() => {
+    for (const prop of ['offsetWidth', 'clientWidth'] as const) {
+      native.set(prop, Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop))
+      Object.defineProperty(HTMLElement.prototype, prop, {
+        configurable: true,
+        get(this: HTMLElement) {
+          return prop === 'clientWidth' && this.dataset.testid === 'crew-chip-row' ? 0 : 34
+        },
+      })
+    }
+  })
+  afterEach(() => {
+    for (const [prop, d] of native) {
+      if (d) Object.defineProperty(HTMLElement.prototype, prop, d)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop]
+    }
+  })
+
+  async function menuRow(name: string) {
+    const u = userEvent.setup()
+    await u.click(screen.getByRole('button', { name: /Switch crew/i }))
+    return screen.findByRole('menuitemradio', { name: new RegExp(name) })
+  }
+
+  it('says no room on its menu row in the Bots page phone bar', async () => {
+    setCrewPins(['sbx', 'dev'])
+    const { container } = renderBar('stg')
+    await activeChip(container)
+    await waitFor(() => expect(screen.getByTestId('crew-chip-row')).toHaveAttribute('data-cut', 'true'))
+    const row = await menuRow('devdesk')
+    expect(within(row).getByTestId('crew-row-no-room')).toHaveTextContent('pinned, no room in the header')
+    expect(screen.getByTestId('crew-pin-dev').getAttribute('aria-label')).toMatch(/no room/)
+    // A crew that is not pinned has no chip to lose.
+    const unpinned = screen.getByRole('menuitemradio', { name: /staging/ })
+    expect(within(unpinned).queryByTestId('crew-row-no-room')).toBeNull()
+  })
+
+  it('leads with the crew on screen when stable order puts it in the row and the row cuts it', async () => {
+    setStableOrder(true)
+    setCrewPins(['stg', 'sbx'])
+    const { container } = renderBar('stg')
+    const chip = await activeChip(container)
+    expect(chip.getAttribute('aria-label')).toContain('staging')
+    const row = await menuRow('staging')
+    // It is on screen, so its own row is not marked as cut; a cut crew still is.
+    expect(within(row).queryByTestId('crew-row-no-room')).toBeNull()
+    expect(screen.getByTestId('crew-pin-stg').getAttribute('aria-label')).not.toMatch(/no room/)
+    const cut = screen.getByRole('menuitemradio', { name: /sandbox/ })
+    expect(within(cut).getByTestId('crew-row-no-room')).toBeInTheDocument()
+  })
+
+  it('keeps stable order as it was without compact: the crew on screen stays in place in the row', async () => {
+    setStableOrder(true)
+    setCrewPins(['stg', 'sbx'])
+    const { container } = renderBar('stg', CREWS, false)
+    await waitFor(() => expect(screen.getByTestId('crew-chip-row')).toHaveAttribute('data-cut', 'true'))
+    expect(container.querySelector('.tb-crew-active-chip')).toBeNull()
+  })
+
+  it('keeps every other surface as it was, phones included, with the cut said in the pin name only', async () => {
+    // `useIsMobile()` still reads true here: only `compact` shows the line.
+    setCrewPins(['sbx', 'dev'])
+    const { container } = renderBar('stg', CREWS, false)
+    await activeChip(container)
+    await waitFor(() => expect(screen.getByTestId('crew-chip-row')).toHaveAttribute('data-cut', 'true'))
+    const row = await menuRow('devdesk')
+    expect(within(row).queryByTestId('crew-row-no-room')).toBeNull()
+    expect(screen.getByTestId('crew-pin-dev').getAttribute('aria-label')).toMatch(/no room/)
   })
 })
 

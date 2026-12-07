@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from kiro_crew import mcp_apps_render, session_directive
+from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
     _dumps_degraded,
     _loggable_request_id,
@@ -401,6 +402,10 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                     mcp_text if mcp_text is not None else _dumps_degraded(raw_output, default=str)
                 )
     tool_status = str(update.get("status") or "")
+    # KAS names an app on the terminal update; only a completed call renders one.
+    mcp_app = kas_mcp_apps.parse_mcp_app(update) if tool_status == "completed" else None
+    raw_input = update.get("rawInput") if mcp_app is not None else None
+    mcp_app_input = raw_input if isinstance(raw_input, dict) else None
     if not output_parts:
         if tool_status not in TERMINAL_TOOL_STATUSES:
             log_unrenderable_content(logger, tool_use_id, content)
@@ -410,6 +415,8 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
             tool_call_id=tool_use_id,
             tool_final=tool_status == "completed",
             tool_status=tool_status,
+            mcp_app=mcp_app,
+            mcp_app_input=mcp_app_input,
         )
     joined = "\n".join(output_parts)
     _redacted = _redact(joined)
@@ -454,6 +461,8 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
         tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),
         tool_final=update.get("status") == "completed",
         tool_status=str(update.get("status") or ""),
+        mcp_app=mcp_app,
+        mcp_app_input=mcp_app_input,
     )
 
 

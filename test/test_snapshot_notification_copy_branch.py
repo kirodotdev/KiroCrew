@@ -707,11 +707,10 @@ class TestNotificationCopyWhenNoLiveFileExists(_NotificationCopyFixtures):
         constructor is made slow on purpose: without it, the lock removed still passed
         5 of 5 rounds. Asserted by object identity across threads.
         """
-        import concurrent.futures
-
         from kiro_crew.dashboard import state as dashboard_state
+        from kiro_crew.dashboard.state_parts import notification_log
 
-        real_executor = concurrent.futures.ThreadPoolExecutor
+        real_executor = notification_log.EnqueueOnlyThreadPoolExecutor
 
         class SlowToBuild(real_executor):  # type: ignore[misc,valid-type]
             def __init__(self, *args, **kwargs):
@@ -722,7 +721,7 @@ class TestNotificationCopyWhenNoLiveFileExists(_NotificationCopyFixtures):
                 super().__init__(*args, **kwargs)
 
         monkeypatch.setattr(dashboard_state, "_notification_io_pool", None)
-        monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", SlowToBuild)
+        monkeypatch.setattr(notification_log, "EnqueueOnlyThreadPoolExecutor", SlowToBuild)
         threads = 8
         barrier = threading.Barrier(threads)
         created: list[object] = []

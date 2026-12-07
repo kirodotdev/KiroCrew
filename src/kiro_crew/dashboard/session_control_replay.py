@@ -1,4 +1,4 @@
-"""One answer per ``request_id`` for ``session_send`` and ``session_create``.
+"""One answer per ``request_id`` for session control's and the work ledger's writes.
 
 A slow gateway can take longer than the MCP client waits. The client then reports a
 lost reply (``transport_error``) while the route goes on to deliver the message or
@@ -6,12 +6,15 @@ open the session, so a caller that retries sends the message twice or leaves an
 empty session behind. The ``session_send`` and ``session_create`` tools therefore
 mint one ``request_id`` per call and, when the reply is lost, send the SAME request
 again. :func:`once` makes that second request answer with the first one's reply
-instead of doing the work again:
+instead of doing the work again. ``kirocrew-work``'s writes (``work_report`` and the
+record route's ``work_ledger_record`` and ``work_ask_record``) do the same, so a
+report the gateway records after the client stopped waiting is not recorded twice:
 
 * the first request with an id runs the route and its reply is kept;
 * a request with the same id from the same caller while the first is still running
   waits for that reply, and one after it finished gets the kept reply, once the
-  caller passes the route's caller-side gate again (:func:`_readmit`);
+  caller passes the route's caller-side gate again (*readmit*, session control's
+  :func:`_readmit` by default);
 * the same id with a different body is refused ``request_id_reused``;
 * a request with no id runs as before.
 
@@ -123,6 +126,11 @@ def reset_for_tests() -> None:
     _kept.clear()
 
 
+def without_request_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """*body* without the two fields :func:`once` reads, for a route that refuses unknown keys."""
+    return {k: v for k, v in body.items() if k not in (REQUEST_ID_FIELD, ATTEMPT_FIELD)}
+
+
 def _fingerprint(body: dict[str, Any]) -> str:
     rest = {k: v for k, v in body.items() if k not in (REQUEST_ID_FIELD, ATTEMPT_FIELD)}
     return hashlib.sha256(json.dumps(rest, sort_keys=True, default=str).encode()).hexdigest()
@@ -170,6 +178,10 @@ def _json_reply(status: int, text: str) -> web.Response:
     return web.Response(status=status, text=text, content_type="application/json")
 
 
+#: A route's caller-side gate: the refusal for a caller it now refuses, else ``None``.
+Readmit = Callable[[web.Request, str, dict[str, Any]], Awaitable["web.Response | None"]]
+
+
 async def _readmit(request: web.Request, op: str, body: dict[str, Any]) -> web.Response | None:
     """The refusal for a caller the route's caller gate now refuses, before a replay.
 
@@ -199,13 +211,19 @@ async def _readmit(request: web.Request, op: str, body: dict[str, Any]) -> web.R
 
 
 async def once(
-    request: web.Request, op: str, run: Callable[[], Awaitable[web.Response]]
+    request: web.Request,
+    op: str,
+    run: Callable[[], Awaitable[web.Response]],
+    *,
+    readmit: Readmit | None = None,
 ) -> web.Response:
     """Answer *request* with :func:`run`'s reply, running it once per ``request_id``.
 
     *op* names the route, so a send and a create can never share a kept reply.
     A body that is not a JSON object, or carries no id, goes straight to *run*,
-    which gives the route's own refusal or behaviour.
+    which gives the route's own refusal or behaviour. *readmit* is the route's
+    caller-side gate, run again before a kept reply is replayed; ``None`` is session
+    control's (:func:`_readmit`).
     """
     try:
         body = await request.json()
@@ -235,20 +253,20 @@ async def once(
                 },
                 status=409,
             )
-        logger.info("session-control %s: answered a resend of %s from its first reply", op, key[2])
+        logger.info("replay %s: answered a resend of %s from its first reply", op, key[2])
         # Shielded so a resend whose own client gives up cannot cancel the reply
         # every other resend of this id is waiting on.
         status, text = (
             kept.reply.result() if kept.reply.done() else await asyncio.shield(kept.reply)
         )
-        refused = await _readmit(request, op, body)
+        refused = await (readmit or _readmit)(request, op, body)
         if refused is not None:
             return refused
         return _json_reply(*_stamped(status, text, request_id, REPLAY_REPLAYED, kept.attempt))
     caller_kept = sum(1 for kept_key in _kept if kept_key[1] == key[1])
     if len(_kept) >= MAX_KEPT_REPLIES or caller_kept >= MAX_KEPT_REPLIES_PER_CALLER:
         logger.warning(
-            "session-control %s: replay table full (%d kept, %d for this caller); "
+            "replay %s: replay table full (%d kept, %d for this caller); "
             "running %s without a kept reply",
             op,
             len(_kept),

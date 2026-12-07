@@ -32,6 +32,7 @@ from kiro_crew.dashboard import (
     chat_runner,
     crew_api_app_turn,
     crew_api_auth,
+    crew_api_grant_engine,
     crewmate_approval,
     slot_ownership,
 )
@@ -105,6 +106,12 @@ async def _one_permission_turn(state, client, slot) -> Mock:
     """One turn with one permission request; returns the spy on the card-turn mark."""
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
     with (
+        # Which engine the session runs on, its rule files and its projection are
+        # test_crew_api_grant_engine's. Here the double stands for a KAS session
+        # that was projected while its key was bound.
+        patch.object(crew_api_grant_engine, "engine_refusal", return_value=""),
+        patch.object(crew_api_grant_engine, "rule_file_refusal", return_value=""),
+        patch.object(crew_api_grant_engine, "_session_held", return_value=True),
         patch.object(card_send, "card_turn", wraps=card_send.card_turn) as marked,
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
         patch.object(chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=None)),

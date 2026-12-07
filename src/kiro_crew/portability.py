@@ -143,6 +143,7 @@ from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
+    CRONS_HOME_FILE,
     EXPORT_MANIFEST_VERSION,
     NotificationCopyUnsupported,
     _copy_notifications,
@@ -158,6 +159,7 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    adopt_archive_crons_name,
     host_local_installable,
 )
 from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
@@ -742,6 +744,7 @@ def _read_session_mtimes(zf: zipfile.ZipFile) -> dict[str, float]:
         for info in zf.infolist()
         if len(PurePosixPath(info.filename).parts) == 2
         and PurePosixPath(info.filename).name == "MANIFEST.json"
+        and not _skipped_on_import(PurePosixPath(info.filename).parts)
     ]
     if len(manifests) != 1 or manifests[0].file_size > _MAX_SETTINGS_DOCUMENT_BYTES:
         return {}
@@ -949,6 +952,16 @@ def apply_import_zip(
         if len(snap_dirs) != 1:
             raise ValueError(f"Expected 1 top-level directory in zip, found {len(snap_dirs)}")
         snap = snap_dirs[0]
+        adopt_archive_crons_name(snap)
+        # Only an import that will install cron state is refused while an old-location
+        # store waits to be moved, and still before anything live changes: a second store
+        # beside the old one would be kept by the move and the original jobs set aside.
+        if not memory_only and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
         if memory_only:
             summary["components"] = ["memory"]
@@ -968,7 +981,7 @@ def apply_import_zip(
         # and drop any job that fails, so a mostly-benign backup still restores
         # its safe jobs instead of the whole import aborting.
         dropped_crons, paused_crons, unrunnable_crons = _sanitize_imported_crons(
-            snap / "crons.json"
+            snap / CRONS_HOME_FILE
         )
         if dropped_crons:
             summary["rejected_crons"] = dropped_crons
@@ -1066,7 +1079,11 @@ def apply_import_zip(
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
-                    _do_replace(snap, mc, None, allow_unpinned=not staging_pinned)
+                    # Every component but `dashboard`: this import adds the archive's
+                    # chat folders itself, without overwriting this install's
+                    # (`import_folders` below).
+                    replaced = [c for c in COMPONENTS if c != "dashboard"]
+                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
@@ -1102,16 +1119,17 @@ def apply_import_zip(
                     summary["items"].append("memory (skipped: unreadable or corrupt memory.db)")
                     summary.setdefault("refused_merges", []).append("memory")
 
-            if (snap / "crons.json").is_file():
-                if (mc / "crons.json").is_file():
-                    if _merge_crons(snap / "crons.json", mc / "crons.json"):
+            if (snap / CRONS_HOME_FILE).is_file():
+                (mc / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+                if (mc / CRONS_HOME_FILE).is_file():
+                    if _merge_crons(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                         summary["items"].append("crons (merged)")
                     else:
                         # A refused merge imported zero jobs: name it and flag it in
                         # refused_merges so the handler logs the import as partial.
                         summary["items"].append("crons (skipped: unreadable or invalid cron store)")
                         summary.setdefault("refused_merges", []).append("crons")
-                elif _install_core_file_if_absent(snap / "crons.json", mc / "crons.json"):
+                elif _install_core_file_if_absent(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                     summary["items"].append("crons (copied)")
                 else:
                     summary["items"].append("crons (skipped: not a regular file)")

@@ -727,11 +727,16 @@ def _orchestrator() -> SimpleNamespace:
 
 @pytest.fixture
 def _broker(monkeypatch):
+    """The broker's install and stop steps, reached through the gateway module.
+
+    Their functions read every name from that module's globals, which it binds
+    when it is imported, so the owner module imported by itself cannot run them.
+    """
     from kiro_crew.mcp_gateway import live_manager, overlay_refresh
-    from kiro_crew.slack.gateway_runtime import mcp_broker
+    from kiro_crew.slack.gateway import GatewayOrchestrator
 
     monkeypatch.setattr(live_manager, "_LIVE_MANAGER", None)
-    yield mcp_broker
+    yield GatewayOrchestrator
     overlay_refresh.set_overlay_refresher(None)
 
 

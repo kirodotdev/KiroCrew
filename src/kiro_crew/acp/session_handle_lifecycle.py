@@ -525,7 +525,11 @@ def cleanup_transcript_files(sid: str) -> None:
 
 
 async def _wait_for_response(
-    self: AcpSessionHandle, req_id: int, timeout: float = 30.0
+    self: AcpSessionHandle,
+    req_id: int,
+    timeout: float = 30.0,
+    *,
+    observe: Callable[[JsonRpcMessage], None] | None = None,
 ) -> JsonRpcMessage:
     """Drain queue until we get the response for req_id.
 
@@ -536,6 +540,9 @@ async def _wait_for_response(
     frames (wedging its dispatch loop). Instead we buffer them and re-inject
     them in the finally so the turn's consumer still sees them (mirrors
     AcpClient.wait_for_compaction).
+
+    ``observe`` is shown each frame buffered on the way; one that raises is
+    logged and the wait goes on.
     """
     deadline = time.monotonic() + timeout
     buffered: list[JsonRpcMessage] = []
@@ -579,6 +586,11 @@ async def _wait_for_response(
                 # The turn opened for it waits until this wait has put it back
                 # (``stream_unsolicited``), instead of reading an empty queue.
                 hold_end = self._agent_turn_hold_end = asyncio.Event()
+            if observe is not None:
+                try:
+                    observe(msg)
+                except Exception:
+                    logger.debug("a frame observer failed while awaiting a response", exc_info=True)
             buffered.append(msg)
         raise AcpTimeoutError(f"Timeout waiting for response to request {req_id}")
     finally:

@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_title import (
     _fallback_title_from_messages,
 )
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE, _ChatSlot
+from kiro_crew.mrkdwn_title import SLACK_TEXT_META_KEY
 
 
 def _fake_state(*slots):
@@ -113,6 +114,55 @@ class TestFallbackTitle:
 
     def test_no_user_text_returns_label(self):
         assert _fallback_title_from_messages([]) == NEW_SESSION_TITLE
+
+
+class TestFallbackTitleCodeFences:
+    def test_fenced_message_is_titled_by_its_code(self):
+        content = "```python\nclass Solution:\n    def twoSum(self, nums, target):\n        return []\n```"
+        msgs = [{"role": "user", "content": content}]
+        assert (
+            _fallback_title_from_messages(msgs)
+            == "class Solution: def twoSum(self, nums, target): return []"
+        )
+
+    def test_fence_without_language_is_dropped(self):
+        msgs = [{"role": "user", "content": "~~~\nSELECT * FROM users\n~~~"}]
+        assert _fallback_title_from_messages(msgs) == "SELECT * FROM users"
+
+    def test_prose_before_fence_leads_the_title(self):
+        msgs = [{"role": "user", "content": "why does this fail?\n```\nx = 1 / 0\n```"}]
+        assert _fallback_title_from_messages(msgs) == "why does this fail? x = 1 / 0"
+
+    def test_prose_and_inline_code_are_unchanged(self):
+        msgs = [{"role": "user", "content": "rename ```foo``` to bar\nthen run the tests"}]
+        assert _fallback_title_from_messages(msgs) == "rename ```foo``` to bar then run the tests"
+
+    def test_shorter_fence_line_inside_longer_fence_is_kept(self):
+        msgs = [{"role": "user", "content": "````markdown\n```\n````"}]
+        assert _fallback_title_from_messages(msgs) == "```"
+
+    def test_unclosed_fence_keeps_its_code(self):
+        msgs = [{"role": "user", "content": "```python\nprint('hi')\n```js"}]
+        assert _fallback_title_from_messages(msgs) == "print('hi') ```js"
+
+    def test_slack_conversation_keeps_code_on_the_opener_line(self):
+        msgs = [{"role": "user", "content": "```npm install fails with EACCES\nsudo npm i```"}]
+        assert (
+            _fallback_title_from_messages(msgs, slack=True)
+            == "```npm install fails with EACCES sudo npm i```"
+        )
+
+    def test_slack_copied_row_keeps_code_on_the_opener_line(self):
+        msgs = [
+            {
+                "role": "user",
+                "content": "```npm install fails with EACCES\nsudo npm i```",
+                "meta": {SLACK_TEXT_META_KEY: True},
+            }
+        ]
+        assert (
+            _fallback_title_from_messages(msgs) == "```npm install fails with EACCES sudo npm i```"
+        )
 
 
 class TestManualTitleFallback:

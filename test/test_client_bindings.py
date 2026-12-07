@@ -112,6 +112,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_discard_settings_seed": ("function", True, "b60c5fea256e", "client_class"),
     "_dispatch_events": ("function", "agen", "f222467c1516", "client_turn"),
     "_dispatch_prompt_events": ("function", "agen", "69109bbc58c2", "client_turn_control"),
+    "_dispatch_turn_events": ("function", "agen", "f222467c1516", "client_turn"),
     "_drain_notifications": ("function", True, "cb5be0fb2dc6", "client_transport"),
     "_drain_post_compaction_metadata": ("function", True, "65fe4b4d1210", "client_usage"),
     "_drain_stderr": ("function", True, "550410b8da31", "client_lifecycle"),
@@ -132,7 +133,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_guard_unresolved_mcp_refs": ("function", False, "779b51571c73", "client_mcp_array"),
     "_gate_tripwire_remedy": ("data", False, "", ""),
     "_handle_compaction_status": ("function", False, "50405edf7b6a", "client_usage"),
-    "_handle_config_option_update": ("function", False, "87459833bc5c", "client_model_selection"),
+    "_handle_config_option_update": ("function", False, "50405edf7b6a", "client_model_selection"),
     "_handle_elicitation_request": ("function", True, "e64128661dfa", "client_elicitation"),
     "_handle_permission": ("function", True, "87459833bc5c", "client_permissions"),
     "_harness_compaction_event": ("function", False, "0d6b4eecc1f2", "client_class"),
@@ -316,6 +317,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_unanswered_steering_id_set": ("annotation", False, "", ""),
     "_unanswered_steering_ids": ("function", False, "6e67e49bb5fd", "client_turn_control"),
     "_unasked_call_attribution": ("function", False, "556f55260dba", "client_class"),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
     "_unclassified_tool_call": ("function", False, "2dfacffa6279", "client_permissions"),
     "_uses_advertised_model_selection": ("property", False, "a6632a57e602", "client_class"),
     "_verify_session_mode": ("function", False, "4d0ed6879afd", "client_class"),
@@ -620,7 +622,7 @@ _DEEPSEEK_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_tool_call_ids_repeat_in_turn": ("data", False, "", ""),
 }
 
-#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hook it fills, bound from the
+#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hooks it fills, bound from the
 #: MiMo Code owner.
 _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_refuse_harness_default_model": (
@@ -629,6 +631,7 @@ _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_mimocode_session",
     ),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
 }
 
 #: Class-level annotations the split adds: fields first set by a member an owner defines,
@@ -985,9 +988,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 #: Names the launch capture patches through the facade from a table, which the patch scan
 #: reads as ``<dynamic>`` (``test/acp_launch_capture.py``).
@@ -1147,9 +1148,7 @@ def test_a_patch_through_the_facade_lands_on_the_owner_and_is_undone(
     assert acp_client._READ_TIMEOUT is before
 
 
-# --------------------------------------------------------------------------- #
 # The class lives in ``client_class``; callers, pickles and reprs still name the facade.
-# --------------------------------------------------------------------------- #
 
 #: ``typing.get_type_hints(AcpClient.__init__)`` before the class left ``client.py``.
 _INIT_HINTS = {
@@ -1255,10 +1254,8 @@ def test_a_facade_patch_of_the_class_reaches_its_class_resident_statics(
     assert calls == [(aside, path)]
 
 
-# --------------------------------------------------------------------------- #
 # The session start reads ``_resolve_spawn_env`` from the owner that defines it, and no
 # owner waits for the facade to fill a name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_session_start_binds_the_spawn_env_resolver_its_owner_defines() -> None:

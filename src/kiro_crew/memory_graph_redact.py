@@ -16,12 +16,14 @@ text or under other exemptions, and the file holds no unredacted text.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
+
+from kiro_crew.security import redact as _plain_filter
+from kiro_crew.terminal_safe import reads_as_written
 
 #: Redacted strings remembered in this process: about a store's ids, labels and
 #: link ids twice over.
@@ -54,18 +56,34 @@ def exemptions() -> tuple[str, tuple[str, ...], tuple[str, ...]]:
     return chain_identity(), _token_param_exempt_prefixes(), tuple(sorted(_exempt_exact_hosts()))
 
 
-@functools.lru_cache(maxsize=1)
-def chain_identity() -> str:
-    """A digest of the source of every module the memory redaction chain runs:
-    the ``security`` package, the memory scrubber and the scanning normalizer."""
-    root = Path(__file__).resolve().parent
-    files = sorted((root / "security").rglob("*.py"))
-    files += [root / "dashboard" / "handlers" / "_shared_scrub.py", root / "terminal_safe.py"]
-    digest = hashlib.blake2b(digest_size=16)
-    for f in files:
-        digest.update(f.relative_to(root).as_posix().encode() + b"\0")
-        digest.update(f.read_bytes())
-    return digest.hexdigest()
+_ROOT = Path(__file__).resolve().parent
+#: :func:`chain_identity`'s answer, once read (the files do not change while
+#: the process runs).
+_identity: str | None = None
+
+
+def chain_files() -> list[Path]:
+    """The source of every module the memory redaction chain runs: the
+    ``security`` package, the memory scrubber and the scanning normalizer."""
+    files = sorted((_ROOT / "security").rglob("*.py"))
+    return files + [
+        _ROOT / "dashboard" / "handlers" / "_shared_scrub.py",
+        _ROOT / "terminal_safe.py",
+    ]
+
+
+def chain_identity(on_file: Callable[[int], None] = lambda _n: None) -> str:
+    """A digest of :func:`chain_files`, read once per process; *on_file* hears
+    how many files are read, after each, on that first read."""
+    global _identity
+    if _identity is None:
+        digest = hashlib.blake2b(digest_size=16)
+        for i, f in enumerate(chain_files(), 1):
+            digest.update(f.relative_to(_ROOT).as_posix().encode() + b"\0")
+            digest.update(f.read_bytes())
+            on_file(i)
+        _identity = digest.hexdigest()
+    return _identity
 
 
 def key(text: str, cut: int | None, exempt: object) -> bytes:
@@ -81,6 +99,26 @@ def _chain(text: str) -> str:
     from kiro_crew.dashboard.handlers import _shared
 
     return _shared._redact_memory_field(text)
+
+
+#: What a JSON document starts with, as the chain's document step judges it.
+_DOCUMENT_STARTS = ("{", "[", '"')
+
+
+def scrub(text: str) -> str:
+    """*text* as the memory redaction chain reads it, kept nowhere: for text read once,
+    such as the text a layout build names topics from.
+
+    After its first pass the chain acts on three things only: a control character, an
+    invisible character and a JSON document. A text that holds none of them, which is
+    most of a store, is read with the plain filter, that pass with its two redactors
+    composed in one rewrite. A layout build reads every row of the store, and the
+    chain walks a text outside ASCII one character at a time, so the rows the chain
+    could not change do not pay for it.
+    """
+    if reads_as_written(text) and text.lstrip()[:1] not in _DOCUMENT_STARTS:
+        return _plain_filter(text)
+    return _chain(text)
 
 
 def _remember(pairs: Iterable[tuple[bytes, str]]) -> None:
@@ -139,6 +177,17 @@ def redact_many(
 def redact(text: str, cut: int | None = None, store: Store | None = None) -> str:
     """One string: :func:`redact_many` of one."""
     return redact_many([(text, cut)], store)[0]
+
+
+def warm(on_file: Callable[[int], None] = lambda _n: None) -> None:
+    """Load what the first :func:`redact_many` would: the chain's code identity
+    (*on_file* hears each of :func:`chain_files` read), then the exemption sets
+    and the chain's modules. The layout build's child calls it in its load
+    phase, so this time is not spent inside the titles phase. Remembers no
+    answer."""
+    chain_identity(on_file)
+    exemptions()
+    _chain("")
 
 
 def clear() -> None:

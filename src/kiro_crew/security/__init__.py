@@ -291,6 +291,7 @@ _EXPORTS: dict[str, str] = {
     "is_denied": "deny_gate",
     "is_denied_synthesized_target": "deny_gate",
     "maintenance_executor": "deny_gate",
+    "would_deny": "deny_gate",
     # diagnostics
     "REFUSAL_DIAGNOSTIC_PREFIX": "diagnostics",
     "RefusalDiagnostic": "diagnostics",
@@ -375,6 +376,7 @@ _EXPORTS: dict[str, str] = {
     "oauth_url_contains_credential": "exfil",
     "record_discovered_oauth_endpoint": "exfil",
     "redact_exfiltration_urls": "exfil",
+    "redact_exfiltration_urls_then_credentials": "exfil",
     "refuses": "exfil",
     "scan_exfiltration_urls": "exfil",
     # helpers
@@ -475,6 +477,7 @@ _EXPORTS: dict[str, str] = {
     "sensitive_path_refusal": "paths",
     "sensitive_write_path_refusal": "paths",
     "write_protected_home_paths": "paths",
+    "write_protected_home_targets": "paths",
     # redaction
     "CREDENTIAL_REDACTION_TAGS": "redaction",
     "REDACTED_CREDENTIAL_TAG": "redaction",
@@ -524,14 +527,11 @@ _EXPORTS: dict[str, str] = {
     "redact_path_segments": "redaction",
     # shell_normalizer
     "_FUNC_DEF_RE": "shell_normalizer",
-    "_GLOB_CHARS_RE": "shell_normalizer",
     "_SCRIPT_EXECUTES_RE": "shell_normalizer",
     "_argv_programs": "shell_normalizer",
     "_data_consumer_command_disqualified": "shell_normalizer",
     "_data_consumer_exempt": "shell_normalizer",
     "_decode_shell_quoted_literals": "shell_normalizer",
-    "_glob_could_expand_to": "shell_normalizer",
-    "_glob_to_regex": "shell_normalizer",
     "_is_mint_verb": "shell_normalizer",
     "_is_not_double_dash": "shell_normalizer",
     "_is_self_program": "shell_normalizer",
@@ -563,6 +563,10 @@ _EXPORTS: dict[str, str] = {
     "_escape_code_is_inert": "shell_normalizer_escapes",
     "_numeric_escape_char": "shell_normalizer_escapes",
     "_numeric_escape_code": "shell_normalizer_escapes",
+    # shell_normalizer_globs
+    "_GLOB_CHARS_RE": "shell_normalizer_globs",
+    "_glob_could_expand_to": "shell_normalizer_globs",
+    "_glob_to_regex": "shell_normalizer_globs",
     # shell_normalizer_programs
     "_DATA_CONSUMER_PROGRAMS": "shell_normalizer_programs",
     "_ENV_SPLIT_PROGRAMS": "shell_normalizer_programs",
@@ -769,7 +773,13 @@ sys.modules[__name__].__class__ = _ReExportModule
 # The owners of the controls this package defines itself read ``_submodule`` (and
 # ``deny_gate`` and ``memory_audit`` its ``logger``) from it, so they are imported once
 # both are bound, and before ``__all__`` is derived so a star import names them too.
-from . import deny_gate, display_safety, memory_audit, text_redaction  # noqa: E402
+from . import (  # noqa: E402
+    deny_gate,
+    deny_gate_narrowing,
+    display_safety,
+    memory_audit,
+    text_redaction,
+)
 
 # ``from kiro_crew.security import *`` consults this list and never reaches
 # ``__getattr__``, so without it a star import would carry only the names this
@@ -958,6 +968,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_denied,
         is_denied_synthesized_target,
         maintenance_executor,
+        would_deny,
     )
     from kiro_crew.security.diagnostics import (  # noqa: F401
         REFUSAL_DIAGNOSTIC_PREFIX,
@@ -1045,6 +1056,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         oauth_url_contains_credential,
         record_discovered_oauth_endpoint,
         redact_exfiltration_urls,
+        redact_exfiltration_urls_then_credentials,
         refuses,
         scan_exfiltration_urls,
     )
@@ -1149,6 +1161,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         sensitive_path_refusal,
         sensitive_write_path_refusal,
         write_protected_home_paths,
+        write_protected_home_targets,
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
@@ -1200,14 +1213,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
     )
     from kiro_crew.security.shell_normalizer import (  # noqa: F401
         _FUNC_DEF_RE,
-        _GLOB_CHARS_RE,
         _SCRIPT_EXECUTES_RE,
         _argv_programs,
         _data_consumer_command_disqualified,
         _data_consumer_exempt,
         _decode_shell_quoted_literals,
-        _glob_could_expand_to,
-        _glob_to_regex,
         _is_mint_verb,
         _is_not_double_dash,
         _is_self_program,
@@ -1240,6 +1250,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _escape_code_is_inert,
         _numeric_escape_char,
         _numeric_escape_code,
+    )
+    from kiro_crew.security.shell_normalizer_globs import (  # noqa: F401
+        _GLOB_CHARS_RE,
+        _glob_could_expand_to,
+        _glob_to_regex,
     )
     from kiro_crew.security.shell_normalizer_programs import (  # noqa: F401
         _DATA_CONSUMER_PROGRAMS,

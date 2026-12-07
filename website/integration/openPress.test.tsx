@@ -1,10 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import openPressBaseline from './open-press-baseline.json'
 import { releaseOpenPress } from './openPress'
 
 // Self-tests for the open-press guard setup.ts runs after every test.
@@ -28,7 +25,7 @@ describe('the open-press guard', () => {
     selectInside(textarea)
     expect(onSelect).not.toHaveBeenCalled()
 
-    expect(releaseOpenPress()).toEqual({ pressed: '<textarea>', firedAt: 'integration/openPress.test.tsx:27' })
+    expect(releaseOpenPress()).toEqual({ pressed: '<textarea>', firedAt: 'integration/openPress.test.tsx:24' })
     onSelect.mockClear()
     textarea.setSelectionRange(3, 7)
     fireEvent.select(textarea)
@@ -134,14 +131,5 @@ describe('the open-press guard', () => {
     render(<SelectProbe onSelect={onSelect} />)
     selectInside(screen.getByLabelText<HTMLTextAreaElement>('probe'))
     expect(onSelect).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('the open-press baseline', () => {
-  it('stays sorted, unique, existing and no longer than its census', () => {
-    expect([...openPressBaseline].sort()).toEqual(openPressBaseline)
-    expect(new Set(openPressBaseline).size).toBe(openPressBaseline.length)
-    expect(openPressBaseline.length).toBeLessThanOrEqual(29)
-    for (const file of openPressBaseline) expect(existsSync(resolve(process.cwd(), file)), file).toBe(true)
   })
 })

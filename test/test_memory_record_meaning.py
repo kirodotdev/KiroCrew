@@ -135,7 +135,7 @@ def test_graph_search_reads_light_summaries_and_keeps_list_kind_and_box(
     monkeypatch.setattr(
         memory_edit,
         "_with_box",
-        lambda _store, filters: (
+        lambda _store, filters, _q="": (
             {**filters, memory_record_facets.BOX_IDS: boxed} if "box" in filters else filters
         ),
     )
@@ -154,7 +154,9 @@ def test_graph_search_reads_light_summaries_and_keeps_list_kind_and_box(
     assembled = []
     real_record = memory_edit._record
     monkeypatch.setattr(
-        memory_edit, "_record", lambda row: assembled.append(row) or real_record(row)
+        memory_edit,
+        "_record",
+        lambda row, facets=None: assembled.append(row) or real_record(row, facets),
     )
     real_meta = memory_record_metadata.get_record_metadata
     monkeypatch.setattr(

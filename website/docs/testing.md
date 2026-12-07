@@ -32,6 +32,9 @@ One trap worth knowing before you trust a green run:
 - **`npm test` is wider than it looks.** It runs the Electron suite as well as the
   website suite, and the `pretest` hook runs a jscpd duplication check first, so
   `npm test` can fail on copy-paste before a single test executes.
+- **One vitest spec needs Python.** `src/test/releasesFixtures.feedNotes.test.ts`
+  runs `scripts/feed_release_notes.py`, so `python3` (or `PYTHON=<interpreter>`)
+  must be on PATH.
 
 ## Choosing a layer
 
@@ -171,8 +174,12 @@ gateway-free. Four scenarios replay seeded websocket traffic into a 222-session
 sidebar for 30 s each: `idle`, `s1x1` and `s1x5` (1 or 5 background slots running
 agentic turns) and `s2` (the open chat streams a long answer). For each one it
 reports React commits, component renders, store dispatches and `useAppSelector`
-calls, the median of 3 runs, and fails when a median is more than 15% over its
-budget in `perf-budgets.json`.
+calls over 3 runs, and fails when one is more than 15% over its budget in
+`perf-budgets.json`. Commits and renders are checked on the lowest run, since
+timing can split one commit into two and a single extra commit high in the tree
+re-renders hundreds of components; dispatches and selector calls on the median.
+A run with more commits than the lowest prints which commit roots and
+components the extra ones came from.
 
 Counts, not milliseconds, are gated: a scenario sends the same frames every run,
 so a count moves when render behaviour does. A PR that adds renders on purpose

@@ -20,6 +20,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.dashboard.state import row_mid
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
@@ -227,17 +228,88 @@ def _read_path_fields(event: "LLMEvent") -> dict[str, str]:
     return {"read_path_arg": arg} if isinstance(arg, str) and arg else {}
 
 
-def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str) -> None:
+def _session_tag(session_id: Any) -> str:
+    """A fixed-size tag for a backend session id, or ``""`` when there is none."""
+    if not isinstance(session_id, str) or not session_id:
+        return ""
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _note_turn_tool_rows(turn: _ChatTurn) -> None:
+    """Note, in memory, the backend session of each tool row *turn* appended.
+
+    A backend's ``tool_call_id`` names a call within its session, and nothing keeps
+    it apart from another session's ids, so after a session ends (a reset that keeps
+    the transcript, a crash and respawn) the next session can issue an id that an
+    earlier row holds. The turn's rows are every tool row absent from its
+    ``_rows_before_turn``: ``_on_tool_call``'s, the approval and refusal rows, and
+    any other writer's in the turn. All get the turn client's session. Called when
+    ``_on_tool_call`` appends its row (so a stop that clears the session id later
+    cannot leave that row unnoted), at each tool result, and when the turn releases
+    its session; a row keeps the first note it got. Kept on the slot by ``meta.mid``,
+    never in ``meta``, so stored rows do not change, and pruned to the rows the slot
+    still holds; a row restored from disk has no note.
+    """
+    try:
+        client = turn.client
+        before = turn._rows_before_turn
+    except (AttributeError, UnboundLocalError):
+        return
+    tag = _session_tag(getattr(client, "session_id", None))
+    notes = getattr(turn.slot, "_tool_row_sessions", None)
+    if not tag or not isinstance(notes, dict):
+        return
+    kept: dict[str, str] = {}
+    for m in turn.slot.messages:
+        mid = row_mid(m) if m.get("role") == "tool" else None
+        if mid is None or not m.get("meta", {}).get("tool_call_id"):
+            continue
+        if str(m.get("ts") or "") not in before:
+            kept[mid] = notes.get(mid, tag)
+        elif mid in notes:
+            kept[mid] = notes[mid]
+    notes.clear()
+    notes.update(kept)
+
+
+def _rows_of_other_sessions(turn: _ChatTurn, tcid: str) -> frozenset[str]:
+    """The ``meta.mid`` of the rows holding *tcid* that another backend session appended.
+
+    Empty unless a row the result's own session appended holds the id too: only then
+    is the result known to be that session's call. A row with no note counts as the
+    result's, so it stays id-wide. A ``session/load`` keeps the session id, so a
+    resumed session's rows stay its own.
+    """
+    _note_turn_tool_rows(turn)
+    tag = _session_tag(getattr(turn.client, "session_id", None))
+    notes = getattr(turn.slot, "_tool_row_sessions", None)
+    if not tag or not notes:
+        return frozenset()
+    holders = [
+        row_mid(m)
+        for m in turn.slot.messages
+        if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == tcid
+    ]
+    if all(mid is None or notes.get(mid) != tag for mid in holders):
+        return frozenset()
+    return frozenset(mid for mid in holders if mid is not None and notes.get(mid, tag) != tag)
+
+
+def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozenset[str]) -> None:
     """Clear ``read_path_arg`` from the tool rows of call *tcid*, stored and live.
 
     For a read that ended without completing (failed, refused or cancelled): it read
     no file, so its row previews none. Claude Code's own permission refusal arrives
     that way, as a ``failed`` update. Each marked row is patched by its own ``ts``
     with an empty mark, which the open tab's meta merge reads as "no file named".
+    A row whose ``meta.mid`` is in *keep_mids* holds the id for another call and
+    keeps its mark.
     """
     for row in slot.messages:
         meta = row.get("meta") if row.get("role") == "tool" else None
         if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        if row_mid(row) in keep_mids:
             continue
         if meta.pop("read_path_arg", None) is None:
             continue
@@ -586,6 +658,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     slot.append(
         "tool", tool_row("call", str(_tool_payload["tool"])), "msg msg-tool", meta=_tool_row_meta
     )
+    _note_turn_tool_rows(turn)
     _sel_title = _redact_display_text(event.title)
     sel().log_tool_invocation(
         session_key=session_key,
@@ -689,6 +762,8 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             event.title,
             event.tool_input,
             session_model=hook_session_model(client, in_prompt=True),
+            # A bot- or folder-scoped hook names its caller from this key.
+            session_key=session_key or None,
             raw_tool_params=getattr(event, "raw_tool_params", None),
         )
     # Mirror tool call to linked Slack stream. Fenced like the reply

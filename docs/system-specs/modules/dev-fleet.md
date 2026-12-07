@@ -16,14 +16,19 @@ Gateway session auth (token/cookie) gates the proxy entrance as with all builtin
 1. **Worktree discovery** — enumerates git worktrees via `git worktree list --porcelain`,
    dropping records git flags `prunable` (checkout directory deleted without a
    `git worktree prune`); the primary checkout is never dropped, since it anchors `is_main`.
-   That git runs in the agent sandbox, which masks the whole scratch root, so a worktree under
-   any session's `$KIROCREW_SCRATCH` also reads as `prunable` and is dropped. A name lookup that
+   git never flags a LOCKED record `prunable`, so discovery marks a locked record `missing`
+   when the `.git` its record points to does not exist (the test git applies to an unlocked
+   one, a stat on the executor) and drops it too: otherwise it stays a ghost row whose every
+   git read fails on every refresh. That git runs in the agent sandbox, which masks the whole
+   scratch root, so a worktree under any session's `$KIROCREW_SCRATCH` also reads as
+   `prunable` (or `missing`, when locked) and is dropped. A name lookup that
    finds nothing else (`repository._find_worktree`, behind `pod_up` / `pod_status` /
    `pod_restart` / `pod_down`) checks for that case (`scratch_worktrees`) and answers with the
    scratch path and the commands that recreate it under `<repo>/.worktrees/`, instead of
    `worktree not found`: `test -d <path>` first, since the name match spans every session's
    scratch and only the owning session can see the tree (on a missing path `git worktree
-   remove` exits 0 and drops the owner's record, dirty or not), then
+   remove` exits 0 and drops the owner's record, dirty or not), then, for a locked
+   record, `git worktree unlock` (`worktree remove` refuses a locked tree), then
    `git worktree remove` (which refuses uncommitted work), then
    `git worktree add` on the same branch; a detached tree first gets a branch named after
    it (`git switch -c`), so a commit made after the refusal is not orphaned by the remove. Not
@@ -34,7 +39,7 @@ Gateway session auth (token/cookie) gates the proxy entrance as with all builtin
 4. **Prune** — safely remove merged/empty worktrees with PR-shipped verification
 5. **Rebase** — rebase feature branches onto the resolved base branch with conflict
    detection + abort (refused while that base is a guess — see Base Branch Resolution)
-6. **GitHub PR status** — TTL-cached `gh pr list` queries for merge state
+6. **GitHub PR status** — TTL-cached, batched `gh` queries for merge state
 7. **Make Live** — repoint the live gateway at another worktree via a
    live-target pointer file (the installed unit file is never edited)
 
@@ -51,12 +56,13 @@ behind that facade is split by state and lifecycle ownership:
 - `live.py` is Dev Fleet's facade over the gateway's cutover, which is core's
   (`kiro_crew/gateway_cutover/`, app-kit-platform.md §52): the pointer-provider seam,
   live-target discovery (`_live_worktree_path`) and its cache, the Make Live lock and
-  committed-cutover latch, removal-lease acquisition, the gateway restart, the cutover
-  and its rollback all live there and are reached as `live.<name>`. `live.py` keeps what
+  committed-cutover latch, removal-lease acquisition, the cutover and its rollback all
+  live there and are reached as `live.<name>`. The page calls the cutover on core's
+  `POST /api/gateway/live-target/cutover`, whose target check is the gateway's own, and
+  restarts the gateway through the dashboard's `POST /api/restart`. `live.py` keeps what
   is Dev Fleet's own: the backend's lease client and `removal_lease`, the pod-start
-  reservation, the fleet view's `_gateway_service_reason`, and `_make_live`, the cutover
-  with Dev Fleet's target check (a worktree the fleet discovered, through
-  `repository._find_worktree_by_path`). Its owners are the core modules:
+  reservation, and the fleet view's `_gateway_service_reason`. Its owners are the core
+  modules:
   - `gateway_cutover/host_tools.py`: the one spawn path every service-manager call takes;
   - `gateway_cutover/leases.py`: the gateway-held removal-lease and checkout-start
     (pod-start) registries;
@@ -67,14 +73,17 @@ behind that facade is split by state and lifecycle ownership:
   - `gateway_cutover/plan.py`: a cutover's dry-run plan, operator-facing text, and the
     Switch-back undo-binding check (`_undo_binding_holds`);
   - `gateway_cutover/target.py`: the gateway's own check of a cutover target;
-  - `gateway_cutover/cutover.py`: the pointer state, the cutover and the restart.
+  - `gateway_cutover/cutover.py`: the pointer state and the cutover.
 
-  `live_leases.py`, `live_service.py` and `live_plan.py` are aliases of `leases`,
-  `service` and `plan`, and `gateway_service.py` of `service/gateway_backends.py` (the
-  systemd, launchd and foreground restart backends): each path names the core module
-  object itself, so an import or a patch there reaches the code the gateway runs. The
+  The systemd, launchd and foreground restart backends are `service/gateway_backends.py`,
+  reached as `live.gateway_service`; the copy keeps no alias module of a core one. The
   cutover's service-manager calls spawn through `gateway_cutover.host_tools.run_tool`,
-  not `runtime._run_cmd`.
+  not `runtime._run_cmd`. Three pieces stay while the copy ships, because the copy itself
+  still needs them: this facade (the backend and its tests reach the core names as
+  `live.<name>`), core's pointer-provider hook (the backend's pointer reads go through it
+  to the core route instead of the hidden file), and the test floor's
+  `_cutover_spawns_through_dev_fleet_seam` (the copy's tests stub every spawn through
+  `runtime._run_cmd`). All three go with the copy.
 - `fleet_state.py` owns PR/context/resource caches, fleet projections and tombstones, and
   provision reattachment state. PR status is cached for `_PR_TTL` (300 s); the context
   `git log` is reused while the row's git facts key holds (`_CTX_LOG_CACHE`), and a log
@@ -164,9 +173,12 @@ config loader, which must not pay for the gateway route graph.
 host whose record is builtin-owned swaps it in place onto that tree at a restart, keeping
 `data/`, `.app_secret`, the approved grants and `enabled`; the rail keeps `/dev-fleet`
 and the `Server` glyph. The repository's `app.json` declares the same `permissions` as
-the wheel copy (its own namespaces, the gateway's `make-live`, `restart-gateway`,
-`pod-token` and `create-release-worktree` routes, `=/api/apps`, `network` and
-`terminal`) and the same `agentTools`, so E9 holds nothing back; its backend starts from a
+the wheel copy, less two it no longer calls (its own namespaces, the gateway's `pod-token`
+and `create-release-worktree` routes, the exact entries of the core routes below,
+`=/api/apps`, `network` and `terminal`) and the same `agentTools`, so E9 holds nothing
+back. The wheel copy still declares the retired `make-live` and `restart-gateway`
+entries, served by no route, because the commit the pin names declares them: dropping
+them before the pin moves would make that commit's adoption a widening; its backend starts from a
 launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while
 the wheel copy ships. A fix to the app lands in that repository first; a change to the
@@ -350,33 +362,39 @@ verification. Route names below are relative to that prefix.
 | `/apps/dev-fleet/api/pod/provision/dismiss` | `{name, run_id}` | Forget a terminal provision failure when the run id still matches |
 | `/apps/dev-fleet/api/rebase` | `{name}` | Rebase worktree onto `{remote}/{base branch}` |
 
-Eight routes are served by the **gateway process** rather than the backend, under the
+Two routes are served by the **gateway process** rather than the backend, under the
 in-gateway namespace `/api/apps/dev-fleet/` (`gateway_routes.py`, mounted by the
-`BUILTIN_NAMES` loop). `restart-gateway`, `make-live`, `pod-token` and
-`create-release-worktree` are **dashboard-owner only** and refuse any app token. `live-target` and the three `live-target/removal-lease`
-verbs admit ONLY Dev Fleet's own app token (`_principal_is_backend`); a dashboard
-human and any other app's token are refused:
+`BUILTIN_NAMES` loop). Both are **dashboard-owner only** and refuse any app token:
 
 | Route | Body | Purpose |
 |---|---|---|
-| `POST /api/apps/dev-fleet/restart-gateway` | — | Restart the live gateway through its service-manager backend; returns the pre-restart `start_id` for the restart handshake |
-| `POST /api/apps/dev-fleet/make-live` | `{path, dry_run?, undo?, expected_staged?}` | Repoint the live gateway at another worktree (see Make Live); a real cutover returns `start_id` for the restart handshake |
 | `POST /api/apps/dev-fleet/pod-token` | `{name}` | Mint the pod's 2h dashboard token for the row's Open button; answers `{ok, token, url}`. Here because the pod's `/api/token/local` certifies only a caller in the gateway's own namespaces (see *Token mint runs in the gateway*), so a mint from the sandboxed backend is always refused. App tokens are refused because Dev Fleet's is readable by every build child in the backend's namespace, and a pod runs outside the sandbox |
 | `POST /api/apps/dev-fleet/create-release-worktree` | — | Create `release-channel-stable` detached at the newest stable release the remote advertises (see *Create release worktree*); answers `{ok, path, name, version, ref, oid}` or a refusal `{ok: false, code, error}`. Here, not in the backend, because the checkout reads the repo's own `.git/config` and follows `include.path`, so it must run at a strict tier with credentials bind-masked — which only a gateway-driven spawn gets. Owner-only; every app token refused |
-| `GET /api/apps/dev-fleet/live-target` | `?fresh=1` | The pointer-state read broker `{live, staged, staged_cancel_available, previous, live_verified}` (`previous` is the pointer's validated one-level undo target, so the fleet's Undo banner needs no pointer read of its own; `live_verified` is false when `live` is the pointer's target taken on trust because a packaged gateway has no running checkout to compare it with) — admits ONLY Dev Fleet's own app token (how the sandboxed backend learns which row is live); a dashboard human and any other app's token are refused |
-| `POST /api/apps/dev-fleet/live-target/removal-lease` | `{path}` | Lease a worktree before `git worktree remove`, so a cutover or a gateway restart cannot land mid-deletion; answers `{ok, granted, token}`, refused while a cutover is in flight. The token is the capability to renew or release |
-| `PUT /api/apps/dev-fleet/live-target/removal-lease` | `{token}` | Renew the lease; `{ok, renewed}`, where `false` means it is gone and the holder must not start a mutation it has not started |
-| `DELETE /api/apps/dev-fleet/live-target/removal-lease` | `{token}` | Release the lease; idempotent, and a token that names no lease is a no-op |
 
-Why these routes run in the gateway: they write or read the live-target pointer (or hold its cutover latch), and
-that file is bind-masked from the sandboxed backend **and every child it spawns** — a
-nested sandbox is denied by design, so a worktree's `npm ci` lifecycle script runs in the
-backend's namespace. See *Make Live → Pointer file*. `pod-token` is the exception: it
-needs the gateway's host namespaces, not the pointer.
+Make live, Restart, the pointer state and the removal leases are the gateway's own
+routes, which name no app (app-kit-platform.md §52):
 
-The page's four owner-only POSTs and its read of the app list (`GET /api/apps`, for
-the backend-down banner) are declared in the manifest's `permissions.api`: the four
-as bare entries, the list as the exact entry `=/api/apps`. The compiled page reaches
+| Route | Who | Purpose |
+|---|---|---|
+| `POST /api/gateway/live-target/cutover` | the page, with the dashboard owner's session | Make live, its staged cancel and Switch back: `{path, dry_run?, undo?, expected_staged?}`; a real cutover returns `start_id` for the restart handshake. Owner only: a teammate, an app token (Dev Fleet's own included) and every other caller are refused `403 owner_only` |
+| `POST /api/restart` | the page, with the dashboard owner's session | Restart, the one Settings → About uses: it drains running work and re-execs the gateway, which reads the pointer at its start, so with a stage pending it comes back on the staged checkout. It names no start identity, so the page reads the backend's `/api/health` `start_id` first, to wait for a different one; a restart that re-execs in place keeps it, and the dashboard then reloads the tab itself on the `restarting` step. While a worktree removal holds a lease it answers `409 removal_in_progress`, and the page shows its own sentence for that code (`restart_waits_for_removal`) |
+| `GET /api/gateway/live-target` | the backend, with its app token | The pointer state `{live, staged, staged_cancel_available, previous, live_verified}` (`previous` is the pointer's validated one-level undo target, so the fleet's Undo banner needs no pointer read of its own; `live_verified` is false when `live` is the pointer's target taken on trust because a packaged gateway has no running checkout to compare it with); `pointer_broker.GatewayPointerBroker` is the client |
+| `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | the backend, with its app token | Take (`{path}`), renew and release (`{token}`) the lease a removal holds across `git worktree remove`, so a cutover cannot land mid-deletion; refused while a cutover is in flight. The token is the capability to renew or release |
+
+The pointer and the lease are read and held in the gateway because the pointer file is
+bind-masked from the sandboxed backend **and every child it spawns** — a nested sandbox
+is denied by design, so a worktree's `npm ci` lifecycle script runs in the backend's
+namespace. See *Make Live → Pointer file*. `pod-token` and `create-release-worktree`
+need the gateway's host namespaces instead.
+
+The page's two owner-only POSTs in the app's namespace, its Make live and Restart, its
+read of the app list (`GET /api/apps`, for the backend-down banner) and the backend's
+pointer and lease calls are declared in the manifest's `permissions.api`: the two as
+bare entries, and `=/api/gateway/live-target/cutover`, `=/api/restart`, `=/api/apps`,
+`=/api/gateway/live-target` and `=/api/gateway/live-target/removal-lease` as exact
+entries. The pointer and lease routes answer the backend's token only through their
+exact entry; the cutover and the restart refuse every app token in their handlers, so
+those two entries admit only the page's own calls with the owner's session. The compiled page reaches
 them as dashboard code either way; the declaration is what lets the app repository's
 bundle reach them through the scoped client once its record adopts, with nothing held
 back (app-kit-platform.md § Scoped frontend HTTP transport).
@@ -556,13 +574,34 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build}`, as `pod status --json` reports it |
 | GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
 
 Contract:
 
 - **Gated on the app's host-exec grant** (`_require_enabled` reads `host_exec_granted`, which the gateway writes on an owner enable, not the agent-writable `installed.json`), since routes are
   registered at startup and Dev Fleet ships `defaultEnabled: false`.
+- **A start boots only a checkout the owner registered** (`pod_trust.start_refusal`,
+  called from `worktree_ops_pods._pod_up_locked`, which every Dev Fleet start
+  reaches: these routes, the dashboard's Up and Restart, and Windows' down-then-up
+  restart). The main checkout is registered when the owner set it
+  (`KIROCREW_DEVFLEET_REPO`, `dev_fleet.repo_path`), when it is the checkout the
+  gateway runs from, or when the gateway recorded it in `dev-fleet.pod-trust.json`
+  in the crew home's `host-exec-grants` directory, which only the gateway writes. The
+  start then pins the checked checkout before `pod up`, so the CLI cannot resolve
+  the name to another worktree. Every gateway start with Dev Fleet off writes an
+  empty record (`mark_fresh_baseline`, from `register_routes`), so a later first
+  enable trusts no discovered checkout. A host that had Dev Fleet on before the
+  upgrade has the grant and no record; its first gateway call (`adopt_existing`,
+  from the gateway's startup hook and `_run_op`) records the current checkout once, so
+  its pods keep starting with no new step. The worktree's own files, source and
+  `.venv` alike, are agent-writable by design, so nothing here vouches for them: a
+  check of the venv's launcher would stop nobody while the editable install imports
+  agent-written source. Residual: the check is at start, while a pod's later
+  `Restart=` re-exec reads its pin again from the agent-writable pods directory.
+  `kirocrew pod up` typed in a terminal is the owner's own command and is not gated;
+  a sandboxed shell reaching it over the user bus is the residual under "Scoped
+  user-bus locator forward".
 - **No operator opt-in and no per-call approval, deliberately.** A pod runs the code
   in a git worktree an agent can write, started by the per-user service manager
   (systemd `--user` on Linux, launchd on macOS or Task Scheduler on Windows), so it
@@ -708,12 +747,14 @@ not a boundary: the pod gateway runs outside the agent sandbox and can write the
 The backend-proxied endpoints (`/apps/dev-fleet/api/...`) inherit gateway session
 auth with no additional RBAC — all authenticated users can manage worktrees, and
 destructive operations (remove, prune) require client-side confirmation dialogs in
-the frontend. The two in-gateway write routes, `POST /api/apps/dev-fleet/make-live`
-and `POST /api/apps/dev-fleet/restart-gateway`, are the exception: they are
-dashboard-**owner** only and refuse every app token, because the pointer they write
-selects the code the gateway executes next (see *Make Live → Pointer file*);
-`pod-token` and `create-release-worktree` take the same owner-only gate. The
-in-gateway read and lease routes admit only Dev Fleet's own backend token.
+the frontend. Make live is the exception: core's `POST /api/gateway/live-target/cutover`
+is the machine **owner**'s alone and refuses every app token, because the pointer it
+writes selects the code the gateway executes next (see *Make Live → Pointer file*).
+Restart is the dashboard's `POST /api/restart`, unchanged: its owner gate admits the
+owner and a Shared Crew teammate, refuses every app token in the handler, and reads no
+app grant, so it works on a host with no app installed. The in-gateway `pod-token` and
+`create-release-worktree` take the owner-only gate too. Core's pointer and lease
+routes admit only an app token whose app holds their approved exact entry.
 
 ## Input Validation
 
@@ -736,6 +777,13 @@ in-gateway read and lease routes admit only Dev Fleet's own backend token.
    branch, so the verdict carries `unmerged_commits` when the branch has commits the
    base branch lacks, and the class is pruned through the MANUAL path only.
 3. **Empty + stale** (`empty`) — zero own commits, not dirty, and older than 48 hours.
+
+The fleet row's `shipped` flag (`fleet_state.py`) picks the page's Remove dialog: true
+offers the "PR merged — safe to remove" dialog, false the unmerged-work one. It is true
+only when the PR is merged into the repository's default branch (the PR lookups read
+`baseRefName`, kept as the internal `_base` field), the worktree is positively clean,
+it is not the main worktree, and its head is known. Like the `merged` verdict it does
+not consult `git cherry`, so a clean squash-merged worktree counts as shipped.
 
 Refusal codes: `merged_dirty`, `merged_unverified` (head or PR OID unknown),
 `merged_new_commits` (commits after the PR head), `closed_dirty`, `closed_unverified`,
@@ -763,11 +811,11 @@ at a time. The design separates the two cost classes:
 - **Lock order: `_wt_lock(name)` → `_MAKE_LIVE_LOCK` → `_GIT_MUTATION_LOCK`.**
   This order must never be reversed. `_MAKE_LIVE_LOCK` is an `asyncio` lock, so it
   serializes only within the backend process; the exclusion against the gateway's
-  `/make-live` cutover is the gateway-held removal lease (`live-target/removal-lease`)
+  cutover is the gateway-held removal lease (`/api/gateway/live-target/removal-lease`)
   the removal takes before deleting. Every removal first acquires the worktree lock,
   then acquires the make-live lock before the live/staged protection re-check and holds
   it through deletion. A concurrent rebase cannot claim the checkout after removal's
-  initial fail-fast check, and a concurrent `/make-live` cannot stage the target between
+  initial fail-fast check, and a concurrent cutover cannot stage the target between
   the protected re-check and `git worktree remove`. Forced prune delegates to the same
   internal removal path rather than pre-acquiring either lock.
 - **Rebase gate.** `_worktree_remove` refuses immediately if `_wt_lock(name)` is already
@@ -795,12 +843,17 @@ failure reason); the preview dialog maps the kept-list verdict codes to human-re
 reasons so users can see why a worktree is a candidate or is kept.
 
 **Scan feedback:** the preview that opens that dialog (`prune-candidates`) runs `git` per
-worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `_fetch_pr_rows` fetches every
+worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `fleet_state._fetch_pr_rows` fetches every
 upstream PR of every head up front, in one `gh api graphql` call of aliased
 `pullRequests(headRefName:)` connections, the same newest-first rows
 `gh pr list --head <branch> --state all` returns. Each verdict rules on its head's rows
 exactly as on its own query; a head whose batch failed, and a PR found only in a legacy
 repo, are still looked up alone, and the removal re-check never reads the batch. The
+fleet rebuild uses the same batch for the branches whose cached answer is missing or
+stale (`_pr_statuses`, one freshness rule `_pr_cache_fresh` shared with
+`_pr_status_cached`), so the background refresher asks for its stale branches in one
+batch per `_PR_BATCH_HEADS` heads rather than once per branch; a single stale branch, and
+a head a failed batch did not answer, keep their own `gh pr list`. The
 per-worktree verdicts run concurrently, bounded by `_PRUNE_CONCURRENCY` (the same bound
 the parallel prune workers use), because a serial scan of a large fleet exceeds the
 gateway app proxy's 30s `_PROXY_TIMEOUT` and returns a 504. The scan is read-only git
@@ -902,11 +955,12 @@ UTF-8. Returning `{}` there instead would launch the pod without the operator's
 variables and let `write_env_file` overwrite the file it could not read.
 `write_env_file` writes a UTF-8 mark back when the file had one, so a
 non-ASCII value keeps decoding as UTF-8 after a merge rather than falling to
-the locale decode.
+the locale decode. The mark is read off the bytes of the merge's one base read,
+never from a second open of the name.
 `read_env_file` answers `{}` for a file it cannot read, on purpose, for boot
 and display. `write_env_file` does not merge onto that answer: it reads its
 base strictly (`_read_env_bytes_for_write`). A missing file starts empty; the
-read goes through `atomic_write.read_bytes_with_retry`, which rides out a
+read goes through `atomic_write.retry_read_sharing_window`, which rides out a
 Windows sharing hold, and any read failure left after that raises `PodError`
 before anything is written. Merging onto `{}` would
 publish only the update and drop `CHECKOUT`, `PORT`, `SEED` and `APPROVAL`, and
@@ -914,6 +968,23 @@ a dropped `APPROVAL` boots the pod on auto-approve. `pod up`, `pod restart` and
 the checkout pin stop with that message, and the operator runs them again.
 `_parse_env_text` also drops a leading mark, for `runtime_ports._read_peer_env`,
 which decodes the bytes itself, and Dev Fleet's strict pin reader does the same.
+
+The base read never follows a link at the env file's name. The pods directory
+is writable from inside the agent sandbox, and the writer runs outside it (the
+pod CLI, or a gateway-side caller of `pin_checkout`), so a `<name>.env` swapped
+for a link to a credential file would otherwise be parsed through the link and
+published back as a regular file the agent can read. The open is
+`platform_compat.open_file_no_reparse` with `links_only`: `O_NOFOLLOW` on POSIX,
+the reparse point opened as itself on Windows, where a symlink or junction is
+refused and a file whose reparse tag holds its own data (a cloud-files
+placeholder) still opens. A refused link raises `PodError` saying the file is a
+link and leaves it as it is. After that open, whether it found the file or not,
+the resolved path also goes through the seed reader's `is_sensitive_path` gate,
+and one that resolves into a protected location is refused the same way.
+`read_env_file` keeps its by-name read: its callers read only the fixed keys a
+pod defines (`CHECKOUT`, `PORT`, `PORT_AUTO`, `SEED`, `APPROVAL`, `CRONS`,
+`EMBEDDINGS`, `MEMORY`, `CPU` and the `--env` allowlist) as boot settings, and
+the one value written back from them is a port number the allocator validated.
 
 ### Pod runtime ownership
 
@@ -1193,10 +1264,12 @@ refuse to stop if that refresh fails.
   `dev_fleet_auto_prune`. Cancelled on `dev_fleet_cleanup`.
 - **Fleet cache** — 10s TTL. Cold requests block on fresh data; warm requests serve stale
   and background-refresh. Concurrent rebuilds (the background revalidate plus any number
-  of `?fresh=1` requests) coalesce onto a single in-flight build, so a rebuild never costs
-  more than one `gh pr` round-trip per branch. A successful `_worktree_remove` evicts that
-  worktree from the cached snapshot and zeroes the timestamp, so the next response stops
-  listing a removed worktree without waiting for a rebuild. An eviction also tombstones the
+  of `?fresh=1` requests sent before it begins) coalesce onto a single in-flight build,
+  so a rebuild costs at most one batched PR lookup per `_PR_BATCH_HEADS` stale
+  branches, plus one `gh pr list` per branch the batch did not answer. A successful
+  `_worktree_remove` evicts that worktree from the cached snapshot and zeroes the
+  timestamp, so the next response stops listing a removed worktree without waiting for
+  a rebuild. An eviction also tombstones the
   name against an eviction counter: a rebuild that started before the removal still read the
   worktree from git, so it re-applies any eviction recorded after it began rather than
   storing a snapshot that would resurrect the row. Tombstones are reaped by the first build
@@ -1204,7 +1277,11 @@ refuse to stop if that refresh fails.
   The dashboard refreshes with
   `?fresh=1` after every mutating action (and on the Refresh item of the toolbar's More
   actions menu) so it never
-  renders the pre-mutation snapshot.
+  renders the pre-mutation snapshot. So a `?fresh=1` request joins only a build that
+  has not begun reading (`_FLEET_INFLIGHT_BEGUN`). A build that began earlier read git
+  and the pods before the action finished: the request lets it land and answers from a
+  build that starts after it (`_fleet_refresh(after_action=True)`). The cold first load,
+  the startup warm build and the status refresher still join any build in flight.
 
 ## Async Runs
 
@@ -1307,14 +1384,16 @@ duplicate Restart Gateway causes a second real ~10s gateway outage.
 
 ### Restart identity handshake
 
-`POST /api/apps/dev-fleet/restart-gateway` (gateway process) returns `{"ok": true, "start_id": …}`
-after the platform manager accepts the restart. Linux schedules detached
-`systemd-run`; macOS sends `launchctl kill TERM gui/<uid>/<label>` once the installed and
-loaded restart contracts check current. The bounce happens after the response, so success does not mean the new
-gateway is serving yet.
+Restart is the dashboard's `POST /api/restart`, which answers `{"ok": true, "status":
+"restarting"}` before it drains running work and re-execs the gateway, so success does
+not mean the new gateway is serving yet. A real cutover (`POST
+/api/gateway/live-target/cutover`) answers once the platform manager accepts its restart:
+Linux schedules detached `systemd-run`; macOS sends `launchctl kill TERM
+gui/<uid>/<label>` once the installed and loaded restart contracts check current.
 
-To close that gap the backend captures the unit's **start identity** BEFORE
-scheduling the restart and hands it to the frontend:
+To close that gap the page waits for a new **start identity**: the cutover captures it
+BEFORE scheduling the restart and returns it, and for `POST /api/restart`, which names
+none, the page reads it from the backend's `/api/health` first:
 
 - **Identity is manager-specific.** systemd uses
   `ExecMainStartTimestampMonotonic`; launchd uses the loaded job PID. Both change
@@ -1333,8 +1412,8 @@ scheduling the restart and hands it to the frontend:
   `_cached_gateway_start_id`: concurrent requests share one in-flight read, and
   a finished read (a stamp, or `null`, also for a read that raised) is reused
   for 2 s. The handshake polls about every 2 s, so the reuse delays recovery by
-  at most one poll. `_restart_gateway` and `_make_live` call the uncached
-  `_gateway_start_id` right before the bounce. The gateway is treated as
+  at most one poll. The cutover calls the uncached `_gateway_start_id` right
+  before the bounce. The gateway is treated as
   recovered ONLY when the reported `start_id`
   DIFFERS from the one captured before the restart. A 200 from the old process
   still winding down returns the SAME identity and is correctly NOT counted as
@@ -1350,9 +1429,13 @@ scheduling the restart and hands it to the frontend:
   is not up at all fails differently — the proxy answers 502, or the fetch
   rejects — so this rule does not fire while the new process is still starting.)
 - **Make Live reuses the same handshake** — a cutover is a restart into
-  different code with the identical early-200 hazard, so a real
-  `POST …/make-live` cutover also returns the pre-restart `start_id` and the UI
-  recovers on an identity change.
+  different code with the identical early-200 hazard, so a real cutover returns
+  the pre-restart `start_id` and the UI recovers on an identity change.
+- **A restart in place keeps its identity.** `POST /api/restart` re-execs the
+  gateway in place, which keeps the systemd main-process stamp and the run-marker
+  pid, so the page may never see a different one. The dashboard reloads the tab
+  itself instead: the restart pushes its `restarting` step, which arms the tab's
+  reload on the next reconnect. The page's 60 s timeout stays the fallback.
 
 ### Completed-cutover Undo banner
 
@@ -1383,7 +1466,7 @@ so the slow window cannot be re-fired. The poll is bounded (`RESTART_TIMEOUT_MS`
 `kirocrew logs`") instead of spinning forever.
 
 **The lockout starts before the overlay does.** The restarting flag only goes
-true once `POST …/make-live` has *returned*, but that request is itself what
+true once the cutover POST has *returned*, but that request is itself what
 writes the live-target pointer and issues the restart — a Restart fired inside
 that window can tear the gateway down between the pointer write and the restart,
 leaving a stale process running against the new pointer. Every global action
@@ -1868,8 +1951,9 @@ raises it too, although no restart is needed for that build.
 
 ## Make Live
 
-`POST /api/apps/dev-fleet/make-live` — served by the **gateway process**, not the
-Dev Fleet backend — repoints the live gateway at a different worktree by writing a
+Core's `POST /api/gateway/live-target/cutover` — served by the **gateway process**,
+not the Dev Fleet backend, and called by the page with the owner's session — repoints
+the live gateway at a different worktree by writing a
 **live-target pointer file** (`live_target.json`). The gateway resolves this
 pointer at startup and `execve`s into the named checkout's own `kirocrew` binary
 — moving the working directory and `PATH` with it. An `execve` that fails leaves
@@ -1924,18 +2008,18 @@ worktree's lifecycle script could write. A per-backend carve-out (the shape
 md-notebook's Notes state uses) therefore hands a routine Pull+Build the power to
 choose the gateway's next image. Instead:
 
-- **The cutover runs in the gateway** (`gateway_routes.handle_make_live` →
-  `live._make_live` → core's `gateway_cutover.cutover.make_live`, with Dev Fleet's own
-  target check). It refuses with `wrong_process` if it is ever invoked in a process
-  that has a pointer provider installed (i.e. the backend). `_MAKE_LIVE_LOCK` /
-  `_MAKE_LIVE_COMMITTED` live in the gateway with it, so `restart-gateway` runs there
-  too, and the generic `POST /api/gateway/live-target/cutover` (app-kit-platform.md
-  §52) shares the same lock, latch and lease registry, so the two can never race.
+- **The cutover runs in the gateway** (core's `POST /api/gateway/live-target/cutover`
+  → `gateway_cutover.cutover.make_live`, app-kit-platform.md §52), with the gateway's
+  own target check (app-kit-platform.md §52). Dev Fleet has
+  no cutover route of its own, so there is one lock, one latch and one lease registry.
+  It refuses with `wrong_process` if it is ever invoked in a process that has a
+  pointer provider installed (i.e. the backend).
 - **The backend reads pointer state through the gateway.** `server.main` installs
   a `GatewayPointerBroker` (`pointer_broker.py`) as `live`'s pointer provider: it
-  exchanges the app secret at `POST /api/apps/dev-fleet/token` and reads
-  `GET /api/apps/dev-fleet/live-target` (30 s display cache; `fresh=1` for the
-  removal guards). It sends the token as `?token=` and exchanges again 30 s before
+  exchanges the app secret at `POST /api/apps/dev-fleet/token` and reads core's
+  `GET /api/gateway/live-target` (30 s display cache; `fresh=1` for the removal
+  guards), which answers the token through the manifest's exact
+  `=/api/gateway/live-target` entry. It sends the token as `?token=` and exchanges again 30 s before
   the exchange's `expires_in` runs out, so a read never presents an expired token;
   a 401 or 403 still re-exchanges once, which covers a gateway that sends no
   `expires_in` or restarted with a new signing key. The broker aims at `KIROCREW_GATEWAY_ORIGIN`, which
@@ -1980,20 +2064,26 @@ choose the gateway's next image. Instead:
   filesystem work (the systemd drop-in write, the stat that picks the live unit's
   name, the launchd launcher write, plist
   probes before status and restart, the foreground confinement/marker scan and
-  detached spawn) does the same inside `gateway_service.py`; only in-memory state
+  detached spawn) does the same inside `service/gateway_backends.py`; only in-memory state
   and the `_MAKE_LIVE_LOCK` checks stay inline.
 - **Removal leases, held in the gateway's memory** (`live.acquire_removal_lease` /
-  `renew_removal_lease` / `release_removal_lease` / `removal_in_progress`; routes
-  `POST` / `PUT` / `DELETE /api/apps/dev-fleet/live-target/removal-lease`), replace
+  `renew_removal_lease` / `release_removal_lease` / `removal_in_progress`; core's routes
+  `POST` / `PUT` / `DELETE /api/gateway/live-target/removal-lease`, through the
+  manifest's exact entry), replace
   the exclusion `_MAKE_LIVE_LOCK` provided when the cutover and a worktree removal
   ran in one process. The backend takes a lease on the worktree it is about to
   remove (`live.removal_lease`, via `GatewayPointerBroker`) and holds it across the
   protection re-check and `git worktree remove`; the gateway refuses a lease while
-  `_MAKE_LIVE_LOCK` is held or a cutover has committed, and `_make_live` /
-  `_restart_gateway` refuse `busy` while any lease is live — checked again under
-  `_MAKE_LIVE_LOCK`, where no new lease can be granted, so the window is closed from
-  both sides. A restart tree-kills the backend, which is why it must not land
-  mid-removal. Three properties carry the design:
+  `_MAKE_LIVE_LOCK` is held, a cutover has committed or a restart of the gateway is
+  claimed or pending (`kiro_crew.restart_pending`), and the cutover refuses `busy`
+  while any lease is live — checked again under `_MAKE_LIVE_LOCK`, where no new lease
+  can be granted, so the window is closed from both sides. A restart tree-kills the
+  backend, which is why it must not land mid-removal. The page's Restart is the
+  dashboard's `POST /api/restart`, which, like every in-gateway restart, refuses while
+  a lease is live: it answers `409 removal_in_progress` with a denied row, and the
+  lease route grants no lease while a restart of the gateway is under way
+  (app-kit-platform.md § 52, "A restart never overlaps a cutover or a removal"). Three
+  properties carry the design:
   - **A lease is a capability.** `POST {path}` returns an unguessable token
     (`secrets.token_urlsafe(24)`); `PUT {token}` (heartbeat) and `DELETE {token}`
     require it, and a wrong token is a no-op. The shared Dev Fleet app credential is

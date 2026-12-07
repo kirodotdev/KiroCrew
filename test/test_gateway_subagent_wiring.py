@@ -26,7 +26,7 @@ import pytest
 
 from kiro_crew import runtime_death
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS
+from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS, _STARTED_TURN_CONSUMPTION
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
 from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.subagent import HostSpawnDecision, SubagentInfo
@@ -228,9 +228,20 @@ class _Done:
         started = _STARTED_QUEUE_IDS.get()
         if started is not None:
             started.append(head["id"])
-        task = asyncio.create_task(
-            self._run_chat(state, slot, head["content"], _turn_actor="subagent")
-        )
+        kwargs: dict[str, Any] = {"_turn_actor": "subagent"}
+        # As the drain does: a row that owes a delivery gets a consumption hook,
+        # whose per-turn cell it hands the route beside the started id.
+        if any(content == head["content"] and owed for content, owed in slot.owed):
+            consumed = [False]
+
+            def _note_consumed(value: bool = True) -> None:
+                consumed[0] = value
+
+            kwargs["_on_consumed"] = _note_consumed
+            cells = _STARTED_TURN_CONSUMPTION.get()
+            if cells is not None:
+                cells[head["id"]] = consumed
+        task = asyncio.create_task(self._run_chat(state, slot, head["content"], **kwargs))
         slot.task = task
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
@@ -766,3 +777,15 @@ async def test_an_orphan_dm_that_reaches_no_surface_reports_it(done: _Done) -> N
     done.state.notify.assert_called_once_with(
         "subagent", "Sub-agent orphaned by restart", "orphaned [R]"
     )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_only_notice_reaches_the_agent_and_adds_no_row(done: _Done) -> None:
+    tab = MagicMock(name="tab", window_pending=False, messages=[])
+    tab._pending_subagent_failures = []
+    done.state.get_slot = MagicMock(return_value=tab)
+    notify = done.manager_kwargs["on_orphan_notify"]
+
+    assert await notify("dashboard:main", "resumed SECRET", None, visible=False) is True
+    tab.append.assert_not_called()
+    assert tab._pending_subagent_failures == ["resumed [R]"]

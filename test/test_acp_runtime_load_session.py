@@ -650,7 +650,9 @@ class TestAcpRuntimeLoadSession:
         assert (
             load_params["_meta"]["kiro"]
             == build_session_new_params(
-                "/work", kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}]
+                "/work",
+                kas_custom_agents=[{"id": "kirocrew", "prompt": "p", "tools": []}],
+                kas_memory_mode="disabled",
             )["_meta"]["kiro"]
         )
 
@@ -1672,13 +1674,26 @@ def _recorded_evict_error(harness: str) -> dict:
 def test_session_absent_classifier_matches_each_hosts_recorded_reply(harness):
     """Each host words "unknown session" differently; all three must confirm closure.
 
-    KAS quotes the id ("Session '<sid>' not found") and codex nests it in a data dict,
-    so a plain "session not found" substring check misses both and the retry never
-    drains.
+    KAS quotes the id ("Session '<sid>' not found") and codex names it unquoted
+    ("Session <sid> not found"), so a plain "session not found" substring check
+    misses both and the retry never drains.
     """
     from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
 
     assert _rpc_error_is_session_absent(_recorded_evict_error(harness))
+
+
+def test_session_absent_classifier_matches_the_codex_wording_up_to_2_3_0():
+    """codex-acp up to 2.3.0 nested the text in a data dict; the tested range is 2.x."""
+    from kiro_crew.acp.runtime_session_registry import _rpc_error_is_session_absent
+
+    assert _rpc_error_is_session_absent(
+        {
+            "code": -32603,
+            "message": "Internal error",
+            "data": {"details": "Session codex-evict-session-1 not found"},
+        }
+    )
 
 
 @pytest.mark.parametrize(

@@ -124,7 +124,8 @@ export function SessionMessageCard({ sender, recipient, body, time = null, onOpe
         className={`text-[12.5px] text-text break-words [&_p]:m-0 ${long && !open ? 'line-clamp-2' : ''}`}
         data-testid="session-card-body"
       >
-        <MarkdownRenderer content={body} onArtifactOpen={onArtifactOpen} />
+        {/* softBreaks: a message written one item per line keeps its lines, as the recipient's bubble does. */}
+        <MarkdownRenderer content={body} softBreaks onArtifactOpen={onArtifactOpen} />
       </div>
 
       {long ? (

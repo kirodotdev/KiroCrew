@@ -351,6 +351,14 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     # keyless job on every run that its `remove --managed-by ""` can't find.
     managed_by = getattr(args, "managed_by", None)
     message = args.message or ""
+    # The cron_add tool and POST /api/crons refuse a name that sanitizes to
+    # empty. Judge it the same way, so an unset $NAME, or one of only spaces or
+    # hidden characters, stores no job the Schedule page cannot label. Read
+    # here, not at module level: the facade's import inventory is frozen.
+    from kiro_crew.validation import sanitize_string
+
+    if not sanitize_string(args.name or ""):
+        _cron_add_fail("name is required")
 
     # ── Installer ownership key ──
     # Not stripped: the key is compared on bytes with the one the installer
@@ -483,6 +491,15 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         kind = "command"
     else:
         kind = "agent"
+    # A member may run on its own harness, whose list is not the one /api/models returns.
+    if model and kind == "agent" and not member_id:
+        # Read here, not at module level: the facade mirrors every module-level
+        # import of its owners, and its import inventory is frozen.
+        from kiro_crew.cli_models import unoffered_model_error
+
+        model_err = unoffered_model_error(model)
+        if model_err:
+            _cron_add_fail(model_err)
 
     # ── Governance: the capabilities.cron on/off gate, at authoring time ──
     # The gateway re-vets every job at fire time, so a job authored under a
@@ -758,7 +775,7 @@ def _ownerless_hint(job: object) -> str:
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
-        return "turned on and off on the bot's Goals tab"
+        return "turned on and off by its switch on the bot's Schedules tab"
     if is_stale_wake_job(job):
         return (
             "turned on and off by 'Wake bots to update out-of-date fields' "
@@ -794,6 +811,23 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
         return
+    # Local for the facade reason ``trigger`` gives below.
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+    store_writing = ("adopt", "add", "update", "remove", "pause", "resume")
+    # The store is read-only to every sandboxed process (``sandbox_leaves``).
+    refusal = (
+        sandbox_store_refusal(
+            f"kirocrew cron {action}",
+            "Use the cron tools (cron_add, cron_update, cron_remove, cron_pause, "
+            "cron_resume), which go through the gateway, or run this from your own terminal.",
+        )
+        if action in store_writing
+        else None
+    )
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
     svc = CronService(base_dir=config_dir())
 
@@ -1042,6 +1076,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             except ValueError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
+            current = svc.get_job(args.job_id) if kwargs["model"] else None
+            if current is not None and not (current.script or current.command or current.member_id):
+                from kiro_crew.cli_models import unoffered_model_error
+
+                err = unoffered_model_error(kwargs["model"])
+                if err:
+                    print(f"Error: {err}", file=sys.stderr)
+                    sys.exit(1)
         # The store validates the zone; "" resets it to the default, as on cron_update.
         if getattr(args, "timezone", None) is not None:
             kwargs["timezone"] = args.timezone.strip()

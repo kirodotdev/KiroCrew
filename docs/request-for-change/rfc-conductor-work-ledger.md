@@ -174,6 +174,7 @@ One file per item.
 | `worker_session_key` | string or null | conductor | the binding; see §Binding lifecycle |
 | `round` | int | conductor | the round this item was dispatched in |
 | `fails` | int | conductor | acceptance attempts that came back `fail` |
+| `pending_wake_at` | ISO 8601 or null | conductor | on a `pending` verdict, when the patrol rechecks the acceptance; see [rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md) |
 | `status` | enum or null | **worker** | `progress`, `done`, `blocked`, `question` |
 | `summary` | string ≤ 500 | **worker** | the worker's own account of where it is |
 | `artifacts` | map string→string | **worker** | ≤ 16 keys, key ≤ 64, value ≤ 512 |
@@ -589,7 +590,7 @@ Caller: conductor. One `action` selects the operation, because the field sets ar
 | `create` | `title`, `acceptance` | mints `item_id`, appends a `create` event |
 | `bind` | `item_id`, `worker_session_key` | writes the binding file, appends `bind` |
 | `decide` | `item_id`, `decision`, optional `round` | appends `decision` |
-| `verdict` | `item_id`, `verdict`, optional `fails` | appends `verdict` |
+| `verdict` | `item_id`, `verdict`, optional `fails`, and on `pending` optional `pending_wake_at` | appends `verdict` |
 | `close` | `item_id`, `state`, optional `decision` | stamps `closed_at`, appends `close` |
 | `goal` | `goal`, `round`, optional `item_cap` (advisory total, 1..256, default 20), `concurrency_cap` (open items at once, 1..32, default 6; a `create` past it is refused `goal_concurrency_cap_reached`), `new_goal` | conductor record only |
 | `channel` | `item_a`, `item_b`, optional `ttl_secs` (≤ 86400), optional `max_messages` (≤ 50) | writes `channels/<pair-id>.json`, appends `channel_open` to **both** items |
@@ -721,6 +722,11 @@ authorised, so waking on it would charge the conductor a turn for every line of 
 conversation it deliberately delegated; it still advances the fingerprint, so it reaches
 the conductor on its next real wake and cannot hide. `channel_open` and `channel_close`
 are the conductor's own writes, and a gate that wakes on its owner's writes never sleeps.
+
+One conductor write schedules a wake without being one: a `pending` verdict that names
+a `pending_wake_at`. The verdict itself wakes nobody; once that time has come, while the
+item is still `done` and `pending`, the probe raises one wake for it, keyed on the time
+so a re-read never repeats it ([rfc-conductor-pending-recheck.md](rfc-conductor-pending-recheck.md)).
 
 ### Verification stays the conductor's job
 

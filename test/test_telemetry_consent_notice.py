@@ -356,7 +356,9 @@ def _build_with_destination(monkeypatch: pytest.MonkeyPatch, cfg: KiroCrewConfig
     built: list = []
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     monkeypatch.setattr(provider, "_otlp_destinations", lambda tel, ceiling=None: (_Dest(),))
-    monkeypatch.setattr(provider, "_build_otlp_reader", lambda dest, tel: built.append(dest.name))
+    monkeypatch.setattr(
+        provider, "_build_otlp_reader", lambda dest, tel, **_: built.append(dest.name)
+    )
     provider.reset_for_testing()
     try:
         result = provider._build_recorder()
@@ -393,7 +395,7 @@ def test_clearing_the_written_opt_in_drops_a_live_export_reader(
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
     monkeypatch.setattr(provider, "_otlp_destinations", lambda tel, ceiling=None: (_Dest(),))
     monkeypatch.setattr(
-        provider, "_build_otlp_reader", lambda dest, tel: attached.append(dest.name)
+        provider, "_build_otlp_reader", lambda dest, tel, **_: attached.append(dest.name)
     )
     _write_config(home, {"telemetry": {"enabled": True}})
     provider.reset_for_testing()

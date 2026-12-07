@@ -2,7 +2,7 @@
 ``Develop Kiro Crew itself`` commands.
 
 One registrar per command of those ``cli_help.COMMAND_GROUPS`` sections: secrets,
-security, policy, telemetry, cloud, tailnet, snapshot, restore, pod and
+security, policy, telemetry, cloud, crew-bundle, tailnet, snapshot, restore, pod and
 eval (``bench``, ``perf`` and ``desktop`` register from their own modules).
 ``kiro_crew.cli.main`` builds the top-level parser and calls every registrar in the command
 line's registration order, so a new command of these sections gets a registrar here and a
@@ -198,6 +198,14 @@ def register_security_parser(sub: _Commands) -> None:
         default="",
         help="Write a jsonl or csv export to this new file, with FILE.manifest.json beside it",
     )
+    sel_parser.add_argument(
+        "--by-type",
+        action="store_true",
+        help=(
+            "Print the count and stored bytes of each event type in the window "
+            "instead of the events"
+        ),
+    )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
 
 
@@ -210,6 +218,7 @@ def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) ->
 Examples:
   kirocrew eval                         # smoke test (~30s)
   kirocrew eval memory_recall_basic     # specific scenario
+  kirocrew eval capture chat-3-1700000000   # save a recorded chat as a scenario in ./evals/
   kirocrew eval --all                   # all scenarios (slow)
   kirocrew eval --dir ./evals           # your own scenario files (.json, .yaml, .yml)
   kirocrew eval --file ./evals/a.yaml --agent reviewer --model my-model-id --repeat 3
@@ -224,12 +233,19 @@ Examples:
         "scenarios",
         nargs="*",
         default=[],
-        help="Scenario names to run (without extension). Default: smoke_test",
+        help="Scenario names to run (without extension). Default: smoke_test. "
+        "'capture KEY' saves the recorded chat KEY as a scenario file instead",
     )
     eval_parser.add_argument(
         "--all", action="store_true", dest="all_scenarios", help="Run all scenarios"
     )
     eval_parser.add_argument("--judge", action="store_true", help="Enable LLM judge scoring")
+    eval_parser.add_argument(
+        "--force",
+        action="store_true",
+        dest="eval_force",
+        help="With 'capture': replace the file if it exists",
+    )
     eval_parser.add_argument(
         "--dir",
         dest="eval_dir",
@@ -276,7 +292,10 @@ Examples:
         "--suite", metavar="tasks|DIR", help="tasks (evals/tasks here) or a suite directory"
     )
     run.add_argument(
-        "--tier", choices=["simple", "medium", "complex", "all"], default=None, help="Default: all"
+        "--tier",
+        choices=["simple", "medium", "complex", "long", "all"],
+        default=None,
+        help="Default: all",
     )
     run.add_argument(
         "--harness",
@@ -292,7 +311,12 @@ Examples:
         metavar="DIR",
         help="Root for the per-run isolated homes (required to run arms)",
     )
-    run.add_argument("--out", metavar="DIR", help="Results directory (default: ./eval_results)")
+    run.add_argument(
+        "--out",
+        metavar="PATH",
+        help="Results directory (default: ./eval_results). With 'capture': the scenario "
+        "file, or a folder to put it in (default: ./evals/captured_<transcript key>.json)",
+    )
     run.add_argument("--json", action="store_true", help="Print the summary as one JSON object")
     run.add_argument(
         "--use-operator-credentials",
@@ -637,6 +661,18 @@ def register_pod_parser(sub: _Commands) -> None:
     _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")
     pod_down.add_argument("name", help="Worktree name")
+    pod_down.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Stop and reclaim the pod only if its env file pins this checkout. The pin "
+            "is read under the pod's lock, so the check, the stop and the reclaim are "
+            "one step; a pin that names another checkout, none, or cannot be read "
+            "refuses, and nothing is stopped"
+        ),
+    )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
     pod_prune = pod_sub.add_parser(
@@ -780,6 +816,17 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_run.add_argument("name")
     pod_cleanup = pod_sub.add_parser("_cleanup")
     pod_cleanup.add_argument("name")
+
+
+def register_crew_bundle_parser(sub: _Commands) -> None:
+    # crew-bundle -- the crew bundle builder (kiro_crew.crew_packaging). Its own parser
+    # reads every argument after the command name, so the verbs (`build`, the default,
+    # and `plan`), their flags and `--help` behave exactly as they do under
+    # `python -m kiro_crew.crew_packaging.build`. This parser only collects them: with
+    # `-` not a prefix character here, an option-first line such as
+    # `crew-bundle --crew X --out D` is not read as options this parser lacks.
+    crew_bundle = cli_help.add_command(sub, "crew-bundle", add_help=False, prefix_chars="+")
+    crew_bundle.add_argument("crew_bundle_args", nargs=argparse.REMAINDER)
 
 
 def register_cloud_parser(sub: _Commands) -> None:

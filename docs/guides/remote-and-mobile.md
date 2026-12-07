@@ -28,9 +28,9 @@ Four parts, in the order you will need them:
   declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
-  code give you the shape of it: `acp/runtime_liveness.py` recycles a long-lived
-  multiplexed backend once it passes 500 MiB RSS
-  (`_DEFAULT_MAX_RSS_MB = 500.0`), and the embedding model is loaded in-process
+  code give you the shape of it: `session_background.py` recycles the shared
+  background runtime once its process tree passes 1536 MiB RSS
+  (`BACKGROUND_RSS_FALLBACK_MB`), and the embedding model is loaded in-process
   from a ~610MB GGUF file. Measure your own steady state, then leave headroom:
   MCP cold starts and heavy tool calls spike well above it.
 - **CPU**: a couple of vCPUs is fine for a single user; extra cores help with
@@ -838,8 +838,10 @@ Everything not listed above is intercepted network-first, but only the shell is
 ever cached. So offline you get the shell and its reconnecting state — and only
 while the browser's own HTTP cache still holds the hashed `/assets/` bundles, which
 the worker never caches. After a build that changes those hashes, the cached shell
-references bundle URLs nothing has downloaded yet. Sessions, history, and
-notifications are never served from disk.
+references bundle URLs nothing has downloaded yet. A tab that booted this cached
+shell while the gateway was down compares it with the live shell once the
+gateway's first status frame arrives, and reloads onto the new build when they
+differ. Sessions, history, and notifications are never served from disk.
 
 **The worker's retry covers only a page it already controls.** It registers once
 the page has started loading, so a first visit, a fresh browser profile and the

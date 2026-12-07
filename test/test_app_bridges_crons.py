@@ -38,9 +38,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-# ---------------------------------------------------------------------------
 # Cron registration
-# ---------------------------------------------------------------------------
 
 
 class TestCronRegistration:
@@ -319,9 +317,7 @@ class TestCronRegistration:
             await svc.stop()
 
 
-# ---------------------------------------------------------------------------
 # Cron service bridge (register_app_crons_with_service)
-# ---------------------------------------------------------------------------
 
 
 class TestCronServiceBridge:
