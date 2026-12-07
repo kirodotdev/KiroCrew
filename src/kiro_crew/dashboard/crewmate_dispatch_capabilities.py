@@ -60,6 +60,51 @@ def _note(
     return catalog_mod.dispatch_summary(spec, catalog, report)
 
 
+def current_report(state: Any, slot: Any) -> dict[str, Any] | None:
+    """*slot*'s MCP report when it describes the session the worker's next turn runs in.
+
+    ``None`` for a report of a session that has gone (the identity check the slot
+    projector runs, ``_drop_orphaned_mcp_report``) and for a worker that still owes
+    a reload onto an updated spec (``crewmate_worker_reload.is_owed``): that turn
+    runs in a new session, whose report this is not.
+    """
+    from kiro_crew.dashboard.crewmate_worker_reload import is_owed
+
+    drop = getattr(state, "_drop_orphaned_mcp_report", None)
+    if callable(drop):
+        drop(slot)
+    if is_owed(state, slot):
+        return None
+    return slot.mcp_report_payload()
+
+
+def live_worker_reports(state: Any, member: str) -> dict[str, dict[str, Any]]:
+    """``{worker slot key: MCP report payload}`` for *member*'s open worker sessions.
+
+    A worker is a slot on the worker agent whose turn ends report to a thread of
+    *member* (``mate_thread_wakes.reporting_creator``). A slot with no current
+    report (:func:`current_report`) is left out. In-memory reads only; never raises.
+    """
+    from kiro_crew.dashboard.mate_thread_wakes import reporting_creator
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    out: dict[str, dict[str, Any]] = {}
+    for slot in list(getattr(state, "_slots", {}).values()):
+        try:
+            if getattr(slot, "agent", "") != MATE_WORKER_AGENT:
+                continue
+            creator = reporting_creator(state, slot)
+            if creator is None or getattr(creator, "agent", "") != member:
+                continue
+            payload = current_report(state, slot)
+        except Exception:  # noqa: BLE001 - one unreadable slot costs only its own entry
+            logger.debug("worker report of %s unreadable", getattr(slot, "key", "?"), exc_info=True)
+            continue
+        if isinstance(payload, dict):
+            out[str(slot.key)] = payload
+    return out
+
+
 async def own_worker_note(app: Any, state: Any, caller_session_key: str, target_key: str) -> str:
     """The capability line for this hand-off, or ``""`` when it is not conductor to own worker."""
     # The summary invites a capability card, so it is the crewmate-driven path:
@@ -77,7 +122,7 @@ async def own_worker_note(app: Any, state: Any, caller_session_key: str, target_
             app,
             slot_history_key(caller_slot),
             slot_history_key(target_slot),
-            target_slot.mcp_report_payload(),
+            current_report(state, target_slot),
         )
     except Exception:  # noqa: BLE001 - the hand-off already happened; the note is extra
         logger.warning("worker capability note failed", exc_info=True)

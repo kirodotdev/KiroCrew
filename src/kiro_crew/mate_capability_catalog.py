@@ -164,14 +164,96 @@ _UNUSABLE = (
 _SIGNED_OUT = "sign-in missing or expired"
 
 
-def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
+#: How a server the worker's spec mounts is named when its session's settled MCP
+#: report names it nowhere (:func:`not_loaded`).
+_NOT_LOADED = "not loaded in its session"
+#: The report's name lists, and the ``states`` rows, that mention a server.
+#: ``reload_pending`` is a server a config write added that a new session loads.
+_MENTIONS = (
+    "configured",
+    "ready",
+    "failed",
+    "awaiting_auth",
+    "no_tools",
+    "sign_in_suspected",
+    "reload_pending",
+)
+
+
+def report_settled(report: Any) -> bool:
+    """Whether a session's MCP *report* (``McpSessionReport.payload``) has settled.
+
+    Settled: the host has reported at least one server (a host that reports
+    nothing claims nothing), no server it expects is still connecting (the
+    report's own ``states["connecting"]``: what the spec declares, what Kiro Crew
+    sent on the wire, and what the host lists as not settled), and no list was
+    cut at its bound (``states_omitted``), since a server with no report may be
+    the one cut. A missing report, or one still starting, is not settled.
+    """
+    if not isinstance(report, dict) or report.get("states_omitted"):
+        return False
+    states = report.get("states")
+    if not isinstance(states, dict) or states.get("connecting"):
+        return False
+    return any(_strings(report.get(bucket)) for bucket in ("ready", "failed", "awaiting_auth"))
+
+
+def not_loaded(spec: dict[str, Any], report: Any) -> list[str]:
+    """The servers *spec*'s worker can call that its session's settled *report* never names.
+
+    Empty while the report is missing or not settled (:func:`report_settled`): a
+    slow server reports late, and a server still starting is never called missing.
+    Only a name every harness and the report keep verbatim is compared
+    (:func:`_comparable`), and without regard to case: absent under any other
+    name may only mean spelled otherwise.
+    """
+    if not report_settled(report):
+        return []
+    named = {
+        n.casefold()
+        for n in set().union(
+            *(_strings(report.get(key)) for key in _MENTIONS),
+            *(_strings(v) for v in report["states"].values()),
+        )
+    }
+    return [
+        name
+        for name in callable_servers(spec)
+        if _comparable(name) and name.casefold() not in named
+    ]
+
+
+#: The characters a server name keeps on every harness: no alias, prefix or
+#: separator rewrite applies to a name made only of these.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _comparable(name: str) -> bool:
+    """Whether a report spells server *name* exactly as the spec does.
+
+    A plain name (:data:`_PLAIN_NAME`; a ``/`` or ``:`` name is mounted under an
+    alias or a prefix) that the report's own cleaning leaves unchanged
+    (``agent_sdk.drivers.acp.mcp_report_server_name``: redaction, whitespace,
+    control characters, the length bound).
+    """
+    from kiro_crew.agent_sdk.drivers.acp import mcp_report_server_name
+
+    return bool(_PLAIN_NAME.fullmatch(name)) and mcp_report_server_name(name) == name
+
+
+def session_unusable(
+    report: dict[str, Any] | None, spec: dict[str, Any] | None = None
+) -> dict[str, str]:
     """``{server: how}`` for each server a session's MCP *report* says it cannot use.
 
     A failed server is told apart by its reason, the reading behind the report's
     ``restart_to_load``, which leaves out a server the session still re-attempts.
+    With the worker's *spec*, a server it mounts that the settled report never
+    names is one too (:func:`not_loaded`).
     """
     from kiro_crew.agent_sdk.drivers.acp import is_recoverable_auth_failure
 
+    raw = report
     report = report or {}
     failures = report.get("failures")
     reasons = failures if isinstance(failures, dict) else {}
@@ -180,7 +262,41 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
         for name in _strings(report.get(bucket)):
             signed_out = bucket == "failed" and is_recoverable_auth_failure(reasons.get(name))
             unusable.setdefault(name, _SIGNED_OUT if signed_out else how)
+    if spec is not None:
+        for name in not_loaded(spec, raw):
+            unusable.setdefault(name, _NOT_LOADED)
     return unusable
+
+
+def worker_not_loaded(spec: dict[str, Any], reports: dict[str, Any]) -> dict[str, list[str]]:
+    """``{server: [worker session key, ...]}`` for servers a live worker did not load.
+
+    *reports* maps each live worker session's key to its MCP report payload; only
+    settled ones count (:func:`not_loaded`). Keys are listed sorted.
+    """
+    out: dict[str, list[str]] = {}
+    for key in sorted(reports):
+        for name in not_loaded(spec, reports[key]):
+            out.setdefault(name, []).append(key)
+    return out
+
+
+def not_loaded_line(names: list[str]) -> str:
+    """``find_capabilities``' line for servers a live worker did not load, or ``""``."""
+    if not names:
+        return ""
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.fill("capabilities.not_loaded", servers=_summary_names(names))
+
+
+def already_has_not_loaded(name: str) -> str:
+    """``request_capabilities``' refusal for a server the worker has but did not load."""
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.fill(
+        "capabilities.already_has_not_loaded", server=_summary_names([name])
+    )
 
 
 def unusable_line(spec: dict[str, Any], unusable: dict[str, str]) -> str:
@@ -253,11 +369,12 @@ def dispatch_summary(
     servers are, and which servers this gateway has loaded that the worker
     lacks and the user has not switched off. The registry stays on demand. Names are cut to a plain character set
     and a bounded count, so a server name cannot carry text into the result.
-    A server of the worker's that its session's MCP *report* says it cannot use
-    is named on its own line (:func:`unusable_line`) instead of among them.
+    A server of the worker's that its session's MCP *report* says it cannot use,
+    or that the settled report never names (:func:`not_loaded`), is named on its
+    own line (:func:`unusable_line`) instead of among them.
     Blocking (the gateway list reads the MCP config).
     """
-    unusable = session_unusable(report)
+    unusable = session_unusable(report, spec)
     has = [
         row["name"] for row in worker_has(spec, catalog)["servers"] if row["name"] not in unusable
     ]

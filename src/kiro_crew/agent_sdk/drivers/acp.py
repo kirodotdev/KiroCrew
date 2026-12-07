@@ -74,6 +74,7 @@ __all__ = [
     "forget_cached_resolution",
     "is_auth_failure_output",
     "is_recoverable_auth_failure",
+    "mcp_report_server_name",
     "kas_engine_gap",
     "kas_engine_start_verdict",
     "kas_engine_unsupported_reason",
@@ -510,6 +511,19 @@ def is_recoverable_auth_failure(error_message: object) -> bool:
     from kiro_crew.acp.mcp_reattempt import is_recoverable_auth_failure as _impl
 
     return _impl(error_message)
+
+
+def mcp_report_server_name(name: str) -> str:
+    """*name* as a session MCP report records a server name.
+
+    Thin delegation to :func:`kiro_crew.acp.mcp_session_report.sanitize_sink_text`
+    at :data:`~kiro_crew.acp.mcp_session_report.NAME_CAP`, the cleaning every name
+    in a report went through, so a crewmate's capability answer can tell whether a
+    configured name survives it without importing the ACP layer.
+    """
+    from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
+
+    return sanitize_sink_text(name, NAME_CAP)
 
 
 def derived_agent_permissions(allowed_tools: object, agent_filename: str) -> dict:

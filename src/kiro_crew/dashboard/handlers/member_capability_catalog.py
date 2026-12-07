@@ -270,8 +270,10 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         except WorkerKitUnreadable as exc:
             logger.warning("worker kit of %s unreadable: %s", member, exc)
             return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
+        found = await asyncio.to_thread(catalog_mod.lookup, spec, query)
+        _note_not_loaded(found, _not_loaded(request.app, member, spec))
         _audit(sk, OP_FIND_CAPABILITIES, "ok")
-        return web.json_response(await asyncio.to_thread(catalog_mod.lookup, spec, query))
+        return web.json_response(found)
     if not await asyncio.to_thread(_is_mate, member):
         return _no_file()
     service = _service(request.app)
@@ -285,6 +287,11 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         "worker": catalog_mod.worker_has(spec, catalog),
         "gateway": await asyncio.to_thread(catalog_mod.gateway_lacks, spec, catalog),
     }
+    missing = _not_loaded(request.app, member, spec)
+    for row in answer["worker"]["servers"]:
+        if row["name"] in missing:
+            row["not_loaded_in"] = missing[row["name"]]
+    _note_not_loaded(answer, missing)
     query = query.strip()
     if query:
         found = await search_registry(query, limit=_REGISTRY_LIMIT)
@@ -303,6 +310,27 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     )
     _audit(sk, OP_FIND_CAPABILITIES, "ok")
     return web.json_response(answer)
+
+
+def _not_loaded(app: Any, member: str, spec: dict[str, Any]) -> dict[str, list[str]]:
+    """``{server: [worker key, ...]}``: servers *spec* has that a live worker did not load.
+
+    Read from *member*'s open worker sessions' settled MCP reports
+    (``mate_capability_catalog.worker_not_loaded``); ``{}`` when there is none.
+    """
+    from kiro_crew.dashboard.crewmate_dispatch_capabilities import live_worker_reports
+
+    state = app.get("state") if hasattr(app, "get") else None
+    if state is None:
+        return {}
+    return catalog_mod.worker_not_loaded(spec, live_worker_reports(state, member))
+
+
+def _note_not_loaded(answer: dict[str, Any], missing: dict[str, list[str]]) -> None:
+    """Add the ``not_loaded`` line to a ``find_capabilities`` *answer*, when any."""
+    line = catalog_mod.not_loaded_line(sorted(missing))
+    if line:
+        answer["not_loaded"] = line
 
 
 async def _resolve(request: web.Request) -> tuple[str, str]:
@@ -491,6 +519,17 @@ async def additions_to_draft(
         ) from None
     has = catalog_mod.worker_has(spec, catalog)
     have_servers = {s["name"] for s in has["servers"]}
+    missing = _not_loaded(app, member, spec)
+
+    def _has_server(server: str) -> catalog_mod.AdditionError:
+        # The spec has it; a live worker that did not load it is told apart, since
+        # adding it again cannot help (``worker_not_loaded``).
+        if server in missing:
+            return catalog_mod.AdditionError(
+                "not_loaded", catalog_mod.already_has_not_loaded(server)
+            )
+        return catalog_mod.AdditionError("already_has", f"the worker already has {server}")
+
     have_skills = set(has["skills"])
     ops: list[dict[str, Any]] = []
     origins: dict[str, dict[str, str]] = {}
@@ -512,13 +551,13 @@ async def additions_to_draft(
         name, source = addition.get("server"), addition.get("source")
         tools = _auto_approve(addition)
         if source == catalog_mod.SOURCE_GATEWAY and isinstance(name, str) and name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise _has_server(name)
         hint = "tell the user to add it in your advanced settings"
         name, transport, origin = await resolve_server(
             name, source, addition.get("registry_id"), settings_hint=hint
         )
         if name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise _has_server(name)
         ops.extend(catalog_mod.addition_operations(name, transport, tools))
         origins[name] = origin
     out: dict[str, Any] = {"operations": ops}
