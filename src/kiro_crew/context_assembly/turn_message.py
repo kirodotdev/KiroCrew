@@ -1430,12 +1430,14 @@ def build_message(
                 agent,
                 _private_template,
                 provider_type,
-                context_provider.served_model,
+                # Both are unknown until the backend answers the first turn; that
+                # answer is not a change, only a later switch is.
+                delivery.settled("served_model", context_provider.served_model),
                 mode,
                 blocks_reads,
                 None if store_groups is None else sorted(store_groups),
                 minimal_context,
-                model_window,
+                delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
             force=lifecycle is not ctx.MemberLifecycle.WARM,
