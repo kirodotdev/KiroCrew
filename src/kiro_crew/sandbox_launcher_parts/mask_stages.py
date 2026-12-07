@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _PR_SET_DUMPABLE,
         _any_kind,
         _carried_occupant,
+        _cover_stage,
         _lexical,
         _locked_mount_flags,
         _mask_required,
@@ -1092,14 +1093,18 @@ def mask_sensitive(launch):
             _hold_sealed_mount(launch, d.rstrip("/"))
     # Every stage is retired HERE, in one place, once every window is bound and every
     # nested mask re-applied -- the earliest point where no stage is still needed, and
-    # still long before the payload is exec'd. A stage left behind is a second path to
+    # still long before the payload is exec'd. A stage left reachable is a second path to
     # its window's real tree under a directory nothing masks, so a masked leaf INSIDE a
     # window, re-hidden at the window's own path just above, would stay readable through
-    # it. One whose mask root never materialized has no window bound over it either and
-    # is retired the same way.
+    # it. Retiring detaches it, or covers it where the detach is refused. One whose mask
+    # root never materialized has no window bound over it either and is retired the same
+    # way.
     for _staged in list(launch.private_stage):
         _retire_stage_or_die(
-            launch, launch.private_stage.pop(_staged), "private window %s" % _staged
+            launch,
+            launch.private_stage.pop(_staged),
+            "private window %s" % _staged,
+            launch.staged_window_ids[_staged.rstrip("/")],
         )
 
 
@@ -1267,18 +1272,35 @@ def _open_unreadable_stand_in(launch, what):
 
 
 def _retire_unreadable_stage(launch, sealed, what):
-    """Detach the stage tmpfs by its pinned root, then drop the descriptors."""
+    """Detach the stage tmpfs by its pinned root, then drop the descriptors.
+
+    Where the container refuses ``umount2``, the stage is covered through that same
+    root instead (:func:`_cover_stage`), and the spawn refuses only if the cover fails.
+    """
     _ffd, _sfd, _stage = sealed
     os.close(_ffd)
     if launch.libc.umount2(("/proc/self/fd/%d" % _sfd).encode(), _MNT_DETACH) != 0:
         _err = ctypes.get_errno()
-        sys.exit(
-            "sandbox: BLOCKED -- could not retire the private stage for the "
-            "unreadable mask over %s: errno %d (%s). It is a second, writable "
-            "path to the mask, so the agent could make it readable. Lower "
-            "agent.sandbox to run without this control deliberately."
-            % (what, _err, os.strerror(_err))
+        _not_covered = _cover_stage(
+            launch,
+            _sfd,
+            _stage,
+            "the private stage for the unreadable mask over %s (umount2 errno %d)" % (what, _err),
         )
+        os.close(_sfd)
+        if _not_covered is not None:
+            sys.exit(
+                "sandbox: BLOCKED -- could not retire the private stage for the "
+                "unreadable mask over %s: errno %d (%s), and could not cover it: %s. "
+                "It is a second, writable path to the mask, so the agent could make "
+                "it readable. Lower agent.sandbox to run without this control "
+                "deliberately." % (what, _err, os.strerror(_err), _not_covered)
+            )
+        sys.stderr.write(
+            "sandbox: WARNING -- could not detach the private stage for the unreadable "
+            "mask over %s (errno %d); covered it instead\n" % (what, _err)
+        )
+        return
     os.close(_sfd)
     try:
         os.rmdir(_stage)
@@ -1294,8 +1316,9 @@ def mask_sensitive_files(launch):
     ``unreadable_masks`` gets a mode-0 stand-in, so a copy made inside the sandbox fails
     on it rather than carrying zero bytes out as its content: after the bind, a
     read-only remount makes chmod through the masked name fail with EROFS, and the stage
-    tmpfs is detached, so the read-only bind is the only way left to the inode. Restores
-    dumpability once every file mask is in place.
+    tmpfs is detached, or covered where the detach is refused, so the read-only bind is
+    the only way left to the inode. Restores dumpability once every file mask is in
+    place.
     """
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
