@@ -814,7 +814,9 @@ on the calling thread. Three rules keep this predictable:
   An embedder or test that passes an explicit `max_parallel_steps=2` or
   `workspace_dir=...` is therefore not overridden by a `config.json` that never
   mentioned them, and writing a field back to its construction-time value
-  restores the constructor's target exactly.
+  restores the constructor's target exactly. Clearing `workspace_dir` returns to the
+  per-run folders under the base `work_dir` the runner was handed, as a restart with
+  the field cleared does, even when the runner was built with a workspace.
 - **A rejected `workspace_dir` keeps the current target.** The validator's
   `ValueError` (sensitive / credential path, already SEL-audited) is logged at
   WARNING and the previous work dir stays in force.

@@ -254,14 +254,18 @@ class TaskRunner:
         # task execution, so _resolve_workspace_dir rejects credential/secret
         # locations (canonicalized first to defeat traversal/symlink bypasses).
         self._workspace_dir = _resolve_workspace_dir(workspace_dir)
+        base_work_dir = work_dir or Path.cwd()
         if self._workspace_dir:
             self._work_dir = Path(self._workspace_dir)
         else:
-            self._work_dir = work_dir or Path.cwd()
+            self._work_dir = base_work_dir
         # What the constructor was handed, so a config write that later reverts
         # ``taskrunner.workspace_dir`` restores exactly this (see _refresh_from_config).
         self._ctor_workspace_dir = self._workspace_dir
-        self._ctor_work_dir = self._work_dir
+        # The base a cleared ``workspace_dir`` falls back to: the ``work_dir`` the
+        # constructor was handed, not the workspace it was built with, so clearing
+        # the field live lands runs where a restart with it cleared would.
+        self._ctor_work_dir = base_work_dir
         # The operator's taskrunner.test_command argv; never inferred from the project.
         self._test_cmd: list[str] | None = list(test_cmd) if test_cmd else None
         self._require_verification = require_verification
