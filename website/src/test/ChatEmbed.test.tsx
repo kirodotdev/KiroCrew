@@ -113,6 +113,21 @@ describe('ChatEmbed', () => {
       expect(screen.queryByTestId('chat-embed-composer-controls')).not.toBeInTheDocument()
     })
 
+    it.each([[false], [null]])('renders no composer controls slot for %s', async (value) => {
+      // A host's `cond && <Picker/>` hands over false; nothing may render for it.
+      await act(async () => {
+        renderWithProviders(<ChatEmbed slotKey="slot-1" composerControls={value} />)
+      })
+      expect(screen.queryByTestId('chat-embed-composer-controls')).not.toBeInTheDocument()
+    })
+
+    it('draws a 0 inside the composer controls slot, not loose in the row', async () => {
+      await act(async () => {
+        renderWithProviders(<ChatEmbed slotKey="slot-1" composerControls={0} />)
+      })
+      expect(screen.getByTestId('chat-embed-composer-controls')).toHaveTextContent('0')
+    })
+
     it('renders composerControls on the left of the composer row, before the draft and Send', async () => {
       await act(async () => {
         renderWithProviders(

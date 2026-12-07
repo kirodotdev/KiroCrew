@@ -34,7 +34,7 @@ const GRANTED = ['/api/chat', '/api/chat/slots', EMBED_UPLOAD_PATH]
 
 let queryClient: QueryClient
 
-function tree(hide?: readonly ChatEmbedHideKey[]) {
+function tree(hide?: readonly ChatEmbedHideKey[], composerControls?: React.ReactNode) {
   const ctx = {
     api: { get: mockGet, post: mockPost, raw: mockRaw },
     info: { name: 'host', version: '0', permissions: { api: GRANTED, events: [] } },
@@ -45,15 +45,15 @@ function tree(hide?: readonly ChatEmbedHideKey[]) {
   return (
     <QueryClientProvider client={queryClient}>
       <AppSdkContext.Provider value={ctx}>
-        <ChatEmbed slotKey="s1" hide={hide} />
+        <ChatEmbed slotKey="s1" hide={hide} composerControls={composerControls} />
       </AppSdkContext.Provider>
     </QueryClientProvider>
   )
 }
 
-async function mount(hide?: readonly ChatEmbedHideKey[]) {
+async function mount(hide?: readonly ChatEmbedHideKey[], composerControls?: React.ReactNode) {
   let view!: ReturnType<typeof render>
-  await act(async () => { view = render(tree(hide)) })
+  await act(async () => { view = render(tree(hide, composerControls)) })
   await act(async () => { vi.advanceTimersByTime(100) })
   return view
 }
@@ -126,6 +126,21 @@ describe('ChatEmbed hide', () => {
     }
     // The transcript and the editor are never hideable.
     expect(screen.getByLabelText('Chat message')).toBeInTheDocument()
+  })
+
+  it('keeps the host composer controls beside an armed Stop', async () => {
+    await mount(undefined, <button type="button">Mode: Normal</button>)
+    // Running with an empty draft: Stop has taken Send's place.
+    const stop = screen.getByTestId('stop-button-armed')
+    const slot = screen.getByTestId('chat-embed-composer-controls')
+    expect(slot).toContainElement(screen.getByRole('button', { name: 'Mode: Normal' }))
+    expect(slot.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('makes the host composer controls the first item in the row when attach is hidden', async () => {
+    await mount(['attach'], <button type="button">Mode: Normal</button>)
+    const slot = screen.getByTestId('chat-embed-composer-controls')
+    expect(slot.parentElement?.firstElementChild).toBe(slot)
   })
 
   it('keeps Send where Stop would be when stop is hidden', async () => {

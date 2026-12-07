@@ -370,7 +370,7 @@ scrolled out of view, or in a host tab that is not active) reads nothing.
 | `startAtBottom` | `boolean` | `false` | Opens scrolled to the newest row and stays pinned there as rows arrive, until the user scrolls up; shows a jump-to-bottom button while unpinned. Without it the embed opens at the top and smooth-scrolls to each new message. |
 | `onSend` | `(message: string, meta?: ChatEmbedSendMeta) => Promise<unknown> \| void` | none | Replaces `POST /api/chat` as the send path. Use it when the app owns its slots: the generic endpoint creates a missing slot with no app ownership and no project. Every send passes `meta` (`{ sendId?: string; files?: string[]; pastes?: PasteBlock[] }`): `sendId` always, `files` and `pastes` when the send has non-image attachments or a collapsed paste. Forward it as `meta` on your own chat POST (see [Attachments](#attachments) and [Long pastes](#long-pastes)); forwarding `meta.sendId` lets the embed prove a send landed even when `onSend` rejects. While a turn runs, a send through `onSend` is labelled Queue, because the embed cannot know what your endpoint does with it. Without `onSend`, the embed's own send steers or queues as the person's busy-send choice says, so do not set `onSend` only to steer. |
 | `aboveComposer` | `ReactNode` | none | Content placed in normal flow directly above the composer, such as a docked quote bar. |
-| `composerControls` | `ReactNode` | none | Compact controls drawn on the left of the composer row, beside the attach button, where the dashboard composer keeps its approval-mode picker; Send and Stop stay on the right. Use it for a control that acts on the session, such as an approval-mode picker. |
+| `composerControls` | `ReactNode` | none | Host controls drawn on the left of the composer row, after the attach button when it shows; the draft and Send or Stop follow, so Shift+Tab from the draft reaches them. Use it for a control that acts on the session, such as an approval-mode picker, and pass a compact variant: the slot takes at most half the row and scrolls sideways past that. A host before `APP_SDK_LEVEL` 64 ignores it, so feature-detect on the level and fall back (for example to `aboveComposer`) (level 64). |
 | `composerMaxHeight` | `number` (px) | `240` | Cap for the composer's auto-grow (see below). |
 | `onFileOpen` | `(path: string, opts?: { line?: number; endLine?: number }) => void` | none | Opens a file the transcript names; without it the tool-row file chip is hidden and path links stay plain (see below). |
 | `onArtifactOpen` | `(slug: string) => void` | none | Opens a saved artifact from a link in a reply; without it artifact links follow their href. |
@@ -4130,7 +4130,8 @@ on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path
 `aws_executable`, and level 61 adds the backend SDK's names for the classes the
 [AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
 backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
-[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
+and level 64 adds `ChatEmbed`'s `composerControls`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

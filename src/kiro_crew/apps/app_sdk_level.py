@@ -380,6 +380,9 @@ only); an agent that is not the app's own, an add the worker cannot carry exactl
 add that would grant anything (an approval, or a setting that lets a tool run without a
 prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
 and no context seam.
+
+Level 64 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
+embed's composer row. The backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 63
+APP_SDK_LEVEL = 64
