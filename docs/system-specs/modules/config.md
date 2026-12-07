@@ -4122,6 +4122,7 @@ class SkillsConfig:
     max_triggered: int = 0         # max skills loaded per message (>=0)
     lazy_load: bool = True         # true (default) = bounded usage-ranked index with paths and a families line; false = short eight-name skill_search entry; neither expands background admission
     # ... auto_create_from_sessions / auto_refine_on_deviation / extra_paths
+    team_lead_extra_skills: list[str] = []  # catalog keys _install_team_lead_agent maps after its prompt's own (map_prompt_skills); non-strings dropped at load, keys that leave skills_dir() or hold a glob character skipped at install; no _EDITABLE_CONFIG entry, so no card or Settings control writes it
 
 @dataclass
 class BrowserConfig:               # config/sections_browser.py; Settings -> Browser writes it via PATCH /api/config/kirocrew

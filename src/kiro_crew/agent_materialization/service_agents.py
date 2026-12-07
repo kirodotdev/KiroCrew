@@ -823,6 +823,31 @@ def _names_work_server(ref: str) -> bool:
     return ref == "@kirocrew-work" or ref.startswith("@kirocrew-work/")
 
 
+def _team_lead_extra_skill_keys() -> list[str]:
+    """``skills.team_lead_extra_skills``, keeping only keys that name one skill.
+
+    A config that cannot be read answers ``[]``: the lead is installed with the
+    skills its own prompt names, and the boot goes on.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        keys = KiroCrewConfig.load().skills.team_lead_extra_skills
+    except Exception:
+        agent_mod.logger.warning(
+            "Could not read skills.team_lead_extra_skills; the team lead gets no extra skills",
+            exc_info=True,
+        )
+        return []
+    kept = [key for key in keys if skill_resources.is_catalog_key(key)]
+    if len(kept) != len(keys):
+        agent_mod.logger.warning(
+            "skills.team_lead_extra_skills: skipped %d key(s) that are not one skill under the skills directory",
+            len(keys) - len(kept),
+        )
+    return kept
+
+
 def _install_team_lead_agent() -> None:
     """Generate and install the kirocrew-team-lead agent config.
 
@@ -838,8 +863,10 @@ def _install_team_lead_agent() -> None:
     Rewritten on every boot, like ``kirocrew-research`` and ``kirocrew-knowledge``:
     a spec this installer wrote is replaced in place with no ceremony -- no ownership
     digest, no refusal and no start gate, which is the whole point of the overwrite
-    design. An operator who wants a lead with different rules copies it to a different
-    agent name.
+    design. An operator adds skills to the lead with ``skills.team_lead_extra_skills``
+    (:func:`_team_lead_extra_skill_keys`), because a ``skill://`` entry edited into
+    the file is gone after the next boot. An operator who wants a lead with different
+    rules copies it to a different agent name.
     """
     config = _without_guide_server(agent_mod.build_agent_config())
     config["name"] = "kirocrew-team-lead"
@@ -863,6 +890,9 @@ def _install_team_lead_agent() -> None:
     skill_resources.map_prompt_skills(
         config, "team-lead", "goal-conductor", "dashboard", *skill_resources.WIDGET_POINTER_SKILLS
     )
+    # Then the keys the operator named for the lead, which this file would otherwise
+    # drop on every boot.
+    skill_resources.map_prompt_skills(config, *_team_lead_extra_skill_keys())
     # Conductor mode chats run on this spec: expose the edition servers it mounts, as the
     # default spec does, with every call still behind the approval prompt.
     _register_edition_refs(config)

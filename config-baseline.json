@@ -4658,6 +4658,7 @@
         "generate_scripts": true,
         "judge_model": "auto",
         "extra_paths": [],
+        "team_lead_extra_skills": [],
         "project_skills_enabled": true
       }
     },
@@ -4859,6 +4860,34 @@
     },
     {
       "path": "skills.extra_paths.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "skills.team_lead_extra_skills",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Team Lead Extra Skills",
+      "help": "Skill catalog keys (for example coder or kirocrew-dev/babysit) added to the kirocrew-team-lead agent. They are merged into its spec at gateway start, after the skills its own prompt names, so the lead can find, match and read them. A key whose skill is not installed maps nothing. skills.max_triggered still caps how many skills match per turn, so a long list crowds the matches.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "skills.team_lead_extra_skills.*",
       "kind": "core",
       "type": "string",
       "required": false,

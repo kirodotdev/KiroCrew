@@ -517,6 +517,9 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
         generate_scripts=section.read("generate_scripts", _safe_bool),
         judge_model=str(section.get("judge_model") or section.default("judge_model")),
         extra_paths=[p for p in _safe_list(section.get("extra_paths")) if isinstance(p, str)],
+        team_lead_extra_skills=[
+            k for k in _safe_list(section.get("team_lead_extra_skills")) if isinstance(k, str)
+        ],
         # Security off-switch: malformed values must not become truthy
         # through Python coercion (for example, the string "false").
         project_skills_enabled=section.get("project_skills_enabled") is True,

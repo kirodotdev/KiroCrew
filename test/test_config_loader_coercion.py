@@ -175,6 +175,19 @@ class TestMalformedConfigValuesNeverCrashLoad:
         assert _load_from_dict({"skills": {"extra_paths": 5}}).skills.extra_paths == []
         assert _load_from_dict({"skills": {"extra_paths": ["/a", 9]}}).skills.extra_paths == ["/a"]
 
+    def test_team_lead_extra_skills_keeps_only_strings(self):
+        def load(value: object) -> list[str]:
+            return _load_from_dict(
+                {"skills": {"team_lead_extra_skills": value}}
+            ).skills.team_lead_extra_skills
+
+        assert load(5) == []
+        assert load(["coder", 9, None, {"k": 1}, "kirocrew-dev/babysit"]) == [
+            "coder",
+            "kirocrew-dev/babysit",
+        ]
+        assert _load_from_dict({}).skills.team_lead_extra_skills == []
+
 
 class TestSlackAllowedUsersLoad:
     """slack.allowed_users load-time validation and coercion.

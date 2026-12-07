@@ -1467,6 +1467,18 @@ class SkillsConfig:
             "warning naming the target is logged.",
         ),
     )
+    team_lead_extra_skills: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Team Lead Extra Skills",
+            "Skill catalog keys (for example coder or kirocrew-dev/babysit) "
+            "added to the kirocrew-team-lead agent. They are merged into its "
+            "spec at gateway start, after the skills its own prompt names, so the "
+            "lead can find, match and read them. A key whose skill is not "
+            "installed maps nothing. skills.max_triggered still caps how many "
+            "skills match per turn, so a long list crowds the matches.",
+        ),
+    )
     project_skills_enabled: bool = field(
         default=True,
         metadata=_meta(

@@ -184,6 +184,8 @@ Resolution rules:
 | custom | none | none — the agent brings its own |
 | custom | mapped | only the mapped skills |
 
+The built-in agents are rewritten at every gateway start, so a skill added to one of them in the editor is gone after a restart. The team lead has a setting for this: list the skill keys in `skills.team_lead_extra_skills`, for example `kirocrew config set skills.team_lead_extra_skills '["coder", "kirocrew-dev/babysit"]'`. They are mapped after the skills the lead's own prompt names, from the next gateway start. A key whose skill is not installed maps nothing, a key that would leave the skills folder (absolute, `..`, a backslash) or that holds a glob character (`*`, `?`, `[`) is skipped, and `skills.max_triggered` still caps how many skills match per turn.
+
 `file://` resources (steering globs) are never touched by the editor, and hand-authored `skill://` entries the editor cannot express — wildcards like `skill://~/.kiro/skills/*/SKILL.md`, or paths outside the known skill roots — are listed read-only and preserved across edits.
 
 What the Skills section shows:

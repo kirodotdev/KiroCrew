@@ -17,7 +17,9 @@ relocated home.
 
 Each installer declares the keys ITS OWN prompt names, and nothing more: a mapping
 is also the agent's search scope, so a key no prompt names is surface the charter
-cannot account for.
+cannot account for. The one addition is a key the operator names for that agent in
+config (``skills.team_lead_extra_skills``): the operator chose it, so it is accounted
+for, and nothing else widens the scope.
 """
 
 from __future__ import annotations
@@ -59,6 +61,23 @@ def prompt_skill_uris(*keys: str) -> list[str]:
             skill_uri_for_path(base.joinpath(*PurePosixPath(key).parts) / "SKILL.md")
             for key in keys
         )
+    )
+
+
+def is_catalog_key(key: str) -> bool:
+    """Whether *key* names exactly one skill under the skills root.
+
+    For a key read from config rather than written in code: an absolute key, a
+    ``.``/``..``/empty component, a backslash or a drive colon would make
+    :func:`prompt_skill_uris` join a path outside :func:`skills_dir`, and a glob
+    character (``*``, ``?``, ``[``) would map every skill the pattern matches,
+    because ``skill://`` resources are matched with ``fnmatch``.
+    """
+    parts = key.split("/")
+    return (
+        bool(key)
+        and not any(c in key for c in "\\:*?[")
+        and all(part not in ("", ".", "..") for part in parts)
     )
 
 

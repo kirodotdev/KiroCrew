@@ -23,6 +23,7 @@ mapping is what makes the pages reachable at all; it does not change the size.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path, PurePosixPath
 
@@ -41,6 +42,7 @@ from kiro_crew.agent_materialization import (
     skill_resources,
     worker_agent,
 )
+from kiro_crew.config import loader
 from kiro_crew.context import _skills_injection_plan
 from kiro_crew.skills import SKILL_READ_CAPACITY, SkillsLoader
 
@@ -295,3 +297,93 @@ class TestTheMappingIsMergedAndNotOverwritten:
         config: dict = {"resources": "skill://not-a-list/SKILL.md"}
         skill_resources.map_prompt_skills(config, "dashboard")
         assert config["resources"] == list(skill_resources.prompt_skill_uris("dashboard"))
+
+
+class TestTheOperatorAddsSkillsToTheTeamLead:
+    """``skills.team_lead_extra_skills`` is the one key outside a prompt that maps a skill
+    onto a built-in spec: the lead's file is rewritten on every boot, so a mapping added
+    to the file by hand would not survive."""
+
+    _LEAD = "kirocrew-team-lead"
+
+    @staticmethod
+    def _configure(monkeypatch: pytest.MonkeyPatch, load: object) -> None:
+        monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(load))
+
+    @pytest.fixture(autouse=True)
+    def _fresh_config_cache(self):
+        loader._invalidate_config_cache()
+        yield
+        loader._invalidate_config_cache()
+
+    @staticmethod
+    def _with_keys(keys: list[str]) -> None:
+        """Through the real ``config.json`` under the per-test ``KIROCREW_HOME`` pin, so
+        the loader's own parsing is what the installer reads."""
+        home = Path(os.environ["KIROCREW_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.json").write_text(
+            json.dumps({"skills": {"team_lead_extra_skills": keys}}), encoding="utf-8"
+        )
+        loader._invalidate_config_cache()
+
+    def test_the_named_keys_follow_the_prompts_own_once_each(self, rig: _Rig) -> None:
+        """A key the prompt already names, or one listed twice, is mapped once and keeps
+        the prompt's place."""
+        self._with_keys(["coder", "team-lead", "kirocrew-dev/babysit", "coder"])
+
+        spec = rig.install(self._LEAD)
+
+        assert skill_resource_uris(spec) == [
+            *skill_resources.prompt_skill_uris(*AGENTS[self._LEAD][1]),
+            *skill_resources.prompt_skill_uris("coder", "kirocrew-dev/babysit"),
+        ]
+
+    def test_an_empty_list_writes_only_the_prompts_own(self, rig: _Rig) -> None:
+        self._with_keys([])
+
+        spec = rig.install(self._LEAD)
+
+        assert skill_resource_uris(spec) == skill_resources.prompt_skill_uris(
+            *AGENTS[self._LEAD][1]
+        )
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "../outside",
+            "/etc/x",
+            "a//b",
+            "a/./b",
+            "a\\..\\b",
+            "C:/x",
+            "",
+            "*",
+            "kirocrew-dev/*",
+            "c?der",
+            "[a-z]*",
+        ],
+    )
+    def test_a_key_that_is_not_exactly_one_skill_is_skipped(self, key: str, rig: _Rig) -> None:
+        self._with_keys([key, "coder"])
+
+        spec = rig.install(self._LEAD)
+
+        assert skill_resource_uris(spec) == [
+            *skill_resources.prompt_skill_uris(*AGENTS[self._LEAD][1]),
+            *skill_resources.prompt_skill_uris("coder"),
+        ]
+
+    def test_a_config_that_cannot_be_read_still_installs_the_lead(
+        self, rig: _Rig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broken() -> object:
+            raise OSError("config.json unreadable")
+
+        self._configure(monkeypatch, broken)
+
+        spec = rig.install(self._LEAD)
+
+        assert skill_resource_uris(spec) == skill_resources.prompt_skill_uris(
+            *AGENTS[self._LEAD][1]
+        )
