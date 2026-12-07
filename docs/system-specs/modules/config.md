@@ -3863,8 +3863,9 @@ count is kept per SHA-256 digest of the key for at most `INIT_DEADLINE_REAP_KEYS
 (256) keys, the key reaped longest ago forgotten first);
 `host_budget_max_procs` / `host_budget_max_rss_mb` / `host_budget_max_fds` (all
 0) cap what the host budget admits across pooled, private and fallback
-backends, where `0` means derive from the available-memory sample the gateway
-takes at spawn and the daemon's descriptor soft limit (processes never below
+backends, where `0` means derive processes from the memory the gateway reads at
+spawn (host total RAM, clamped to a container memory limit when one is set; 150 MB
+per backend) and descriptors from the daemon's soft limit (processes never below
 `max_backends`; memory left unbounded). The loader clamps them (floor ≥ 1,
 ceiling ≥ floor, budgets ≥ 0). Semantics and the wire protocol they govern:
 [`docs/architecture/mcp.md`](../../architecture/mcp.md#admission-before-allocation).
