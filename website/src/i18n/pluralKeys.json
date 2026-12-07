@@ -504,5 +504,15 @@
   "pages.overview.memoryGraphTab.build_title",
   "memoryPage.copy_to_title",
   "memoryPage.copy_failed_rows",
-  "memoryPage.copy_unchecked_rows"
+  "memoryPage.copy_unchecked_rows",
+  "components.changeCards.title_memory_send",
+  "components.changeCards.memory_received_from",
+  "components.changeCards.memory_received_global",
+  "components.changeCards.send_failed_rows",
+  "components.changeCards.send_undo_stopped",
+  "components.changeCards.send_undo_stopped_unreadable",
+  "components.changeCards.send_undo_stopped_disk_full",
+  "components.changeCards.send_undo_stopped_restored",
+  "components.changeCards.send_undo_stopped_repeated_error",
+  "components.changeCards.send_undo_stopped_provider_active"
 ]
