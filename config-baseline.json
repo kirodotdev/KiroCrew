@@ -6362,7 +6362,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Host Budget: Processes",
-      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from available memory at broker start, never below max_backends.",
+      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from this machine's memory (total RAM, or a container's memory limit when lower) at about 150 MB per backend, never below max_backends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
