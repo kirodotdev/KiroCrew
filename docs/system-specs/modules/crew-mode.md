@@ -3276,7 +3276,10 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `heartbeat_offer` (`accepted` / `declined`), stored as the record's
   `heartbeat_offer` in the same write: a decline means no later goal card shows
   the checkbox, and with the Heartbeat already on there is none either. A
-  Heartbeat accepted and later turned off is offered again. The Heartbeat state
+  Heartbeat accepted and later turned off is offered again. Removing the last
+  goal turns the Heartbeat off and forgets an accepted answer (a decline is
+  kept), so the next goal saved on the Goals tab is offered the Heartbeat
+  again. The Heartbeat state
   is left out of the goal card's compared snapshot (`comparable_state`), since
   its own step is a compare-and-set; a goal card stored before the checkbox has
   no `heartbeat` in its snapshot, offers nothing, and still rebuilds
