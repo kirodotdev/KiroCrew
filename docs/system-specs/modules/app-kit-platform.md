@@ -8469,7 +8469,7 @@ declaration's schema subset cannot say: the exact (method, path) allowlist of th
 a body only on POST and only a JSON object, the decoded body sanitized and then
 redacted before a handler reads it, and the hold of `POST /rotation/arm` for a caller
 whose forwarded `X-Session-Key` is a channel agent's (`channel:...`), refused with 403
-`channel_agent_refused` and audited. An allowed call is answered by the handler the
+(an error code the app defines) and audited. An allowed call is answered by the handler the
 app's own route serves. The core holds
 no row for the tool: no descriptor, handler or `apps`-domain entry, no validation
 schema or allowlist in `validation_parts`, no internal-secret admission of the routes
@@ -8533,6 +8533,11 @@ every call, as the token check re-reads the marker on every request. Only an own
 action writes the marker (`enable_app`, including its "already enabled" branch, and
 `register_external_app`), and every disabling write and uninstall removes it; a marker
 left on a disabled record holds nothing either, because `enabled` is read first.
+The same folder holds each app's sealed `<app>.record.json`, so `host_exec_granted`,
+`grant_host_exec` and `revoke_host_exec` each check the name with `_is_app_name` (a
+kebab-case string, the grammar only, not the reserved names) before building a path: a
+dotted name is no grant (`False`), is not granted (`False`, logged, nothing written),
+and revokes as the no-grant no-op (`True`, nothing removed).
 
 A built-in approves what it ships (`register_builtin_apps`, every start), and an
 adopted copy keeps the record's approved set and its `enabled` flag; the marker is

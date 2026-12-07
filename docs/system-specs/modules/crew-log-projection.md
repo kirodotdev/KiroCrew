@@ -1137,7 +1137,7 @@ decide which unit applies last. A wake enqueued first can be folded on the other
 while this unit is still unordered -- and the `panel` fold takes the newest entry whole, so
 it would serve a retired session's panel as the current one.
 
-**A full queue DROPS and counts (`eager_dropped`), and never waits.** Same posture the
+**A full queue DROPS and counts (`dropped_wakes`), and never waits.** Same posture the
 emitter takes about its own buffer: a slow consumer must cost currency, not turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,

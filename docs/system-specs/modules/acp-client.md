@@ -3569,7 +3569,7 @@ the 0.66.33 bundle with a stdio probe server, and on 0.66.91 from a cold
 process), and on an engine that ignores `_meta.kiro.timeout` a session-level
 element would get KAS's 60 s instead of the default
 `kas_settings_mcp.finish_settings_mcp` gives the block
-(120 s, 300 s for a remote one). A server's own `timeout` below 1000
+(120 s, 300 s for a remote one). A server's own `timeout`, or its `timeoutMs` alias, below 1000
 (`kas_settings_mcp.MIN_MCP_TIMEOUT_MS`) counts as unset on every path that
 reads it (the block, a moved user server, a pooled stub, and a sub-agent
 target's block, which gets kiro-cli's 120 s): KAS reads `timeout`

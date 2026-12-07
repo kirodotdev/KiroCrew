@@ -1,5 +1,7 @@
 # CLI Module
 
+<!-- docs-lint: defines captured_dashboard_chat -->
+
 ## Overview
 
 The CLI module (`kiro_crew/cli.py`) provides the `kirocrew` command using stdlib `argparse`.
