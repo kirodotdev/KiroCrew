@@ -36,7 +36,7 @@ An app reads and acknowledges the notes it pushed, and nothing else, so its page
 
 ### Deep-linking a push back to its notification
 
-`NotificationBus.push` creates `ts` as the note store id. The push response and notification envelope carry it, and the per-note mutation APIs key on it. Producers can link to a note with:
+`NotificationBus.push` creates `ts` as the note store id. The push response and notification envelope carry it, and the per-note mutation APIs key on it. Two pushes that read the same clock instant (a coarse host clock, such as Windows' system clock on Python 3.12, reads one value for a whole timer tick) still get distinct ids: `NotificationBus._next_ts` stamps any reading that has not moved past the last `ts` it minted one microsecond after that `ts`, so deleting or acknowledging one note never changes another. A clock that steps back behind its last reading is stamped as it reads; `test_notification_ts_within_one_clock_tick.py` pins it. Producers can link to a note with:
 
 ```
 /notifications?note=<url-encoded ts>
