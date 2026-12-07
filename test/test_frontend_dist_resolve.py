@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from path_identity import same_path
 
 from conftest import make_dir_link
 from kiro_crew import atomic_write, frontend, platform_compat
@@ -1550,7 +1551,7 @@ def test_an_overlay_removal_that_fails_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _fails_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if same_path(path, served):
             (served / "assets" / "old-1.js").unlink()
             raise OSError(errno.EIO, "Input/output error", str(served / "assets"))
         return real_rmtree(path, *args, **kwargs)
@@ -1579,7 +1580,7 @@ def test_an_overlay_removal_interrupted_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _interrupted_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if same_path(path, served):
             (served / "assets" / "old-1.js").unlink()
             raise KeyboardInterrupt
         return real_rmtree(path, *args, **kwargs)

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import skills as S
 from kiro_crew.skills import AutoSkillProvenance, PendingApprovalRefused, SkillsLoader
@@ -188,7 +189,7 @@ def test_consumed_hook_not_fired_when_update_cleanup_leaves_candidate(loader, mo
     real_rmtree = shutil.rmtree
 
     def _locked_rmtree(path, *args, **kwargs):
-        if Path(path) == pending_dir and kwargs.get("ignore_errors"):
+        if same_path(path, pending_dir) and kwargs.get("ignore_errors"):
             return  # swallow, like rmtree with a locked file inside
         return real_rmtree(path, *args, **kwargs)
 
