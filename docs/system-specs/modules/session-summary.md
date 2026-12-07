@@ -331,6 +331,13 @@ retry, and a user correction is the highest-value signal per character in the fi
 
 ## Endpoint
 
+The conductor mode Board's Status view reads the same GET for its root chat, never
+the POST, so it starts no generation. It uses a current (not stale) summary in two
+places: the Recap's descriptive line when no live state could contradict it, and
+one line counting the open items (`collectTriage`, every one) with a button that
+opens the Summary tab. It draws none of the items themselves (crew-mode.md, *What is
+left beyond the milestones*).
+
 With the dashboard preview flag on, the Sessions three-dot menu also opens `/session-dashboards`: a read-only
 summary gallery alongside each session's model-authored Dynamic Dashboards.
 The gallery cards the sessions that have a CARD to show, by `canCarryCard` — not

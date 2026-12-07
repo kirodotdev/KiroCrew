@@ -14,7 +14,7 @@ import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, useCrewPanelView } from './cr
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
 import { api } from '../../../api/client'
 import type { CrewWorker, ConductorModeRun } from '../../../types'
-import type { SessionSummary } from '../../../types/sessionSummary'
+import { collectTriage, type SessionSummary } from '../../../types/sessionSummary'
 import { timedPoll, usePollRule } from '../../../lib/pollRule'
 import { crewBoardQueryKey, CREW_BOARD_GC_MS, CREW_BOARD_POLL_MS, type WorkBoardItem, type WorkBoardResponse, type WorkDiscussion } from '../../../api/crewBoard'
 import { artifactEntries } from '../../crewBoardRows'
@@ -40,6 +40,8 @@ import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
 import { turnRunning } from '../sessionLane'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
+import { parkedEntries, upcomingPlanSteps } from '../../../lib/conductorModeGoal'
+import { openPanelView } from '../../../hooks/usePanelTabs'
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
 
@@ -64,6 +66,13 @@ export function leadTurnRunning(slots: readonly { key: string; running?: boolean
 
 function joinNames(names: string[]): string {
   return fmtList(names)
+}
+
+/** The recap with no milestone yet: the crew's sentence, then the Plan's upcoming
+ *  steps as a sentence of their own, so a new goal's plan is not left out. */
+export function crewRecapWithPlan(c: ConductorModeCounts, waitingNames: string[], hasQuestion: boolean, planned = 0): string {
+  const recap = conductorModeRecap(c, waitingNames, hasQuestion)
+  return planned > 0 ? i18nT('components.crewMode.conductor_mode_recap_with_planned', { recap, count: planned }) : recap
 }
 
 /** The recap: ONE plain sentence from the counts and the names that wait. */
@@ -97,8 +106,9 @@ export function summaryRecap(summary: SessionSummary | undefined, milestoneTitle
 
 const BOOKKEEPING = /\b(task limit|open-task|tasks used|cap|ledger|item id|session|dispatch|worker|round|retry|try|timed out|approval|auto-nudge|monitor|patrol)\b/i
 
-/** The milestone sentence: "4 of 8 done; A and B wait on you; C is stuck; E has gone quiet; D is running." */
-export function milestoneSentence(done: number, total: number, waiting: string[], running: string[], stuck: string[] = [], quiet: string[] = []): string {
+/** The milestone sentence: "4 of 8 done; A and B wait on you; C is stuck; E has gone quiet; 1 running; next 3 planned."
+ *  `planned` counts the Plan's upcoming steps, work with no milestone yet. */
+export function milestoneSentence(done: number, total: number, waiting: string[], running: string[], stuck: string[] = [], quiet: string[] = [], planned = 0): string {
   if (total === 0) return i18nT('components.crewMode.conductor_mode_recap_empty')
   const parts = [i18nT('components.crewMode.conductor_mode_recap_head', { done, total })]
   if (waiting.length) parts.push(i18nT(waiting.length === 1 ? 'components.crewMode.conductor_mode_recap_wait_one' : 'components.crewMode.conductor_mode_recap_wait', { names: joinNames(waiting) }))
@@ -106,6 +116,7 @@ export function milestoneSentence(done: number, total: number, waiting: string[]
   if (quiet.length) parts.push(i18nT(quiet.length === 1 ? 'components.crewMode.conductor_mode_recap_gone_quiet_one' : 'components.crewMode.conductor_mode_recap_gone_quiet_many', { names: joinNames(quiet) }))
   // Running milestones are listed right above the Recap, so it counts them, never repeats their titles.
   if (running.length) parts.push(i18nT('components.crewMode.conductor_mode_row_count_running', { count: running.length }))
+  if (planned > 0) parts.push(i18nT('components.crewMode.conductor_mode_recap_planned', { count: planned }))
   return `${parts.join('; ')}.`
 }
 
@@ -272,9 +283,10 @@ export function goalSentence(text: string): string {
 }
 
 /** The goal's own "Done when ..." sentence and where it starts, or null. It ends at
- *  a sentence end, never inside a number ("0.63 s"), or where the Plan begins. */
+ *  a sentence end, never inside a number ("0.63 s"), or where the next part
+ *  (Outcome, Plan, Parked or Changed) begins. */
 export function goalDoneWhen(text: string): { at: number; what: string } | null {
-  const m = text.match(/\bdone when:?\s*(.+?)(?:[.。](?=\s|$)|(?=\s*\b(?:plan|changed)\s*:)|$)/i)
+  const m = text.match(/\bdone when:?\s*(.+?)(?:[.。](?=\s|$)|(?=\s*\b(?:outcome|plan|parked|changed)\s*:)|$)/i)
   return m ? { at: m.index ?? 0, what: m[1].trim() } : null
 }
 
@@ -974,6 +986,15 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const scope = goalScope(goalText)
   // The raw goal: its Changed entries may be one per line, which collapsing would lose.
   const changed = latestChange(board.data?.conductor?.goal || '')
+  // What is left that Milestones cannot show: the Plan's steps with no item on
+  // the board yet, and what the conductor set aside. Read from the raw goal, whose
+  // line breaks separate the entries.
+  const upcoming = upcomingPlanSteps(board.data?.conductor?.goal || '', items.map(i => i.item_id))
+  const savedForLater = parkedEntries(board.data?.conductor?.goal || '')
+  // Summary's open items, as a count that points at the Summary tab: model
+  // inferences from the chat, so the Board shows no rows of them beside its live state.
+  // Only while the main chat is on screen: the tab it opens is that chat's Summary.
+  const summaryOpen = (!viewing || viewing === root) && summary.data?.enabled && !summary.data.stale ? collectTriage(summary.data.intents ?? [], Number.POSITIVE_INFINITY).length : 0
   const now = Date.now()
   // Which ledger item each pending approval belongs to: the crew list's own join.
   const approvalByItem = new Map<string, string>()
@@ -1059,8 +1080,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   ])]
   if (questionCount > 0) recapWaiting.push(i18nT('components.crewMode.conductor_mode_recap_main_chat'))
   const factsRecap = items.length
-    ? milestoneSentence(msDone, items.length, recapWaiting, milestones.filter(m => m.state === 'running' || m.state === 'discussing').map(m => m.item.title), milestones.filter(m => m.state === 'stuck').map(m => m.item.title), milestones.filter(m => m.state === 'quiet').map(m => m.item.title))
-    : conductorModeRecap(c, [...waitingNames, ...(rootApprovalName ? [rootApprovalName] : [])], questionCount > 0)
+    ? milestoneSentence(msDone, items.length, recapWaiting, milestones.filter(m => m.state === 'running' || m.state === 'discussing').map(m => m.item.title), milestones.filter(m => m.state === 'stuck').map(m => m.item.title), milestones.filter(m => m.state === 'quiet').map(m => m.item.title), upcoming.length)
+    : crewRecapWithPlan(c, [...waitingNames, ...(rootApprovalName ? [rootApprovalName] : [])], questionCount > 0, upcoming.length)
   // Cached prose supplies context only when there is no live state to contradict.
   const recap = recapWaiting.length || working || stuck || quiet || runState === 'working'
     ? factsRecap
@@ -1154,12 +1175,44 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
               </p>
             )}
           </section>
+          {/* Upcoming from plan: the goal's Plan steps that have no milestone yet. */}
+          {upcoming.length > 0 && (
+            <section data-testid="conductor-mode-upcoming" className="space-y-1">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{`${i18nT('components.crewMode.conductor_mode_upcoming')} · ${upcoming.length}`}</h3>
+              <ol className="divide-y divide-border">
+                {upcoming.map((step, i) => (
+                  <li key={i} className="flex items-start gap-2.5 py-1.5 text-[13px] text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-upcoming-step">
+                    <span aria-hidden="true" className="mt-[5px] shrink-0 w-2 h-2 rounded-full border border-muted" />
+                    <span className="flex-1 min-w-0">{step}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {/* Summary's open items, as one line pointing at its tab. */}
+          {summaryOpen > 0 && (
+            <p className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] text-text" data-testid="conductor-mode-summary-open">
+              <span>{i18nT('components.crewMode.conductor_mode_summary_open_items', { count: summaryOpen })}</span>
+              <button type="button" onClick={() => openPanelView(root, 'summary')} data-testid="conductor-mode-open-summary" className="conductor-mode-accent hover:underline">{i18nT('components.crewMode.conductor_mode_open_summary')}</button>
+            </p>
+          )}
           {/* (4) Recap: live facts, else descriptive session context. */}
           <section data-testid="conductor-mode-recap-section" className="space-y-0.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_recap_title')}</h3>
             <p className="text-[13px] leading-snug text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-recap">{recap}</p>
             {summary.isError && !isNotFoundError(summary.error) && <ErrorNotice variant="inline" message={errMessage(summary.error) || i18nT('components.errorBoundary.something_went_wrong')} askAgent />}
           </section>
+          {/* Saved for later: the goal's Parked part, outside what "done" needs. Last,
+              because it is not work that is left. */}
+          {savedForLater.length > 0 && (
+            <section data-testid="conductor-mode-saved-for-later" className="space-y-1">
+              <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{`${i18nT('components.crewMode.conductor_mode_saved_for_later')} · ${savedForLater.length}`}</h3>
+              <p className="text-[11px] text-muted">{i18nT('components.crewMode.conductor_mode_saved_for_later_hint')}</p>
+              <ul className="divide-y divide-border">
+                {savedForLater.map((entry, i) => <li key={i} className="py-1.5 text-[13px] text-muted [overflow-wrap:anywhere]" data-testid="conductor-mode-saved-entry">{entry}</li>)}
+              </ul>
+            </section>
+          )}
         </div>
       ) : (
         <div className="relative flex-1 min-h-0 flex flex-col">

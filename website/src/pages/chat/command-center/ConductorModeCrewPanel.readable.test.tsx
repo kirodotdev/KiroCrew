@@ -113,6 +113,7 @@ describe('Conductor mode Status on a long run', () => {
 
   it('counts running milestones in the Recap instead of repeating their titles', async () => {
     await renderPanel(GOAL)
-    expect(screen.getByTestId('conductor-mode-recap')).toHaveTextContent(/^2 of 3 done; 1 running\.$/)
+    // The goal's one Plan step names no item, so it is counted as planned, last.
+    expect(screen.getByTestId('conductor-mode-recap')).toHaveTextContent(/^2 of 3 done; 1 running; next 1 planned\.$/)
   })
 })
