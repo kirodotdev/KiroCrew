@@ -302,6 +302,10 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         *getattr(old, "kas_launch_snapshots", []),
         *getattr(new_handle, "kas_launch_snapshots", []),
     ]
+    # The same session: what the engine held before the reload it still holds.
+    new_handle.holds_engine_state = bool(
+        getattr(old, "holds_engine_state", True) or getattr(new_handle, "holds_engine_state", True)
+    )
     self._handle = new_handle
     self._rewatch_agent_turns()
     self._install_mcp_consent_hook()
