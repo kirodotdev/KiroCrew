@@ -46,13 +46,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.context")
 
 
-def _load_memo():
-    """The config memo module, imported at call time (owners import no package module)."""
-    from kiro_crew.config import load_memo
-
-    return load_memo
-
-
 #: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
 #: while the session's Computer Use reading is off (no ``kirocrew-computer``
 #: server was mounted), so the trigger path neither matches nor offers it then.
@@ -767,10 +760,10 @@ def build_message(
         if not reinject_on_resume and ctx._response_preferences_apply(
             session_key or "", runtime_source
         ):
+            from kiro_crew.config import load_memo
+
             _prefs = ctx._build_response_preferences_section(
-                _load_memo().memoized(
-                    "context.turn_response_preferences", ctx.KiroCrewConfig.load, lambda c: c
-                ),
+                load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
                 soul_voice=_soul_voice(),
             )
             if _prefs:
@@ -815,10 +808,10 @@ def build_message(
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):
+        from kiro_crew.config import load_memo
+
         _lang = _sections.reply_language_refresh(
-            _load_memo().memoized(
-                "context.turn_reply_language", ctx.KiroCrewConfig.load, lambda c: c
-            )
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         )
         if _lang:
             parts.append(_lang)
