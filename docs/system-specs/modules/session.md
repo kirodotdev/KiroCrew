@@ -1330,7 +1330,11 @@ to the conversation the next workflow reuse ends.
   rather than writing the entry again with a later due time.
 - **Entry first.** Before the close is sent, `released_sessions.schedule` writes
   `released-sessions/<session id>.json` under the data home: the session, its backend and
-  when its record is due. A gateway that exits between the two leaves an entry the next
+  when its record is due, and optionally the `owner` transcript key it belongs to, which
+  `released_sessions.expedite` makes due at once when that transcript is deleted. Two
+  other writers schedule a persistent KAS session's delete, whose teardown keeps the
+  record (`kas_record_retirement`, #48691): a stateless cron run, owned by its run key;
+  and a persistent cron job's session once the reset after its run ended it, due now. A gateway that exits between the two leaves an entry the next
   gateway's sweep finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
   runs `released_sessions.sweep`) deletes the due records through the shared `_bg`

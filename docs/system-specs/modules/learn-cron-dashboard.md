@@ -808,7 +808,7 @@ the reaper's hourly
 `cron_service.run_residue.prune_stale_run_transcripts` (first pass 5 minutes after
 start, and 5 minutes after a pass that filled its cap; every pass, an empty one
 too, logs one INFO line with the removed and scanned counts and the sessions
-folder), unless a run still holds
+folder; on KAS the run's engine-side session record goes with the transcript: the run registers its session when it claims it, in `_acquire_with_model_fallback` through `kas_record_retirement.note_stateless_run_session`, as a `released_sessions` entry owned by the run key and due 8 days later, and the prune makes the entries of the runs it removed due now, `released_sessions.expedite`; a persistent job's session, which its `cron:<id>` key never resumes, is scheduled for delete due now when `_cron_end_run_session`, or `_reset_cron_parent_when_idle` after the last sub-agent, resets it and the reset answers that it ended the session, through `kas_record_retirement.reset_cron_session`, unless a live session still serves the id), unless a run still holds
 the key or it is pinned; an untagged transcript with any row, such as a durable
 sequence step's, and a `new_chat_per_run` run's that got a tab and was re-tagged
 `tab`, are retained; builds before the tag wrote one metadata-only file per fire,
