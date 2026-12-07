@@ -779,6 +779,14 @@ _PIN_REFUSALS = {
         "Use the id the Memory page or memory_recall shows."
     ),
     "not_pinned": "That memory is not pinned. List the pins with op=list.",
+    "not_your_worker": (
+        "Refused: chat must be a chat this chat started with session_create, using the "
+        "same memory."
+    ),
+    "pinned_by_starter": (
+        "Refused: the chat that started this one pinned that memory. Only that chat can "
+        "unpin it, or you on a turn the person sent asking you to."
+    ),
     "not_saved": (
         "Nothing changed: the chat's saved transcript could not be updated (it may have "
         "been deleted, or another change landed first). Try again."
@@ -825,7 +833,13 @@ def _pin_answer(op: Any, d: dict[str, Any]) -> str:
         return listed + ("\n\n" + upkeep if upkeep else "")
     if d.get("outcome") == "pinned":
         before = "Already saved, so nothing new was saved. " if d.get("existing") else ""
-        return f"{before}Pinned {d.get('kind')} {d.get('id')}."
+        after = (
+            " Your pins on that chat no longer all fit what one block sends; unpin the "
+            "ones it no longer needs."
+            if d.get("fits") is False
+            else ""
+        )
+        return f"{before}Pinned {d.get('kind')} {d.get('id')}.{after}"
     return "Unpinned."
 
 
@@ -921,6 +935,12 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
     if err:
         return err
     op = args.get("op")
+    if "chat" in args and op == "remember_and_pin":
+        # Refused before any save: the content would land in this chat, not the other.
+        return (
+            "Error: remember_and_pin does not take chat. Save the memory in this chat, "
+            "then pin it on the other chat with op=pin."
+        )
     if op == "remember_and_pin":
         _gov_mem = mcp_core._vet_memory_writes_governance(sk, "pinned_memory")
         if _gov_mem:
@@ -943,7 +963,7 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
                     f"characters a lesson holds. {answer}"
                 )
             return answer
-    payload = {k: args[k] for k in ("op", "kind", "id", "content") if k in args}
+    payload = {k: args[k] for k in ("op", "kind", "id", "content", "chat") if k in args}
     return _pin_answer(op, mcp_core._post("/api/pinned-memory", payload, session_key=sk))
 
 
