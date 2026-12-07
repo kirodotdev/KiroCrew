@@ -1802,15 +1802,35 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     lowered), it refuses the line rather than read on with the written-case option
     words dropped. The top frame pairs by position when its words agree once
     lowered, since its source text can differ only through the pre-walk's
-    lowercase-only rewrites (`VERSION=1; echo $VERSION`). Like the floor's other
+    lowercase-only rewrites (`VERSION=1; echo $VERSION`). That difference also
+    makes the written text the shorter one: it holds `$OUT` where the lowered text
+    holds the value, when the name or the value has upper case. The walk keeps a
+    payload only while it is shorter than the text it came from, and a payload
+    built from the words (an `xargs` rebuild, a script in one expanded word) holds
+    the value either way, so on the written text alone it can fail that test where
+    it passes on the lowered text. When the written walk then has a different
+    frame count from the lowered one, the floor walks the typed line again,
+    waiving the length test for a payload whose lowered text is one of the lowered
+    walk's frame sources (`_shell_payload_walk`'s `kept`, a finite set, so the walk
+    still ends). It reads that second walk only when it keeps every frame of the
+    first written walk and lines up with the lowered walk at every position: each
+    payload frame lowers to the source and words of the lowered frame at its
+    position, and the top frame's words agree once lowered. Lowered frames are
+    distinct, so a walk that lines up gives each of them exactly one written frame,
+    its own. Any other second walk (a different count, a shifted frame, two written
+    spellings of one lowered frame, a frame of the first written walk left out) is
+    dropped, and the first written walk is read as it is read with no second walk.
+    So a local build step (`cd /w; G=<41 characters>; mkdir -p $G; (cd /w/src &&
+    git ls-files -z | xargs -0 -I{} cp --parents {} /w/dst/)`) is allowed whatever
+    the value's length, as it
+    is with 20 characters. Like the floor's other
     fail-closed reads, it refuses only when the input carries a self-dial signal and a frame with no partner could run git
     or tar (the top frame, or a payload frame that names a git/tar word or an
     expansion); otherwise each such frame keeps the lowered reading, so an ordinary
     line of that shape (`echo "a;b"; npm start; cat <<EOF` with an `eof` body line)
-    is allowed. A long value in a same-line variable can also make the two walks
-    disagree, on a line that runs neither git nor tar (`cd /tmp; G=<a long path>;
-    mkdir -p $G; ls | xargs -I{} echo {}`). Before it refuses, the floor therefore
-    asks `argv_floor_git_tar_local_forms._is_known_local_line` about the whole
+    is allowed. When the two walks still disagree (after the second walk above),
+    before it refuses, the floor asks
+    `argv_floor_git_tar_local_forms._is_known_local_line` about the whole
     typed line, and does not refuse for the disagreement when EVERY command of it is
     one of a few fixed local file-operation forms: `cd <path>`, `NAME=<path>` on its
     own, `mkdir [-p] <path>...`, `touch <path>...`, and `ls [<path>...] | xargs
@@ -1821,13 +1841,11 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     reader: a quote, a `:`, a substitution, `&&`, a group, a redirection, an option
     word, any other program, an empty command before a `;`, or a name that changes
     how the shell finds or loads a command (`PATH`, `IFS`) leaves the line
-    unrecognised, and it keeps the refusal. Known limit: an
-    ordinary line with one more program in it is outside the forms, so a long value
-    still gets it refused (a build step that lists files with `git ls-files -z |
-    xargs -0 -I{} cp --parents {} <dir>/`, for one). Payloads that differ only in case (`bash -c 'git log
+    unrecognised, and it keeps the refusal. Payloads that differ only in case (`bash -c 'git log
     --format=%H' && bash -c 'git log --format=%h'`) are one lowered frame but two
-    written ones; that is not a disagreement, so the floor reads the lowered frame
-    once per written spelling and every spelling's option words are read. Identical
+    written ones; when the frame counts differ that is not a disagreement, so the
+    floor reads the lowered frame once per written spelling and every spelling's
+    option words are read. Identical
     inherited environments are read and propagated once, in first-seen order;
     distinct names, value lists, value order and case remain separate readings.
     A per-read signature set for each payload deduplicates only incoming launch
