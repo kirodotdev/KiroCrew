@@ -533,7 +533,7 @@ actions group clips from the leading edge.
 
 **Overview status cards.** `registerOverviewStatCards([{ id, order?, component }])`
 adds a self-contained `StatCard` (owning its own query and state, like the core
-`TunnelStatus`) to the Settings Overview grid, after the core cards, in ascending
+`TunnelStatus`) to the status grid on Settings > About, after the core cards, in ascending
 `order`. Each receives a `delay` prop for the grid's stagger animation.
 
 **Feature Preview rows.** `registerFeaturePreviewRows([{ id, component }])` adds a

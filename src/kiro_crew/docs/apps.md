@@ -20,7 +20,7 @@ Two main pages, one set of data:
 | **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. |
 | **Library** | `/apps/library` | Your installed apps as an icon grid: enabled apps first, disabled ones in their own section below. Click a tile to open the app; its ⋯ menu holds the actions that apply to it in its current state. |
 | Detail | `/apps/detail/:name` | One app's description, screenshots, highlights, publisher and version. On the desktop app, another program can open it with `kirocrew://apps/detail/<name>`; the link shows the page and nothing more. |
-| Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**. |
+| Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**; below it, enabled apps with permissions waiting for approval. |
 | Migration | `/apps/migrate/:name` | Guidance for an app that used to ship inside the package and no longer does. |
 
 Discover's shelf comes from the published catalog at `apps.crew.kiro.dev`, cached for
@@ -111,6 +111,11 @@ An app can also declare command-line tools it wants on your `PATH` — `gh` or
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 
+Rather than finding `gh` on your `PATH`, an app can have the gateway run a fixed list
+of `gh` commands for it with your `gh` login (`permissions.githubCli`). The trust
+prompt lists those commands, a command added in an update waits on the app's page
+until you approve it, and the app never sees the token.
+
 ## Permissions and trust
 
 **Enabling an app runs its code with the same privileges as Kiro Crew itself.** App
@@ -136,7 +141,8 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   your Kiro sign-in. The app runs without it until you approve it there, while the app
   is enabled, with **Approve these Kiro operations**, **Approve these permissions**
   (when only permissions an install leaves off wait and none of them is approved yet, as
-  after an install) or **Approve new permissions**. When an update leaves new
+  after an install) or **Approve new permissions**. The app's Library tile and sidebar
+  row wear a **Permissions waiting for approval** mark. When an update leaves new
   permissions waiting on an enabled app, the bell gets one note naming the app; it
   opens that page and approves nothing.
 
@@ -148,7 +154,8 @@ The full boundary, including what revocation cannot reach, is in
 
 Discover flags an app whose catalog version is newer than yours. `/apps/-/updates`
 collects every one of those into a worklist with **Update All**; Library shows a
-one-line hint pointing there, and each tile keeps its own Update button.
+one-line hint pointing there, and each tile keeps its own Update button. A locked
+built-in app, or an app that handles its own updates, shows no update there.
 
 To skip the click, turn on **Update apps automatically** in Settings → About
 (`app_updates.mode`, off by default). Kiro Crew then checks every 6 hours and
