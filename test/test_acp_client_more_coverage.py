@@ -757,7 +757,11 @@ class TestEnsureReady:
                     str(tmp_path), ACP_BACKEND_OPENCODE, work_dir=str(tmp_path)
                 )
 
-        monkeypatch.setattr(acp_client_start, "process_adapter_for", lambda _b: _RefusingAdapter())
+        # Patch process_adapter_for THROUGH the facade (kiro_crew.acp.client), not on the
+        # client_start owner: it is a mirrored-family name, so a facade patch reaches every
+        # holder (client_start's _spawn included) and its undo restores them all, which a
+        # direct owner patch would not -- pinned by test_facade_mirror_guards.
+        monkeypatch.setattr(acp_client, "process_adapter_for", lambda _b: _RefusingAdapter())
         monkeypatch.setattr(acp_client_start, "refuse_contested_agent_spec", lambda _a: None)
         monkeypatch.setattr(client, "_prepare_spawn_workspace", lambda: None)
         client._cleanup_failed_live_spawn = AsyncMock()
