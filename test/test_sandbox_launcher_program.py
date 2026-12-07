@@ -794,6 +794,77 @@ def test_a_child_run_masks_seals_carves_and_execs(tmp_path: Path) -> None:
     assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
 
 
+def test_a_child_run_places_every_mount_under_a_folder_whose_name_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Linux name is bytes, and the plan carries one that is not UTF-8 as ``os.fsdecode``
+    spells it, with a lone surrogate per stray byte. Every stage must turn it back into
+    the same bytes: a strict ``str.encode()`` refuses the surrogate and ends the launch."""
+    read_back_read_only_remounts(monkeypatch)
+    folder = tmp_path / os.fsdecode(b"project-\xff")
+    folder.mkdir()
+    home = _Home(folder)
+    drive = folder / "drive"
+    docs = drive / "docs"
+    docs.mkdir(parents=True)
+    # A sealed mask inside a container mask is bound back over the container's stand-in.
+    inner = home.root / ".config" / "inner"
+    inner.mkdir(parents=True)
+    (inner / "token").write_text("token")
+    masked = (home.aws, inner.parent, inner, home.cache, home.apps, home.nested)
+    plan = home.plan(
+        sensitive_dirs=[str(d) for d in masked],
+        parent_pins=[str(home.crew)],
+        seal_windowless_masks=[str(home.cache), str(home.nested), str(inner)],
+        seal_windowed_masks=[str(home.apps), str(inner)],
+        fail_closed_file_masks=[_alias_entry(home.secret)],
+        operator_readonly_dirs=[str(drive)],
+        operator_writable_dirs=[str(docs)],
+    )
+    plan["readonly_windows"] = [str(home.window)]
+    libc = CoveringLibc()
+    run = launch(folder, plan, libc=libc, environ={"HOME": str(home.root)})
+    try:
+        program.run_child(run, ["/bin/agent", "--flag"])
+    except UnicodeError as exc:
+        pytest.fail(f"the launch died on a path name that is not UTF-8: {exc}")
+    assert _listing(home.aws) == ["config"]
+    assert _listing(inner) == []
+    assert _listing(home.window) == ["edits", "state.db"]
+    assert home.secret.read_text() == ""
+    assert _listing(home.ssh) == ["known_hosts"]
+    sealed = {call.target_path for call in libc.calls if call.flags & _MS_RDONLY}
+    assert {str(home.run), str(home.ceiling), str(drive), str(home.window)} <= sealed
+    assert any(call.target_path == str(docs) and not call.flags & _MS_RDONLY for call in libc.calls)
+    assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
+
+
+def test_a_plan_path_keeps_its_utf8_bytes_whatever_the_launcher_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The launcher runs under ``-I``, which ignores ``PYTHONUTF8``, so its own
+    ``os.fsencode`` / ``os.fsdecode`` follow its locale while the gateway read each name
+    as UTF-8. The path helpers must never consult them: here both raise, as a codec
+    that cannot spell the name would."""
+
+    def _launcher_locale_codec(path: object) -> object:
+        raise UnicodeError(f"spelled in the launcher's own locale: {path!r}")
+
+    monkeypatch.setattr(
+        program,
+        "os",
+        _OsProxy(program.os, fsencode=_launcher_locale_codec, fsdecode=_launcher_locale_codec),
+    )
+    accented, stray = chr(0xE9), "project-" + chr(0xDCFF)
+    assert program._path_bytes(accented) == accented.encode()
+    assert program._path_bytes(stray) == b"project-\xff"
+    assert program._path_text(program._path_bytes(accented)) == accented
+    assert program._path_text(b"project-\xff") == stray
+    # A spelling already in the other form passes through.
+    assert program._path_bytes(b"/proc/self/fd/3") == b"/proc/self/fd/3"
+    assert program._path_text(stray) == stray
+
+
 def test_a_spawn_with_no_launch_directory_stands_in_its_directory_through_the_masks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -42,6 +42,8 @@ if TYPE_CHECKING:
         _mask_required,
         _mount_or_die,
         _mount_or_warn,
+        _path_bytes,
+        _path_text,
         _pin_mount_path,
         _pin_stand_in,
         _register_stand_in,
@@ -239,7 +241,7 @@ def stage_private_windows(launch):
             _mount_or_die(
                 launch,
                 ("/proc/self/fd/%d" % _win_fd).encode(),
-                _stage_dir.encode(),
+                _path_bytes(_stage_dir),
                 _MS_BIND,
                 "staging private window %s" % p,
             )
@@ -344,7 +346,7 @@ def pin_mask_parents(launch):
 def _pin_over_themselves(launch, pins, what):
     """Bind each of *pins* over itself, shallowest first; refuse if one moves meanwhile."""
     for d in sorted(pins, key=lambda p: (p.count("/"), p)):
-        target = d.encode()
+        target = _path_bytes(d)
         _pin_fd, _pin_target = _hold_seal_parent(launch, target)
         if _pin_target is None:
             continue
@@ -391,7 +393,7 @@ def seal_readonly(launch):
     purpose, so a window's stage bind is never taken from an already-sealed source.
     """
     for d in launch.readonly_dirs:
-        target = d.encode()
+        target = _path_bytes(d)
         _seal_path(launch, d, _MS_BIND, _mask_required(launch, target))
 
 
@@ -401,7 +403,7 @@ def _seal_path(launch, d, bind_flags, require_present):
     The one seal :func:`seal_readonly` and :func:`seal_operator_readonly` share. Returns
     ``False`` when *d* is absent and nothing required it, ``True`` once it is sealed.
     """
-    target = d.encode()
+    target = _path_bytes(d)
     # Any KIND passes: a governance ceiling is a plain file (``security_policy.json``),
     # and bind-over-self + MS_RDONLY seals a regular file exactly as it seals a
     # directory.
@@ -573,7 +575,7 @@ def seal_operator_readonly(launch):
             continue
         with open(_MOUNTINFO, "rb") as _info:
             _mountinfo = _info.read()
-        _points = _mount_points_below(d.encode(), _mountinfo)
+        _points = _mount_points_below(_path_bytes(d), _mountinfo)
         _ids = _mount_ids_at(_points, _mountinfo)
         for _point in _points:
             # A mount this namespace cannot reach is skipped. Outside write exceptions,
@@ -607,7 +609,7 @@ def seal_operator_readonly(launch):
             finally:
                 os.close(_sub_fd)
     for d in launch.operator_writable_dirs:
-        target = d.encode()
+        target = _path_bytes(d)
         _skipped_point = next(
             (
                 _point
@@ -680,7 +682,7 @@ def _seal_masked_dir_if_windowless(launch, name, has_window):
     reaches this launcher's own stand-in before this runs, so the remount cannot land on
     a racing writer's substitute.
     """
-    _name = os.fsdecode(name)
+    _name = _path_text(name)
     if _name not in launch.seal_windowed_masks and (
         has_window or _name not in launch.seal_windowless_masks
     ):
@@ -791,7 +793,7 @@ def _record_sealed_source(launch, name, stand_in, stand_in_id):
     descriptor on the entry comes back, compared with the identity just taken, for
     :func:`_close_stand_in_source`.
     """
-    stand_in = os.fsdecode(stand_in)
+    stand_in = _path_text(stand_in)
     source = os.path.abspath(stand_in)
     if launch.stand_in_stage is not None:
         _stage_fd, _stage, _host_root = launch.stand_in_stage
@@ -799,7 +801,7 @@ def _record_sealed_source(launch, name, stand_in, stand_in_id):
         if stand_in.startswith(_on_stage):
             source = os.path.join(_stage, stand_in[len(_on_stage) :])
     launch.stand_in_sources[name] = (source, "open")
-    fd, st = _pin_stand_in(stand_in.encode())
+    fd, st = _pin_stand_in(_path_bytes(stand_in))
     if (st.st_dev, st.st_ino) != tuple(stand_in_id):
         os.close(fd)
         sys.exit(
@@ -896,12 +898,12 @@ def _reattach_sealed_masks(launch, container):
         _mount_or_die(
             launch,
             ("/proc/self/fd/%d" % launch.sealed_mounts[name]).encode(),
-            name.encode(),
+            _path_bytes(name),
             _MS_BIND | _MS_REC,
             "re-attaching sealed mask %s over the mask on %s" % (name, container),
         )
-        _verify_masked_name(launch, name.encode(), launch.masked_names[name], name)
-        _seal_masked_dir_if_windowless(launch, name.encode(), True)
+        _verify_masked_name(launch, _path_bytes(name), launch.masked_names[name], name)
+        _seal_masked_dir_if_windowless(launch, _path_bytes(name), True)
 
 
 def mask_sensitive(launch):
@@ -956,7 +958,7 @@ def mask_sensitive(launch):
             target = ("/proc/self/fd/%d" % _mask_fd).encode()
         else:
             _mask_fd, target = _pin_mount_path(
-                launch, d.encode(), stat.S_ISDIR, require_present=_mask_required(launch, d)
+                launch, _path_bytes(d), stat.S_ISDIR, require_present=_mask_required(launch, d)
             )
             if target is None:
                 continue
@@ -976,7 +978,7 @@ def mask_sensitive(launch):
         _windows = [p for p in _all_windows if p not in _root_windows]
         _source_fd = -1
         try:
-            per_dir_empty = _stand_in_mkdtemp(launch).encode()
+            per_dir_empty = _path_bytes(_stand_in_mkdtemp(launch))
             _per_dir_id = _stand_in_identity(per_dir_empty)
             if d in launch.seal_windowed_masks:
                 _source_fd = _record_sealed_source(
@@ -984,8 +986,8 @@ def mask_sensitive(launch):
                 )
             _register_stand_in(launch, _per_dir_id, _mask_fd)
             for p in _windows:
-                os.makedirs(os.path.join(per_dir_empty.decode(), os.path.relpath(p, d)))
-            _make_sealed_mount_points(launch, d, per_dir_empty.decode())
+                os.makedirs(os.path.join(_path_text(per_dir_empty), os.path.relpath(p, d)))
+            _make_sealed_mount_points(launch, d, _path_text(per_dir_empty))
             _mount_or_die(
                 launch, per_dir_empty, target, _MS_BIND, "hiding credential directory %s" % d
             )
@@ -993,7 +995,7 @@ def mask_sensitive(launch):
             os.close(_mask_fd)
         # Checked BEFORE the windows mount, so this answers about the mask itself rather
         # than about anything opened inside it.
-        _verify_masked_name(launch, d.encode(), _per_dir_id, d)
+        _verify_masked_name(launch, _path_bytes(d), _per_dir_id, d)
         launch.masked_names[d.rstrip("/")] = _per_dir_id
         # The window targets resolve INSIDE the empty stand-in just mounted, which this
         # launcher created with mkdtemp moments ago, so no other writer can have placed
@@ -1001,8 +1003,8 @@ def mask_sensitive(launch):
         for p in _windows:
             _mount_or_die(
                 launch,
-                launch.private_stage[p].encode(),
-                p.encode(),
+                _path_bytes(launch.private_stage[p]),
+                _path_bytes(p),
                 _MS_BIND,
                 "opening private window %s" % p,
             )
@@ -1015,9 +1017,9 @@ def mask_sensitive(launch):
             if p in launch.readonly_windows:
                 _mount_or_die(
                     launch,
-                    p.encode(),
-                    p.encode(),
-                    _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(p.encode()),
+                    _path_bytes(p),
+                    _path_bytes(p),
+                    _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(_path_bytes(p)),
                     "sealing read-only window %s" % p,
                 )
             # The window's stage was taken before any seal, and the bind above carries no
@@ -1038,7 +1040,7 @@ def mask_sensitive(launch):
         # write surface) unless the plan seals it around its windows (the scratch root);
         # that seal runs here, after every window above is bound, and leaves each window
         # read-write. The nested re-hides below land on top either way.
-        _seal_masked_dir_if_windowless(launch, d.encode(), bool(_all_windows or _root_windows))
+        _seal_masked_dir_if_windowless(launch, _path_bytes(d), bool(_all_windows or _root_windows))
         if _source_fd >= 0:
             # The stand-in's own entry, on the private stage or on a host-visible root, is a
             # second, writable path to the root just sealed.
@@ -1063,14 +1065,14 @@ def mask_sensitive(launch):
                     continue
                 _nested_fd, _nested_target = _pin_mount_path(
                     launch,
-                    _nested.encode(),
+                    _path_bytes(_nested),
                     stat.S_ISDIR,
                     require_present=_mask_required(launch, _nested),
                 )
                 if _nested_target is None:
                     continue
                 try:
-                    _nested_empty = _stand_in_mkdtemp(launch).encode()
+                    _nested_empty = _path_bytes(_stand_in_mkdtemp(launch))
                     _nested_id = _stand_in_identity(_nested_empty)
                     _register_stand_in(launch, _nested_id, _nested_fd)
                     _mount_or_die(
@@ -1082,7 +1084,7 @@ def mask_sensitive(launch):
                     )
                 finally:
                     os.close(_nested_fd)
-                _verify_masked_name(launch, _nested.encode(), _nested_id, _nested)
+                _verify_masked_name(launch, _path_bytes(_nested), _nested_id, _nested)
                 launch.masked_names[_nested] = _nested_id
         if _reattach:
             _reattach_sealed_masks(launch, d)
@@ -1123,7 +1125,7 @@ def apply_carveouts(launch):
     carve-out dir should be must not redirect the writable window elsewhere.
     """
     for d in launch.writable_dirs:
-        target = d.encode()
+        target = _path_bytes(d)
         if not os.path.isdir(target) or os.path.islink(target):
             continue
         if _mount_or_warn(launch, target, target, _MS_BIND, "writable carve-out bind for %s" % d):
@@ -1164,7 +1166,7 @@ def verify_fail_closed_aliases(launch):
     """
     for f, _want_dev, _want_ino in launch.fail_closed_file_masks:
         try:
-            _alias_st = os.lstat(f.encode())
+            _alias_st = os.lstat(_path_bytes(f))
         except OSError as exc:
             sys.exit(
                 "sandbox: BLOCKED -- credential alias %s could not be read before "
@@ -1297,7 +1299,7 @@ def mask_sensitive_files(launch):
     """
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
-            launch, f.encode(), stat.S_ISREG, require_present=_mask_required(launch, f)
+            launch, _path_bytes(f), stat.S_ISREG, require_present=_mask_required(launch, f)
         )
         if _file_target is None:
             continue
@@ -1313,7 +1315,7 @@ def mask_sensitive_files(launch):
                 # ``mkstemp`` hands back the descriptor of the file it created, which is
                 # the stand-in's identity pinned already; no second resolution.
                 _empty_st = os.fstat(fd)
-                _empty_src = empty_path.encode()
+                _empty_src = _path_bytes(empty_path)
                 os.close(fd)
             _empty_id = (_empty_st.st_dev, _empty_st.st_ino)
             _register_stand_in(launch, _empty_id, _file_fd)
@@ -1326,14 +1328,14 @@ def mask_sensitive_files(launch):
                 # after it, so a name swapped before the remount still refuses the spawn.
                 _mount_or_die(
                     launch,
-                    f.encode(),
-                    f.encode(),
-                    _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(f.encode()),
+                    _path_bytes(f),
+                    _path_bytes(f),
+                    _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(_path_bytes(f)),
                     "sealing unreadable mask %s" % f,
                 )
         finally:
             os.close(_file_fd)
-        _verify_masked_name(launch, f.encode(), _empty_id, f)
+        _verify_masked_name(launch, _path_bytes(f), _empty_id, f)
         if _sealed is not None:
             _retire_unreadable_stage(launch, _sealed, f)
     if launch.nondumpable:
@@ -1363,7 +1365,7 @@ def mask_ssh_keys(launch):
         launch.hide_ssh
         and (
             os.path.lexists(launch.ssh_dir)
-            or _carried_occupant(launch, launch.ssh_dir.encode()) is not None
+            or _carried_occupant(launch, _path_bytes(launch.ssh_dir)) is not None
         )
     ):
         return
@@ -1398,7 +1400,7 @@ def mask_ssh_keys(launch):
             )
             raise
     # Cross-fs source for the same kernel-race reason as the directory and file masks.
-    ssh_tmp = _stand_in_mkdtemp(launch).encode()
+    ssh_tmp = _path_bytes(_stand_in_mkdtemp(launch))
     _ssh_tmp_id = _stand_in_identity(ssh_tmp)
     # Host trust is restored INTO the stand-in, before that stand-in is bound over the
     # key directory. Writing it afterwards would address the restored file through
@@ -1406,16 +1408,16 @@ def mask_ssh_keys(launch):
     # pinned -- so a name swapped after the pin would take the copied trust data outside
     # the mask while the masked directory stays empty, dropping every known host.
     if kh_data:
-        with open(os.path.join(ssh_tmp.decode(), "known_hosts"), "wb") as fh:
+        with open(os.path.join(_path_text(ssh_tmp), "known_hosts"), "wb") as fh:
             fh.write(kh_data)
-    _make_sealed_mount_points(launch, launch.ssh_dir, ssh_tmp.decode())
+    _make_sealed_mount_points(launch, launch.ssh_dir, _path_text(ssh_tmp))
     # Not ``require_present``: entry is gated on ``lexists`` (which does NOT follow a
     # link), so a symlinked or substituted ``~/.ssh`` REACHES this pin instead of being
     # skipped. A name that holds an object of the WRONG KIND -- a dangling link, or a
     # link that points at a plain file -- is an ordinary host shape that holds no key
     # directory, and refusing it would fail every strict spawn on that host for nothing
     # the mask could cover. That case skips, and says so on stderr.
-    _ssh_fd, _ssh_target = _pin_mount_path(launch, launch.ssh_dir.encode(), stat.S_ISDIR)
+    _ssh_fd, _ssh_target = _pin_mount_path(launch, _path_bytes(launch.ssh_dir), stat.S_ISDIR)
     if _ssh_target is None:
         # Which miss this is decides between the two. The guard saw an occupant at the
         # name; if the name is EMPTY now, it moved between the guard and the pin, which
@@ -1442,7 +1444,7 @@ def mask_ssh_keys(launch):
         )
     finally:
         os.close(_ssh_fd)
-    _verify_masked_name(launch, launch.ssh_dir.encode(), _ssh_tmp_id, launch.ssh_dir)
+    _verify_masked_name(launch, _path_bytes(launch.ssh_dir), _ssh_tmp_id, launch.ssh_dir)
     launch.masked_names[launch.ssh_dir.rstrip("/")] = _ssh_tmp_id
     # A data home under ``~/.ssh`` puts the sealed scratch root, windows and all, under
     # this mask; it goes back on top.
