@@ -15,7 +15,8 @@ nobody else's:
   close, which only end something, still answer.
 * Then the session: ``session_key`` must name a slot this dashboard owns
   (``state._slots``, after the ``dashboard:`` prefix is folded off), else 404
-  ``unknown_session``. The card cannot steer another instance's stream.
+  ``unknown_session``. The card cannot steer another instance's stream. A
+  sub-agent's key passes when such a slot started its run (:func:`owns_live_key`).
 
 The handlers are thin: bounded body in, one :class:`LiveHub` call, JSON out. Input
 events are validated in ``browser_harness.takeover`` and never logged.
@@ -52,6 +53,7 @@ from kiro_crew.browser_harness.live_hub import (
 )
 from kiro_crew.browser_harness.takeover import InputEventError
 from kiro_crew.dashboard import full_chat_waits
+from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
@@ -67,6 +69,9 @@ logger = logging.getLogger(__name__)
 #: prefix ``_normalize_slot_key`` strips, so every slot this dashboard owns passes.
 _SESSION_KEY_MAX_CHARS = len("dashboard:") + MAX_SLOT_KEY_CHARS
 _SESSION_KEY_RE = re.compile(rf"[A-Za-z0-9_.:-]{{1,{_SESSION_KEY_MAX_CHARS}}}")
+
+#: The hub key of a sub-agent's run, ``subagent:<id>`` with its colon folded.
+_SUBAGENT_LIVE_PREFIX = "subagent_"
 
 #: Largest input-event body; a real one is under 200 bytes.
 _MAX_BODY_BYTES = 4 * 1024
@@ -111,15 +116,40 @@ async def _owner_gate(request: web.Request, operation: str) -> web.Response | No
 
 
 def _owned_session_key(request: web.Request, body: dict[str, Any]) -> str | None:
-    """The slot key the body names, when this dashboard owns such a slot."""
+    """The slot key the body names, when this dashboard owns such a slot.
+
+    Or a sub-agent's key, when one of those slots started it (:func:`owns_live_key`).
+    """
     raw = body.get("session_key")
     if not isinstance(raw, str) or not _SESSION_KEY_RE.fullmatch(raw):
         return None
     key = _normalize_slot_key(raw)
     if not key:
         return None
-    slots = getattr(request.app["state"], "_slots", None) or {}
-    return key if key in slots else None
+    return key if owns_live_key(request.app["state"], key) else None
+
+
+def owns_live_key(state: Any, key: str) -> bool:
+    """Whether *key*, a normalized hub key, is a slot of *state* or a sub-agent one started.
+
+    A sub-agent browses under its own key, ``subagent_<id>`` (``live_session_key`` of
+    ``subagent:<id>``), so its card is drawn in the chat that started it, and the
+    person answers its asks and takes over there. The chat is the run's spawn-tree
+    root, read from the run the manager holds in memory, never on disk, and mapped
+    to the tab that shows it (a cron chat's is ``cron-<id>``).
+    """
+    slots = getattr(state, "_slots", None) or {}
+    if key in slots:
+        return True
+    if not key.startswith(_SUBAGENT_LIVE_PREFIX):
+        return False
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    info = agents.get(key[len(_SUBAGENT_LIVE_PREFIX) :])
+    root = getattr(info, "root_session_key", "") or getattr(info, "parent_session_key", "")
+    if not isinstance(root, str) or not root:
+        return False
+    slot = dashboard_slot_key(root)
+    return bool(slot) and slot in slots
 
 
 Action = Callable[[LiveHub, str, dict[str, Any]], Awaitable[dict[str, Any] | web.Response]]

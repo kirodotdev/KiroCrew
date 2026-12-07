@@ -8,7 +8,8 @@ dashboard OWNER's and nobody else's. In order:
 * :func:`require_owner_dashboard_request`: anyone else is 403 ``owner_only``,
   before the session is even parsed, so a refusal says nothing about whether a
   session or a recording exists;
-* the session must be a slot this dashboard owns, and the turn and frame must
+* the session must be a slot this dashboard owns (or a sub-agent one started,
+  ``browser_live.owns_live_key``), and the turn and frame must
   exist: otherwise 404 ``not_found``, one code for every miss.
 
 Path parameters are matched against strict patterns before any lookup; the
@@ -32,7 +33,7 @@ from aiohttp import web
 from kiro_crew.browser_harness.live_hub import redact_wire
 from kiro_crew.browser_harness.recording import FRAME_NAME_RE, TURN_ID_RE, get_recorder
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.handlers.browser_live import _SESSION_KEY_RE
+from kiro_crew.dashboard.handlers.browser_live import _SESSION_KEY_RE, owns_live_key
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.state import _normalize_slot_key
 
@@ -96,8 +97,7 @@ async def _gate(
     if not _SESSION_KEY_RE.fullmatch(raw):
         return None, _not_found()
     key = _normalize_slot_key(raw)
-    slots = getattr(request.app["state"], "_slots", None) or {}
-    if not key or key not in slots:
+    if not key or not owns_live_key(request.app["state"], key):
         return None, _not_found()
     return key, None
 

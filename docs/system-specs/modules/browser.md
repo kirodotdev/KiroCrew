@@ -1328,6 +1328,17 @@ forwarded; nothing on the input path is logged. Replay plays the frames the
 stream already sent, kept in memory for the life of the page, original spacing
 capped at 500 ms per gap. Strings live at `pages.chat.browserLiveCard.*`.
 
+**A sub-agent's card.** A sub-agent browses under its own key, `subagent_<id>`
+(`live_session_key` of `subagent:<id>`), so it keeps its own tabs, and its `browser`
+rows are in its own transcript. Its card is drawn in the chat that started it,
+under the `spawn_run` launch card, one per member that browsed
+(`pages/chat/SubagentBrowserLiveCards.tsx`), live while the member runs. The
+card's routes, the ask answer and the recordings accept such a key when a slot this
+dashboard owns started the run: the run's `root_session_key` (its parent's key at
+depth 1), read from the runs the manager holds in memory and mapped to its tab by
+`dashboard_slot_key` (`browser_live.owns_live_key`); the run's end folds the
+card (`subagent_manager/run_lifecycle.py`), as a chat turn's end does.
+
 **The loop line.** While a loop op (`reflex`) runs, the event carries `loop`:
 `{moves, rate, steps, max_steps, seconds, max_seconds, stop}` (every key present,
 a counter the op did not send is `null`, `stop` is `null` while it runs and then

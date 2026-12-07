@@ -822,6 +822,18 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # again: a start waiting for memory is re-checked now, not at its
             # admit wait (a no-op when none waits).
             self._manager._admission.wake_memory_waits("child_terminal")
+            # The run's live browser card, drawn in the chat that started it,
+            # folds as a chat's does when its turn ends (a no-op if it never browsed).
+            # Imported here: this body runs rebound onto ``kiro_crew.subagent``'s
+            # globals, so a module-scope name of this file would not reach it, and
+            # the dashboard handlers package imports the subagent manager itself.
+            try:
+                from kiro_crew.browser_harness.live_hub import get_live_hub
+                from kiro_crew.dashboard.handlers.browser_ops import live_session_key
+
+                get_live_hub().turn_ended(live_session_key(session_key))
+            except Exception:
+                logger.debug("Subagent %s: browser live turn_ended failed", info.id, exc_info=True)
             # A run that ended while parked on a wait: its resume entry
             # must not hand a slot to a finished run, and its dependency
             # scope must stop counting it (a finished probe is the scope's

@@ -53,6 +53,7 @@ import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeede
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
+import SubagentBrowserLiveCards from './SubagentBrowserLiveCards'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
@@ -599,7 +600,12 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
-        return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
+        return (
+          <>
+            {ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)}
+            <SubagentBrowserLiveCards ids={launch.ids} slot={o.slot ?? ''} />
+          </>
+        )
       },
     },
     {
