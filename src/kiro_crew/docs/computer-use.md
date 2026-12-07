@@ -26,9 +26,12 @@ setup dialog walks you through what this computer needs, one step at a time:
 3. **The desktop session check**, with the open-source driver on Windows and
    Linux. On macOS the built-in driver needs no setup step; its two privacy
    permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify.** Kiro Crew lists your windows, reads one window's controls and
-   takes one picture. The check never clicks or types.
-5. **Ready.** The dialog says Ready only after the check passed.
+4. **Verify**, with the open-source driver. Kiro Crew lists your windows, reads
+   one window's controls and takes one picture. The check never clicks or types.
+5. **Ready.** With the open-source driver, the dialog says Ready only after the
+   check passed. With the built-in driver, Ready means Computer Use is on and
+   Kiro Crew runs in a desktop session it supports. On macOS its two permissions
+   show on the Setup card. No desktop check runs yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -86,8 +89,10 @@ automatically, and it should warn you first.
 
 ## Windows
 
-Windows has no permission screen for this. Setup installs the driver when needed,
-checks that Kiro Crew runs in your signed-in desktop session, then verifies.
+Windows has no permission screen for this. With the built-in driver, setup only
+checks that Kiro Crew runs in your signed-in desktop session; no desktop check
+runs yet. With the open-source driver, setup installs it when needed, checks the
+session, then verifies.
 
 With the open-source driver, clicks, typing and scrolling are delivered to the
 window in the background, so your pointer does not move. Some windows (browsers,

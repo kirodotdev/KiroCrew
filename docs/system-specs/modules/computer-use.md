@@ -2599,11 +2599,11 @@ driver** button; macOS `driver: upstream`
 sets the keystone's `driver` back to `auto` (the built-in driver there) and
 uninstalls nothing; on Linux, where no built-in driver exists, it does nothing.
 
-The setup document carries no grant readings at all: the native macOS driver
-walks `verify`, `ready`, and nothing in the setup read calls `permissions.probe()`
-in the gateway, where a ctypes fault cannot be caught. The Settings card's two
-advisory grant rows, the `responsible_hint` line and the two **Open … Settings**
-buttons read the config payload's `permissions` (the out-of-process probe of
+The setup document carries no grant readings at all: the native macOS driver's
+walk is `ready` alone (see below), and nothing in the setup read calls
+`permissions.probe()` in the gateway, where a ctypes fault cannot be caught. The
+Settings card's two advisory grant rows, the `responsible_hint` line and the two
+**Open … Settings** buttons read the config payload's `permissions` (the out-of-process probe of
 `GET /api/computer-use/config`), and so does the card's Needs permission badge;
 the panel's config query re-polls that probe every 5 s for at most 3 minutes
 while Accessibility reads `missing`, so a grant made in System Settings shows
@@ -2613,8 +2613,27 @@ Check again in the dialog re-reads the document (every read re-detects the
 session and the driver), or posts `verify` after a failed desktop check.
 
 None of the actions turns the feature on. The intro's Turn on Computer Use is the existing
-keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict,
-which requires both the keystone and a passed verify.
+keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict.
+On the upstream driver it requires both the keystone and a passed verify.
+
+**The built-in driver runs no desktop check yet, and setup never claims one.**
+On the native driver `ready` means only that the keystone is on and the desktop
+session is supported; the macOS grants show on the card, from the config route's
+probe. So:
+
+- the native walk keeps the `verify` id with the status `not_applicable` in
+  every outcome (`ready` and `disabled` included), and the `ready` pass in
+  `build_status` never marks a `not_applicable` step done;
+- a native failure (no built-in driver on this OS, no desktop session, a session
+  it cannot use) marks `ready` failed;
+- `driver.healthy` reads the upstream install, its check and its supervisor
+  only, so it is false on the native driver, even beside a leftover upstream
+  install;
+- the `verify` and `restart_driver` actions act on the upstream driver only. On
+  the effective native driver they return the document and never build the
+  supervisor, so a direct POST cannot start a leftover upstream install. The card
+  offers neither there, and the dialog's rail hides a `not_applicable` step, so
+  the native rail shows Ready alone.
 
 The UI is three pieces under `website/src/pages/settings/`:
 
@@ -2624,8 +2643,9 @@ The UI is three pieces under `website/src/pages/settings/`:
   answering"; on macOS the no-desktop view has no body of its own and the problem
   notice carries the backend's reason; `unsupported` always reads as unsupported),
   `readinessFor(doc, permissions)` derives the card's badge, `stepsFor` falls back to the platform's
-  walk (macOS: verify, ready, with no install step; Windows and Linux: install,
-  session, verify, ready, never a permission step),
+  walk (macOS: ready alone, since its only driver is the built-in one, which has
+  no install step and no desktop check yet; Windows and Linux: install, session,
+  verify, ready, never a permission step),
   `setupPollInterval` / `waitExpired` bound every wait, and
   `openSystemSettings` is the only opener of the two panes (used by the card).
 - `ComputerUseSetupDialog.tsx`: the progressive dialog. Progress is the server's
