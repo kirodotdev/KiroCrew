@@ -258,7 +258,9 @@ travels with -- the same text a send without a file carries. The refusal notice 
 label (`nav.sessions`), as text, never a link that would leave the unsaved
 draft. While an upload runs, the composer shows the files' names, refuses the
 picker (its label reads "Uploading files…") and refuses Send through the Send
-atom's `uploading` input; staged files reach the atom as `hasAttachments`, so
+atom's `uploading` input; a Cancel beside the names aborts every upload still
+running (`cancelUploads`, the composer's own "Cancel uploading" label), stages
+nothing and raises no notice; staged files reach the atom as `hasAttachments`, so
 a file-only turn sends, or queues while a turn runs. Wherever
 the send-recovery path hands a composer submit's text back (a refused send, an
 unconfirmed one, a host `onSend` that rejects), its staged files come back with
