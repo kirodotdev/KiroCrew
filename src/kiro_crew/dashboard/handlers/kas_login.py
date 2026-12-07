@@ -80,6 +80,14 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
     return _owner_denial_response(request, "Only the dashboard owner can manage Kiro sign-in.")
 
 
+async def _refuse_not_machine_owner(
+    request: web.Request, operation: str, message: str
+) -> web.Response:
+    """The audited refusal of a caller who passed :func:`_require_owner` but is not the machine owner."""
+    await _audit(request, operation, "denied", error="not the machine owner")
+    return _owner_denial_response(request, message)
+
+
 async def _refuse_profile_change(request: web.Request, operation: str) -> web.Response:
     """The audited refusal of a profile change by anyone but the machine owner.
 
@@ -87,8 +95,25 @@ async def _refuse_profile_change(request: web.Request, operation: str) -> web.Re
     to another credit pool or Region stays the machine owner's, so the listing and
     the stored pick ask ``is_host_owner_dashboard_request`` as well.
     """
-    await _audit(request, operation, "denied", error="not the machine owner")
-    return _owner_denial_response(request, "Only the machine owner can change the Kiro profile.")
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the machine owner can change the Kiro profile."
+    )
+
+
+async def _require_machine_owner(request: web.Request, operation: str) -> web.Response | None:
+    """:func:`_require_owner`, then the machine owner alone, for a sign-in start or sign-out.
+
+    Which account the Crew runs as, and so which credit pool and Region every
+    session uses, is the machine owner's choice, as the profile change is: a
+    Shared Crew teammate gets the audited ``403 owner_only`` before anything is
+    started, read or removed.
+    """
+    denied = await _require_owner(request, operation)
+    if denied is not None or is_host_owner_dashboard_request(request):
+        return denied
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the Crew's owner can sign this Crew in to Kiro or out of it."
+    )
 
 
 def _caller(request: web.Request) -> str:
@@ -183,7 +208,8 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
     starts with (both ``""`` when nothing supplies one). ``local_agent_off_start_urls``
     lists the start URLs an edition gives its own sign-in profile, so the form can
     say before sign-in that no local agent runs on them (``[]`` while the
-    ``crew_client`` preview is off). Owner-gated like the sign-in routes beside it.
+    ``crew_client`` preview is off). Owner-gated like the poll and the cancel;
+    starting a sign-in and signing out are the machine owner's.
     """
     denied = await _require_owner(request, "kas_login_status")
     if denied is not None:
@@ -216,7 +242,7 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     ``start_url`` and ``region`` apply to the ``idc`` provider only (the company's
     IAM Identity Center portal); other providers ignore them.
     """
-    denied = await _require_owner(request, "kas_login_begin_device")
+    denied = await _require_machine_owner(request, "kas_login_begin_device")
     if denied is not None:
         return denied
     service = _service(request)
@@ -436,7 +462,7 @@ def _close_browser_relay_crews() -> None:
 
 async def api_kas_login_logout(request: web.Request) -> web.Response:
     """POST /api/kas-login/logout {identity} — sign out: delete that slot and every other stored one."""
-    denied = await _require_owner(request, "kas_login_logout")
+    denied = await _require_machine_owner(request, "kas_login_logout")
     if denied is not None:
         return denied
     service = _service(request)
@@ -512,7 +538,7 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     coded 409 ``loopback_unavailable`` means "start the device flow instead": the
     install shape does not support loopback or every allowlisted port is busy.
     """
-    denied = await _require_owner(request, "kas_login_begin_loopback")
+    denied = await _require_machine_owner(request, "kas_login_begin_loopback")
     if denied is not None:
         return denied
     service = _service(request)
