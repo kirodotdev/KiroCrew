@@ -4410,7 +4410,11 @@ driver did not judge (a cancel), and a close after an exception (the dispatcher'
 `finally` reaching `close()` with the turn unfinished) keeps the explicit
 `⚠️ Error — please try again`; a stream that ended with no terminal is not that
 case — the dispatcher dispatches the `DONE` the driver could not, verdict
-attached, so the bubble reads the same sentence as the transcript. The renderer's
+attached, so the bubble reads the same sentence as the transcript. Any stop that
+`classify_stop_reason` does not class as succeeded or cancelled, the `error:`
+family (a tool stall, a pipe death) included, closes the turn as failed the way a
+bare `error` does: the status ladder ends on `error`, and a reply with no text and
+no verdict gets that error placeholder rather than the `…`. The renderer's
 "earlier segments carried the turn, stay silent" shortcut yields to the verdict:
 an acked steer rotates the pre-steer segment even when that segment was empty and
 nothing was posted for it, so a seal count alone does not prove the turn reached
