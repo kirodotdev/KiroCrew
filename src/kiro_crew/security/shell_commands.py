@@ -189,15 +189,10 @@ def read_commands(
     _base: int = 0,
     nested: bool = True,
     heredocs: bool = False,
-    fold_amp_pipe: bool = False,
     _paren_close: bool = False,
     _body_reads: bool = True,
 ) -> "list[ShellCommand]":
     """*command* as the commands a shell would run, in reading order.
-
-    *fold_amp_pipe* drops the empty ``&`` command a ``|&`` tokenizes into after its ``|``, so
-    ``|&`` leaves the same command stream as ``|``. It is OFF by default: only the ssh-self
-    floor's pipeline readers ask for it, so every other floor reads ``|&`` as it always has.
 
     *track* follows open ``${…}`` / ``$[…]`` spans (opened by an odd run of live
     ``$``), inside which a ``#`` or ``<<`` is data; a caller that cannot trust that
@@ -238,11 +233,6 @@ def read_commands(
         nonlocal steps
         if not steps and separator in _DOUBLED and out and out[-1].separator == separator:
             out[-1] = out[-1]._replace(separator=separator * 2)
-        elif fold_amp_pipe and not steps and separator == "&" and out and out[-1].separator == "|":
-            # ``|&`` pipes stdout AND stderr; it tokenizes as ``|`` then an empty ``&``. With
-            # the opt-in fold on (ssh-self readers only) drop that empty ``&`` so ``|&`` leaves
-            # the same command stream as ``|``; every other floor keeps reading the empty ``&``.
-            pass
         else:
             out.append(ShellCommand(tuple(steps), separator))
         steps = []

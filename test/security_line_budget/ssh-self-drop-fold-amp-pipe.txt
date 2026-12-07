@@ -1,0 +1,3 @@
+-10
+`read_commands` in `shell_commands.py` carried a `fold_amp_pipe` option that no caller passes. It
+is removed, which leaves the file identical to main's.
