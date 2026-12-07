@@ -1454,6 +1454,13 @@ copies that id into the knowledge agent's spec as written, so a write of it, by 
 dotted key or inside a `knowledge` object, is held to the Settings PATCH spec's
 length bound and pattern. The other model pins take any id here, because an id no
 catalog claims (a regional Bedrock profile) reaches the wire unchanged.
+The same write holds an integer or number key to the range of its Settings PATCH
+rule (`_editable_config_spec`: the curated one, else the schema-derived one), and
+`timezone` to the reader's check in `config_all_settings._TEXT_CHECKS`
+(`cli_config_settings_checks.settings_value_error`, exit 1, nothing written; an
+object value is checked leaf by leaf; a rule with a clamp function is unchanged),
+because the loader answers such a value by clamping it or by falling back to UTC.
+The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array
 (`kirocrew config set agent.apps_trusted '["a","b"]'`); anything else is refused with nothing
