@@ -7452,8 +7452,10 @@ or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
 digest closes without the stuck-wave sweep.
 The loop registers it
-and, from its own 100 ms tick, runs the deferred's short `step()` whenever its
-`due_at()` has passed; the call is answered by the step that returns text. A
+and runs the deferred's short `step()` whenever its `due_at()` has passed. On
+POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
+100 ms, and a finished step wakes it at once; Windows has no wake pipe and
+keeps a 100 ms tick. The call is answered by the step that returns text. A
 `step` is one loopback round-trip (a keepalive POST, one pass over a wave's
 children, one wait slice), never a sleep, and runs with the call's caller
 identity installed as the worker had it. A `spawn_sub_agents` pass asks the
