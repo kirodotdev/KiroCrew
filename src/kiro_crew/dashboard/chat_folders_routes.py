@@ -538,7 +538,8 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             )
         changes["parent_id"] = new_parent
     if "project_dir" in body:
-        pd, err = _validate_project_dir(str(body["project_dir"] or "").strip())
+        raw_pd = str(body["project_dir"] or "")
+        pd, err = _validate_project_dir(raw_pd if raw_pd.strip() else "")
         if err:
             return web.json_response({"error": err}, status=400)
         if pd:

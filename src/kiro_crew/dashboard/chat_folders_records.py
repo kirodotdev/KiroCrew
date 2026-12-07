@@ -666,7 +666,7 @@ async def create_folder_record(
         raise FolderCreateError("name required")
     if parent_id and not any(f["id"] == parent_id for f in state._folders):
         raise FolderCreateError("parent folder not found")
-    requested_dir = project_dir.strip()
+    requested_dir = project_dir if project_dir.strip() else ""
     # Off-loop: realpath + isdir + the sensitive-path scan touch the filesystem,
     # and the scaffold calls this once per folder in a loop, so a slow or
     # network-mounted directory would otherwise stall every other request.

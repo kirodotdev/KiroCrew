@@ -123,7 +123,8 @@ def _folder_declared_project(
         if raw_project:
             if not isinstance(raw_project, str):
                 return "", "project_dir must be a string"
-            return raw_project.strip(), None
+            if raw_project.strip():
+                return raw_project, None
         current_id = str(folder.get("parent_id") or "")
     return None, None
 

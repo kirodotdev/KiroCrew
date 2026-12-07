@@ -1597,3 +1597,27 @@ class TestCreateValidatesOffTheLoop:
         assert folder["project_dir"] == str(target.resolve())
         assert ran_on, "the create path never validated the directory"
         assert all(t != loop_thread for t in ran_on)
+
+    @pytest.mark.asyncio
+    async def test_project_dir_with_trailing_space_is_not_collapsed_into_sibling(
+        self, state: Any, tmp_path: Path
+    ) -> None:
+        from kiro_crew.dashboard.chat_folder_scaffold import folder_ids_by_project_dir
+        from kiro_crew.dashboard.chat_folders_paths import _folder_declared_project
+
+        sibling = tmp_path / "proj"
+        spaced = tmp_path / "proj "
+        sibling.mkdir()
+        spaced.mkdir()
+
+        folder = await create_folder_record(state, name="proj ", project_dir=str(spaced))
+
+        assert folder["project_dir"] == str(spaced.resolve())
+        assert folder["project_dir"] != str(sibling.resolve())
+        assert _folder_declared_project([folder], folder["id"]) == (
+            str(spaced.resolve()),
+            None,
+        )
+        assert folder_ids_by_project_dir([folder]) == {
+            str(spaced.resolve()): folder["id"]
+        }
