@@ -180,10 +180,23 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       }, REFETCH_THROTTLE_MS)
     }
     const es = new EventSource(crewPeerUrl(instanceId, 'api/stream'))
-    es.onopen = () => setFeedLost(false)
+    // A feed that opens after a loss (any error, even one before its first open, or this
+    // effect re-run by the Retry button) missed frames nobody replays, so it reads the
+    // peer's slot and page again. A first open with no loss reads nothing extra.
+    let lost = feedGen > 0
+    es.onopen = () => {
+      setFeedLost(false)
+      if (lost) {
+        refreshDashboardReads(queryClient, slotKeyQ)
+        refreshDashboardReads(queryClient, detailKeyQ)
+      }
+    }
     // The proxy answers a down tunnel with JSON, which EventSource refuses
     // for good (CLOSED); a transient drop it retries by itself.
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setFeedLost(true) }
+    es.onerror = () => {
+      lost = true
+      if (es.readyState === EventSource.CLOSED) setFeedLost(true)
+    }
     es.addEventListener('slots', (e: MessageEvent) => {
       try {
         const rows = JSON.parse(e.data) as PeerSlot[]
