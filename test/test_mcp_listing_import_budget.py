@@ -212,11 +212,16 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
 #: that one file and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (523 to 524) and ``mcp-mate`` (383 to 384): the
+#: check-in save and restore of a goal removal lives in the new owner
+#: ``kiro_crew.member_goals_check_ins`` (``kiro_crew.member_goals`` sits at the line-cap
+#: target), which ``member_goals`` imports; the module count rose by that one file and
+#: nothing new loads. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 523,
+    "mcp-core": 524,
     "mcp-cron": 386,
     "mcp-guide": 380,
-    "mcp-mate": 383,
+    "mcp-mate": 384,
     "mcp-work": 382,
     "mcp-panel": 457,
     "mcp-dashboard": 384,
