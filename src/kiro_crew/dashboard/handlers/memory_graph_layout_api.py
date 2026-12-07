@@ -228,12 +228,15 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
             if c["label"] is not None:
                 c["label"] = _redact_memory_field(c["label"])
         # ``revision`` moves whenever a node page could differ, so the browser
-        # reads its memories again only when it does.
+        # reads its memories again only when it does. It is read before the
+        # summary: a row placed in between then shows as a newer revision at
+        # the next poll, instead of new-revision counters over the old bounds.
+        revision = _nodes_revision(graph)
         return {
             "status": STATUS_READY,
             "clusters": clusters,
             **graph.sidecar.summary(),
-            "revision": _nodes_revision(graph),
+            "revision": revision,
             **gone,
         }
 
