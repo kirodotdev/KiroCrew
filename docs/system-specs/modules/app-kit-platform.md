@@ -6966,7 +6966,9 @@ and dispatches the row; no app markup or code runs in the menu.
   host then POSTs `{ item_id }` to the endpoint (no session key, `redirect: 'error'`).
   A 2xx answer must be `{ project_dir, title? }` with an absolute `project_dir`; the
   host creates the session through `createSlot({ project, projectAtCreate: true,
-  title })`, which sends `project` on `POST /api/chat/slots` itself. The server judges
+  title, sessionCreateItem })`, which sends `project` on `POST /api/chat/slots` itself,
+  and with it `session_create_item: { app, id }`, the row it ran, for the title
+  notice below (`createChatSlot` sends the field only when a row is named). The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
   not sensitive; then not inside the data home), the overlap judged for the backend
   the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
@@ -6980,11 +6982,50 @@ and dispatches the row; no app markup or code runs in the menu.
 - **No session on failure.** An endpoint error, an unusable answer or a refused bind
   leaves no session; the failure shows in the sidebar's existing New chat error
   notice (`newChatError`).
+- **Title notice** (`dashboard/app_title_notice.py`). An app that declares
+  `backend.hooks.on_session_title_ready` hears the first automatic title of a
+  session its row created, once. `session_create_item` is a claim the server cannot
+  prove, so it is only checked for plausibility and otherwise ignored, with no new
+  refusal or error code: `title_notice_claim` (awaited only by a create that resolved
+  a birth `project`) needs no `title` on the body, an app name and a row id by
+  grammar, and an enabled app whose live manifest declares that row and the hook;
+  `record_title_notice` keeps `{app, item_id, project_dir}` on the slot only for a
+  new slot on a new conversation (not a tab `joined_agent_holder` minted onto a live
+  one), of USER origin, holding the birth project. The record is the slot-owned
+  metadata field `session_title_notice` (a `metadata_codec.FIELDS` row read by
+  `read_title_notice`, in `SLOT_OWNED_META_KEYS`); the create writes no line for it,
+  the first turn's forced full save does, and a restart restores it. A fork never
+  copies it. `chat_title.title_then_refresh` ends with `after_title_check`, which
+  reads the title state then standing: a title call in flight, no title yet, or a
+  low-signal title whose early refresh has not reached its attempt keep the record;
+  a non-`auto` origin (any `apply_manual_title`), the placeholder, or a project moved
+  since birth drop it; anything else sends. "Regenerate title" drops it in
+  `apply_regenerated_title`. A drop clears it in memory on every tab of the
+  conversation and then merges `None` with the turn marker's pattern
+  (`update_metadata_if(..., require_existing=True)` fenced to the slot, a guarded
+  history write, no write and `_dirty` for a closing slot); a refused merge marks
+  the slot dirty. A send first clears it on every tab of the conversation, then
+  awaits that merge, and only once it committed starts a background task that
+  checks the RAW approved `permissions.events` (`staged_app_grants`,
+  `session_title_ready` or `"*"`), redacts the title with `redacted_for_app_off_loop`
+  and calls `dispatch_app_event(app,
+  "on_session_title_ready", {"event", "item_id", "project_dir", "title"})`. A clear
+  that did not commit sends nothing and puts the record back while the slot is the
+  same one, holds no record and kept its title epoch; otherwise it marks the slot
+  dirty. Every failure is logged and swallowed, so a notice never changes a title or
+  a session and never delays titling.
 
 Writers: `apps/manifest_session_create.py`, `apps/manifest_contributes.py`,
-`apps/manifest.py`, `dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
+`apps/manifest.py`, `apps/manifest_sections.py` (`HooksConfig.on_session_title_ready`),
+`apps/hooks_integration.py` (the hook-signature keys),
+`dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
+`dashboard/chat_api/slot_create.py` (the claim and the record),
+`dashboard/app_title_notice.py`, `dashboard/chat_title.py` (`title_then_refresh`),
+`dashboard/chat_title_explicit.py` (`apply_regenerated_title`),
+`dashboard/slot_persistence/metadata_codec.py`, `history_schema.py`,
 `website/src/apps/sessionCreateContributions.tsx`, `website/src/store/chat/lifecycle.ts`,
-`website/src/pages/chat-sidebar/create.ts`, `website/src/pages/chat-sidebar/SidebarHeader.tsx`.
+`website/src/api/client/chat.ts`, `website/src/pages/chat-sidebar/create.ts`,
+`website/src/pages/chat-sidebar/SidebarHeader.tsx`.
 
 ## 18n. The project file tree reaches an app through the SDK, behind the declared tree read
 

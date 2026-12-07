@@ -1234,6 +1234,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "still masked. The tool's input and output never reach the callback.",
     ),
     (
+        "A session's first title, to the app whose row created it",
+        "dashboard/app_title_notice.py",
+        "The first automatic title of a session an app's Sessions New row created, on its way "
+        "to the app's `on_session_title_ready` hook. Titling runs inside the chat output seam, "
+        "where the owner's redaction switch can stand the chat pass down, so the title passes "
+        "`redacted_for_app` in a worker thread (both scanners, under `always_scan`) before the "
+        "hook is called. The row id and the session's project directory go with it; no "
+        "message of the session does.",
+    ),
+    (
         "An app's host export archives",
         "apps/host_exports_sdk.py",
         "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "

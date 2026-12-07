@@ -1038,6 +1038,14 @@ directory. An error status, an answer without an absolute `project_dir`, or a
 refused bind creates no session; the error shows where other New chat failures
 show. For a signed app the rows are covered by the signature.
 
+When the answer carries no `title`, the session is named from the person's first
+message. An app that declares `backend.hooks.on_session_title_ready` and holds the
+approved `session_title_ready` entry of `permissions.events` is handed that automatic
+title once, with the row's `item_id` and the `project_dir` the session was created on,
+redacted for the app. A session renamed, regenerated or moved to another project before
+then gets no call. Event shape and timing:
+[API reference, Session Title Ready](api-reference.md#session-title-ready).
+
 ## Store artwork
 
 ### App Icon
@@ -1952,6 +1960,7 @@ root (validated against `HooksConfig._HOOK_PATH_RE`).
 | `backend.hooks.on_startup` | string | `module.path:callable` invoked when the app's hooks are wired up |
 | `backend.hooks.on_shutdown` | string | `module.path:callable` invoked when the app is disabled/torn down |
 | `backend.hooks.on_browser_media_ended` | string | `module.path:callable` called with `(ctx, event)` when media ends in the browser tab of one of the app's own slots; needs approved `permissions.browserSites`. Event shape: [API reference, Browser Media](api-reference.md#browser-media) |
+| `backend.hooks.on_session_title_ready` | string | `module.path:callable` called with `(ctx, event)` once with the first automatic title of a session one of the app's `contributes.sessionCreateItems` rows created; needs the approved `session_title_ready` entry of `permissions.events`. Event shape: [API reference, Session Title Ready](api-reference.md#session-title-ready) |
 
 **The `routes` callable** receives the app context and returns a list of routes.
 Each route is any object with three attributes, so the app declares its own
@@ -2191,7 +2200,7 @@ packages at all.
 | Field | Type | Description |
 |-------|------|-------------|
 | `permissions.api` | string[] | Allowed API path prefixes. An entry that starts with `=` names that one path and no child (`=/api/apps` admits `GET /api/apps` and refuses `/api/apps/install`; seam level 7, and an older host matches it to nothing). A `*` part before an entry's last part stands for exactly one segment of the path, and the rest of the entry keeps its own rule: `/api/crons/*/enable` admits `POST /api/crons/<id>/enable` (which pauses and resumes the job) for any of your jobs and refuses `DELETE /api/crons/<id>`, `POST /api/crons/<id>/run` and every other cron route (seam level 23; an older host matches the entry to no job, so the call is refused there). The trust prompt and the app page's approval box say in words what such a `*` stands for. `/api/member-records/*` is the one that lets the app put a value on a Dashboard page of ANY Bot it names by slug; there is no per-crewmate form of the grant ([api-reference](api-reference.md#member-records)). `/api/project-scaffold` also turns on the two folder-scaffold host routes while the owner has turned your app on and the entry is approved; a broad entry such as `/api` does not ([api-reference](api-reference.md#permission-refusals)) |
-| `permissions.events` | string[] | Allowed WebSocket event types |
+| `permissions.events` | string[] | Allowed WebSocket event types. `session_title_ready` is a hook grant instead: it lets `backend.hooks.on_session_title_ready` hear a session's title and streams nothing ([API reference](api-reference.md#session-title-ready)). Like every entry here it is also a name the app may publish on its own event bus, and such an event reaches only the app itself and dashboard users |
 | `permissions.mcpTools` | string[] | Allowed MCP tool names. A host tool may be written bare (`memory_recall`) or as `@kirocrew-core/memory_recall` |
 | `permissions.storage` | boolean | Can use app-scoped storage |
 | `permissions.cron` | boolean | Can create cron jobs at runtime (`ctx.cron`). Required when `crons` is non-empty |

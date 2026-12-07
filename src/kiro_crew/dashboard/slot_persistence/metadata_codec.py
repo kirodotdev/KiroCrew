@@ -34,9 +34,9 @@ The line is a file the agent's own tools can write. Each row's read keeps exactl
 the checks its hand-written reader applied, no more and no fewer: some values are
 re-validated (the title state, the compaction threshold, the dismissed links, the
 model and effort, the mode, the custom color hex, the tags, the agent kind, the
-artifact, the executor, the held notes, the queue), and the rest are still copied
-as written. The checks a value of its own needs before a slot takes it live in
-``metadata_values``.
+artifact, the executor, the held notes, the queue, the title-notice record), and
+the rest are still copied as written. The checks a value of its own needs before a
+slot takes it live in ``metadata_values``.
 New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and
 ``MERGE_ORDER``, and in ``history.SLOT_OWNED_META_KEYS`` when its absence must
 clear it; ``test/test_slot_metadata_codec.py`` round-trips the row once
@@ -550,13 +550,9 @@ def _read_crew_mode_agent(r: _Read) -> None:
 
 
 def _read_app_agent_owner(r: _Read) -> None:
-    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
-    owner = r.meta.get("app_agent_owner")
-    if not isinstance(owner, str):
-        return
-    app, sep, agent = owner.partition("/")
-    if sep and app and agent and "/" not in agent:
-        r.slot.app_agent_owner = owner
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_app_agent_owner(r.slot, r.meta)
 
 
 def _read_project(r: _Read) -> None:
@@ -566,21 +562,9 @@ def _read_project(r: _Read) -> None:
 
 
 def _read_executor(r: _Read) -> None:
-    # The marker is restored INDEPENDENTLY of its target fields. The line is a
-    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
-    # without a valid instance_id / remote_slot. Dropping the marker then would
-    # fail OPEN: the session would come back local and run the crew's turn on
-    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
-    # target fields, and let the incomplete-binding guards refuse the send.
-    slot, meta = r.slot, r.meta
-    if meta.get("executor") != "remote":
-        return
-    slot.executor = "remote"
-    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
-    if isinstance(instance_id, str) and instance_id:
-        slot.instance_id = instance_id
-    if isinstance(remote_slot, str) and remote_slot:
-        slot.remote_slot = remote_slot
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_executor(r.slot, r.meta)
 
 
 def _read_turn_in_flight(r: _Read) -> None:
@@ -962,6 +946,12 @@ def _read_tab_id(r: _Read) -> None:
         tab_id = uuid.uuid4().hex[:12]
         r.applied.minted_tab_id = tab_id
     r.slot._tab_id = tab_id
+
+
+def _read_session_title_notice(r: _Read) -> None:
+    from kiro_crew.dashboard.app_title_notice import read_title_notice  # not a facade import
+
+    read_title_notice(r.state, r.slot, r.meta)
 
 
 _ALL = PURPOSES
@@ -1593,6 +1583,14 @@ FIELDS: tuple[Field, ...] = (
         ),
     ),
     Field(
+        "session_title_notice",
+        _ALL,
+        attr="session_title_notice",
+        line=_truthy(lambda s: s.session_title_notice),
+        merge=_always(lambda s: s.session_title_notice),
+        read=_read_session_title_notice,
+    ),
+    Field(
         "tab_id",
         _STARTUP,
         attr="_tab_id",
@@ -1675,6 +1673,7 @@ LINE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "executor",
@@ -1751,6 +1750,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "app",
