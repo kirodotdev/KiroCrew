@@ -34,6 +34,8 @@ import { busySteerFlag } from '../../../components/chat-input/busySend'
 import ChatMessageList from '../../../app-sdk/ChatMessageList'
 import StatusNotice from '../../../components/StatusNotice'
 import { useQuoteJump } from '../useQuoteJump'
+import EarlierMessagesBar from '../EarlierMessagesBar'
+import { EMBED_PAGE_LIMIT, EMBED_PAGE_LIMIT_MAX } from '../../../app-sdk/ChatEmbed'
 import { findTranscriptRow } from '../usePinnedPrompt'
 import type { DisplayItem } from '../types'
 import ChatFooter from '../ChatFooter'
@@ -80,7 +82,7 @@ interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   turn?: number; turn_gen?: string
 }
 /** The slot detail, with the peer's own context meter reading. */
-interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number }
+interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number; has_more?: boolean }
 
 /** How long a burst of peer frames waits before one transcript re-read. */
 const REFETCH_THROTTLE_MS = 300
@@ -157,11 +159,39 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     queryFn: async () => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all')) as PeerSlot[]).find(s => s.key === key) ?? null,
     enabled: versionOk,
   })
+  // The newest `limit` rows. "Load earlier messages" widens it a page at a
+  // time, as the app chat embed does, remembered against the session it was
+  // made for so another session opens at one page. The read takes the limit
+  // from a ref, so every refresh (feed frame, settle) keeps the wider window.
+  const session = instanceId + '\u0000' + key
+  const [widened, setWidened] = useState<{ session: string; limit: number } | null>(null)
+  const limit = widened?.session === session ? widened.limit : EMBED_PAGE_LIMIT
+  const limitRef = useRef(limit)
+  limitRef.current = limit
   const detailQ = useQuery({
     queryKey: detailKeyQ,
-    queryFn: () => api.crewPeerGet(instanceId, slotPath + '?limit=200') as Promise<PeerDetail>,
+    queryFn: async (): Promise<PeerDetail & { readLimit: number }> => {
+      const readLimit = limitRef.current
+      return { ...(await api.crewPeerGet(instanceId, slotPath + '?limit=' + readLimit) as PeerDetail), readLimit }
+    },
     enabled: versionOk,
   })
+  // The wider window is asked for but not on screen yet. Read from the rows
+  // that landed, so a refresh that cancels the bar's read keeps the bar busy
+  // until its replacement lands, and a refresh failing after the window landed
+  // is not the bar's failure.
+  const widenPending = limit > (detailQ.data?.readLimit ?? limit)
+  // A failed read of the wider window keeps the bar as Retry at that window
+  // rather than widening again.
+  const widenFailed = widenPending && detailQ.isError && !detailQ.isFetching
+  const refetchDetail = detailQ.refetch
+  const retryWiden = useCallback(() => { void refetchDetail() }, [refetchDetail])
+  const widen = useCallback(() => {
+    limitRef.current = Math.min(limitRef.current + EMBED_PAGE_LIMIT, EMBED_PAGE_LIMIT_MAX)
+    setWidened({ session, limit: limitRef.current })
+    void refetchDetail()
+  }, [session, refetchDetail])
+  const canWiden = ((detailQ.data?.has_more ?? false) && limit < EMBED_PAGE_LIMIT_MAX) || widenPending
 
   // Live updates from the peer's event feed, held ONLY while this window is
   // open: the feed carries the peer's whole broadcast, not just this session.
@@ -538,7 +568,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const title = titleResolved
     ? sessionDisplayTitle({ key, title: slotQ.data?.title || detailQ.data?.title })
     : name
-  const loadError = detailQ.error ?? slotQ.error ?? instancesQ.error ?? capsQ.error
+  // A failed wider read is the earlier-messages bar's to report: the rows on
+  // screen are the narrower window, still loaded.
+  const loadError = (widenPending ? null : detailQ.error) ?? slotQ.error ?? instancesQ.error ?? capsQ.error
   const versionMismatch = capsQ.data && !capsQ.data.version_match ? capsQ.data : null
   const actionPending = action.isPending
   const mutate = action.mutate
@@ -669,6 +701,14 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </div>
         {/* Every code fence here is the peer's: copy only, never Run in THIS
             machine's terminal. */}
+        {/* No hand-off: the composer below may hold an unsent draft. */}
+        {/* Out of scroll anchoring, as TranscriptScrollShell keeps its own
+            chrome, so the rows a press adds above keep the reader's place. */}
+        {canWiden && (
+          <div style={{ overflowAnchor: 'none' }}>
+            <EarlierMessagesBar loading={widenPending && !widenFailed} failed={widenFailed} onLoad={widenFailed ? retryWiden : widen} onFocusRelease={revealCrewComposer} handOff={false} />
+          </div>
+        )}
         <ReadOnlyCodeCtx.Provider value={true}>
         <JumpRevealContext.Provider value={quoteJump.reveal}>
           <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />
