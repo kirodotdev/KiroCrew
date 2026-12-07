@@ -2857,7 +2857,6 @@
       "close_terminal": "关闭终端",
       "focus_popout": "聚焦弹出窗口",
       "hide_terminal_panel": "隐藏终端面板",
-      "hide": "隐藏",
       "new_terminal": "新建终端",
       "pop_out_to_window": "弹出到窗口",
       "resize_terminal_panel": "调整终端面板大小",

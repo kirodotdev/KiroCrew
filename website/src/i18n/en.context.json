@@ -151,7 +151,6 @@
     "components.bottomTerminalPanel.exit_fullscreen_shortcut": "macOS-only tooltip of the docked terminal header's Exit fullscreen button; {{shortcut}} is a keycap glyph such as ⇧⌘F. Keep the parentheses.",
     "components.bottomTerminalPanel.find": "Terminal overflow-menu item: open the find bar to search the active terminal's scrollback; the VERB 'find', as in find-in-page.",
     "components.bottomTerminalPanel.fullscreen": "Docked terminal More actions menu item: expand the terminal panel to fill the dashboard area.",
-    "components.bottomTerminalPanel.hide": "Visible text of the docked terminal header button that hides the panel (its screen-reader name is hide_terminal_panel). The VERB; keep it one short word.",
     "components.bottomTerminalPanel.hide_terminal_panel": "Closes the docked terminal panel without stopping its shells: a header icon button (tooltip and screen-reader name), and also a More actions menu item on desktop.",
     "components.canvas.hidden_text": "Small note in the corner of a canvas whose shown text had parts masked (credentials or suspicious links), so it opens read-only to keep the masks from being saved over the real text; matches the wording of the past_version and linked_file notes. Hidden means masked from view, not deleted.",
     "components.canvas.hue": "Accessible name of the slider for the colour's hue (its position around the colour wheel) in the canvas editor's custom colour picker.",

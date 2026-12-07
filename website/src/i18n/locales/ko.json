@@ -2857,7 +2857,6 @@
       "close_terminal": "터미널 닫기",
       "focus_popout": "팝아웃 포커스",
       "hide_terminal_panel": "터미널 패널 숨기기",
-      "hide": "숨기기",
       "new_terminal": "새 터미널",
       "pop_out_to_window": "별도 창으로 분리",
       "resize_terminal_panel": "터미널 패널 크기 조절",
