@@ -164,7 +164,9 @@ exactly one non-empty segment of the path at that place, and the rest of the
 entry keeps its own rule: `/api/crons/*/enable` admits `/api/crons/<id>/enable`
 and refuses `/api/crons/<id>`, `/api/crons/<id>/run` and `/api/crons/<id>/x/enable`,
 so an app can hold one route of each of its own jobs (the cron handlers already
-refuse another app's job). It is seam level 23: below it the entry matches only a
+refuse another app's job). Such an entry also refuses a path with an escaped `/`
+(`%2F`) the router keeps inside one segment: `/api/crons/j1%2Fenable` reads as
+`/api/crons/j1/enable` but routes as `/api/crons/{job_id}`. It is seam level 23: below it the entry matches only a
 segment that is literally `*`, which no job id is, so the call is refused there.
 The trust prompt's host-path box and the app page's box of held-back paths add one
 sentence saying what such a `*` stands for (`hasOneSegmentWildcard`), and
