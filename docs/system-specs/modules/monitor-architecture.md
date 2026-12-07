@@ -217,6 +217,11 @@ interval, and it still delivers there, which also bounds a stall the probe's
 rate limit folded forward without waking. A new worker report keeps the
 shipped floor. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
+One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
+in one wake body; the rest stay uncharged, and the next ticks name them in order.
+A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
+then is bounded, like a stall the rate limit folded forward, by the delivered
+quiet-floor turn.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
