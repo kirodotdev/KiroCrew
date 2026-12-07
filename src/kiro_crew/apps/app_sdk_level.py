@@ -371,6 +371,15 @@ gateway's descriptor-pinned copy of a file into a new owner-only file in a direc
 app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
 link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
 without holding it in memory.
+
+Level 63 adds ``agent`` on ``ctx.members.create``: an app makes a Bot on one of its own
+agents. The Bot is made as every Bot is, on its own file, and then given that agent's
+abilities as the Bot editor's Add abilities gives them (its servers, skills, resources and
+directions on the Bot's file, its hooks, permissions and tool settings on the Bot's worker
+only); an agent that is not the app's own, an add the worker cannot carry exactly and an
+add that would grant anything (an approval, or a setting that lets a tool run without a
+prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
+and no context seam.
 """
 
-APP_SDK_LEVEL = 62
+APP_SDK_LEVEL = 63

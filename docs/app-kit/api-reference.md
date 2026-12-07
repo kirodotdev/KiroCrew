@@ -2901,6 +2901,23 @@ call nothing approves asks the person. Your text is the whole prompt, so put the
 in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
 (`harness_unsupported`).
 
+From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
+agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
+given that agent's abilities the way a person gives a Bot another agent's abilities in its
+editor (Add abilities). Its servers, skills and resources join the Bot's own file and its
+prompt fills the Bot's directions, which its worker appends to its own; its limits join the
+Bot's, and its `hooks`, `permissions` and `toolsSettings` apply to the Bot's worker only,
+never its chat. So `run` turns on that Bot run with your agent's servers and directions,
+and your text can carry only the task. Your agent's `tools` list is read only for the MCP
+servers it selects: the Bot's worker keeps its own built-in tools, so an agent that lists
+fewer built-in tools does not narrow the Bot. Any agent but your own is `not_own_agent`, and no Bot is
+made. An add the Bot's worker cannot carry exactly, one on a harness that applies none of
+those fields, and one that would grant anything (an approval the Bot does not already
+hold, in `allowedTools`, a server's `autoApprove` or a `permissions` allow, even on a tool
+the Bot already has, or a tool setting that lets a tool run unasked) are `agent_uncarried`,
+and the Bot made for it is deleted again. A create cut off by a cancellation finishes
+first: you get a whole Bot on your agent or none. Read `ctx.sdk_level` first: an older host has no `agent` keyword.
+
 ```python
 async def ensure_scout(ctx, known_id: str | None) -> str:
     members = getattr(ctx, "members", None)
@@ -2921,7 +2938,7 @@ async def scout_once(ctx, scout_id: str) -> str:
 | Method | Returns | Description |
 |---|---|---|
 | `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
-| `await create(name, *, description="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped |
+| `await create(name, *, description="", agent="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped. `agent` (level 63) names one of your own agents whose abilities the new Bot is given |
 | `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `str` | Runs one turn of your own Bot *member_id* on *text* and returns its reply. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
 | `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
 
@@ -2933,8 +2950,8 @@ named like a source the Gateway writes on a person's Bot, such as `kirocrew`), a
 `name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
 the Bot template's, or the conductor's or worker's), `invalid_description`,
 `too_many_members` (64 Bots at a time), `invalid_member`, `invalid_text`,
-`harness_unsupported`, `member_unavailable` (the Bot has no private store, or its file is
-gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
+`harness_unsupported`, `not_own_agent` and `agent_uncarried` (level 63, above),
+`member_unavailable` (the Bot has no private store, or its file is gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
 a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
 its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
 its roster record names your app as its source, so keep the `member_id`s you get back. An
@@ -4109,7 +4126,8 @@ pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
 on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path` and
 `aws_executable`, and level 61 adds the backend SDK's names for the classes the
 [AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
-backend SDK's `copy_file_nofollow`;
+backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
