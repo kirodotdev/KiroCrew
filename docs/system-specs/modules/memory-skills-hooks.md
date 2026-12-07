@@ -6278,6 +6278,9 @@ again, as it reads now, after every compaction. `memory.pinned_memory` (`off` /
 and leaves each chat's list, and the tool answers that it is off. The Settings -> Memory
 switch, marked with the same Preview badge as other preview settings, turns it on
 (decision: [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
+A `setting.change` card can switch it too: the key is in `_EDITABLE_CONFIG`, classed
+in `_SETTING_ORDER` so a card that turns it on says it widens. The entry is marked
+`resettable`, so `unset` and the Advanced row's Reset still remove the stored value.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through

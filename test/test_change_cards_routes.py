@@ -629,6 +629,17 @@ def test_setting_id_with_an_editable_config_key_uses_the_config_route():
     assert cards.resolve_setting({"path": "dashboard.verbosity"})["key"] == "verbosity"
 
 
+def test_a_card_can_turn_pinned_memory_on_and_says_it_widens():
+    target = cards.resolve_setting({"path": "memory.pinned_memory"})
+    assert target["store"] == "kirocrew" and target["key"] == "memory.pinned_memory"
+    assert target["allowed"] == ["off", "enforce"]
+    p = {"path": "memory.pinned_memory", "value": "enforce"}
+    before = {"store": "kirocrew", "key": "memory.pinned_memory", "label": "x", "value": "off"}
+    preview = catalog.build_preview("setting.change", p, before, {})
+    assert preview["apply"][0]["body"] == {"path": "memory.pinned_memory", "value": "enforce"}
+    assert preview["risk"] == "widen"
+
+
 def test_a_setting_with_no_provable_write_path_is_refused():
     with pytest.raises(catalog.CardCatalogError) as exc:
         cards.resolve_setting({"setting_id": "chat.message-font-size"})

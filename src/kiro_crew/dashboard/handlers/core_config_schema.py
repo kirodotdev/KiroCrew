@@ -46,6 +46,7 @@ from kiro_crew.config.loader import (
     _clamp_compact_wait_secs,
     _safe_float,
 )
+from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
@@ -619,6 +620,16 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
+    # turn it on or off, as the Settings -> Memory switch and the Advanced row
+    # already can. ``resettable`` keeps the reset it had as a schema-derived
+    # key (``unset`` and the Advanced row's Reset): it carries no guard a removal
+    # could step around.
+    "memory.pinned_memory": {
+        "type": "enum",
+        "values": list(PINNED_MEMORY_MODES),
+        "resettable": True,
+    },
     # Seconds, or "auto" (600 on a machine with 16 GiB or less, 3600 elsewhere). The
     # field is ``int | str``, which the schema-derived rule cannot edit, so the row
     # keeps its number box here and also takes the one word.

@@ -233,6 +233,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
+    # On, an agent may pin memories to its chat and onto the workers it starts
+    # (``pinned_memory``), and each pin is sent again after every compaction.
+    "memory.pinned_memory": ("off", "enforce"),
     # Fair admission on holds each person to their limit; off lets one person
     # take the whole host.
     "dashboard.shared_crew.admission_enabled": (True, False),
