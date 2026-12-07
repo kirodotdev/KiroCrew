@@ -1667,8 +1667,7 @@
       "api.restartGateway"
     ],
     "src/test/RemoteCrewPanel.layout.test.tsx": [
-      "api.cloudLaunchSignin",
-      "api.relayViewerCrews"
+      "api.cloudLaunchSignin"
     ],
     "src/test/RemoteCrewPanel.offline.test.tsx": [
       "api.connectInstance",
