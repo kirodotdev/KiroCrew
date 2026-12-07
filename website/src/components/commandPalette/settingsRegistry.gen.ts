@@ -95,6 +95,26 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.orchestrator_memory"
   },
   {
+    "id": "agent.model-strands",
+    "label": "Model (Strands)",
+    "labelKey": "pages.developer.strandsSetup.model_label",
+    "labelSuffix": "Strands",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "agent.strands_model"
+  },
+  {
+    "id": "agent.provider-strands",
+    "label": "Provider (Strands)",
+    "labelKey": "pages.developer.strandsSetup.provider_label",
+    "labelSuffix": "Strands",
+    "tab": "agent",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "agent.strands_provider"
+  },
+  {
     "id": "browser.browser-isolation",
     "label": "Browser isolation",
     "labelKey": "pages.settings.browserPanel.isolation_label",
@@ -2940,7 +2960,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "decisions.nudge_wake.llm_model"
   },
   {
     "id": "developer.phone-widgets",
@@ -2992,7 +3013,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "dashboard.crewmate_threads"
   },
   {
     "id": "developer.run-a-local-gateway",
@@ -3092,7 +3114,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "decisions.nudge_wake.provider"
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3594,7 +3617,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.remoteCrewPanel.warm_cap",
     "tab": "instances",
     "type": "stepper",
-    "occurrence": 1
+    "occurrence": 1,
+    "configKey": "instances.warm_set_cap"
   },
   {
     "id": "instances.enable-remote-crew-management",
