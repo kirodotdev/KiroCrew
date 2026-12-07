@@ -7665,7 +7665,7 @@ threads the event's `mcp_identity_trusted` provenance flag (an identity that is
 present but unproven falls back to the title match for every `auto_approve_tools`
 pattern, identity spellings `@server/tool` and `Running: @server/tool` included;
 only a `hooks.auto_approve_tool_identities` entry never matches a
-title, because a shell call's title can be the model's own `description`). A `hooks.confirm_tools` match
+title, because a shell call's title can be the model's own `description`; a shell call's `auto_approve_tools` pattern is matched against its command, one segment at a time, never its title, `kiro_crew/shell_grant_match.py`). A `hooks.confirm_tools` match
 outranks that grant: the call asks, and no static grant on its server is
 written (see `docs/architecture/mcp.md`, "Servers the operator asked to
 confirm"). The user's `auto_deny_tools` globs
