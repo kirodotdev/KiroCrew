@@ -266,6 +266,9 @@ class PlanHost:
     gid: int = 0
     #: Whether the host's ssh accepts ``StrictHostKeyChecking=accept-new``.
     ssh_accept_new: bool = False
+    #: Seatbelt only: ``realpath(~/.ssh)`` when it differs from the plain spelling, else
+    #: ``""``. Seatbelt matches resolved paths, so the plan names both spellings.
+    ssh_dir_target: str = ""
     #: Seatbelt only: regexes (POSIX ERE, matched against the whole path) naming host
     #: UNIX sockets the agent must not ``connect()`` to. Each is a socket an unconfined
     #: host process listens on and trusts its caller's uid alone, so a same-uid agent
@@ -422,6 +425,7 @@ class ConfinementPlan:
     writable: tuple[str, ...]
     hide_ssh: bool
     ssh_dir: str
+    ssh_dir_target: str
     ssh_known_hosts: str
     env_scrub_prefixes: tuple[str, ...]
     unreadable_mask_leaves: tuple[str, ...]
@@ -1416,6 +1420,7 @@ def _namespace_plan(
         writable=tuple(writable),
         hide_ssh=hide_ssh,
         ssh_dir=os.path.join(home, ".ssh"),
+        ssh_dir_target="",
         ssh_known_hosts=os.path.join(home, ".ssh", "known_hosts"),
         env_scrub_prefixes=tuple(env_prefixes),
         unreadable_mask_leaves=tuple(sorted(host.unreadable_mask_leaves)),
@@ -1576,22 +1581,31 @@ def _seatbelt_plan(
         for guard in host.caller_ancestor_guards
         if any(path.startswith(guard.rstrip("/") + "/") for path in live_caller)
     ]
+    # The resolved ``~/.ssh`` is masked by path too, and its parents (a dotfiles folder)
+    # are usually the user's to rename, which would carry the keys out from under the
+    # rule. Guard every ancestor of it the same way.
+    ssh_dir_target = host.ssh_dir_target if hide_ssh else ""
+    ssh_target_guards = (
+        path_ancestor_guards((os.path.dirname(ssh_dir_target),)) if ssh_dir_target else []
+    )
     ancestor_guards = list(
         dict.fromkeys(
             (
                 *host.voice_runtime_ancestor_guards,
                 *host.readonly_ancestor_guards,
                 *caller_ancestor_guards,
+                *ssh_target_guards,
             )
         )
     )
+    ssh_subtrees = [ssh_dir, *([ssh_dir_target] if ssh_dir_target else [])] if hide_ssh else []
     home_files = [os.path.join(home, f) for f in files]
     # Validated against every seal the profile emits, and emitted last: Seatbelt is
     # last-match-wins, so this allow overrides only the runtime parent's write seal.
     writable, carveout_refusals = writable_carveouts(
         request.extra_writable_dirs,
         {probe.raw: probe for probe in host.carveout_probes},
-        subtree_guards=masked_targets + readonly + caller_targets + ([ssh_dir] if hide_ssh else []),
+        subtree_guards=masked_targets + readonly + caller_targets + ssh_subtrees,
         literal_guards=ancestor_guards + home_files,
         carveable_parents=runtime_parents,
     )
@@ -1605,7 +1619,7 @@ def _seatbelt_plan(
         + exception_guards
         + caller_targets
         + runtime_parents
-        + ([ssh_dir] if hide_ssh else []),
+        + ssh_subtrees,
         crew_literal_guards=ancestor_guards + home_files,
         protected_roots=[],
         canonical_only=False,
@@ -1627,6 +1641,7 @@ def _seatbelt_plan(
         writable=tuple(writable),
         hide_ssh=hide_ssh,
         ssh_dir=ssh_dir,
+        ssh_dir_target=ssh_dir_target,
         ssh_known_hosts=os.path.join(ssh_dir, "known_hosts"),
         env_scrub_prefixes=(),
         unreadable_mask_leaves=(),

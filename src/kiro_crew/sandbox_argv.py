@@ -431,6 +431,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         tier_dirs = tuple(_sandbox_policy().cc_dirs())
     else:
         tier_dirs = tuple(_sandbox_policy().strict_dirs())
+    # Seatbelt matches resolved paths, so a link anywhere in ``~/.ssh``'s spelling (a
+    # dotfile manager's ``~/.ssh -> dotfiles/.ssh``, a linked home) needs the resolved
+    # spelling named as well.
+    ssh_dir_target = ""
+    if request.backend == sandbox_plan.BACKEND_SEATBELT:
+        ssh_dir = os.path.join(home, ".ssh")
+        resolved = os.path.realpath(ssh_dir)
+        ssh_dir_target = resolved if resolved != os.path.normpath(ssh_dir) else ""
     # The leaves apps declare in ``credentialMasks`` join the crew-home hidden leaves in
     # every tier, spelled the same way, so each one is masked, write-sealed on Seatbelt and
     # re-anchored under a relocated data home exactly as a core HIDDEN leaf is. Read now,
@@ -788,6 +796,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         uid=uid,
         gid=gid,
         ssh_accept_new=_ssh_supports_accept_new() if namespace else False,
+        ssh_dir_target=ssh_dir_target,
         # ``forward_ssh_auth_sock`` is the forward verdict ``wrap_argv`` re-judged against
         # the tier it applies: when the spawn keeps the ssh agent, its socket stays
         # reachable too (``~/.ssh/config`` names it as ``IdentityAgent``).

@@ -1210,8 +1210,13 @@ exception names staying read-only, under the real namespace sandbox).
 called from `namespace_argv`, so it governs the Linux namespace launcher. The hard-link pass
 on credential leaves below also runs from `sandbox_exec_argv`. macOS fences the same leaves through Seatbelt subpath
 denies, which are path rules rather than mounts and hold for a name that does not exist
-yet, so whether a symlinked leaf there resolves outside the denied subpath is a separate
-question this pass does not answer.
+yet. Seatbelt matches the resolved path, so `~/.ssh` is the one leaf handled here: the
+live Seatbelt host records `realpath(~/.ssh)` when a link anywhere in that spelling
+resolves it elsewhere (a dotfile manager's `~/.ssh` link, a linked home), and the strict profile
+applies the read, write and hardlink denies to both spellings, exempting `known_hosts`
+under each and the link node itself so OpenSSH can still verify a host. Whether another
+symlinked leaf resolves outside its denied subpath is a separate question this pass does
+not answer.
 
 One exception is deliberate and has a test asserting it is NOT refused: a SYMLINKED `.env`,
 the operator's hand-authored channel-credential file and the clearest dotfile-manager case

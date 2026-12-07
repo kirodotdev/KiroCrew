@@ -790,6 +790,47 @@ def test_the_seatbelt_renderer_spells_the_plan_as_rules() -> None:
     assert sandbox_seatbelt.render_seatbelt_profile(plan) == _SEATBELT_GOLDEN
 
 
+def test_the_seatbelt_ssh_mask_covers_a_symlinked_directory_target() -> None:
+    """A ``~/.ssh`` link to a dotfiles directory: both spellings are masked.
+
+    The rules on the link name do not reach the target, so without the second set the
+    keys stay readable at the target path, and the deny on the link node blocks the
+    lookup of ``known_hosts`` through it.
+    """
+    target = f"{HOME}/dotfiles/.ssh"
+    plan = _plan("strict", BACKEND_SEATBELT, host=_host(ssh_dir_target=target))
+    profile = sandbox_seatbelt.render_seatbelt_profile(plan)
+    exceptions = (
+        f' (require-not (literal "{HOME}/.ssh/known_hosts"))'
+        f' (require-not (literal "{target}/known_hosts"))'
+        f' (require-not (literal "{HOME}/.ssh"))'
+    )
+    for ssh_dir in (f"{HOME}/.ssh", target):
+        assert f'(deny file-read* (require-all (subpath "{ssh_dir}"){exceptions}))' in profile
+        assert f'(deny file-write* (subpath "{ssh_dir}"))' in profile
+        assert f'(deny file-link (subpath "{ssh_dir}"))' in profile
+
+
+def test_the_seatbelt_ssh_target_parents_cannot_be_renamed_away() -> None:
+    """Renaming ``~/dotfiles`` would move the keys out from under the target's rules."""
+    target = f"{HOME}/dotfiles/.ssh"
+    plan = _plan("strict", BACKEND_SEATBELT, host=_host(ssh_dir_target=target))
+    profile = sandbox_seatbelt.render_seatbelt_profile(plan)
+    for ancestor in (f"{HOME}/dotfiles", HOME, "/srv"):
+        assert ancestor in plan.runtime_ancestor_guards
+        assert f'(deny file-write* (literal "{ancestor}"))' in profile
+
+
+@pytest.mark.parametrize("tier", ["standard", "cc"])
+def test_a_symlinked_ssh_target_is_not_masked_where_the_tier_leaves_ssh_visible(
+    tier: str,
+) -> None:
+    target = f"{HOME}/dotfiles/.ssh"
+    plan = _plan(tier, BACKEND_SEATBELT, host=_host(ssh_dir_target=target))
+    assert plan.ssh_dir_target == ""
+    assert target not in sandbox_seatbelt.render_seatbelt_profile(plan)
+
+
 # The live host adapter.
 
 
@@ -823,6 +864,46 @@ def live_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(credential_masks, "_frozen_builtin_declarations", lambda _kind: [])
     credential_masks.clear_cache()
     return home
+
+
+def test_the_live_seatbelt_host_records_a_symlinked_ssh_target(live_host: Path) -> None:
+    ssh_target = live_host / "dotfiles" / ".ssh"
+    ssh_target.mkdir(parents=True)
+    (live_host / ".ssh").symlink_to(Path("dotfiles") / ".ssh")
+    host = sandbox._live_plan_host(SandboxRequest(tier="strict", backend=BACKEND_SEATBELT))
+    assert host.ssh_dir_target == os.path.realpath(ssh_target)
+
+
+def test_the_live_seatbelt_host_records_a_linked_home_above_ssh(
+    live_host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link above ``.ssh`` resolves away too; Seatbelt matches that resolved path."""
+    (live_host / ".ssh").mkdir()
+    linked_home = live_host.parent / "linked-home"
+    linked_home.symlink_to(live_host)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: linked_home))
+    host = sandbox._live_plan_host(SandboxRequest(tier="strict", backend=BACKEND_SEATBELT))
+    assert host.ssh_dir_target == os.path.realpath(live_host / ".ssh")
+
+
+@pytest.mark.parametrize("shape", ["directory", "absent"])
+def test_the_live_seatbelt_host_records_no_target_when_nothing_resolves_away(
+    live_host: Path, shape: str
+) -> None:
+    if shape == "directory":
+        (live_host / ".ssh").mkdir()
+    host = sandbox._live_plan_host(SandboxRequest(tier="strict", backend=BACKEND_SEATBELT))
+    # tmp_path itself may sit under a linked root (macOS /var -> /private/var).
+    resolved = os.path.realpath(live_host / ".ssh")
+    expected = "" if resolved == os.path.normpath(live_host / ".ssh") else resolved
+    assert host.ssh_dir_target == expected
+
+
+def test_the_live_namespace_host_never_records_an_ssh_target(live_host: Path) -> None:
+    (live_host / "dotfiles" / ".ssh").mkdir(parents=True)
+    (live_host / ".ssh").symlink_to(Path("dotfiles") / ".ssh")
+    host = sandbox._live_plan_host(SandboxRequest(tier="strict", backend=BACKEND_NAMESPACE))
+    assert host.ssh_dir_target == ""
 
 
 def test_the_live_adapter_reads_the_host_the_builders_always_read(live_host: Path) -> None:
