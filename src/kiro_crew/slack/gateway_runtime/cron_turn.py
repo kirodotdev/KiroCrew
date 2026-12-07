@@ -159,6 +159,9 @@ async def _cron_run_single(
     # Whether this run's stream returned. Once it has, a re-run's later error (its
     # delivery) is its own, and the frame that re-ran it charges it as such.
     _turn_returned = False
+    # Whether this run delivered its result. Its success is recorded only once the
+    # finally's session reset, the last step that can still fail it, has returned.
+    _result_delivered = False
     _turn_stop: dict[str, str | None] = {"reason": None}
     # Whether the backend reported a completed compaction during the
     # turn's stream, which drops the session-start context.
@@ -644,7 +647,7 @@ async def _cron_run_single(
         stored_result = await self._deliver_cron_agent_result(
             job, session_key, client, result_text, rh, _ctx_reading, _turn_stats
         )
-        _record_delivered_success(job, _gate, _stopped_early)
+        _result_delivered = True
         return stored_result
     except Exception as exc:
         # The retry and deferral rules are the ones the sequence's steps ask too.
@@ -868,7 +871,30 @@ async def _cron_run_single(
                 from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
                 close_reprojection_gap(self.sessions, session_key)
-            await _cron_end_run_session(self, job, session_key)
+            try:
+                await _cron_end_run_session(self, job, session_key)
+            except Exception as _end_exc:
+                # A failed run already went through the failure handler, which
+                # charged it. A delivered one is failed by its reset as a sequence's
+                # run is by a step's, so it is reported and charged here, once.
+                if not _result_delivered:
+                    raise
+                if getattr(job, "_acp_retried", False):
+                    # A re-run's turn: the frame that re-ran it charges it.
+                    job._cron_rerun_returned = (_run_provider, _gate_counted)  # type: ignore[attr-defined]
+                    raise
+                logger.exception("Cron job '%s' failed", job.name)
+                _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
+                await self._cron_single_failure(
+                    job,
+                    _end_exc,
+                    session_key,
+                    _gate_counted,
+                    _job_owns_failure,
+                    _hand_over_streak,
+                    _auth_expiry=_cron_auth_expiry(job, _end_exc),
+                )
+                raise
         else:
             if _reprojected:
                 # A retry arm released early; the gap ends with this run too.
@@ -884,6 +910,8 @@ async def _cron_run_single(
             # under it the reaper has nothing to end, so the key is retired.
             elif self.cron_svc is not None and not self.sessions.has_session(session_key):
                 self.cron_svc.clear_active_session_key(job.id, session_key)
+        if _result_delivered:
+            _record_delivered_success(job, _gate, _stopped_early)
         # A reset that took the lease away (a cancel, a reap) absorbs the release
         # above, and the release observer never sees an absorbed one.
         if self.dashboard_state is not None:

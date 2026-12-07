@@ -2179,7 +2179,12 @@ failed that way on every run would read one failure forever, so it would never
 reach an auto-pause limit above one, and at the default alert threshold every
 run would alert as a new failure instead of a repeat. The Slack and channel legs
 catch their own errors, so a run in which only those legs failed still returns
-and records its success. The shared-death streak
+and records its success. A sequence resets each step's session before it
+delivers, so a reset that raises fails its run there. The single-agent arm
+resets its session in the run's `finally`, after the delivery, so it records the
+success only once that reset returns, and a reset that raises after a delivered
+result is reported and charged as the run's failure, once, by the same rules (a
+nested re-run hands it to the frame that re-ran it). The shared-death streak
 ([runtime-ownership](runtime-ownership.md)) is not the job's own counter: the
 verdict ends it before the delivery, on a clean tally of a run the engine did
 not stop early, whether or not the delivery then fails.
