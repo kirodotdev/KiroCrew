@@ -2646,7 +2646,9 @@
         "failed_generic_next_ask": "请选择“信任并重试”。如果再次失败，请选择“询问代理”了解原因。",
         "failed_generic_next_offline": "{{productName}} 当前未连接，重新连接前无法使用“信任并重试”。",
         "failed_desktop_unsupported": "“{{app}}”无法安装到 {{productName}} 桌面版中，且没有做任何更改。",
-        "failed_desktop_unsupported_help": "它需要桌面版无法添加的 Python 软件包；请让应用作者将其随应用一同提供，或改为在网页浏览器中打开 {{productName}}，而不是使用桌面版。"
+        "failed_desktop_unsupported_help": "它需要桌面版无法添加的 Python 软件包；请让应用作者将其随应用一同提供，或改为在网页浏览器中打开 {{productName}}，而不是使用桌面版。",
+        "release_notes_heading": "更新后的更新日志",
+        "release_notes_desc": "更新后会在窗口中显示它的更新日志。"
       },
       "browserRecipeList": {
         "on_site": "在 {{site}} 上",
@@ -8211,6 +8213,17 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "无法加载此聊天的固定记忆。"
+    },
+    "appReleaseNotes": {
+      "title": "你的应用的新增内容",
+      "provenance": "更新日志来自应用 <mono/>，并非由 {{productName}} 撰写。",
+      "first_time": "{{name}} 更新后可以在这里显示它的更新日志。你可以在下方或在它的页面上关闭此功能。",
+      "open_app": "打开 {{name}}",
+      "mute": "不再显示此应用的更新日志",
+      "shortened_open_app": "内容已截短。打开 {{name}} 查看完整的更新日志。",
+      "shortened": "内容已截短。",
+      "mute_failed": "无法关闭 {{name}} 的更新日志。请在它的页面上关闭。",
+      "earlier_not_shown_other": "还有 {{formatted}} 条较早的更新未显示。"
     }
   },
   "hooks": {
@@ -8786,7 +8799,11 @@
       "owner_ceilings_add_row": "添加一行",
       "owner_ceilings_remove_row": "移除这一行",
       "owner_ceilings_ask_why": "问问智能体原因",
-      "owner_ceilings_ask_why_prompt": "请向我解释这个问题，以及我怎样手动修复。你自己无法打开或修改这个文件。{{message}}"
+      "owner_ceilings_ask_why_prompt": "请向我解释这个问题，以及我怎样手动修复。你自己无法打开或修改这个文件。{{message}}",
+      "release_notes_desc": "更新后会在窗口中显示它的更新日志。",
+      "release_notes_switch": "显示更新日志",
+      "release_notes_state_failed": "无法读取此应用的更新日志是否显示。",
+      "release_notes_switch_failed": "无法更改此应用的更新日志是否显示。"
     },
     "appPage": {
       "loading_app": "加载应用…",

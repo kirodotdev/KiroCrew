@@ -2602,7 +2602,9 @@
         "failed_generic_next_ask": "「信頼して再試行」を選んでください。もう一度失敗した場合は、「エージェントに質問」を選んで理由を確認してください。",
         "failed_generic_next_offline": "{{productName}} は今接続されていないため、再接続するまで「信頼して再試行」は使えません。",
         "failed_desktop_unsupported": "「{{app}}」は {{productName}} のデスクトップ版にはインストールできず、何も変更されませんでした。",
-        "failed_desktop_unsupported_help": "デスクトップ版では追加できない Python パッケージが必要です。アプリの作者にアプリへ同梱してもらうか、デスクトップ版ではなくウェブブラウザーで {{productName}} を開いてください。"
+        "failed_desktop_unsupported_help": "デスクトップ版では追加できない Python パッケージが必要です。アプリの作者にアプリへ同梱してもらうか、デスクトップ版ではなくウェブブラウザーで {{productName}} を開いてください。",
+        "release_notes_heading": "更新後のリリースノート",
+        "release_notes_desc": "更新後、リリースノートをウィンドウに表示します。"
       },
       "browserRecipeList": {
         "on_site": "対象: {{site}}",
@@ -8211,6 +8213,17 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
+    },
+    "appReleaseNotes": {
+      "title": "アプリの新機能",
+      "provenance": "このリリースノートはアプリ <mono/> によるものです。{{productName}} が書いたものではありません。",
+      "first_time": "{{name}} は更新後、ここにリリースノートを表示できます。この表示は下のボタンかアプリのページでオフにできます。",
+      "open_app": "{{name}} を開く",
+      "mute": "このアプリのリリースノートを表示しない",
+      "shortened_open_app": "短縮されています。全文は {{name}} を開いて確認してください。",
+      "shortened": "短縮されています。",
+      "mute_failed": "{{name}} のリリースノートをオフにできませんでした。アプリのページでオフにしてください。",
+      "earlier_not_shown_other": "ほかに以前の更新が {{formatted}} 件あり、表示していません。"
     }
   },
   "hooks": {
@@ -8786,7 +8799,11 @@
       "owner_ceilings_add_row": "行を追加",
       "owner_ceilings_remove_row": "行を削除",
       "owner_ceilings_ask_why": "エージェントに理由を聞く",
-      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}"
+      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}",
+      "release_notes_desc": "更新後、リリースノートをウィンドウに表示します。",
+      "release_notes_switch": "リリースノートを表示",
+      "release_notes_state_failed": "このアプリのリリースノートを表示するかどうかを読み込めませんでした。",
+      "release_notes_switch_failed": "このアプリのリリースノートを表示するかどうかを変更できませんでした。"
     },
     "appPage": {
       "loading_app": "アプリを読み込み中…",

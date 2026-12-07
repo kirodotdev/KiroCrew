@@ -2750,7 +2750,9 @@
         "failed_generic_next_ask": "Escolha “Confiar e tentar de novo”. Se falhar de novo, escolha “Perguntar ao agente” para descobrir o motivo.",
         "failed_generic_next_offline": "O {{productName}} não está conectado agora, então “Confiar e tentar de novo” fica desativado até ele reconectar.",
         "failed_desktop_unsupported": "Não é possível instalar o “{{app}}” na versão para desktop do {{productName}}, e nada foi alterado.",
-        "failed_desktop_unsupported_help": "Ele precisa de pacotes Python que a versão de desktop não consegue adicionar; peça ao autor do app para incluí-los com o app, ou abra o {{productName}} em um navegador web em vez da versão de desktop."
+        "failed_desktop_unsupported_help": "Ele precisa de pacotes Python que a versão de desktop não consegue adicionar; peça ao autor do app para incluí-los com o app, ou abra o {{productName}} em um navegador web em vez da versão de desktop.",
+        "release_notes_heading": "Notas da versão após atualizações",
+        "release_notes_desc": "Mostra as notas da versão em uma janela depois de ser atualizado."
       },
       "browserRecipeList": {
         "on_site": "Em {{site}}",
@@ -8533,6 +8535,19 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Não foi possível carregar a memória fixada deste chat."
+    },
+    "appReleaseNotes": {
+      "title": "Novidades dos seus apps",
+      "provenance": "Notas da versão do app <mono/>. O {{productName}} não as escreveu.",
+      "first_time": "{{name}} pode mostrar aqui as notas da versão depois de ser atualizado. Você pode desativar isso abaixo ou na página dele.",
+      "open_app": "Abrir {{name}}",
+      "mute": "Não mostrar notas deste app",
+      "shortened_open_app": "Encurtadas. Abra {{name}} para ver as notas completas.",
+      "shortened": "Encurtadas.",
+      "mute_failed": "Não foi possível desativar as notas de {{name}}. Desative-as na página dele.",
+      "earlier_not_shown_one": "{{formatted}} atualização anterior não é mostrada.",
+      "earlier_not_shown_many": "{{formatted}} atualizações anteriores não são mostradas.",
+      "earlier_not_shown_other": "{{formatted}} atualizações anteriores não são mostradas."
     }
   },
   "hooks": {
@@ -9126,7 +9141,11 @@
       "owner_ceilings_add_row": "Adicionar linha",
       "owner_ceilings_remove_row": "Remover linha",
       "owner_ceilings_ask_why": "Perguntar ao agente por quê",
-      "owner_ceilings_ask_why_prompt": "Explique isto para mim e como posso corrigir manualmente. Você não consegue abrir nem mudar este arquivo. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explique isto para mim e como posso corrigir manualmente. Você não consegue abrir nem mudar este arquivo. {{message}}",
+      "release_notes_desc": "Mostra as notas da versão em uma janela depois de ser atualizado.",
+      "release_notes_switch": "Mostrar notas da versão",
+      "release_notes_state_failed": "Não foi possível ler se as notas da versão deste app são mostradas.",
+      "release_notes_switch_failed": "Não foi possível alterar se as notas da versão deste app são mostradas."
     },
     "appPage": {
       "loading_app": "Carregando app…",

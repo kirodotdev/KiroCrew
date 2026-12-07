@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
+import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, ScrollText, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -80,6 +80,9 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   chatSlots?: boolean
   /** The app declares `permissions.hiddenSessions`: its own chats stay out of the session lists. */
   hiddenSessions?: boolean
+  /** The app declares `contributes.releaseNotes`: it shows its release notes in a window after it
+   *  updates. A disclosure only: nothing is granted or recorded for it. */
+  releaseNotes?: boolean
   /** The app declares `permissions.chatLaunch`: the person's chats its page may open. */
   chatLaunch?: ChatLaunchDeclaration
   /** The `permissions.reachableByUserSessions` verbs: what your chats may do to the sessions it runs. */
@@ -929,6 +932,18 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.hidden_sessions_desc')}
+              </p>
+            </div>
+          )}
+          {/* Not a grant: the app gets a window that opens by itself after an update. */}
+          {app.releaseNotes && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-release-notes">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <ScrollText size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.release_notes_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.release_notes_desc')}
               </p>
             </div>
           )}

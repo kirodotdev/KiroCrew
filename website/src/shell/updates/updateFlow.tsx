@@ -51,6 +51,10 @@ export function useUpdateFlow() {
   // yet; '' otherwise. Drives the notice above the notes.
   const [staleNotesFrom, setStaleNotesFrom] = useState('')
   const [showChangelog, setShowChangelog] = useState(false)
+  // The effect below has decided whether this launch owes the changelog: set on
+  // every branch, a failed fetch included. Launch surfaces that must wait for
+  // What's new (the app release-notes dialog) hold on it and on `showChangelog`.
+  const [changelogSettled, setChangelogSettled] = useState(false)
   const [fullChangelog, setFullChangelog] = useState('')
   const [showFull, setShowFull] = useState(false)
   const [updateError, setUpdateError] = useState('')
@@ -66,9 +70,9 @@ export function useUpdateFlow() {
   useEffect(() => {
     if (!version || version === '—') return
     const lastSeen = safeGetItem('mc-last-version')
-    if (lastSeen === version) return
+    if (lastSeen === version) { setChangelogSettled(true); return }
     // First visit — no baseline to diff, just record current version
-    if (!lastSeen) { safeSetItem('mc-last-version', version); return }
+    if (!lastSeen) { safeSetItem('mc-last-version', version); setChangelogSettled(true); return }
     // Version changed — show the sections in `lastSeen < v <= version`, and
     // nothing else. Both bounds are load-bearing, and the missing UPPER one is
     // the reported bug: `main` is bumped a minor ahead of the released line and a
@@ -119,6 +123,9 @@ export function useUpdateFlow() {
     }).catch(() => {
       // A failure is not an answer. The notes may still be waiting, so leave the
       // baseline alone for the next launch to retry.
+    }).finally(() => {
+      // Decided either way, the dialog open or not: `showChangelog` holds what waits on it.
+      setChangelogSettled(true)
     })
   }, [version])  
   const handleUpdate = useCallback(async () => {
@@ -142,6 +149,7 @@ export function useUpdateFlow() {
   }, [])
   return {
     updating, setUpdating, showUpdateModal, setShowUpdateModal, changes, staleNotesFrom, showChangelog, setShowChangelog,
+    changelogSettled,
     fullChangelog,
     setFullChangelog, showFull, setShowFull, updateError, setUpdateError, handleUpdate, version, affordance,
     updateCommand, updateTargetVersion, updateTargetRawVersion,

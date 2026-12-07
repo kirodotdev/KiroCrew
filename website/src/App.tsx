@@ -95,6 +95,7 @@ import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
 import RemoteUpdateOffer from './components/RemoteUpdateOffer'
+import AppReleaseNotesLaunch, { appReleaseNotesHeld } from './components/appReleaseNotes/AppReleaseNotesLaunch'
 import KiroSignInNoticeFallback from './components/KiroSignInNoticeFallback'
 import { ImportSessionOutcomeNotice } from './components/ImportSessionItem'
 import { FileMenuResultToastFrame } from './components/notifications/FileMenuResultToast'
@@ -477,6 +478,10 @@ export default function App() {
   const contentCovered = offlineCoverKind !== null
   // The first-run sign-in hides this app behind it, so the local layers hide too.
   const signInHeld = useFirstRunSignInHeld()
+  // The two update dialogs decide their own opening; they report it so the app
+  // release-notes dialog can wait behind them.
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
+  const [updateFoundOpen, setUpdateFoundOpen] = useState(false)
   // "Run in terminal" from a code block outside every chat, on any route.
   const runInTerminal = useRunInTerminalShellBridge(getActiveSlotProject, !isPopout && !isEmbed)
   usePinnedScrollOrigin(shellRef)
@@ -959,16 +964,22 @@ export default function App() {
           {(updating || showUpdateModal) && <UpdateOverlay onCancel={() => { setUpdating(false); setShowUpdateModal(false) }} />}
           {/* Both wait behind What's new, shortcuts and the update overlay.
               The required container prompt also holds the desktop-ready dialog to keep one focus trap. */}
-          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal || imageUpdateRequired} />
+          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal || imageUpdateRequired} onOpenChange={setUpdateModalOpen} />
           {(updateAvailable || imageUpdateRequired) && (
             <Suspense fallback={null}>
-              <UpdateFoundModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} />
+              <UpdateFoundModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} onOpenChange={setUpdateFoundOpen} />
             </Suspense>
           )}
           <MobileConnectDialog mobileConnect={mobileConnect} />
           <RemoteUpdateOffer />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Last: it waits for every launch dialog above. */}
+          <AppReleaseNotesLaunch held={appReleaseNotesHeld({
+            changelogSettled: updateFlow.changelogSettled, showChangelog, updating, showUpdateModal, updateModalOpen, updateFoundOpen, shortcutsOpen,
+            firstRunUnfinished: !onboarded || !firstRun.importOnboarded || firstRun.showAgentImport || firstRun.showOnboarding,
+            mobileConnectOpen: mobileConnect.mobileConnectOpen,
+          })} />
         </>
       )}
 

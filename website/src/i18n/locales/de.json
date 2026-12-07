@@ -2698,7 +2698,9 @@
         "failed_generic_next_ask": "Wähle „Vertrauen und erneut versuchen“. Wenn es wieder fehlschlägt, wähle „Agent fragen“, um herauszufinden, warum.",
         "failed_generic_next_offline": "{{productName}} ist gerade nicht verbunden, daher bleibt „Vertrauen und erneut versuchen“ aus, bis die Verbindung wieder steht.",
         "failed_desktop_unsupported": "„{{app}}“ kann in der Desktop-Version von {{productName}} nicht installiert werden, und es wurde nichts geändert.",
-        "failed_desktop_unsupported_help": "Sie braucht Python-Pakete, die der Desktop-Build nicht hinzufügen kann; bitte den Autor der App, sie mit der App auszuliefern, oder öffne {{productName}} statt in der Desktop-Version in einem Webbrowser."
+        "failed_desktop_unsupported_help": "Sie braucht Python-Pakete, die der Desktop-Build nicht hinzufügen kann; bitte den Autor der App, sie mit der App auszuliefern, oder öffne {{productName}} statt in der Desktop-Version in einem Webbrowser.",
+        "release_notes_heading": "Versionshinweise nach Updates",
+        "release_notes_desc": "Zeigt nach einem Update ihre Versionshinweise in einem Fenster an."
       },
       "browserRecipeList": {
         "on_site": "Auf {{site}}",
@@ -8372,6 +8374,18 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
+    },
+    "appReleaseNotes": {
+      "title": "Neuigkeiten in deinen Apps",
+      "provenance": "Versionshinweise der App <mono/>. {{productName}} hat sie nicht verfasst.",
+      "first_time": "{{name}} kann hier nach einem Update ihre Versionshinweise zeigen. Du kannst das unten oder auf der Seite der App ausschalten.",
+      "open_app": "{{name}} öffnen",
+      "mute": "Keine Hinweise dieser App mehr anzeigen",
+      "shortened_open_app": "Gekürzt. Öffne {{name}} für die vollständigen Hinweise.",
+      "shortened": "Gekürzt.",
+      "mute_failed": "Die Hinweise von {{name}} konnten nicht ausgeschaltet werden. Schalte sie auf der Seite der App aus.",
+      "earlier_not_shown_one": "{{formatted}} früheres Update wird nicht angezeigt.",
+      "earlier_not_shown_other": "{{formatted}} frühere Updates werden nicht angezeigt."
     }
   },
   "hooks": {
@@ -8956,7 +8970,11 @@
       "owner_ceilings_add_row": "Zeile hinzufügen",
       "owner_ceilings_remove_row": "Zeile entfernen",
       "owner_ceilings_ask_why": "Den Agent nach dem Grund fragen",
-      "owner_ceilings_ask_why_prompt": "Erklär mir das und wie ich es von Hand behebe. Du kannst diese Datei selbst weder öffnen noch ändern. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Erklär mir das und wie ich es von Hand behebe. Du kannst diese Datei selbst weder öffnen noch ändern. {{message}}",
+      "release_notes_desc": "Zeigt nach einem Update ihre Versionshinweise in einem Fenster an.",
+      "release_notes_switch": "Versionshinweise anzeigen",
+      "release_notes_state_failed": "Es konnte nicht gelesen werden, ob die Versionshinweise dieser App angezeigt werden.",
+      "release_notes_switch_failed": "Es konnte nicht geändert werden, ob die Versionshinweise dieser App angezeigt werden."
     },
     "appPage": {
       "loading_app": "App wird geladen…",

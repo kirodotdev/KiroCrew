@@ -20,7 +20,7 @@ import type {
   StagedGrantRows,
 } from '../components/appstore/types'
 
-type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows & {
+type AppInfo = Pick<RegistryApp, '_registry' | 'provenance' | 'releaseNotes'> & StagedGrantRows & {
   catalogListed?: boolean
   name: string
   displayName: string

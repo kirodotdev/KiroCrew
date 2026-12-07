@@ -3777,6 +3777,18 @@
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
       "zoom_percent": "{{percent}}%"
+    },
+    "appReleaseNotes": {
+      "title": "What's new in your apps",
+      "provenance": "Release notes from the app <mono/>. {{productName}} did not write them.",
+      "first_time": "{{name}} can show its release notes here after it updates. You can turn this off below or on its page.",
+      "open_app": "Open {{name}}",
+      "mute": "Don't show notes from this app",
+      "earlier_not_shown_one": "{{formatted}} earlier update is not shown.",
+      "earlier_not_shown_other": "{{formatted}} earlier updates are not shown.",
+      "shortened_open_app": "Shortened. Open {{name}} for the full notes.",
+      "shortened": "Shortened.",
+      "mute_failed": "Couldn't turn off notes from {{name}}. Turn them off on its page."
     }
   },
   "connectedComputers": {
@@ -3974,7 +3986,11 @@
       "owner_ceilings_add_row": "Add row",
       "owner_ceilings_remove_row": "Remove row",
       "owner_ceilings_ask_why": "Ask the agent why",
-      "owner_ceilings_ask_why_prompt": "Explain this to me and how I can fix it by hand. You can't open or change this file yourself. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explain this to me and how I can fix it by hand. You can't open or change this file yourself. {{message}}",
+      "release_notes_desc": "Shows its release notes in a window after it updates.",
+      "release_notes_switch": "Show release notes",
+      "release_notes_state_failed": "Couldn't read whether this app's release notes are shown.",
+      "release_notes_switch_failed": "Couldn't change whether this app's release notes are shown."
     },
     "appPage": {
       "loading_app": "Loading app…"

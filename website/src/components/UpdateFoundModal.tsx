@@ -29,6 +29,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
 import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
+import { useReportOpen } from '../hooks/useReportOpen'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -102,8 +103,9 @@ type Candidate = {
 /**
  * `held`: another update dialog (What's new) is on screen. The popup stays
  * mounted, so its per-version session state survives, and opens once released.
+ * `onOpenChange`: told whether the popup is on screen (`useReportOpen`).
  */
-export default function UpdateFoundModal({ held = false }: { held?: boolean } = {}) {
+export default function UpdateFoundModal({ held = false, onOpenChange }: { held?: boolean; onOpenChange?: (open: boolean) => void } = {}) {
   const queryClient = useQueryClient()
   const { data: desktop } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],
@@ -310,6 +312,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       && !sessionDismissed
       && shouldNudge(candidate.version, record, Date.now() / 1000)
     ))
+  useReportOpen(open, onOpenChange)
 
   // Gateway notes are fetched only when the modal actually opens: the status
   // frame deliberately omits the changelog blob, and GET /api/update/check
