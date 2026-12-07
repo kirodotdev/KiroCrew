@@ -1,7 +1,8 @@
 """The public backend SDK: the host controls an app's own Python may call.
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
-check, the file path gate, a no-follow read of a whole file or its first bytes, outbound
+check, the file path gate, a no-follow read of a whole file or its first bytes or a
+no-follow copy of it into a private file, outbound
 and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
@@ -101,6 +102,7 @@ if TYPE_CHECKING:
         FileTooLargeError,
         atomic_write,
         canonical_file_path,
+        copy_file_nofollow,
         ensure_owner_only_dir,
         mkdirs_owner_only,
         owner_only_opener_for,
@@ -257,6 +259,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FileTooLargeError": "files",
     "atomic_write": "files",
     "canonical_file_path": "files",
+    "copy_file_nofollow": "files",
     "ensure_owner_only_dir": "files",
     "mkdirs_owner_only": "files",
     "owner_only_opener_for": "files",
@@ -450,6 +453,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AWSError": 61,
     "ArtifactNotFoundError": 61,
     "ArtifactValidationError": 61,
+    "copy_file_nofollow": 63,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
