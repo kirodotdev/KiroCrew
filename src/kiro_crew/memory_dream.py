@@ -86,13 +86,17 @@ Candidates, by code:
   procedures (:func:`is_procedure`: a command and an ordered step). It proposes
   turning the cluster into a script or skill and then retiring the cluster;
   Dreaming writes neither.
+* ``retire_unused`` -- an experience the store's injection receipts show no chat
+  used for 30 days, never a safety rule, decided by code in
+  :mod:`kiro_crew.memory_dream_retire`. Pool-wide like ``mislabeled_l1``.
 
 The gate (:func:`gate`) refuses a proposal that cites an id this run did not read
 or that is deleted by now, that would change a user-taught (L1) or user-quoted (L2)
 row (a ``mislabeled_l1`` proposal only for a row that rule still gives), whose merged sentence holds a content word its sources lack, that names a row
 another proposal already holds, that cites a row outside the pair the model was
-shown, or that is a cluster whose ``owner_approval`` is not exactly its L1 and L2
-rows. Each refusal is counted by reason in the run receipt with its ids.
+shown, that is a cluster whose ``owner_approval`` is not exactly its L1 and L2
+rows, or that would retire a safety rule. Each refusal is counted by reason in
+the run receipt with its ids.
 
 Everything is kept in ``memory_meta`` under ``memory_dream:``, ids, kinds and counts
 only, plus the merged sentence of an ``uncertain_merge`` or a cluster:
@@ -103,6 +107,9 @@ only, plus the merged sentence of an ``uncertain_merge`` or a cluster:
   :data:`PROPOSALS_CAP` entries and the kind-routing byte cap; a row already in an
   open proposal is not proposed again;
 * ``memory_dream:runs`` -- the last :data:`RUNS_KEPT` run receipts;
+* ``memory_dream:ids:<day>`` -- the keys each listed proposal would change, with its
+  kind and when its rows were read, for the shadow report's outcome replay
+  (:func:`_add_ids`);
 * ``memory_dream:counts:<day>`` -- one counter row per UTC day, pruned after the
   kind-routing ``COUNTER_DAYS_KEPT`` days.
 
@@ -151,6 +158,7 @@ from kiro_crew.memory_item_identity import (
 if TYPE_CHECKING:
     import sqlite3
 
+    from kiro_crew.memory_dream_retire import Usage
     from kiro_crew.vector_memory import VectorMemoryStore
 
 logger = logging.getLogger(__name__)
@@ -181,6 +189,9 @@ MERGED_CHARS_CAP: Final = 600
 
 LOCK_FILE: Final = "memory-dream.lock"
 REQUEST_FILE: Final = "memory-dream.request"
+#: When a visit first saw ``propose`` (recall outcome lines are written since); a visit
+#: seeing ``off`` removes it, a stopped gateway leaves it (no chat runs while down).
+OBSERVING_FILE: Final = "memory-dream.observing"
 
 KIND_EXACT: Final = "exact_copy"
 KIND_NEAR: Final = "near_duplicate"
@@ -191,6 +202,7 @@ KIND_TIER: Final = "legacy_tier"
 KIND_MISLABELED: Final = "mislabeled_l1"
 KIND_CLUSTER: Final = "topic_cluster"
 KIND_SKILLIFY: Final = "skillify"
+KIND_RETIRE: Final = "retire_unused"
 KINDS: Final = (
     KIND_EXACT,
     KIND_NEAR,
@@ -201,6 +213,7 @@ KINDS: Final = (
     KIND_MISLABELED,
     KIND_CLUSTER,
     KIND_SKILLIFY,
+    KIND_RETIRE,
 )
 CLUSTER_KINDS: Final = frozenset({KIND_CLUSTER, KIND_SKILLIFY})
 
@@ -236,6 +249,7 @@ REFUSE_CLAIMED: Final = "row_in_another_proposal"
 REFUSE_OUTSIDE_GROUP: Final = "outside_model_group"
 REFUSE_EMPTY: Final = "empty_merge"
 REFUSE_TOO_LARGE: Final = "too_large"
+REFUSE_SAFETY: Final = "safety_rule"
 
 #: Why :func:`recheck` drops an open proposal.
 DROP_GONE: Final = "gone"
@@ -248,6 +262,11 @@ STATE_KEY: Final = _META_PREFIX + "state"
 PROPOSALS_KEY: Final = _META_PREFIX + "proposals"
 RUNS_KEY: Final = _META_PREFIX + "runs"
 COUNTS_PREFIX: Final = _META_PREFIX + "counts:"
+#: ``ids:<day>``: the rows each listed proposal would change, ``{key, path: kind, at}``,
+#: so ``kirocrew memory shadow report`` can replay what followed after the proposal
+#: rolls off the list. Bounded by the kind-routing sample caps, oldest day first.
+IDS_PREFIX: Final = _META_PREFIX + "ids:"
+IDS_PER_DAY: Final = 500
 
 _ROW_COLUMNS: Final = "key, value_json, source, embedding, created_at, updated_at"
 _BATCH_SQL: Final = (
@@ -506,6 +525,8 @@ class Proposal:
             out["checked"] = self.checked
             out["owner_approval"] = list(self.owner_approval or ())
             out["keeps_clause"] = list(self.keeps_clause or ())
+        if self.kind == KIND_RETIRE:
+            out["action"] = "retire"
         if self.text is not None:
             out["text"] = self.text
         return out
@@ -944,6 +965,11 @@ def gate(
             return REFUSE_PROTECTED
     elif any(live[k].protected for k in proposal.changes):
         return REFUSE_PROTECTED
+    if proposal.kind == KIND_RETIRE:
+        from kiro_crew.memory_dream_retire import is_safety_rule
+
+        if any(is_safety_rule(live[k].value) for k in proposal.keys):
+            return REFUSE_SAFETY
     if proposal.kind in CLUSTER_KINDS:
         # Every L1 and L2 row a cluster cites is flagged for the owner, and only those.
         flagged = sorted(proposal.owner_approval or ())
@@ -1029,6 +1055,8 @@ class Receipt:
     dropped: dict[str, int] = field(default_factory=dict)
     #: Open proposals of earlier runs rolled off a full list to make room, by kind.
     rolled_off: dict[str, int] = field(default_factory=dict)
+    #: Experiences ``retire_unused`` looked at and did not propose, by hold reason.
+    held: dict[str, int] = field(default_factory=dict)
 
     def refuse(self, proposal: Proposal, reason: str) -> None:
         self.refused[reason] = self.refused.get(reason, 0) + 1
@@ -1049,6 +1077,7 @@ def _bump_counts(db: "sqlite3.Connection", receipt: Receipt, now: datetime) -> N
     add.update({f"refused_{k}": n for k, n in receipt.refused.items()})
     add.update({f"dropped_{k}": n for k, n in receipt.dropped.items()})
     add.update({f"rolled_off_{k}": n for k, n in receipt.rolled_off.items()})
+    add.update({f"held_{k}": n for k, n in receipt.held.items()})
     for name, n in add.items():
         if n:
             counts[name] = _kind_log._count(counts.get(name)) + n
@@ -1080,29 +1109,35 @@ def _space_of(store: "VectorMemoryStore") -> object:
     return (signature, store._space_generation) if signature is not None else None
 
 
-def recheck(store: "VectorMemoryStore", listed: list[dict]) -> tuple[list[dict], dict[str, int]]:
+def recheck(
+    store: "VectorMemoryStore", listed: list[dict], used: frozenset[str] = frozenset()
+) -> tuple[list[dict], dict[str, int]]:
     """The open proposals that still hold, and how many were dropped, by reason.
 
     Dropped: a row gone (``gone``), a row updated after the run that listed it started
     (``changed``), a row it would change now L1 or L2 (``protected_row``), or a
     ``work_state``, ``legacy_tier`` (servable, rule tier), ``numbered_family``,
-    ``mislabeled_l1``, ``topic_cluster`` or ``skillify`` proposal today's candidate
-    rules do not give (``no_longer_qualifies``; for a cluster: fewer rows than the
-    minimum, a row no prompt serves, a mean pairwise cosine under the floor, or the
-    other cluster kind). A cluster whose ``owner_approval`` does not name exactly
-    its L1 and L2 rows today is ``protected_row``. Read-only; the caller holds the store lock.
+    ``mislabeled_l1``, ``topic_cluster``, ``skillify`` or ``retire_unused`` proposal
+    today's candidate rules do not give (``no_longer_qualifies``; for a cluster:
+    fewer rows than the minimum, a row no prompt serves, a mean pairwise cosine
+    under the floor, or the other cluster kind; for a retirement: not a servable
+    experience, a safety rule, or in *used*). A cluster whose
+    ``owner_approval`` does not name exactly its L1 and L2 rows today is
+    ``protected_row``. Read-only; the caller holds the store lock.
     """
     db = store.db
     live = _live_rows(db, proposed_keys(listed))
     started = {str(r.get("run")): r.get("started_at") for r in read_runs(db)}
     dim, space = int(store._embedding_dim), _space_of(store)
     servable: set[str] = set()
-    if any(e.get("kind") in (KIND_TIER, KIND_MISLABELED, *CLUSTER_KINDS) for e in listed):
+    if any(
+        e.get("kind") in (KIND_TIER, KIND_MISLABELED, KIND_RETIRE, *CLUSTER_KINDS) for e in listed
+    ):
         servable = {str(r["key"]) for r in _dedup._live_lessons(store)}
     kept: list[dict] = []
     dropped: dict[str, int] = {}
     for entry in listed:
-        reason = _stale_reason(entry, live, started, servable, dim, space)
+        reason = _stale_reason(entry, live, started, servable, dim, space, used)
         if reason is None:
             kept.append(entry)
         else:
@@ -1117,6 +1152,7 @@ def _stale_reason(
     servable: set[str],
     dim: int,
     space: object,
+    used: frozenset[str] = frozenset(),
 ) -> str | None:
     keys = [str(k) for k in entry["keys"]]
     if not keys or any(k not in live for k in keys):
@@ -1148,6 +1184,17 @@ def _stale_reason(
         item = _item(live[keys[0]], dim, space)
         if item is None or item.tier != TIER_RULE:
             return DROP_RULES
+    if kind == KIND_RETIRE:
+        from kiro_crew import memory_dream_retire as _retire
+
+        row = live[keys[0]]
+        if (
+            keys[0] not in servable
+            or not _retire.is_experience(row)
+            or _retire.is_safety_rule(row.value)
+            or keys[0] in used
+        ):
+            return DROP_RULES
     if kind == KIND_FAMILY:
         families = {family_of(k) for k in keys}
         if len(keys) < 2 or len(families) != 1 or None in families:
@@ -1169,6 +1216,37 @@ def _stale_reason(
     return None
 
 
+def _add_ids(db: "sqlite3.Connection", added: Sequence[Mapping], now: datetime) -> None:
+    """Append the rows *added* proposals would change to today's ``ids:`` row.
+
+    One ``{key, path, at}`` entry per changed row (``path`` is the proposal kind,
+    ``at`` when its rows were read), at most :data:`IDS_PER_DAY` a day, within the
+    kind-routing totals for the family (oldest day first). Keys only, never text.
+    The caller holds the transaction.
+    """
+    fresh = [
+        {"key": str(k), "path": str(e.get("kind")), "at": str(e.get("seen") or now.isoformat())}
+        for e in added
+        for k in e.get("changes") or ()
+    ]
+    if not fresh:
+        return
+    today_key = IDS_PREFIX + now.date().isoformat()
+    today = _kind_log._loads_list(_kind_log._read(db, today_key))[:IDS_PER_DAY]
+    room = IDS_PER_DAY - len(today)
+    if room <= 0:
+        return
+    rows: dict[str, list] = {
+        str(key): _kind_log._loads_list(raw)
+        for key, raw in db.execute(
+            "SELECT key, value FROM memory_meta WHERE key GLOB ? ORDER BY key",
+            (IDS_PREFIX + "*",),
+        ).fetchall()
+    }
+    rows[today_key] = today + fresh[:room]
+    _kind_log._trim_samples(db, rows, today_key, now.isoformat())
+
+
 def persist(
     store: "VectorMemoryStore",
     receipt: Receipt,
@@ -1181,6 +1259,7 @@ def persist(
     marks: Sequence[tuple[int, tuple[str, str]]] = (),
     read_at: str = "",
     declined: Sequence[str] = (),
+    used: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Gate *candidates* against the store as it is now, and record the run.
 
@@ -1207,7 +1286,7 @@ def persist(
         db.execute("BEGIN IMMEDIATE")
         try:
             before = read_proposals(db)
-            listed, receipt.dropped = recheck(store, before)
+            listed, receipt.dropped = recheck(store, before, used)
             # A rolled-off proposal's rows stay claimed for this run: this run's
             # candidates were found without them, so nothing here can cite them.
             claimed = proposed_keys(listed)
@@ -1260,6 +1339,7 @@ def persist(
                 receipt.proposed[proposal.kind] = receipt.proposed.get(proposal.kind, 0) + 1
             if added or head or len(listed) != len(before):
                 _kind_log._upsert(db, PROPOSALS_KEY, json.dumps(listed[head:] + added), stamp)
+            _add_ids(db, added, now)
             state = read_state(db)
             state["cursor"] = list(cursor)
             if declined:
@@ -1323,20 +1403,31 @@ async def run_store(
     offload: Offload = _inline,
     clock: Callable[[], float] = time.monotonic,
     now: Callable[[], datetime] = _kind_log._utcnow,
+    usage: Callable[[datetime], Usage] | None = None,
+    data_home: Path | None = None,
 ) -> Receipt:
     """One pass over *store*; see the module docstring. Never writes a memory row.
 
     *offload* runs a blocking step (a store read, the candidate search, the final
     record) off the event loop; *merge* sends one prompt to the consolidation
     model and returns its parsed answer, or is ``None`` when no model is wired.
+    *usage* reads the store's :class:`Usage` at a given instant; without it no
+    ``retire_unused`` proposal is made. *data_home* holds :data:`OBSERVING_FILE`;
+    without it every experience is held as ``no_coverage``.
     """
     started = clock()
     receipt = Receipt(
         run=uuid.uuid4().hex[:12], store=store_name, trigger=trigger, started_at=now().isoformat()
     )
+    from kiro_crew import memory_dream_retire as _retire
+
+    used_now: Usage | None = None
+    if usage is not None:
+        used_now = await offload(_retire.store_usage, usage, now(), data_home)
+    used = used_now.used if used_now is not None else frozenset()
     # A full list does not stop the scan: :func:`persist` rolls the oldest open
     # proposals off to make room.
-    cursor, claimed, snap = await offload(_start_state, store, now)
+    cursor, claimed, snap = await offload(_start_state, store, now, used)
     # Rule G goes first: it reads the pool, not the batch, so a store whose batch
     # alone fills the list (a work_state backlog) still gets its few rows listed,
     # and a caught-up store with no new rows still gets them. Its mark is the
@@ -1350,6 +1441,12 @@ async def run_store(
     # until after the batches, so the model step asks about pairs first.
     declined: list[str] = []
     await _cluster_step(snap, claimed, candidates, None, receipt, 0.0, declined, offload)
+    if used_now is not None:
+        # Pool-wide like rule G, for the same reason, and under the same mark.
+        retired, receipt.held = await offload(
+            _retire.retire_candidates, snap, claimed, used_now, now()
+        )
+        candidates.extend(retired)
     completed = True
     for start in range(0, len(snap.batch), BATCH_ROWS):
         marks.append((len(candidates), cursor))
@@ -1432,6 +1529,7 @@ async def run_store(
         marks,
         snap.read_at,
         declined,
+        used,
     )
     return receipt
 
@@ -1583,7 +1681,9 @@ def _tier_proposals(rows: Iterable[Row], snap: Snapshot) -> list[Proposal]:
 
 
 def _start_state(
-    store: "VectorMemoryStore", now: Callable[[], datetime]
+    store: "VectorMemoryStore",
+    now: Callable[[], datetime],
+    used: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, str], set[str], Snapshot]:
     """The watermark, every row in an open proposal that still holds, and the snapshot.
 
@@ -1593,7 +1693,7 @@ def _start_state(
     hold, so an edit the batch already holds is never read as a later change.
     """
     with store._db_lock:
-        listed, _dropped = recheck(store, read_proposals(store.db))
+        listed, _dropped = recheck(store, read_proposals(store.db), used)
         cursor = cursor_of(read_state(store.db))
         read_at = now().isoformat()
         snap = read_snapshot(store, cursor, ROWS_PER_RUN)
@@ -1613,6 +1713,7 @@ def _persist_now(
     marks: Sequence[tuple[int, tuple[str, str]]],
     read_at: str,
     declined: Sequence[str] = (),
+    used: frozenset[str] = frozenset(),
 ) -> list[dict]:
     return persist(
         store,
@@ -1625,6 +1726,7 @@ def _persist_now(
         marks=marks,
         read_at=read_at,
         declined=declined,
+        used=used,
     )
 
 
@@ -1724,8 +1826,8 @@ def open_stores(orchestrator: Any) -> list[tuple[str, "VectorMemoryStore"]]:
 async def gateway_visit(orchestrator: Any) -> int:
     """Run every due open store once if the host is idle; return how many ran.
 
-    Called from the gateway's memory repair loop. With the flag ``off`` it returns
-    before reading anything else.
+    Called from the gateway's memory repair loop. With the flag ``off`` it removes
+    :data:`OBSERVING_FILE` and returns before reading anything else.
     """
     from kiro_crew.executors import memory_background_executor
     from kiro_crew.memory_provider.resolver import builtin_background_allowed
@@ -1763,6 +1865,8 @@ async def gateway_visit(orchestrator: Any) -> int:
                     should_stop=lambda: person_turn_running(orchestrator),
                     merge=_consolidation_merge(orchestrator, name, member),
                     offload=offload,
+                    usage=_usage_reader(name),
+                    data_home=_data_home(),
                 )
             except Exception:
                 # One broken store must not starve the others.
@@ -1793,14 +1897,25 @@ async def gateway_visit(orchestrator: Any) -> int:
 def _visit_wanted(orchestrator: Any) -> bool | None:
     """``None`` when this visit does nothing; else whether a manual run was asked for.
 
-    Reads the flag first and nothing else while it is ``off``. Otherwise the trigger
-    gates are re-read at most every :data:`CHECK_EVERY_SECS`, unless a manual
-    request waits. Never raises.
+    Reads the flag first; while it is ``off``, removes :data:`OBSERVING_FILE` only.
+    Otherwise stamps that file when missing or unreadable, and re-reads the trigger
+    gates at most every :data:`CHECK_EVERY_SECS`, unless a manual request waits.
+    Never raises.
     """
     try:
         if configured_mode() != MODE_PROPOSE:
+            (_data_home() / OBSERVING_FILE).unlink(missing_ok=True)
             return None
-        manual = (_data_home() / REQUEST_FILE).exists()
+        stamp = (home := _data_home()) / OBSERVING_FILE
+        try:
+            kept = _kind_log._parse_instant(stamp.read_text("utf-8", "replace").strip())
+        except FileNotFoundError:
+            kept = None
+        if kept is None:
+            stamp.unlink(missing_ok=True)
+            with os.fdopen(os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+                out.write(_kind_log._utcnow().isoformat())
+        manual = (home / REQUEST_FILE).exists()
         last = getattr(orchestrator, "_dream_checked_at", None)
         moment = time.monotonic()
         if not manual and last is not None and moment - last < CHECK_EVERY_SECS:
@@ -1825,6 +1940,16 @@ def _take_lock() -> "HostLock | None":
 
 def _consume_request() -> None:
     (_data_home() / REQUEST_FILE).unlink(missing_ok=True)
+
+
+def _usage_reader(store_name: str) -> Callable[[datetime], "Usage"]:
+    """:func:`~kiro_crew.memory_dream_retire.read_usage` of *store_name* over the
+    gateway's own injection receipts."""
+    from kiro_crew.injection_receipts import _receipt_dir
+    from kiro_crew.memory_dream_retire import read_usage
+
+    directory = _receipt_dir()
+    return lambda now: read_usage(directory, store_name, now)
 
 
 def _due_now(store: "VectorMemoryStore") -> bool:

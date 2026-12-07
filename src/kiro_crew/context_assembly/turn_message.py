@@ -20,10 +20,11 @@ New per-turn blocks belong in ``turn``; their place in the order is decided here
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
@@ -66,6 +67,31 @@ def _mapped_trigger_keys(
     }
 
 
+_Build = TypeVar("_Build", bound=Callable[..., Any])
+
+
+def _probed(build: _Build) -> _Build:
+    """Run *build* under an injection-receipt probe when no collection surrounds it.
+
+    A channel, cron, heartbeat, hook or CLI turn builds with no collection, so no
+    receipt names the lessons it serves; the probe lets the build stamp its store
+    instead (:func:`~kiro_crew.injection_receipts.note_served_without_receipt`).
+    """
+
+    @functools.wraps(build)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        from kiro_crew import injection_receipts
+
+        token = injection_receipts.open_probe()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            injection_receipts.close_probe(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@_probed
 def build_message(
     self,
     text: str,
@@ -1507,4 +1533,9 @@ def build_message(
         # A line this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn that is not interactive, say).
         delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+    # Lessons served with no receipt to name them (no collection, or an incognito
+    # one) stamp the store, so Dreaming does not read their use as non-use.
+    from kiro_crew import injection_receipts
+
+    injection_receipts.note_served_without_receipt(memory_store)
     return final, hook_result
