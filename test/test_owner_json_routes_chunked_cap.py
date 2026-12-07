@@ -14,7 +14,12 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.apps import browser_recipes_routes, browser_sites_routes, owner_ceilings_routes
+from kiro_crew.apps import (
+    browser_recipes_routes,
+    browser_sites_routes,
+    owner_ceilings_routes,
+    release_notes_routes,
+)
 from kiro_crew.shared_crew import routes_invites, routes_preview
 
 _INVITES_JSON = "/test/invites-json"
@@ -50,6 +55,20 @@ _ROUTES = [
         (404, "app_not_installed"),
         (413, "body_too_large"),
     ),
+    (
+        "POST",
+        "/api/release-notes/apps/tunes/seen",
+        release_notes_routes.MAX_BODY_BYTES,
+        (400, "bad_request"),
+        (400, "bad_request"),
+    ),
+    (
+        "POST",
+        "/api/release-notes/apps/tunes/mute",
+        release_notes_routes.MAX_BODY_BYTES,
+        (400, "bad_request"),
+        (400, "bad_request"),
+    ),
 ]
 
 
@@ -69,6 +88,7 @@ def _app(monkeypatch: pytest.MonkeyPatch) -> web.Application:
         browser_recipes_routes,
         browser_sites_routes,
         owner_ceilings_routes,
+        release_notes_routes,
     ):
         monkeypatch.setattr(module, "_owner_refusal", _no_refusal)
     monkeypatch.setattr(owner_ceilings_routes, "_declarations", lambda _name: None)
@@ -78,6 +98,7 @@ def _app(monkeypatch: pytest.MonkeyPatch) -> web.Application:
     browser_recipes_routes.register_browser_recipes_routes(app)
     browser_sites_routes.register_browser_sites_routes(app)
     owner_ceilings_routes.register_owner_ceiling_routes(app)
+    release_notes_routes.register_release_notes_routes(app)
     return app
 
 
@@ -96,7 +117,15 @@ async def _pieces(raw: bytes) -> AsyncIterator[bytes]:
 @pytest.mark.parametrize(
     ("method", "path", "cap", "at_cap", "over_cap"),
     _ROUTES,
-    ids=["preview", "invites", "recipe-watch-off", "browser-sites", "owner-ceilings"],
+    ids=[
+        "preview",
+        "invites",
+        "recipe-watch-off",
+        "browser-sites",
+        "owner-ceilings",
+        "release-notes-seen",
+        "release-notes-mute",
+    ],
 )
 async def test_a_chunked_body_gets_the_answer_the_same_declared_body_gets(
     monkeypatch: pytest.MonkeyPatch,
@@ -140,7 +169,13 @@ async def test_a_chunked_body_gets_the_answer_the_same_declared_body_gets(
     ],
     ids=[
         f"{route}-{case}"
-        for route in ("recipe-watch-off", "browser-sites", "owner-ceilings")
+        for route in (
+            "recipe-watch-off",
+            "browser-sites",
+            "owner-ceilings",
+            "release-notes-seen",
+            "release-notes-mute",
+        )
         for case in ("unknown-charset", "nested")
     ],
 )
