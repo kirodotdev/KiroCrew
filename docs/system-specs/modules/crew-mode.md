@@ -1495,6 +1495,13 @@ conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
 continuing nothing, so a Bot re-made under that slug does not start paused;
 `kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
 pause state in memory.
+The dashboard delete, an app's `ctx.members.retire` and the `POST /api/agents/sync`
+prune also close the open sessions each open thread of the Bot (`member-<slug>` and
+every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
+runs (`crew_removal._close_member_thread_workers`, through
+`conductor_close._close_managed`), under the same live-crew condition; an app retiring
+its own Bot takes that Bot's workers too. The thread slot itself stays open until a
+same-name adopt retires it.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
