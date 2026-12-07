@@ -2515,7 +2515,7 @@ entry whose sender or place differs -- that entry drains next as its own turn un
 its own envelope. Every channel carrying a queue now does this, and each keys the
 grouping on sender and place ALONE:
 
-- Teams (`teams/transport_dispatch.py`, `_QueuedOrigin`) excludes the per-message
+- Teams (`teams/transport_dispatch_origin.py`, `_QueuedOrigin`) excludes the per-message
   activity id.
 - Telegram (`telegram/dispatch/origin.py`, `_QueuedOrigin`) records user, chat,
   Topic, chat type and the sender's `@handle`, and excludes the handle: it is a
