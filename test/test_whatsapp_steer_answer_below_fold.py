@@ -2,7 +2,7 @@
 
 WhatsApp streams a reply by editing one live bubble. When the person sends a
 follow-up mid-turn, the dispatcher steers it into the running turn and replies
-"Got it, I'll answer below." under it. An edit does not move a message, so
+"Got it, adding that to this reply." under it. An edit does not move a message, so
 editing the answer into the bubble put it ABOVE the follow-up and the receipt,
 with no new message and no notification. The dispatcher now tells the renderer
 (``note_message_below``) before the receipt posts, and the renderer seals the text
@@ -428,7 +428,7 @@ async def _follow_up(d: Any, text: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_folded_follow_up_reads_bubble_then_receipt_then_answer() -> None:
-    """The sealed bubble trails off, the receipt says where to look, the answer is below."""
+    """The sealed bubble trails off, the receipt acknowledges the fold, the answer is below."""
     d, wire, client, r = _folding_dispatcher()
     await r.on_turn_start()
     await _stream(r, "Looking at the build log first, one moment")
@@ -438,7 +438,7 @@ async def test_a_folded_follow_up_reads_bubble_then_receipt_then_answer() -> Non
 
     assert wire.screen() == [
         "Looking at the build log first, one moment...",
-        "Got it, I'll answer below.",
+        "Got it, adding that to this reply.",
         "please.\n\n" + ANSWER,
     ]
 
@@ -452,7 +452,7 @@ async def test_a_bubble_sealed_on_a_full_stop_trails_off_once() -> None:
     await _stream(r, "\n\n" + ANSWER)
     await r.on_done()
 
-    assert wire.screen() == [PRE[:-1] + "...", "Got it, I'll answer below.", ANSWER]
+    assert wire.screen() == [PRE[:-1] + "...", "Got it, adding that to this reply.", ANSWER]
 
 
 @pytest.mark.asyncio
@@ -466,7 +466,7 @@ async def test_two_folds_in_one_turn_each_trail_off_above_their_receipt() -> Non
     await _stream(r, " and then the tests.")
     await r.on_done()
 
-    receipt = "Got it, I'll answer below."
+    receipt = "Got it, adding that to this reply."
     assert wire.screen() == [
         "First I read the build log...",
         receipt,
@@ -484,7 +484,7 @@ async def test_a_fold_with_no_output_yet_adds_no_ellipsis() -> None:
     await _stream(r, ANSWER)
     await r.on_done()
 
-    assert wire.screen() == ["Got it, I'll answer below.", ANSWER]
+    assert wire.screen() == ["Got it, adding that to this reply.", ANSWER]
 
 
 @pytest.mark.asyncio
@@ -496,7 +496,7 @@ async def test_a_fold_the_answer_already_covered_adds_no_ellipsis() -> None:
     await _follow_up(d, "thanks")
     await r.on_done()
 
-    assert wire.screen() == [PRE, "Got it, I'll answer below."]
+    assert wire.screen() == [PRE, "Got it, adding that to this reply."]
 
 
 @pytest.mark.asyncio

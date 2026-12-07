@@ -101,8 +101,9 @@ GUEST_SCOPE_SEGMENT = "guest"
 BUSY_NOTE = "Still working on the last message; please resend shortly."
 
 #: The receipt for a follow-up folded into the running reply. It posts below the
-#: bubble the fold sealed, and the answer opens below it.
-FOLD_NOTE = "Got it, I'll answer below."
+#: bubble the fold sealed, and any answer opens below it. It promises no answer
+#: below, because the running answer may already cover the follow-up.
+FOLD_NOTE = "Got it, adding that to this reply."
 
 #: Phase reactions placed on the OPERATOR'S OWN inbound message, like Slack's
 #: status reactions. Not on ours: whether a linked device may react to a message
