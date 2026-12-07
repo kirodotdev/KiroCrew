@@ -207,6 +207,18 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
+  /** The one writer of a count's answer, and the one place that checks its
+   *  generation: an answer asked before something cleared or replaced the
+   *  selection (`gen` is `selectGen` then) does nothing and returns false; a
+   *  current one ends the count and writes the selection. */
+  const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
+    if (gen !== selectGen.current) return false
+    setSelectPending(false)
+    setPicked(pick)
+    return true
+  }, [])
+  /** The one way to clear the selection: every gesture that clears or replaces it
+   *  comes here, so a count asked before is dropped (`takeSelection`). */
   const clearSelection = useCallback(() => {
     cancelGesture.current?.()
     selectGen.current++
@@ -1165,20 +1177,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
         const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
-        const select = () => {
-          if (gen !== selectGen.current) return
+        const ask = () => {
           if (layoutRef.current !== drawnLayout) { clearSelection(); return }
           setSelectPending(true)
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined).then(r => {
-            if (gen !== selectGen.current) return
-            setSelectPending(false)
+            const same = r.layout === drawnLayout
+            if (!takeSelection(gen, same && r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)) return
             // Counted on another build: the box means other memories now.
-            if (r.layout !== drawnLayout) { clearSelection(); liveFns.current.relayout(); return }
-            setPicked(r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
+            if (!same) { clearSelection(); liveFns.current.relayout() }
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); setPicked(null); setLiveError({ error, retry: select }) })
+            // Retry asks again only while this box is the selection: a stale Retry ends no newer count.
+            .catch(error => { if (takeSelection(gen, null)) setLiveError({ error, retry: () => { if (takeSelection(gen, null)) ask() } }) })
         }
-        select()
+        ask()
       },
     })
     cancelGesture.current = cancel
@@ -1389,7 +1400,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       <input type="search" aria-label={i18nT('pages.overview.memoryGraphTab.search_memory_nodes')}
         className="bg-bg-elevated border border-border rounded-md px-3 py-1.5 text-text text-sm font-body outline-hidden transition-colors focus-ring min-w-[200px] flex-1"
         placeholder={i18nT('pages.overview.memoryGraphTab.search_nodes')} value={searchInput} onChange={e => setSearchInput(e.target.value)} />
-      <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); setPicked(null) }} />
+      <KindPills wrap={!phone} kind={kind} counts={counts} marks={KIND_MARKS} onChange={k => { setKind(k); clearSelection() }} />
     </div>
     {failed && isError && <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
@@ -1438,7 +1449,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
           <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
             const pick = picked
-            setPicked(null); setBox(null)
+            clearSelection()
             void copy.start(target, { selection: boxSelection(pick), count: pick.count })
           }} />
         </div>}
