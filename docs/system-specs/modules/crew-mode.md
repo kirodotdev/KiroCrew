@@ -98,6 +98,7 @@ which restates what a member's DM session carries in its context.
 | `website/src/components/chat/crewmateBubbles.ts` | A Bot's chat: what the transcript draws (`filterCrewmateChat`) and the run / corner rule for its bubbles (`crewmateRunPosition`, `crewmateBubbleClass`) |
 | `src/kiro_crew/dashboard/warm_task_brief.py` | Owner-return trigger, the `dashboard.warm_task_brief_away_minutes` away time (default 30) from the in-memory last-on-screen time with a durable chat-history fallback, durable task-fingerprint claims, one ordinary Bot message (a fixed quiet line, or the gateway-written four-part welcome of `warm_task_brief_welcome.py` with a bounded live PR read; no model call), and stale-result suppression |
 | `website/src/pages/chat/CrewmateMessage.tsx` | One Bot message in its chat: the bubble alone, placed by its run position (no author line, no avatar gutter) |
+| `website/src/components/chat/CrewmateTimeDivider.tsx` | A Bot's chat: the time line between messages, drawn above a message 5 minutes or more after the one above it (`opensTimeGroup`, `withTimeBreak`) |
 
 Crew creation reports `409 agent_exists` for both an existing name and a
 concurrent name collision. The member-titled form uses its translated duplicate
@@ -4857,7 +4858,17 @@ How it is drawn: the Bot's messages form **runs**. A message carries NO
 author line — no avatar, no name, no time row — and no avatar gutter: the chat
 is a 1:1 thread with one speaker besides the user, and the DM header's identity
 chip already names that speaker, so a per-run author line would be redundant; for assistive tech each message row is a `group`
-labelled with the Bot's name, which draws nothing. Every message is its
+labelled with the Bot's name, which draws nothing. Time is a centred line
+between messages instead (`components/chat/CrewmateTimeDivider.tsx`): it sits
+above a Bot or user message that comes `TIME_BREAK_MS` (5 minutes) or more
+after the nearest timed Bot or user message above it (an error, stop or
+browser card does not count), or on another day, so a run of quick
+messages shows its time once; Settings → Chat → Show Timestamps off draws no
+line, and neither bubble's hover row carries a time (#48329). A Bot reply's
+action row sits to the right of its bubble, bottom-aligned, from the `sm` width
+up (`AssistantMessage`'s `actionsBeside`); narrower it stays under the bubble.
+Every other chat surface keeps its per-message time and its row under the
+bubble. Every message is its
 own FILLED gray bubble (`.crewmate-bubble`, no border, `w-fit max-w-full`) in
 the full text column, left-aligned; like the user's bubble it fits its content,
 so a short reply hugs its text and a long paragraph, a wide table or a long code
