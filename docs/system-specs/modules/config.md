@@ -3647,7 +3647,8 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update` and the
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update`,
+`dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
@@ -4150,6 +4151,7 @@ class DashboardConfig:
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
+    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
     terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = $HOME), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
@@ -4950,6 +4952,46 @@ setting. Nothing changed. Try again." with the gateway's text under it. The next
 toggle or a dismiss clears that notice. The `kirocrew-dashboard` MCP server's
 `chat_folder_tree` is unaffected: it lists the unfiled group after the folders
 in either layout, and its `before`/`after` anchors name folders.
+
+### Update reminders
+
+`DashboardConfig.update_reminders` is the "Remind me about updates" switch in
+Settings → About, in the Updates card after the update switches, in a browser and
+in the desktop app alike. It defaults to `true`, and a config that never names the
+key reads as `true`, so an install that never touches it shows what it showed
+before the key existed. The loader coerces the stored value with `_safe_bool`; the
+PATCH allowlist accepts only a real boolean (`dashboard.update_reminders`,
+`{"type": "bool"}`), and a change card can carry it (`_CANNOT_WIDEN_SETTINGS`).
+
+Only a stored literal `false` turns reminders off. Off hides:
+
+| Surface | Where it is decided |
+|---|---|
+| the update-found popup | `components/UpdateFoundModal.tsx`: a voluntary popup needs the switch read and on; a failed read counts as on |
+| the desktop "Update ready" dialog | `components/UpdateModal.tsx`: a live `downloaded` opens it only with the switch on |
+| the top-bar update pill, its phone menu row and its labelled phone form | `components/UpdatePill.tsx`, and `updatePillShown` in `shell/appShell.tsx`, which also decides whether the top bar makes room for it |
+| the desktop app's update-found system notification | the shell's own copy, `updateReminders` in its electron-store ([release.md](../../build/release.md#client-auto-update)) |
+
+A required update (`update_required` on the status frame: the install is below
+the minimum version) is shown whatever the switch says: the mandatory popup and
+the locked ready dialog keep their own tests, the pill reads
+`useUpdateRemindersShown`, and the dashboard sends the shell `true` while the
+update is required. Settings → About, its tab's dot, the "What's new" dialog
+after an update, an install the person started and its failure are not
+reminders and do not read the key. Neither does the update loop: what is
+installed is `auto_update`'s decision.
+
+The readers share `hooks/useUpdateReminders.ts`, which reads the key from the
+shared `kirocrewConfig` query; the switch's optimistic save is apart, in
+`hooks/useUpdateRemindersSwitch.ts`, so the shell loads only the readers. A reader that has nothing to hide starts no read
+(the popup with no update to offer, the pill with no update, the ready dialog
+with nothing downloaded). `useUpdateRemindersMirror`, mounted once in the shell,
+hands the desktop shell the value each time the window has read both the config
+and the gateway status, and never a default: a config it could not read leaves
+the shell's stored copy alone. A value written outside the dashboard (the CLI,
+`$EDITOR`, a change card) or from another dashboard reaches every open one
+through the `config` refresh frame the `dashboard.update_reminders` applier
+pushes.
 
 ### Sidebar session order
 

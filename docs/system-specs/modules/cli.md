@@ -4289,6 +4289,14 @@ answer usually lands while that build runs. Saving it stops the build at once
 again beside the unattended pin (ending `deferred`), so neither a slow subscriber
 nor a click just before the swap lets the put-off version promote. A person's
 approve and a policy floor are not stopped.
+`dashboard.update_reminders` (Settings → About, "Remind me about updates", on by
+default) is a display setting and no part of this decision: off keeps the update
+prompt, the desktop app's "Update ready" dialog and system notification, and the
+top-bar update pill from showing, and the update loop installs, notifies and
+defers exactly as it does with the setting on. A prompt that never opened wrote no
+`dashboard.update_nudge` record, so the version is not held as put off. The
+mandatory prompt and the pill for a build below the floor show either way. The
+readers are in the config spec, "Update reminders".
 The managed-venv route
 does not pause admission and does not restart: it builds, promotes and records
 "update ready, restart to use it" (`update_restart_ready`), and the new version

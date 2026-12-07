@@ -590,6 +590,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `dashboard.recent_tint_count` | Number of most-recently-active sessions to highlight in the sidebar with a graded accent stripe (0-10; 0 = off). | `0` |
 | `dashboard.warm_task_brief_away_minutes` | Minutes a crewmate thread or Crew Mode chat must be off screen before coming back to it posts a "Since you left" brief (30-1440: the floor is the 30-minute minimum `docs/request-for-change/rfc-delayed-task-brief.md` accepts; a value outside is raised or lowered to the nearest bound, and a non-number reads as 30). A shorter absence posts nothing. Takes effect on the next return; no gateway restart. Set in `config.json`, with `kirocrew config set`, or on the Advanced page | `30` |
 | `dashboard.show_unread_dot` | Show the unread dot on a sidebar session card when the agent finished and you have not read the result. Folder and aggregate unread counts are not affected. | `true` |
+| `dashboard.update_reminders` | Show update reminders: the update popup, the desktop app's system notification and the update button in the top bar (Settings → About → Remind me about updates). `false` hides all three; the About page still shows the update, and a required update is shown either way. See [Turning off update reminders](#turning-off-update-reminders). | `true` |
 | `dashboard.translucent_panels` | Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them (the Liquid Glass primitive): 'on', or 'off' for solid cards. Empty = never chosen on this workspace (the browser's own stored choice holds, as before the setting was server-backed). Stored here like the theme mode, not only in the browser, so the choice follows the user across ports, browsers and the desktop app; the browser keeps a copy only so the first paint already matches. | `""` |
 | `dashboard.folder_suggestions_enabled` | Offer to file a newly-titled, unfiled chat session into a matching folder. | `true` |
 | `dashboard.folder_suggestions_auto_apply` | While folder suggestions are on, file the session into the suggested folder instead of asking first; the card then says where it went, with an undo. Ignored while folder suggestions are off. | `false` |
@@ -1592,6 +1593,26 @@ Updating by hand never restarts a running gateway, so finish with
 
 `kirocrew --version` prints the version installed on disk. The About page shows
 the version the running gateway serves.
+
+### Turning off update reminders
+
+**Remind me about updates** on the About page (`dashboard.update_reminders`, on
+by default) decides whether the dashboard and the desktop app tell you about an
+update. It does not change whether one is installed; that is `auto_update` and
+the desktop app's own switch. With it off:
+
+- the update popup does not open, and neither does the desktop app's "Update
+  ready" dialog;
+- the desktop app raises no system notification for a new version;
+- the update button leaves the top bar (and, on a phone, the chat page's menu).
+
+The About page still shows that an update exists, with every update action, and
+its tab keeps its dot. An update the install requires (it is below the minimum
+version) is shown everywhere, whatever the switch says. The setting is kept in
+the gateway's `config.json`, so it holds in every browser and in the desktop
+app; set it there with `kirocrew config set dashboard.update_reminders false`
+too. The desktop app picks a change up the next time its window reads the
+setting.
 
 ### What can still update a host with `auto_update` off
 
