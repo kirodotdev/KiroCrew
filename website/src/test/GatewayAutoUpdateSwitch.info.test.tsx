@@ -19,6 +19,7 @@ describe('GatewayAutoUpdateSwitch', () => {
     const info = screen.getByRole('button', { name: i18nT('components.infoTip.more_information') })
     fireEvent.focus(info)
     expect(screen.getByRole('tooltip')).toHaveTextContent(description)
-    expect(info).toHaveAccessibleDescription(description)
+    // Before the first check the tip also says the switch's effect is not known yet.
+    expect(info).toHaveAccessibleDescription(expect.stringContaining(description))
   })
 })

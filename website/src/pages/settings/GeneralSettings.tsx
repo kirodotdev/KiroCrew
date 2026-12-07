@@ -16,11 +16,6 @@ import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scr
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { TouchLayoutSetting } from './TouchLayoutSetting'
 
-/** Why the tray icon switch is locked on, which the switch's description points at. */
-const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
-/** Why the minimize-to-tray switch is locked off. */
-const MINIMIZE_TO_TRAY_LOCKED_NOTE_ID = 'minimize-to-tray-locked-note'
-
 type GeneralCfg = {
   dashboard?: {
     command_bar_enabled?: boolean
@@ -186,7 +181,7 @@ export function GeneralSettings() {
           <SettingsToggle
             configKey="dashboard.command_bar_enabled"
             label={i18nT('pages.settings.displayPanel.command_bar')}
-            description={i18nT('pages.settings.displayPanel.command_bar_desc')}
+            hint={i18nT('pages.settings.displayPanel.command_bar_desc')}
             checked={shownCommandBar}
             onChange={v => commandBarMut.mutate(v)}
             disabled={commandBarMut.isPending || !mcQ.isSuccess}
@@ -239,15 +234,9 @@ export function GeneralSettings() {
                 hint={i18nT('pages.settings.displayPanel.show_tray_icon_desc')}
                 checked={trayIcon.show}
                 disabled={trayIconPending || !trayIcon.canHide}
-                describedBy={trayIcon.canHide ? undefined : TRAY_ICON_LOCKED_NOTE_ID}
+                hintNote={trayIcon.canHide ? undefined : i18nT('pages.settings.displayPanel.show_tray_icon_locked')}
                 onChange={setTrayIcon}
               />
-            )}
-            {/* Outside the toggle row, so it is not dimmed with the disabled switch. */}
-            {trayIconSupported && !trayIcon.canHide && (
-              <p id={TRAY_ICON_LOCKED_NOTE_ID} className="text-[12px] text-muted">
-                {i18nT('pages.settings.displayPanel.show_tray_icon_locked')}
-              </p>
             )}
             {/* No hand-off, for the same Import / Export file as the close row above. */}
             {trayIconFailed && (
@@ -263,14 +252,9 @@ export function GeneralSettings() {
                 hint={i18nT('pages.settings.displayPanel.minimize_to_tray_desc')}
                 checked={minimizeToTray.on}
                 disabled={minimizeToTrayPending || !minimizeToTray.canEnable}
-                describedBy={minimizeToTray.canEnable ? undefined : MINIMIZE_TO_TRAY_LOCKED_NOTE_ID}
+                hintNote={minimizeToTray.canEnable ? undefined : i18nT('pages.settings.displayPanel.minimize_to_tray_locked')}
                 onChange={setMinimizeToTray}
               />
-            )}
-            {minimizeToTrayOffered && !minimizeToTray.canEnable && (
-              <p id={MINIMIZE_TO_TRAY_LOCKED_NOTE_ID} className="text-[12px] text-muted">
-                {i18nT('pages.settings.displayPanel.minimize_to_tray_locked')}
-              </p>
             )}
             {/* No hand-off, for the same Import / Export file as the close row above. */}
             {minimizeToTrayFailed && (

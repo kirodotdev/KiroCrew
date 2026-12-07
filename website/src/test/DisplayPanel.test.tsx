@@ -658,12 +658,12 @@ describe('GeneralSettings – desktop app tray icon row', () => {
     const tray = await screen.findByRole('switch', { name: TRAY_LABEL })
     expect(tray).toHaveAttribute('aria-checked', 'true')
     expect(tray).toHaveAttribute('aria-disabled', 'true')
-    const note = screen.getByText(/because it is how you open the window again/)
-    expect(tray.getAttribute('aria-describedby')).toContain(note.id)
+    // The reason rides in the row's info tip, after the row's own explanation.
+    expect(screen.getByTitle(/because it is how you open the window again/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('switch', { name: CLOSE_LABEL }))
     await waitFor(() => expect(screen.getByRole('switch', { name: TRAY_LABEL })).not.toHaveAttribute('aria-disabled', 'true'))
-    expect(screen.queryByText(/because it is how you open the window again/)).toBeNull()
+    expect(screen.queryByTitle(/because it is how you open the window again/)).toBeNull()
 
     fireEvent.click(screen.getByRole('switch', { name: TRAY_LABEL }))
     expect(trayIconAPI.set).toHaveBeenCalledWith(false)
@@ -721,8 +721,7 @@ describe('GeneralSettings – desktop app minimize to tray row', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: MINIMIZE_LABEL })).toHaveAttribute('aria-disabled', 'true'))
     const minimize = screen.getByRole('switch', { name: MINIMIZE_LABEL })
     expect(minimize).toHaveAttribute('aria-checked', 'false')
-    const note = screen.getByText(/Turn on Show tray icon to use this/)
-    expect(minimize.getAttribute('aria-describedby')).toContain(note.id)
+    expect(screen.getByTitle(/Turn on Show tray icon to use this/)).toBeInTheDocument()
   })
 
   it('is not offered where no tray can bring the window back', async () => {
@@ -775,7 +774,7 @@ describe('DisplayPanel – zoom setting', () => {
     renderPanel()
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
-    expect(screen.getByText(/Use your browser's zoom/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Use your browser's zoom/)).toBeInTheDocument()
     // No zoom % value button renders in browser mode (other steppers keep theirs).
     expect(screen.queryByText(/^\d+%$/)).not.toBeInTheDocument()
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
@@ -1206,7 +1205,7 @@ describe('DisplayPanel – Scheduled mode times', () => {
     rerender(<DisplayPanel />)
     expect(screen.getByLabelText('Latitude')).toBeInTheDocument()
     expect(screen.getByLabelText('Longitude')).toBeInTheDocument()
-    expect(screen.getByText('The location and this choice are kept only in this browser or app, at this address; anywhere else the two fixed times apply until a location is typed there.')).toBeInTheDocument()
+    expect(screen.getByText('Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.')).toBeInTheDocument()
     expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent('Without a valid latitude and longitude, the Light from and Dark from times below apply.')
 
     const latitude = screen.getByLabelText('Latitude')

@@ -42,7 +42,6 @@ const MESSAGES: Array<[string, string, string[]]> = [
 
 /** Sentences once rendered as two catalog pieces joined by an English space, now one message. */
 const JOINED: Array<[string, string, Record<string, unknown>]> = [
-  ['pages.settings.chatPanel.refusal_fallback_desc', 'pages/settings/ChatPanel.tsx', {}],
   ['pages.mcpManagement.confirm_will_share', 'pages/settings/McpManagement.tsx', { count: 2 }],
 ]
 

@@ -173,7 +173,8 @@ describe('Session Environments configuration preview', () => {
     expect(survives()).toBeChecked()
     // It says what happens to the files either way, that it wins over the global
     // shutdown switch, and what to do when unsure.
-    expect(screen.getByText(/Off: files are lost when a workspace stops, so .* never stops them, even when “Stop workspaces when .* shuts down” below is on/)).toBeInTheDocument()
+    // The first two sit in the switch's info button.
+    expect(screen.getByTitle(/Off: files are lost when a workspace stops, so .* never stops them, even when “Stop workspaces when .* shuts down” below is on/)).toBeInTheDocument()
     expect(screen.getByText("Not sure? Leave it on unless this template's files are lost when a workspace stops.")).toBeInTheDocument()
     fireEvent.click(survives())
     expect(survives()).not.toBeChecked()
@@ -321,9 +322,9 @@ describe('Session Environments configuration preview', () => {
     expect(await screen.findByText(/Could not check which chats still use dev\. After/)).toBeVisible()
   })
 
-  it('defines a profile once, in the intro, not again under Profiles', async () => {
+  it('opens with no intro paragraph; Profiles says what a profile is in its tip', async () => {
     await mounted()
-    expect(screen.getAllByText(/A profile is a saved setup/)).toHaveLength(1)
+    expect(screen.queryByText(/A profile is a saved setup/)).toBeNull()
     expect(screen.getByTitle(/Each profile is a Coder template plus a working folder/)).toBeInTheDocument()
   })
 
@@ -482,7 +483,9 @@ describe('Coder setup and saved profile management', () => {
     expect(screen.getByLabelText('Coder template')).not.toBeVisible()
     fireEvent.click(header)
     expect(header).toHaveAttribute('aria-expanded', 'true')
-    for (const hint of ['A short unique code: letters, digits, _ and - only. Chats remember it, so changing it later stops chats already on this profile.', 'Shown in the “Run this chat on” menu.', "Which kind of machine each chat gets: Coder creates the chat's workspace from this template, for example python-dev. Run coder templates list on this machine to see yours; Check Coder connection then confirms it works.", "Full path of the folder in the workspace where the chat's files and commands run. It starts with /, for example /workspace/project."]) expect(screen.getByText(hint)).toBeInTheDocument()
+    // The id's consequence stays in view; the other fields' help is in their tips.
+    expect(screen.getByText('Letters, digits, _ and - only. Changing it later stops chats already on this profile.')).toBeInTheDocument()
+    for (const hint of ['Shown in the “Run this chat on” menu.', "Coder creates each chat's workspace from this template, for example python-dev. Run coder templates list on this machine to see yours.", "Full path of the folder where the chat keeps its files and runs commands, for example /workspace/project."]) expect(screen.getByTitle(hint)).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Coder template'), { target: { value: 'node-dev' } })
     fireEvent.click(header)
     expect(screen.getByLabelText('Coder template')).not.toBeVisible()
@@ -629,7 +632,7 @@ describe('Coder setup and saved profile management', () => {
     expect(stop()).not.toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: 'Add Coder profile' }))
     expect(stop()).not.toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
     expect(stop()).not.toBeChecked()
     expect(writes).toEqual([])
   })
@@ -642,7 +645,7 @@ describe('Coder setup and saved profile management', () => {
     const stop = () => screen.getByRole('switch', { name: 'Stop workspaces when Kiro Crew shuts down' })
     expect(stop()).toBeChecked()
     expect(stop()).not.toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByText(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Off: they keep running, so chats reconnect faster/)).toBeInTheDocument()
     fireEvent.click(stop())
     expect(stop()).not.toBeChecked()
     fireEvent.click(save())
@@ -1070,19 +1073,21 @@ describe('Sprites and boxd providers', () => {
     mount()
     await screen.findByLabelText('Coder URL')
     const shutdown = () => screen.getByRole('switch', { name: 'Stop workspaces when Kiro Crew shuts down' })
-    const coder = /^On: Kiro Crew stops your workspaces when it shuts down\..*Coder's own auto-stop still applies\.$/
+    const coder = /^On: Kiro Crew stops your workspaces when it shuts down\..*Coder's own auto-stop still applies\./
     const sprites = 'Sprites are not stopped when Kiro Crew shuts down: a sprite hibernates on its own when idle and keeps its files.'
     const boxd = 'boxd: when this is on, the machines this computer created are hibernated, so they keep their files.'
     for (const tab of ['Coder', 'Fly.io Sprites', 'boxd']) {
       fireEvent.click(screen.getByRole('radio', { name: tab, exact: true }))
-      // One switch, one label and one Coder line on every tab, never a per-tab variant.
+      // One switch, one label and one tip on every tab, never a per-tab variant:
+      // the Coder line, then the two provider notes.
       expect(shutdown()).toBeChecked()
-      expect(screen.getByText(coder)).toBeVisible()
+      const tip = screen.getByTitle(coder).getAttribute('title') ?? ''
+      expect(tip.endsWith(`${boxd} ${sprites}`)).toBe(true)
       const notes = screen.getByTestId('shutdown-provider-notes')
-      expect(within(notes).getByText(boxd)).toBeVisible()
-      expect(within(notes).getByText(sprites)).toBeVisible()
-      // The row's own line is read first, then the two provider notes.
-      expect(shutdown()).toHaveAccessibleDescription(`${screen.getByText(coder).textContent} ${boxd} ${sprites}`)
+      expect(within(notes).getByText(boxd)).toBeInTheDocument()
+      expect(within(notes).getByText(sprites)).toBeInTheDocument()
+      // The switch still hears both provider notes.
+      expect(shutdown()).toHaveAccessibleDescription(`${boxd} ${sprites}`)
     }
   })
 
@@ -1141,7 +1146,7 @@ describe('Sprites and boxd providers', () => {
     expect(screen.getByLabelText(TOKEN_LABEL)).toHaveAttribute('placeholder', 'Paste a Sprites API token')
     // A new profile's working folder starts blank: the sprite's own home folder.
     expect(screen.getByLabelText('Working folder')).toHaveValue('')
-    expect(screen.getByText("Leave blank to use the machine's home folder.")).toBeInTheDocument()
+    expect(screen.getByTitle("Leave blank to use the machine's home folder.")).toBeInTheDocument()
     // Until the configuration is saved, the profile says it is not in the composer yet.
     expect(screen.getByTestId('sprites-profile-unsaved')).toHaveTextContent('This profile is not saved yet')
     fireEvent.click(save())
@@ -1406,16 +1411,16 @@ describe('Sprites and boxd providers', () => {
     expect((writes[0] as { value: Section }).value).toMatchObject({ default_profile: 'fly-b', sprites_profiles: [b] })
   })
 
-  it('names each tab\'s own machine in the card intro, never a Coder workspace on a VM tab', async () => {
+  it('names each tab\'s own machine where its chats are managed, never a Coder workspace on a VM tab', async () => {
     stored = { session_environments: { coder_url: '', profiles: [], sprites_profiles: [], boxd_profiles: [] } }
     mount()
     await screen.findByLabelText('Coder URL')
-    expect(screen.getByText(/Each chat on a profile gets its own Coder workspace/)).toBeVisible()
+    expect(screen.getByText(/Archiving a chat stops its workspace/)).toBeVisible()
     fireEvent.click(screen.getByRole('radio', { name: 'Fly.io Sprites' }))
-    expect(screen.getByText(/Each chat on a profile gets its own sprite, the machine/)).toBeVisible()
-    expect(screen.queryByText(/its own Coder workspace, the machine/)).toBeNull()
+    expect(screen.getByText(/Each chat gets its own sprite, which keeps its files/)).toBeVisible()
+    expect(screen.queryByText(/its own Coder workspace/)).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: 'boxd', exact: true }))
-    expect(screen.getByText(/Each chat on a profile gets its own boxd machine, the machine/)).toBeVisible()
+    expect(screen.getByText(/Each chat gets its own boxd machine, which keeps its files/)).toBeVisible()
   })
 
   it('carries the default along when a Sprites or boxd profile id is renamed', async () => {
@@ -1476,7 +1481,7 @@ describe('Sprites and boxd providers', () => {
     mount()
     const manage = await screen.findByRole('region', { name: /Manage/ })
     // The provider cards only switch the settings shown; the hint says so.
-    expect(screen.getByText(/Profiles from every provider stay saved/)).toBeVisible()
+    expect(screen.getByTitle(/Profiles from every provider stay saved/)).toBeInTheDocument()
     expect(await within(manage).findByText('crewenv-1')).toBeVisible()
     expect(within(manage).queryByText('kc-0123456789abcdef')).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: 'boxd' }))

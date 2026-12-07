@@ -7,6 +7,7 @@ import MultiSelect, { type MultiSelectOption } from './MultiSelect'
 import { Input, Toggle } from './ui'
 
 import { i18nT } from '../i18n/t'
+import { joinSentences } from '../i18n/format'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 /* ── Settings-specific UI primitives ──
  *
@@ -66,6 +67,12 @@ interface SettingsToggleProps {
    */
   hint?: string
   /**
+   * A state note added to the same tip after `hint`: why the switch is held
+   * right now, say. Kept apart from `hint` so the settings registry still
+   * reads the row's own catalog string from a literal `hint`.
+   */
+  hintNote?: string
+  /**
    * `false` drops the `data-setting-*` highlight anchors, for a copy of a
    * Settings row drawn somewhere else (the What's-new modal reuses About's
    * update switches), so a deep link can only land on the panel's row.
@@ -77,7 +84,7 @@ interface SettingsToggleProps {
  *  stretched click layer, so it is pressed itself instead of the switch. */
 const PRESSABLE_ABOVE_ROW_CLS = '[&_a]:relative [&_button]:relative'
 
-export function SettingsToggle({ label, labelBadge, description, descriptionBadge, hint, checked, onChange, disabled, busy, configKey, settingId, describedBy, anchor = true }: SettingsToggleProps) {
+export function SettingsToggle({ label, labelBadge, description, descriptionBadge, hint, hintNote, checked, onChange, disabled, busy, configKey, settingId, describedBy, anchor = true }: SettingsToggleProps) {
   const inert = disabled || busy
   // The row's own text first, then the caller's note about a consequence: the
   // order they are read on screen. A screen reader hears both, with the name and
@@ -99,7 +106,11 @@ export function SettingsToggle({ label, labelBadge, description, descriptionBadg
         <div className="flex items-center gap-1.5">
           <label htmlFor={switchId} className="min-w-0 text-[13px] font-semibold text-text group-hover:text-text-strong transition-colors after:absolute after:inset-0 after:content-['']">{label}</label>
           {labelBadge && <span className="shrink-0">{labelBadge}</span>}
-          {hint && <span data-settings-hint className="relative"><InfoTip text={hint} placement="top" /></span>}
+          {(hint || hintNote) && (
+            <span data-settings-hint className="relative">
+              <InfoTip text={joinSentences([hint, hintNote])} placement="top" />
+            </span>
+          )}
         </div>
         {descriptionBadge ? (
           // Badge and description each in their own block: two separate UI

@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { RefreshCw, CheckCircle2, GitBranch, ArrowUp, Package, X, Copy } from 'lucide-react'
 import { Btn } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { api, ApiError } from '../../api/client'
 import { adoptCheckedAutoUpdate, configReads } from '../../hooks/useGatewayAutoUpdate'
@@ -20,7 +21,6 @@ import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useAppSelector, useAppStore } from '../../store'
 import { selectUpdateInstalling } from '../../components/UpdatePill'
-import { fmtRelative } from '../../i18n/format'
 import { InAppUpdateFlow, RestartGatewayButton, copyCommand, useInstalledAndWaiting } from './AboutPanelUpdateFlow'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
@@ -375,8 +375,6 @@ export function AboutPanelGatewayUpdates({
   runningVersion,
   gwDiverged,
   gwDivergedText,
-  lastCheckedAt,
-  checkIntervalSecs,
   botName,
   autoUpdateSwitch,
   restartControls = true,
@@ -396,8 +394,6 @@ export function AboutPanelGatewayUpdates({
   runningVersion: string
   gwDiverged: boolean
   gwDivergedText: string
-  lastCheckedAt: number | null
-  checkIntervalSecs: number
   botName: string
   autoUpdateSwitch: React.ReactNode
   /**
@@ -640,20 +636,6 @@ export function AboutPanelGatewayUpdates({
         </>
       ) : (
         <>
-          <p className="text-sm text-muted">
-            {lastCheckedAt
-              ? i18nT('pages.settings.aboutPanel.checks_for_updates_with_timing', {
-                  name: botName || 'Kiro Crew',
-                  timing: i18nT('pages.settings.aboutPanel.last_checked_ago_next_check_in', {
-                    ago: fmtRelative(lastCheckedAt * 1000),
-                    // Clamp: after machine sleep the scheduled check can be
-                    // past-due, and an unclamped value renders a future event
-                    // in the past tense ("next automatic check 8 hours ago").
-                    next: fmtRelative(Math.max((lastCheckedAt + checkIntervalSecs) * 1000, Date.now())),
-                  }),
-                })
-              : <>{botName || 'Kiro Crew'} {i18nT('pages.settings.aboutPanel.checks_for_updates_automatically_you_can_also_ch')}</>}
-          </p>
           {/* The Check for updates button sits in the install card above. */}
           {/* A 200 is transport success, NOT a verdict: `checked` is the
               verdict. Gating the success line on it is the fix for the
@@ -726,22 +708,14 @@ export function AboutPanelGatewayUpdates({
           two different actions. Every other update card draws none, and a
           restart is the next step there. */}
       {restartControls && !cardHasRestart && (
-        <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-border"
+        <div className="flex items-center gap-1.5 pt-2.5 border-t border-border"
           data-testid="gateway-restart-row">
-          {/* One label, not a title + note pair: the button already names the
-              action, so a "Restart gateway" heading beside a "Restart gateway"
-              button says the same thing twice. This mirrors the auto-update
-              row above — a single explanatory label plus its control — and
-              spends the space on the consequence instead. */}
-          {/* When this restart brings in an update (armed, or ready to
-              start), the note says so and its cost; the button keeps its
-              label, so only the card's reads as an update. No version: the
-              armed and staged ones are raw build strings. */}
-          <span className="text-sm text-muted" data-testid="gateway-restart-row-note">
-            {armedVersion || restartReady
-              ? i18nT('pages.settings.aboutPanel.restart_loads_waiting_update')
-              : i18nT('pages.settings.aboutPanel.restart_row_note')}
-          </span>
+          {/* The button names the action, so it stands alone at the row's
+              start. What a plain restart does sits in the info button beside
+              it. When this restart brings in an update (armed, or ready to
+              start) the line stays in the body instead: it changes what the
+              click does. No version: the armed and staged ones are raw build
+              strings. */}
           <div className="shrink-0">
             <RestartGatewayButton
               pending={gwRestart.isPending}
@@ -750,6 +724,15 @@ export function AboutPanelGatewayUpdates({
               testId="gateway-restart-standing"
             />
           </div>
+          {armedVersion || restartReady ? (
+            <span className="text-sm text-muted ml-1.5" data-testid="gateway-restart-row-note">
+              {i18nT('pages.settings.aboutPanel.restart_loads_waiting_update')}
+            </span>
+          ) : (
+            <span data-testid="gateway-restart-row-tip">
+              <InfoTip text={i18nT('pages.settings.aboutPanel.restart_row_note')} />
+            </span>
+          )}
         </div>
       )}
       {/* The in-flow button renders its own error inside the update card;

@@ -16,6 +16,7 @@ import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { i18nT } from '../../i18n/t'
 import { fmtDateTime, fmtList } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
 
 /* ── SSH agent forwarding consent ───────────────────────────────────────────
@@ -173,12 +174,14 @@ export function SshAgentConsentCard() {
 
   return (
     <SettingsCard>
-      <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.ssh_agent_title')}</div>
-      {/* When to turn it on FIRST, then what is shared, in body colour, so the
-          risk reads as the cost of a choice the reader understands. The risk
-          stays in the open, not behind an InfoTip. */}
+      {/* What is shared sits in the info button; when to turn it on stays in
+          the open, then the risk, so it reads as the cost of that choice. The
+          risk stays in the open, not behind an InfoTip. */}
+      <div className="flex items-center gap-1.5">
+        <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.ssh_agent_title')}</div>
+        <InfoTip text={i18nT('pages.settings.securityPanel.ssh_agent_what')} placement="top" />
+      </div>
       <div className="text-[12px] text-text mt-0.5 leading-relaxed">{i18nT('pages.settings.securityPanel.ssh_agent_when')}</div>
-      <div className="text-[12px] text-text mt-0.5 leading-relaxed">{i18nT('pages.settings.securityPanel.ssh_agent_what')}</div>
       <div className="text-[12px] text-muted mt-1 mb-2 leading-relaxed flex items-start gap-1" data-testid="ssh-agent-risk">
         <AlertTriangle size={12} className="shrink-0 mt-[3px] text-warn" aria-hidden="true" />
         <div className="min-w-0">

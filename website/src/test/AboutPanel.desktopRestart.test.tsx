@@ -4,7 +4,7 @@
 // supervisor. The row shows only where the app says its restart works, and it
 // is the card's one restart control.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
@@ -104,7 +104,9 @@ describe('desktop About: Restart gateway', () => {
     mountDesktop({ bridge })
 
     const row = await screen.findByTestId('desktop-gateway-restart-row')
-    expect(row.textContent).toContain(i18nT('pages.settings.aboutPanel.desktop_restart_row_note'))
+    expect(row.textContent).not.toContain(i18nT('pages.settings.aboutPanel.desktop_restart_row_note'))
+    expect(within(screen.getByTestId('desktop-gateway-restart-row-tip')).getByRole('button').getAttribute('title'))
+      .toBe(i18nT('pages.settings.aboutPanel.desktop_restart_row_note'))
     fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
     expect(bridge.restart).not.toHaveBeenCalled()
     expect(screen.getByTestId('gateway-restart-desktop').textContent).toContain(i18nT('pages.settings.aboutPanel.restart_confirm'))

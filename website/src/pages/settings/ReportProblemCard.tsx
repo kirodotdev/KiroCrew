@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { LifeBuoy, Flag } from 'lucide-react'
 import { Card, CardTitle, Btn } from '../../components/ui'
 import ReportProblemModal from '../../components/ReportProblemModal'
+import InfoTip from '../../components/InfoTip'
 
 import { i18nT } from '../../i18n/t'
 
@@ -23,14 +24,14 @@ export default function ReportProblemCard() {
           <LifeBuoy size={15} className="lucide-inline" />{' '}
           {i18nT('pages.settings.reportProblemCard.support')}
         </CardTitle>
-        <div className="flex items-center justify-between gap-4 py-1.5">
-          <span className="text-[13px] text-muted">
-            {i18nT('pages.settings.reportProblemCard.blurb')}
-          </span>
+        {/* The button names the action; what the report carries sits in the
+            info button beside it. */}
+        <div className="flex items-center gap-1.5 py-1.5">
           <Btn onClick={() => setOpen(true)}>
             <Flag size={13} className="lucide-inline" />{' '}
             {i18nT('pages.settings.reportProblemCard.report_a_problem')}
           </Btn>
+          <InfoTip text={i18nT('pages.settings.reportProblemCard.blurb')} />
         </div>
       </Card>
 

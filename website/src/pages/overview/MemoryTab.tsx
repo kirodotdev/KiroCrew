@@ -985,11 +985,10 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
               </label>
             )}
             <Btn onClick={saveSettings} disabled={settingsSaving}>{settingsSaved ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : i18nT('pages.overview.memoryTab.save')}</Btn>
-            <Btn onClick={consolidate} disabled={consolidating}>{consolidating ? <><Hourglass className="lucide-inline" /> {i18nT('pages.overview.memoryTab.running')}</> : <><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryTab.summarize_now')}</>}</Btn>
-            {/* What the button does, under it on its own line: the blind reader
-                hesitated over "summarize WHAT" without it and pressed with it (the
-                UX lane's read of two heads). Names the button rather than saying
-                "it", since the line sits under the whole row. */}
+            <Btn className="whitespace-nowrap" onClick={consolidate} disabled={consolidating}>{consolidating ? <><Hourglass className="lucide-inline" /> {i18nT('pages.overview.memoryTab.running')}</> : <><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryTab.summarize_now')}</>}</Btn>
+            {/* What Summarize now does, in one line under the row: the blind reader
+                hesitated over "summarize WHAT" without it, and an info button would
+                be a third control beside Save and Summarize now. */}
             <p className="basis-full m-0 text-[12px] text-muted" data-testid="summarize-now-help">{i18nT('pages.overview.memoryTab.summarize_now_help')}</p>
             {pinnedMemory !== null && (
               <div className="basis-full flex items-start gap-3 mt-2" data-setting-label={i18nT('pages.overview.memoryTab.pinned_memory')} data-setting-key="memory.pinned_memory">
@@ -999,14 +998,13 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                   onChange={v => void savePinnedMemory(v)}
                   busy={remindersSaving}
                   label={i18nT('pages.overview.memoryTab.pinned_memory')}
-                  describedBy="memory-pinned-memory-help"
                 />
                 <div className="flex flex-col gap-0.5">
                   <span className="flex items-center gap-1.5">
                     <label htmlFor="memory-pinned-memory" className="text-[13px] text-text">{i18nT('pages.overview.memoryTab.pinned_memory')}</label>
                     <Badge variant="aim" className="text-[11px] font-sans px-1.5 py-0 flex-none">{i18nT('pages.overview.memoryTab.pinned_memory_preview')}</Badge>
+                    <InfoTip text={i18nT('pages.overview.memoryTab.pinned_memory_help')} />
                   </span>
-                  <p id="memory-pinned-memory-help" className="m-0 text-[12px] text-muted">{i18nT('pages.overview.memoryTab.pinned_memory_help')}</p>
                 </div>
               </div>
             )}

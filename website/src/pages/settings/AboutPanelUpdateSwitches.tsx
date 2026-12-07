@@ -1,6 +1,4 @@
 import { useId } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
-import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { SettingsToggle } from '../../components/settings'
 import { useAppSelector } from '../../store'
 import { gatewayAutoUpdateCopy, useGatewayAutoUpdateEffect } from '../../utils/updateSwitches'
@@ -10,6 +8,7 @@ import { useUpdateRemindersSwitch } from '../../hooks/useUpdateRemindersSwitch'
 import ErrorNotice from '../../components/ErrorNotice'
 import { reportForError } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
+import { joinSentences } from '../../i18n/format'
 
 /**
  * A switch row's notices: the saved value could not be read (the switch then
@@ -103,12 +102,12 @@ export function UpdateRemindersSwitch() {
 /**
  * The gateway's `auto_update` switch, shared with the What's-new modal. One
  * row in every state: what changes with the gateway's `update_auto_effect` is
- * whether the switch can be flipped and the note under it
+ * whether the switch can be flipped and the note in its info button
  * (`gatewayAutoUpdateCopy`), so a verdict that arrives while the row is on
  * screen never swaps it for another element. Where the effect holds it, it
  * reads off, since nothing installs there. Held at the schema default, on,
  * until the saved value has been read. Where config.local.json sets the key,
- * the switch is held and its note says why (`autoUpdatePinNote`): the policy
+ * the switch is held and its tip says why (`autoUpdatePinNote`): the policy
  * that keeps it there when an edition owns the entry, else how to remove it.
  */
 export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, onHandoff, contextNote, sectionHeading }: {
@@ -131,12 +130,14 @@ export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, on
     s.dashboard.status?.update_can_apply === true || s.dashboard.status?.update_auto_manual_only === true)
   const copy = gatewayAutoUpdateCopy(useGatewayAutoUpdateEffect(), { canApply })
   const gw = useGatewayAutoUpdate({ readOnMount })
-  const reduceMotion = useReducedMotion()
   const noteId = useId()
   const pinNoteId = useId()
   // A refusal already says the same thing, through its notice.
   const showPinNote = gw.overlayPinned && !gw.saveError
+  const pinNote = showPinNote ? autoUpdatePinNote(gw.overlayPolicy) : ''
   const describedBy = [copy.hint ? noteId : '', showPinNote ? pinNoteId : ''].filter(Boolean).join(' ') || undefined
+  // Every note sits in the info button, not in the row's body.
+  const tipNote = joinSentences([copy.hint, pinNote]) || undefined
   return (
     <div className="pt-2.5 border-t border-border">
       {sectionHeading && (
@@ -147,7 +148,10 @@ export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, on
       )}
       <SettingsToggle
         label={i18nT('pages.settings.aboutPanel.automatic_updates')}
-        hint={i18nT('pages.settings.aboutPanel.gateway_auto_update_description')}
+        // A switch the effect holds cannot download anything, so its tip
+        // gives only the reason.
+        hint={copy.disabled ? undefined : i18nT('pages.settings.aboutPanel.gateway_auto_update_description')}
+        hintNote={tipNote}
         // A switch held by the effect cannot install whatever is saved, so it
         // reads off; the saved value comes back if the effect turns to install.
         checked={gw.checked && !copy.disabled}
@@ -157,25 +161,13 @@ export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, on
         describedBy={describedBy}
         anchor={anchor}
       />
-      <AnimatePresence initial={false}>
-        {copy.hint && (
-          <motion.p
-            key="note"
-            id={noteId}
-            className="text-[12px] text-muted overflow-hidden"
-            initial={reduceMotion ? false : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={reduceMotion ? undefined : { opacity: 0, height: 0 }}
-            data-testid="auto-update-note"
-          >
-            {copy.hint}
-          </motion.p>
-        )}
-      </AnimatePresence>
+      {/* Still the switch's accessible description, so a screen reader hears
+          why it is held without opening the tip. */}
+      {copy.hint && (
+        <span id={noteId} className="sr-only" data-testid="auto-update-note">{copy.hint}</span>
+      )}
       {showPinNote && (
-        <p id={pinNoteId} className="text-[12px] text-muted mt-1" data-testid="auto-update-pin-note">
-          {autoUpdatePinNote(gw.overlayPolicy)}
-        </p>
+        <span id={pinNoteId} className="sr-only" data-testid="auto-update-pin-note">{pinNote}</span>
       )}
       <SwitchNotices state={gw} testIdPrefix="auto-update" onHandoff={onHandoff}
         unreadable={i18nT('pages.settings.aboutPanel.auto_update_setting_unavailable')} />

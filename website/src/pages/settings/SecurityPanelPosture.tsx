@@ -17,7 +17,6 @@ import { api, type DeniedCommandsData, type SandboxPosture, type SecurityPosture
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { LINUX_SANDBOX_GUIDE_URL, OS_SANDBOX_DOC_URL } from '../../utils/docsLink'
 import { PostureDisclosureRow, CODE_BASE as POSTURE_CODE_BASE } from './PostureDisclosure'
-import { MobileLoginCard } from './MobileLoginCard'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 
@@ -213,7 +212,6 @@ export function PostureSection() {
 
   return (
     <SettingsSection title={i18nT('pages.settings.securityPanel.live_security_posture')}>
-      <MobileLoginCard />
       {/* data-setting-label: deep-link anchor for the manual registry entry
         * (settingsManual.ts `security.live-security-posture`) — the section is
         * raw markup the extractor cannot see, so without this the highlight
@@ -233,9 +231,6 @@ export function PostureSection() {
             count is derived server-side from the control it describes, and
             clicking it reveals the concrete list. */}
         <div className="mt-1 pt-1 border-t border-border">
-          <div className="text-[12px] text-muted pb-1 leading-relaxed">
-            {i18nT('pages.settings.securityPanel.click_any_control_to_see_exactly_what_it_covers')}
-          </div>
           {postureError ? (
             // Read failure on a read-only status list → hand-off on.
             <ErrorNotice

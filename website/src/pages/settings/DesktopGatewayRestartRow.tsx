@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { i18nT } from '../../i18n/t'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 
@@ -61,9 +62,10 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
   if (!available) return null
   return (
     <>
-      <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-border"
+      {/* The button names the action, so it stands alone at the row's start
+          with what it does in the info button beside it. */}
+      <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-border"
         data-testid="desktop-gateway-restart-row">
-        <span className="text-sm text-muted">{i18nT('pages.settings.aboutPanel.desktop_restart_row_note')}</span>
         <div className="shrink-0">
           <RestartGatewayButton
             pending={pending}
@@ -72,6 +74,9 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
             testId="gateway-restart-desktop"
           />
         </div>
+        <span data-testid="desktop-gateway-restart-row-tip">
+          <InfoTip text={i18nT('pages.settings.aboutPanel.desktop_restart_row_note')} />
+        </span>
       </div>
       {/* askAgent on, as on the browser row: nothing on this card is a draft. */}
       <ErrorNotice message={error} askAgent testId="desktop-gateway-restart-error" />

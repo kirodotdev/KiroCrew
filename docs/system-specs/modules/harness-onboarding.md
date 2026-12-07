@@ -195,10 +195,14 @@ old control an unselectable harness had no chip at all, which meant the harnesse
 an operator most needed to read about were the ones the page had least room for.
 
 The row that is in use and a harness this build never offers carry no Use button.
-Neither does the Kiro CLI row while new sessions run on KAS and a Kiro CLI setting
-would run on KAS too on this computer (`kiro_cli_runs_on_kas` on
-`GET /api/acp-backends`, whatever is saved). Use there changes nothing new sessions
-run, so the detail says in one line that Kiro CLI runs on Kiro Agent.
+Kiro CLI gets no row of its own while Kiro Agent can be picked and a Kiro CLI pick
+would run on KAS on this computer (`kiro_cli_runs_on_kas` on
+`GET /api/acp-backends`): the Kiro Agent row's **Engine** control already runs it
+on kiro-cli (the a-kiro-cli-choice-runs-on-kas entry in `docs/decisions/`). The
+Kiro CLI row comes back when it is the loaded `agent.acp_backend`; when Kiro Agent
+is not offered (the schema enum or the probe's `selectable: false`), where Kiro CLI
+is the floor; and when a Kiro CLI pick keeps the v2 launch (a kiro-cli without v3,
+the bundle route). `harnessList.test.ts` pins the cases.
 
 That projection is why this stage costs a new harness nothing beyond the decisions
 it already owes. A harness that joins `ACP_BACKENDS_KNOWN` and decides every set

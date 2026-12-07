@@ -22,42 +22,36 @@ import { Btn } from '../../components/ui'
 import { SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
 
-/** One row per harness that may share: its backend name, default, label and line. */
+/** One row per harness that may share: its backend name, default and label. The rows share one tip. */
 export const CHAT_SHARING_HARNESSES: ReadonlyArray<{
   name: string
   defaultOn: boolean
   label: () => string
-  description: () => string
 }> = [
   {
     name: 'kas',
     defaultOn: true,
     label: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_kas'),
-    description: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_kas_desc'),
   },
   {
     name: 'codex',
     defaultOn: false,
     label: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_codex'),
-    description: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_codex_desc'),
   },
   {
     name: 'claude',
     defaultOn: false,
     label: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_claude'),
-    description: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_claude_desc'),
   },
   {
     name: 'goose',
     defaultOn: false,
     label: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_goose'),
-    description: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_goose_desc'),
   },
   {
     name: 'deepseek',
     defaultOn: false,
     label: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_deepseek'),
-    description: () => i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_deepseek_desc'),
   },
 ]
 
@@ -94,7 +88,7 @@ export function ChatRuntimeSharingHarnessRows() {
           <SettingsToggle
             key={h.name}
             label={h.label()}
-            description={h.description()}
+            hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_desc')}
             checked={checked}
             onChange={on => mut.mutate({ name: h.name, on })}
             disabled={!cfgQ.isSuccess || mut.isPending}

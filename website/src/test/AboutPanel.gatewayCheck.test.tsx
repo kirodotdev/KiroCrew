@@ -757,16 +757,15 @@ describe('AboutPanel gateway update check', () => {
   })
 
   it('a background check that ran without a verdict is not "Not checked yet"', async () => {
-    // The backend stamps `update_last_checked_at` on failure too, so the card
-    // reads "Last checked ..." and the hero must not deny the check ran.
+    // The backend stamps `update_last_checked_at` on failure too, so the hero
+    // must not deny the check ran.
     stubFetch({})
     pushStatus({ update_check_status: 'failed', update_last_checked_at: 1_700_000_000 })
     mountWeb()
-    await screen.findByText(/Last checked/)
+    // The failure itself is shown once, in the card's notice.
+    await screen.findByTestId('check-failed')
     expect(screen.queryByTestId('hero-not-checked')).toBeNull()
     expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
-    // The failure itself is shown once, in the card's notice.
-    expect(screen.getByTestId('check-failed')).toBeTruthy()
   })
 
   it('the hero pill goes green once a check reports current', async () => {
