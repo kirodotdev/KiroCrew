@@ -1032,8 +1032,9 @@ never runs for it, and this covers the review-rejected retry too: the step retur
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
 Runner page shows on the step; a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
-names the question. No failure notice or lesson follows, and the
-workflow service is told the step failed, as for a denied approval. `_try_replan` plans
+names the question. No failure notice or lesson follows, and, as for a denied approval,
+the workflow run gets no finish for the step: Resume runs it again under the same agent
+id, so it reads as a step a pause cut (`workflows.md`). `_try_replan` plans
 nothing for a `paused` run (a denied approval's pause included), so the steps after it
 never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
 waiting for its runner-lane slot, does not start once the run has left `running`
