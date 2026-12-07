@@ -140,7 +140,12 @@ export interface Card {
   resume?: { step: number; responses: unknown[] }
   /** Present when an Undo stopped between two of its steps: where it continues. */
   undo_resume?: { step: number; responses: unknown[] }
-  result?: { summary: string; details?: string } | null
+  result?: {
+    summary?: string
+    details?: string
+    /** How a `memory.send` card's copy or undo ended short (`CardStore.settle_send_end`). */
+    copy_outcome?: { failed?: number; undo_left?: number; reason?: string | null }
+  } | null
   error?: { code: string; message: string; step?: number; op?: CardOp } | null
   created_at: string | number
   expires_at: string | number

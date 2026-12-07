@@ -20,6 +20,7 @@ import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { Card } from '../api/cards'
 import { REASON_KEYS } from '../lib/memoryCopyReasons'
+import type { MemoryCopyReason } from '../types/memoryEditing'
 import { useCardAuthor } from './cardAuthor'
 
 /** Read again this often while the copy runs (the Memory page's own watch). */
@@ -99,6 +100,21 @@ export function MemorySendOutcome({ card }: { card: Card }) {
         </button>
       )} />
   )
+  if (!ref) {
+    // Undo was withdrawn (the receiving bot is gone), so no job is named to read:
+    // the stop the card stored is what Details can still say.
+    const gone = card.result?.copy_outcome?.reason as MemoryCopyReason | null | undefined
+    const target = card.scope?.members?.[0] || String(card.params.to ?? '')
+    const goneKey = `${card.id}:stored:${gone ?? ''}`
+    return gone ? (
+      <div className="pt-2 text-[12px] text-muted" data-testid="change-card-send-outcome">
+        {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
+        <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-stopped"
+          message={notices.isClosed(goneKey, 1) ? '' : i18nT(SEND_REASON_KEYS[gone] ?? REASON_KEYS[gone], { target, store: target })}
+          onDismiss={() => notices.close(goneKey, 1)} />
+      </div>
+    ) : null
+  }
   if (!job) return readError
   const n = (value: number) => ({ n: fmtNumber(value) })
   const target = card.scope?.members?.[0] || String(card.params.to ?? '')
@@ -109,26 +125,67 @@ export function MemorySendOutcome({ card }: { card: Card }) {
     job.kept_own > 0 ? i18nT('memoryPage.copy_kept_own', { store: target, ...n(job.kept_own) }) : '',
     job.deleted > 0 ? i18nT('memoryPage.copy_deleted_source', n(job.deleted)) : '',
   ].filter(Boolean).join(', ')
-  const why = job.state === 'ended' && job.reason
-    ? i18nT(REASON_KEYS[job.reason], { target, store: job.reason.startsWith('source_') ? source : target })
+  // A copy's end and an undo's end say different things: a short copy names its
+  // failed rows and why it stopped; an undo that stopped names the copies it did
+  // not reach. Undo stays on the card for those (the card re-arms it).
+  const undoPhase = job.phase === 'undone' || job.phase === 'undo_ended'
+  const copyEnded = job.phase === 'done' || job.phase === 'ended'
+  const why = (job.phase === 'ended' || job.phase === 'undo_ended') && job.reason
+    ? i18nT(SEND_REASON_KEYS[job.reason] ?? REASON_KEYS[job.reason], { target, store: job.reason.startsWith('source_') ? source : target })
     : ''
   const failedKey = `${card.id}:${job.job_id}:${job.run}:failed`
   const whyKey = `${card.id}:${job.job_id}:${job.run}:reason:${job.reason ?? ''}`
+  const undoKey = `${card.id}:${job.job_id}:${job.run}:undo`
   const shownWhy = why && !notices.isClosed(whyKey, 1) ? why : ''
   // More failed rows than when it was closed is a new failure: shown again.
-  const failed = job.failed > 0 && job.state !== 'copying' && !notices.isClosed(failedKey, job.failed)
-    ? i18nT('memoryPage.copy_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })
+  const failed = copyEnded && job.failed > 0 && !notices.isClosed(failedKey, job.failed)
+    ? i18nT('components.changeCards.send_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })
+    : ''
+  const notReached = undoPhase ? job.undo.left + job.undo.unchecked : 0
+  const undoStopped = notReached > 0 && !notices.isClosed(undoKey, notReached)
+    ? i18nT('components.changeCards.send_undo_stopped', { count: notReached, formatted: fmtNumber(notReached), store: target })
+    : ''
+  // The one way forward this chat really has: a second send adds only the rows
+  // that are missing. Not when the receiver is gone, nor while a provider holds
+  // its memory (a new send is refused then). shortcut: a "Copy again" control
+  // replaces this sentence in a follow-up PR.
+  const short = copyEnded && (job.failed > 0 || !!job.reason)
+  const askAgain = short && job.reason !== 'bot_deleted' && job.reason !== 'provider_active' && (failed || shownWhy)
+    ? i18nT('components.changeCards.send_ask_again', { bot: author })
     : ''
   return (
     <div className="pt-2 text-[12px] text-muted" data-testid="change-card-send-outcome">
       <p className="m-0" role="status">{line}</p>
       {readError}
+      {/* One notice per line: inline notices flow side by side otherwise. */}
+      <div className="flex flex-col items-start">
+      {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
+      <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-undo-stopped" message={undoStopped}
+        onDismiss={() => notices.close(undoKey, notReached)} />
       {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
       <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-failed" message={failed}
         onDismiss={() => notices.close(failedKey, job.failed)} />
       {/* No hand-off: the card sits beside the chat's unsent draft, which a hand-off would leave. */}
       <ErrorNotice variant="inline" className="mt-1" testId="change-card-send-stopped" message={shownWhy}
         onDismiss={() => notices.close(whyKey, 1)} />
+      </div>
+      {askAgain && <p className="m-0 mt-1 text-text" data-testid="change-card-send-ask-again">{askAgain}</p>}
     </div>
   )
+}
+
+/** The card's own stop sentences: the Memory page's, without its "Copy again"
+ *  tail, because the card has no such control. `provider_active` keeps the
+ *  page's sentence, which has no such tail. */
+const SEND_REASON_KEYS: Partial<Record<MemoryCopyReason, string>> = {
+  source_gone: 'components.changeCards.send_reason_unreadable',
+  source_unavailable: 'components.changeCards.send_reason_unreadable',
+  target_unavailable: 'components.changeCards.send_reason_unreadable',
+  source_restored: 'components.changeCards.send_reason_restored',
+  restored: 'components.changeCards.send_reason_restored',
+  disk_full: 'components.changeCards.send_reason_disk_full',
+  repeated_error: 'components.changeCards.send_reason_repeated_error',
+  // The page's sentence also says how to undo; beside the card's "Undo isn't
+  // available" that would say both, so the card names only the deletion.
+  bot_deleted: 'components.changeCards.send_reason_bot_deleted',
 }

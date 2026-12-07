@@ -1022,6 +1022,9 @@ class CardStore:
     def complete_undo(self, rec: dict[str, Any]) -> None:
         self._finish(rec, STATUS_UNDONE)
         rec["error"] = None
+        # A send's short copy is history once Undo runs; its undo's own end is
+        # settled from the job (``settle_send_end``).
+        rec["result"].pop("copy_outcome", None)
 
     def add_result_data(self, card_id: str, key: str, value: dict[str, Any]) -> None:
         """Set *key* under a finished card's ``result``: what happened after its plan ran.
@@ -1033,25 +1036,65 @@ class CardStore:
         rec["result"] = {**(rec.get("result") or {}), key: copy.deepcopy(value)}
         self._dirty()
 
-    def mark_copy_short(self, card_id: object, outcome: dict[str, Any]) -> dict[str, Any] | None:
-        """Settle an applied card ``partial`` because the copy its plan started ended short.
+    def settle_send_end(self, card_id: object, end: dict[str, Any]) -> dict[str, Any] | None:
+        """Settle a ``memory.send`` card from the END of its copy job, copy or undo.
 
-        A ``memory.send`` card settles ``applied`` when its Start answers, which is
-        when the copy begins; the copy ends later, in the scheduler. When it ends
-        with failed rows or stops early, the card says so: ``partial``, its Undo
-        kept, and *outcome* (``{"failed": n, "reason": r}``) stored as data under
-        ``result.copy_outcome``. ``result.summary`` is cleared, so the dashboard
-        words the header and no "Done" stays beside it. Only an ``applied`` card
-        moves, so a second report of the same end changes nothing. Returns the
-        card's public record when it moved, else ``None``.
+        The card settles when a job starts (``applied`` when Start answers,
+        ``undone`` when the undo route accepts); the job ends later, in the
+        scheduler. *end* is ``memory_send_notice.send_end``'s reading of that end:
+        ``edge`` (``copy`` or ``undo``), ``outcome`` (``None`` for a clean end, else
+        the data stored under ``result.copy_outcome``), and ``rearm`` (the job's
+        ``run`` and store ``epoch`` the card's Undo is bound to next, or ``None`` to
+        withdraw Undo). A short end settles the card ``partial`` with
+        ``result.summary`` cleared, so the dashboard words the header; a clean undo
+        end settles it ``undone``. A copy end moves only an ``applied`` card. An undo
+        end moves the card only when the job's run is newer than the run its Undo
+        names: every undo starts a new run, so a stale read of an earlier end
+        never undoes a later press. A second report of one end changes nothing.
+        Returns the card's public record when it moved, else ``None``.
         """
         self._ensure_loaded()
         rec = self._cards.get(str(card_id)) if valid_card_id(card_id) else None
-        if rec is None or rec["status"] != STATUS_APPLIED:
+        if rec is None or rec["kind"] != catalog.KIND_MEMORY_SEND:
             return None
+        undo_plan = (rec.get("plan") or {}).get("undo") or []
+        body = undo_plan[0].get("body") if undo_plan and isinstance(undo_plan[0], dict) else None
+        outcome = end.get("outcome")
+        if end.get("edge") == "copy":
+            if rec["status"] != STATUS_APPLIED or outcome is None:
+                return None
+        else:
+            if not isinstance(body, dict) or rec["status"] not in (
+                STATUS_APPLIED,
+                STATUS_PARTIAL,
+                STATUS_UNDONE,
+            ):
+                return None
+            if not isinstance(end.get("run"), int) or end["run"] <= body.get("run", 0):
+                return None
+            if outcome is None:
+                if rec["status"] == STATUS_UNDONE:
+                    return None
+                self._finish(rec, STATUS_UNDONE)
+                rec["error"] = None
+                rec["result"].pop("copy_outcome", None)
+                self._dirty()
+                return self.public(rec)
         rec["status"] = STATUS_PARTIAL
+        rec["inflight"] = None
+        rec["progress"] = None
+        rec["error"] = None
         kept = {k: v for k, v in (rec.get("result") or {}).items() if k != "summary"}
         rec["result"] = {**kept, "copy_outcome": copy.deepcopy(outcome)}
+        rearm = end.get("rearm")
+        if isinstance(body, dict) and isinstance(rearm, dict):
+            rec["plan"]["undo"] = [
+                {**undo_plan[0], "body": {**body, "run": rearm["run"], "epoch": rearm["epoch"]}}
+            ]
+            rec["undo_evidence"] = []
+        elif rearm is None:
+            rec["plan"]["undo"] = None
+            rec["undo_unavailable_reason"] = "copy_target_deleted"
         self._dirty()
         return self.public(rec)
 

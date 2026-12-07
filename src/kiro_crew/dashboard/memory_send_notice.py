@@ -301,32 +301,80 @@ async def hide_line_after_undo(state: Any, tier: Any, job: dict) -> None:
         logger.debug("received line not hidden after an undo", exc_info=True)
 
 
-async def mark_card_if_short(state: Any, card_id: str, job: dict) -> None:
-    """Settle a send's card ``partial`` when its copy ended with failed rows or a stop.
+#: A stop that leaves the receiver with no store an Undo can write: the card
+#: withdraws its Undo instead of offering one that is refused.
+_UNDO_GONE_REASONS = frozenset({"bot_deleted"})
 
-    The card settled ``applied`` when the copy started; a copy that then ended
-    short leaves it saying so (``CardStore.mark_copy_short``), with the end stored
-    as data, and every open dashboard and the card's conversation row learn the
-    new status through the same publish a route's change goes through. A copy that
-    ended clean leaves the card ``applied``. Never raises.
+
+def send_end(job: dict) -> dict | None:
+    """How the end of a send's job settles its card (``CardStore.settle_send_end``).
+
+    *job* is a finished job's row: its phase, failed rows, reason, undo counts,
+    run and the store's copy epoch (``memory_copy_job.ended_sends`` or the
+    scheduler's header). ``None`` for a job that has not finished. The outcome is
+    data the dashboard and the proposing agent's block word: ``{"failed", "reason"}``
+    for a copy that ended short, ``{"undo_left", "reason"}`` for an undo that
+    stopped before it reached every copy, and ``None`` for a clean end. Undo is
+    re-armed on the job's current run and epoch (a restore gives the store a new
+    epoch), or withdrawn when the receiver's store is gone.
+    """
+    from kiro_crew import memory_copy_job as jobs
+
+    phase = job.get("phase")
+    reason = job.get("reason") or None
+    rearm = (
+        None
+        if reason in _UNDO_GONE_REASONS
+        else {"run": job.get("run"), "epoch": str(job.get("store_epoch") or "")}
+    )
+    if phase in ("done", "ended"):
+        failed = int(job.get("failed") or 0)
+        short = failed > 0 or reason is not None
+        return {
+            "edge": "copy",
+            "outcome": {"failed": failed, "reason": reason} if short else None,
+            "rearm": rearm,
+        }
+    if phase in ("undone", "undo_ended"):
+        left = jobs.undo_left(job)
+        return {
+            "edge": "undo",
+            "run": job.get("run"),
+            "outcome": {"undo_left": left, "reason": reason} if left > 0 else None,
+            "rearm": rearm,
+        }
+    return None
+
+
+async def settle_card_from_job_end(state: Any, card_id: str, job: dict) -> None:
+    """Settle a send's card from its job's END, for copy and for undo alike.
+
+    The one place a ``memory.send`` card learns how its copy or its undo ended:
+    the scheduler calls it when it ends a job itself, and each discovery pass
+    calls it for every finished job a card started, whatever ended it. The card
+    then says only what is true at that end (``send_end``), and every open
+    dashboard and the card's conversation row learn the new status through the
+    same publish a route's change goes through. Never raises.
     """
     from kiro_crew.dashboard.change_cards import card_store_for
 
-    failed = int(job.get("failed") or 0)
-    reason = job.get("reason") or None
-    if not card_id or (failed <= 0 and reason is None):
+    end = send_end(job)
+    if not card_id or end is None:
         return
     try:
         store = card_store_for(state)
         await store.warm()
-        moved = store.mark_copy_short(card_id, {"failed": failed, "reason": reason})
+        moved = store.settle_send_end(card_id, end)
         if moved is None:
             return
+        # shortcut: a failed save is logged and the publish still runs; the next
+        # card save writes the whole store. A restart before any other save loses
+        # the mark. Make the save strict with a rollback if that window matters.
         await store.flush()
         # The one publish every public card change passes: its row, the crew log
         # and the owners' ``card_update`` frames.
         from kiro_crew.dashboard.handlers.change_cards import _broadcast
 
         await _broadcast(state, moved)
-    except Exception:  # noqa: BLE001 -- the copy is committed; only the card's status stays
-        logger.debug("memory send card not marked partial", exc_info=True)
+    except Exception:  # noqa: BLE001 -- the job is committed; only the card's status stays
+        logger.debug("memory send card not settled from its job's end", exc_info=True)

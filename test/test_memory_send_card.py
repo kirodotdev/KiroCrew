@@ -916,6 +916,8 @@ async def test_a_full_undo_leaves_no_block_and_hides_the_line(env, card_store, a
     assert (await asyncio.to_thread(_alice_keys, env)) == set()
     assert await live() == ([], 0)
     assert _line(alice_chat)["status"] == "undone"
+    # The undo ran from the store, not the card: the card learns it at the end.
+    assert card_store.get(rec["id"])["status"] == cards.STATUS_UNDONE
 
 
 @pytest.mark.asyncio
@@ -1048,12 +1050,23 @@ async def test_a_copy_a_hold_ended_marks_its_card_at_the_next_discovery(
     assert status == 200
     # A restore or a bot delete ends the copy before any scheduler turn: no card
     # store is reached by ``hold_file`` itself.
+    job_id = card_store.get(rec["id"])["plan"]["undo"][0]["body"]["job_id"]
     assert jobs.hold_file(scheduler._db_path("member-alice"), reason) == 1
     assert card_store.get(rec["id"])["status"] == cards.STATUS_APPLIED
     await _run_scheduler(env)
     card = card_store.get(rec["id"])
     assert card["status"] == cards.STATUS_PARTIAL
     assert card["result"]["copy_outcome"]["reason"] == reason
+    head = jobs.header(env.tiers["member-alice"], job_id)
+    if reason == "restored":
+        # The restore gave the store a new epoch and the job a new run; the
+        # card's Undo is bound to them, so a press is not refused as stale.
+        (step,) = card["plan"]["undo"]
+        assert (step["body"]["run"], step["body"]["epoch"]) == (head["run"], head["store_epoch"])
+    else:
+        # The receiving bot is gone: no Undo the card could offer would work.
+        assert card["plan"]["undo"] is None
+        assert card["undo_unavailable_reason"] == "copy_target_deleted"
     # A second pass leaves it as it is.
     await _run_scheduler(env)
     assert card_store.get(rec["id"])["status"] == cards.STATUS_PARTIAL
@@ -1098,6 +1111,60 @@ async def test_a_copy_the_scheduler_stopped_marks_its_card_partial_at_once(
     # The receiver is told as for a copy that ran to its end: here nothing arrived.
     assert card["result"]["receiver_notice"]["outcome"] == "nothing_added"
     assert not [m for m in alice_chat.messages if m["role"] == "card"]
+
+
+@pytest.mark.asyncio
+async def test_an_undo_that_stopped_early_marks_its_card_partial_and_keeps_undo(
+    env, card_store, alice_chat, monkeypatch
+):
+    rec = await _sent(env, card_store)
+    job_id = rec["plan"]["undo"][0]["body"]["job_id"]
+    real_undo = scheduler.undo_steps
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the undo step keeps failing")
+
+    monkeypatch.setattr(scheduler, "undo_steps", broken)
+    await _undo(env, card_store, rec)
+    card = card_store.get(rec["id"])
+    head = jobs.header(env.tiers["member-alice"], job_id)
+    assert head["phase"] == "undo_ended"
+    # The copies are still there, so the card does not say undone.
+    assert (await asyncio.to_thread(_alice_keys, env)) != set()
+    assert card["status"] == cards.STATUS_PARTIAL
+    assert card["result"]["copy_outcome"] == {"undo_left": 2, "reason": "repeated_error"}
+    assert "summary" not in card["result"]
+    (step,) = card["plan"]["undo"]
+    assert (step["body"]["run"], step["body"]["epoch"]) == (head["run"], head["store_epoch"])
+    (told,) = [o for o in card_store.take_unreported(SLOT) if o["id"] == rec["id"]]
+    from kiro_crew.context_blocks import render_change_card_results
+
+    assert "the undo stopped before it reached 2 copies" in render_change_card_results([told])
+    # Undo pressed again on the re-armed run finishes the job.
+    monkeypatch.setattr(scheduler, "undo_steps", real_undo)
+    await _undo(env, card_store, rec)
+    assert (await asyncio.to_thread(_alice_keys, env)) == set()
+    assert card_store.get(rec["id"])["status"] == cards.STATUS_UNDONE
+    assert "copy_outcome" not in card_store.get(rec["id"])["result"]
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_undo_end_never_reopens_a_later_press(env, card_store, alice_chat):
+    rec = await _sent(env, card_store)
+    run = rec["plan"]["undo"][0]["body"]["run"]
+    card_store._cards[rec["id"]]["status"] = cards.STATUS_UNDONE
+    # A read of the end the card's Undo is already bound to is stale: a later
+    # press began a newer run, so that end says nothing about it.
+    stale = {"edge": "undo", "run": run, "outcome": {"undo_left": 1, "reason": None}}
+    assert (
+        card_store.settle_send_end(rec["id"], {**stale, "rearm": {"run": run, "epoch": ""}}) is None
+    )
+    assert card_store.get(rec["id"])["status"] == cards.STATUS_UNDONE
+    newer = {**stale, "run": run + 1, "rearm": {"run": run + 1, "epoch": ""}}
+    assert card_store.settle_send_end(rec["id"], newer)["status"] == cards.STATUS_PARTIAL
+    # The same end read again changes nothing.
+    card_store._cards[rec["id"]]["status"] = cards.STATUS_UNDONE
+    assert card_store.settle_send_end(rec["id"], newer) is None
 
 
 def test_the_receivers_block_counts_rows_that_could_not_be_copied():

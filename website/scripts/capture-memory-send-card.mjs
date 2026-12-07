@@ -51,11 +51,11 @@ for (const lang of ['en', 'zh-CN']) {
         }
       }
       // The failures Details can show, each with its close control.
-      for (const outcome of ['failed', 'stopped', 'unread']) {
+      for (const outcome of ['failed', 'stopped', 'deleted', 'undo', 'unread']) {
         await page.goto(`${BASE}/capture/memory-send-card.html?scene=applied&outcome=${outcome}&theme=${theme}&width=${width}&lang=${lang}`, { waitUntil: 'networkidle' })
         await page.waitForSelector('[data-capture-root] > *', { timeout: 60000 })
         await page.getByTestId('change-card-details').click()
-        const notice = { failed: 'change-card-send-failed', stopped: 'change-card-send-stopped', unread: 'change-card-send-read-error' }[outcome]
+        const notice = { failed: 'change-card-send-failed', stopped: 'change-card-send-stopped', deleted: 'change-card-send-stopped', undo: 'change-card-send-undo-stopped', unread: 'change-card-send-read-error' }[outcome]
         await page.waitForSelector(`[data-testid="${notice}"]`, { timeout: 30000 })
         await page.waitForTimeout(300)
         const file = `${OUT}/details-${outcome}-${device}-${theme}-${lang}.png`

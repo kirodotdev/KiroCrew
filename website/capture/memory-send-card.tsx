@@ -59,15 +59,23 @@ const skip = new Set<number>(((unticked.params as { skip?: number[] }).skip) ?? 
 // route left on its card (`records.applied`), and the summary the catalog writes,
 // "Done: <title>".
 const { undo_plan: undoPlan, ...appliedFields } = records.applied as Partial<Card> & { undo_plan: Card['plan']['undo'] }
-// `&outcome=failed|stopped|unread`: the copy failed two rows, was stopped by a
-// restore of the receiver's memory, or could not be read at all. A copy that
-// ended short settles the card `partial` with no summary (`mark_copy_short`).
+// `&outcome=failed|stopped|deleted|undo|unread`: the copy failed two rows, was
+// stopped by a restore of the receiver's memory, was stopped because the
+// receiving bot was deleted (the card withdraws its Undo), its Undo stopped
+// before it reached two copies, or the job could not be read at all. A job that
+// ended short settles the card `partial` with no summary (`settle_send_end`).
 const outcome = params.get('outcome') || ''
-const short = outcome === 'failed' || outcome === 'stopped'
+const SHORT: Record<string, Record<string, unknown>> = {
+  failed: { failed: 2, reason: null },
+  stopped: { failed: 0, reason: 'restored' },
+  deleted: { failed: 0, reason: 'bot_deleted' },
+  undo: { undo_left: 2, reason: 'repeated_error' },
+}
 const applied: Card = {
-  ...all, ...appliedFields, plan: { ...all.plan, undo: undoPlan },
-  ...(short
-    ? { status: 'partial', result: { copy_outcome: { failed: outcome === 'failed' ? 2 : 0, reason: outcome === 'stopped' ? 'restored' : null } } }
+  ...all, ...appliedFields, plan: { ...all.plan, undo: outcome === 'deleted' ? null : undoPlan },
+  ...(outcome === 'deleted' ? { undo_unavailable_reason: 'copy_target_deleted' } : {}),
+  ...(SHORT[outcome]
+    ? { status: 'partial', result: { copy_outcome: SHORT[outcome] } }
     : { result: { summary: `Done: ${all.title}` } }),
 }
 const card: Card = {
@@ -90,12 +98,15 @@ if (scene === 'applied') {
   const sent = all.changes.length
   const failed = outcome === 'failed' ? 2 : 0
   const stopped = outcome === 'stopped'
+  const undone = outcome === 'undo'
   window.fetch = async () => outcome === 'unread'
     ? new Response(JSON.stringify({ error: 'store_unavailable' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
     : new Response(JSON.stringify({ epoch: 'e', jobs: [{
       job_id: step.job_id, run: 1, target_store: step.store, source_store: 'member-bob',
-      phase: stopped ? 'ended' : 'done', state: stopped ? 'ended' : 'done', reason: stopped ? 'restored' : null,
+      phase: undone ? 'undo_ended' : stopped ? 'ended' : 'done', state: undone || stopped ? 'ended' : 'done',
+      reason: undone ? 'repeated_error' : stopped ? 'restored' : null,
       copied: stopped ? 2 : sent - failed, existing: 0, kept_own: 0, deleted: 0, failed,
+      undo: { forgot: undone ? sent - 2 : 0, kept: 0, absent: 0, unchecked: 0, left: undone ? 2 : stopped ? 2 : sent - failed },
     }] }), { headers: { 'Content-Type': 'application/json' } })
 }
 const notices = [records.notice, records.notice_global] as unknown as ChatMessage[]

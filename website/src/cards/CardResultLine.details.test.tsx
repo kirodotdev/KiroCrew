@@ -4,7 +4,7 @@
  * on an applied send or memory card opened onto nothing before (Ray, 12-06).
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
@@ -81,6 +81,67 @@ describe('an applied card’s Details', () => {
     show(sendCard())
     fireEvent.click(screen.getByTestId('change-card-details'))
     expect((await screen.findByTestId('change-card-send-failed')).textContent).toContain('1')
+  })
+
+  it('a short copy names only a way forward the card has: asking the bot again', async () => {
+    jobs.list = [job({ copied: 1, failed: 2 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    const outcome = await screen.findByTestId('change-card-send-outcome')
+    expect(screen.getByTestId('change-card-send-failed').textContent).toBe("2 couldn't be copied.")
+    expect(screen.getByTestId('change-card-send-ask-again').textContent).toBe('Ask Kiro Crew to send them again.')
+    // The card has no "Copy again" control, so it never tells the person to press one.
+    expect(outcome.textContent).not.toMatch(/copy again/i)
+  })
+
+  it('the way forward leaves with the notices it follows, never standing alone', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'repeated_error', copied: 1, failed: 2 })]
+    show(sendCard({ id: 'cc-alone' }))
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    await screen.findByTestId('change-card-send-ask-again')
+    // One notice closed: the other still stands, so the sentence stays.
+    fireEvent.click(within(screen.getByTestId('change-card-send-failed')).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.getByTestId('change-card-send-ask-again')).toBeTruthy()
+    // Every notice it follows closed: it goes too.
+    fireEvent.click(within(screen.getByTestId('change-card-send-stopped')).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
+  })
+
+  it('a stop for a deleted bot offers no way forward the card cannot keep', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'bot_deleted', copied: 1 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-stopped')).textContent).toBe('Headless Crew was deleted.')
+    expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
+  })
+
+  it('a card whose receiver was deleted keeps its stop reason and offers no Undo', async () => {
+    show(sendCard({
+      status: 'partial', plan: { apply: [], undo: null }, undo_unavailable_reason: 'copy_target_deleted',
+      result: { copy_outcome: { failed: 0, reason: 'bot_deleted' } },
+    }))
+    expect(screen.queryByTestId('change-card-undo')).toBeNull()
+    expect(screen.getByTestId('change-card-undo-unavailable').textContent).toBe("Undo isn't available for this change.")
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-stopped')).textContent).toBe(
+      'Headless Crew was deleted.')
+    expect(api.memoryCopyJobs).not.toHaveBeenCalled()
+  })
+
+  it('an undo that stopped names the copies it did not reach, not the copy’s failures', async () => {
+    jobs.list = [job({
+      phase: 'undo_ended', state: 'ended', reason: 'repeated_error', copied: 3, failed: 1,
+      undo: { forgot: 1, kept: 0, absent: 0, unchecked: 0, left: 2 },
+    })]
+    show(sendCard({ status: 'partial' }))
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-undo-stopped')).textContent)
+      .toBe('Undo stopped before it reached 2 of the memories copied to Headless Crew.')
+    expect(screen.getByTestId('change-card-send-stopped').textContent).toBe('Stopped: it failed 3 times in a row.')
+    expect(screen.queryByTestId('change-card-send-failed')?.textContent ?? '').toBe('')
+    expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
+    // Undo stays pressable beside it.
+    expect(screen.getByTestId('change-card-undo')).toBeTruthy()
   })
 
   it('a later send to the same bot reads its job afresh, not from the cached list', async () => {

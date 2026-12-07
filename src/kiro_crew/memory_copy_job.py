@@ -903,13 +903,15 @@ def note_card(store: Any, job_id: str) -> str | None:
         return None if row is None else str(row[0])
 
 
-def incomplete_sends(db_path: Path) -> list[dict]:
-    """The card-started jobs in the file at *db_path* that ended short. Read-only.
+def ended_sends(db_path: Path) -> list[dict]:
+    """Every finished job in the file at *db_path* that a ``memory.send`` card started. Read-only.
 
-    A job a ``memory.send`` card started (it has a note) that finished with
-    failed rows or ended early with a reason: its card is told, whatever ended
-    it (the scheduler, a hold, a restore or a bot delete at startup). The store
-    is not opened, so a store no route may open is read too.
+    Each row carries what settles its card (``memory_send_notice.send_end``): the
+    phase, the copy's failed rows and reason, the undo counts, the run and the
+    store's copy epoch. Whatever ended the job (the scheduler, a hold, a restore
+    or a bot delete at startup, an Undo from the Memory page), its card is
+    settled from this. The store is not opened, so a store no route may open is
+    read too.
     """
     if not db_path.is_file():
         return []
@@ -919,16 +921,24 @@ def incomplete_sends(db_path: Path) -> list[dict]:
             conn, "memory_copy_job_notes"
         ):
             return []
+        epoch = _read_epoch(conn)
         return [
-            dict(row)
+            {**dict(row), "store_epoch": epoch}
             for row in conn.execute(
-                "SELECT j.job_id, n.card_id, j.failed, j.reason FROM memory_copy_jobs j "
+                "SELECT j.job_id, j.target_store, j.phase, j.run, j.failed, j.reason, "
+                "j.copied, j.undo_forgot, j.undo_kept, j.undo_absent, j.undo_unchecked, "
+                "n.card_id FROM memory_copy_jobs j "
                 "JOIN memory_copy_job_notes n ON n.job_id = j.job_id "
-                "WHERE j.phase IN ('done', 'ended') AND (j.failed > 0 OR j.reason IS NOT NULL)"
+                f"WHERE j.phase IN {FINISHED_PHASES}"
             ).fetchall()
         ]
     finally:
         conn.close()
+
+
+def undo_left(job: dict) -> int:
+    """How many of *job*'s copies an Undo did not reach or could not check (its row)."""
+    return removable(job["phase"], _undo_counts(job))
 
 
 #: Every copy a job made, with the receipt an undo checks it against.

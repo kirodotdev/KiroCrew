@@ -3806,19 +3806,33 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   No such entry on an applied card means the copy never reached that step, and queues a `[MEMORY RECEIVED]` block for its next turn
   (`context_blocks.render_memory_received`): the sender's display name and counts,
   no memory text, no wake. The copies themselves are recalled as every memory is.
-  The card settles `applied` when its Start answers, which is when the copy begins;
-  a copy that then ends with failed rows or stops early settles it `partial`
-  (`CardStore.mark_copy_short`): `result.summary` cleared so the dashboard words the
-  header, the end stored as data in `result.copy_outcome` (`failed`, `reason`) for
-  the proposing agent's results block, Undo kept, and the change published like a
-  route's (`card_update`, the conversation row, a second `card/finished` entry, the
-  newest being the outcome). The scheduler tells the receiver and marks the card
-  when it ends the copy itself, by its last step or by a stop after its tries; a
-  store that will not open is ended in its file and left to discovery. A hold, a restore or a bot delete ends a job without a turn, so each discovery pass
-  marks those cards from the store files (`memory_copy_job.incomplete_sends`). A clean
-  end leaves the card `applied`. shortcut: Details' failed-rows and stopped notices
-  name the way forward ("Copy again") in words only; a Copy again control is a
-  follow-up.
+  The card settles when a job STARTS (`applied` when Start answers, `undone` when the
+  undo route accepts) and is settled again from the job's END by one function,
+  `memory_send_notice.settle_card_from_job_end` (`send_end` reads the end,
+  `CardStore.settle_send_end` moves the card), for copy and undo alike. A copy that
+  ends with failed rows or stops early settles it `partial`; an undo that stops before
+  it reached every copy (`undo_ended`, or `undone` with unchecked copies) settles it
+  `partial` too; a clean undo end settles it `undone`, also for an Undo started on the
+  Memory page. A short end clears `result.summary` so the dashboard words the header,
+  stores the end as data in `result.copy_outcome` (`failed`, `reason`, or `undo_left`,
+  `reason`) for the proposing agent's results block, and re-arms the card's Undo on
+  the job's current run and the store's copy epoch (a restore gives the store a new
+  epoch), or withdraws it for `bot_deleted`. An undo end moves the card only when the
+  job's run is newer than the run its Undo names, so a stale read of an earlier end
+  never undoes a later press. The change is published like a route's (`card_update`,
+  the conversation row, a second `card/finished` entry, the newest being the outcome).
+  The scheduler settles the card when it ends a job itself, by its last step or by a
+  stop after its tries; a store that will not open is ended in its file. A hold, a
+  restore, a bot delete or a Memory-page Undo ends a job without that end, so each
+  discovery pass settles every card-started finished job from the store files
+  (`memory_copy_job.ended_sends`); a card already settled is left as it is. Details
+  says only what the card can stand behind: its own failed-rows and stop sentences,
+  without the Memory page's "Copy again" tail, then "Ask <bot> to send them again."
+  (a second send adds only the missing rows), except for `bot_deleted` and
+  `provider_active`; an undo that stopped says how many copies it did not reach.
+  While a copy or an undo runs, the header shows the settled word a few seconds
+  early and Details shows the live counts (an undone card shows no Details).
+  shortcut: a "Copy again" control replaces the ask-again sentence in a follow-up.
   Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run
   and epoch the Send returned), so a copy the receiver edited since is kept. Undo reads
   nothing of the source or the sender, so it works after the sender is rebound or

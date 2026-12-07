@@ -590,16 +590,21 @@ def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
 
 
 def _copy_outcome_text(outcome: object) -> str:
-    """How a memory.send card's copy ended short, for its proposing agent; "" for none."""
+    """How a memory.send card's copy or undo ended short, for its proposing agent; "" for none."""
     if not isinstance(outcome, dict):
         return ""
     failed = outcome.get("failed")
+    left = outcome.get("undo_left")
     reason = _card_text(outcome.get("reason"))
     parts = []
+    if isinstance(left, int) and left > 0:
+        parts.append(
+            f"the undo stopped before it reached {left} {'copy' if left == 1 else 'copies'}"
+        )
     if isinstance(failed, int) and failed > 0:
         parts.append(f"{failed} {'row' if failed == 1 else 'rows'} could not be copied")
     if reason:
-        parts.append(f"the copy stopped early: {reason}")
+        parts.append(f"reason: {reason}" if left else f"the copy stopped early: {reason}")
     return f" ({'; '.join(parts)})" if parts else ""
 
 
