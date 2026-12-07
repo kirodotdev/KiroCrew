@@ -38,7 +38,8 @@ the app lives only in its own repository and the file would ship to nobody. A
 branch cut before the deletion re-adds such code with a brand-new file, which
 merges cleanly after the deletion, or with a rebase that resolves a conflict by
 keeping a file, which turns it into an add against the new base. The base tip
-is read, never the merge base, which still holds the copy for such a branch.
+is read, never the merge base, which still holds the copy for such a branch;
+it is the same ``BASE_TIP`` as below, so the same event limit applies.
 Each tree is read on its own: a row can carry ``deletedCopy`` while its page
 under ``website/src/apps/<name>/`` still ships, and that page stays under the
 ``App repo:`` rule. Deletions and modifications stay under the rule above, and

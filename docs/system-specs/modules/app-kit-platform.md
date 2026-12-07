@@ -9875,7 +9875,9 @@ file and send the change to the row's `repository`. This closes the path by whic
 branch cut before the deletion brings the copy back: a brand-new file merges cleanly
 after the deletion, and a rebase that resolves a conflict by keeping a file turns it
 into an add against the new base. The base tip is read, never the merge base, which
-still holds the copy for such a branch, and it fails closed when it cannot be read.
+still holds the copy for such a branch, and it fails closed when it cannot be read. It
+is the base tip the drift guard below reads, the one at the PR's last event, with the
+same limit: a deletion that lands after that event is not seen until the next one.
 Each tree is read on its own (`git_tree_ships`): a row can carry `deletedCopy` while
 its page under `website/src/apps/<name>/` still ships, and that page keeps the
 `App repo:` rule. Deletions and modifications stay under that rule and test files stay
