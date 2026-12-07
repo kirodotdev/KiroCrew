@@ -724,6 +724,49 @@ def test_only_a_filter_flag_exempts_a_glob(args, uses_folder):
     assert detects_chat_folder("files", {"command": "java", "args": args}) is uses_folder
 
 
+@pytest.mark.parametrize(
+    "entry,uses_folder",
+    [
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x"']}, False, id="quoted-home"),
+        pytest.param({"args": ["-c", 'exec "${HOME}/bin/x"']}, False, id="quoted-braced-home"),
+        pytest.param({"args": ["-c", "exec ~/bin/x --port=3000"]}, False, id="tilde-and-flag"),
+        pytest.param(
+            {"command": "/bin/dash", "args": ["-c", "exec /opt/x/server"]}, False, id="dash"
+        ),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x data/db"]}, True, id="relative-word"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x" ./data']}, True, id="quoted-then-word"),
+        pytest.param({"args": ["-c", "exec / data/x"]}, True, id="word-after-root"),
+        pytest.param({"args": ["-c", "cd src && exec ./x"]}, True, id="cd-first"),
+        pytest.param({"args": ["-c", "exec $(cat ./cfg)"]}, True, id="substitution"),
+        pytest.param({"args": ["-c", "exec /usr/bin/node $'./server.js'"]}, True, id="ansi-quote"),
+        pytest.param({"args": ["-c", 'exec "~/bin/x"']}, True, id="quoted-tilde"),
+        pytest.param({"args": ["-c", "exec '$HOME/bin/x'"]}, True, id="single-quoted-home"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x']}, True, id="unclosed-quote"),
+        pytest.param({"args": ["-c", "exec /opt/x/server *"]}, True, id="glob"),
+        pytest.param({"args": ["-c", "exec /opt/x/server ~+"]}, True, id="tilde-plus"),
+        pytest.param({"args": ["-c", "exec /opt/x ${PWD:-.}"]}, True, id="pwd-default"),
+        pytest.param({"args": ["-c", "exec /${PWD#/}/x"]}, True, id="pwd-in-path"),
+        pytest.param({"args": ["-c", "exec /opt/x/server > log/out"]}, True, id="redirect"),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x/y", "z"]}, True, id="positional"),
+        pytest.param(
+            {"args": ["-c", "exec $HOME/bin/x/y"], "env": {"HOME": "proj"}}, True, id="env-home"
+        ),
+        pytest.param(
+            {"args": ["-c", "exec /opt/x"], "env": {"ROOT": "./data"}}, True, id="env-relative"
+        ),
+        pytest.param({"args": ["-c", "exec /opt/x"], "env": {"ENV": "rc.sh"}}, True, id="env-rc"),
+        pytest.param({"args": ["-c", "\rexec /opt/x"]}, True, id="leading-carriage-return"),
+        pytest.param({"command": "zsh", "args": ["-c", "exec /opt/x/y"]}, True, id="zsh"),
+        pytest.param({"command": "bash", "args": ["-c", "exec /opt/x/y"]}, True, id="bash"),
+        pytest.param({"command": "python3", "args": ["-c", "exec /opt/x/y"]}, True, id="python"),
+    ],
+)
+def test_sh_exec_of_a_fixed_path_is_read_as_that_launch(entry, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    assert detects_chat_folder("x", {"command": "sh", **entry}) is uses_folder
+
+
 def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):
     """A long run of ``[`` with no ``]`` is quadratic to scan, so the class search must see none of it.
 
