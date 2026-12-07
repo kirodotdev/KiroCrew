@@ -205,6 +205,8 @@ class WorkLedgerProbe(irq.Probe):
         #: The polling driver's identity, read off the ctx each tick. The seen set
         #: is kept per driver; see ``ledger_wake._MAX_WATCHERS_PER_ITEM``.
         self._watcher = ""
+        #: Wakes this tick may still raise; reset by each ``observe``.
+        self._room = irq._MAX_LIST
         #: A digest of each item's worker-owned report fields (``last_report_at``,
         #: ``status``, ``summary``), read on the last successful observation, or
         #: ``None`` when nothing was read. The AutoNudge
@@ -261,6 +263,10 @@ class WorkLedgerProbe(irq.Probe):
         """
         key = self._conductor or _conductor_key(getattr(ctx, "message", ""))
         self._watcher = str(getattr(getattr(ctx, "job", None), "id", "") or "")
+        # The kernel names at most ``irq._MAX_LIST`` briefs per wake and masks every
+        # one it was handed, so a wake past that would charge items it never names.
+        # Past the room, ``_spend`` leaves the rest uncharged for the next tick.
+        self._room = irq._MAX_LIST
         read = _read_board(key)
         if read is None:
             # No ledger, or one that could not be read. Deliberately NOT the same
@@ -634,6 +640,8 @@ class WorkLedgerProbe(irq.Probe):
         """
         if ledger_wake.already_woke(conductor_key, item_id, token, watcher=self._watcher):
             return False
+        if self._room <= 0:
+            return False
         if not ledger_wake.within_rate_limit(conductor_key, item_id):
             logger.debug(
                 "work-ledger probe: item %s is over its wake budget; folding forward",
@@ -654,6 +662,7 @@ class WorkLedgerProbe(irq.Probe):
                 item_id,
             )
             return False
+        self._room -= 1
         return True
 
 
