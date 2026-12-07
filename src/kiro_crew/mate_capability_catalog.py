@@ -48,10 +48,12 @@ SOURCE_REGISTRY = "registry"
 class AdditionError(ValueError):
     """An addition the conductor named that cannot become a card."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, fix: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        #: Where the person fixes it, when the refusal names a place (``fix_link``).
+        self.fix = fix
 
 
 def _strings(value: Any) -> list[str]:
@@ -176,11 +178,127 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
     failures = report.get("failures")
     reasons = failures if isinstance(failures, dict) else {}
     unusable: dict[str, str] = {}
+    # The host's and the owner's own decisions first: the report also files a server
+    # the host reports disabled under ``failed`` (``McpSessionReport.not_ready``).
+    states = report.get("states")
+    for state, how in _STATE_HOW:
+        for name in _strings(states.get(state) if isinstance(states, dict) else None):
+            unusable.setdefault(name, how)
     for bucket, how in _UNUSABLE:
         for name in _strings(report.get(bucket)):
             signed_out = bucket == "failed" and is_recoverable_auth_failure(reasons.get(name))
             unusable.setdefault(name, _SIGNED_OUT if signed_out else how)
+    withheld = report.get("withheld")
+    for name, code in (withheld.items() if isinstance(withheld, dict) else ()):
+        if isinstance(name, str) and code in _WITHHELD_HOW:
+            unusable.setdefault(name, _WITHHELD_HOW[code])
     return unusable
+
+
+#: How a server Kiro Crew withheld from the session is named, by the report's reason
+#: code (``McpSessionReport.withheld``), and where the person fixes it
+#: (:func:`fix_link`): ``"mcp"`` is the dashboard's MCP Servers page.
+_REGISTRY_HOW = "kept out by your MCP registry"
+_WITHHELD_HOW = {
+    "registry": _REGISTRY_HOW,
+    "switched_off": "switched off in an MCP config",
+    "insecure_url": "its url is not https",
+    "stub_withdrawn": "removed by the worker's latest settings",
+    "feature_off": "its feature is off",
+}
+#: The ``states`` of a report that the host or the owner decided, and how each is named.
+_STATE_HOW = (
+    ("registry_dropped", _REGISTRY_HOW),
+    ("disabled", "switched off"),
+)
+#: The enterprise MCP governance guide: where a registry's catalog is set up.
+GOVERNANCE_GUIDE_URL = (
+    "https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/enterprise-mcp-governance.md"
+)
+_FIX_AT = {
+    _REGISTRY_HOW: "guide",
+    "switched off in an MCP config": "mcp",
+    "its url is not https": "mcp",
+    "removed by the worker's latest settings": "mcp",
+    "switched off": "mcp",
+}
+
+
+def fix_link(how: str) -> str:
+    """Where a person fixes a server named *how* (:func:`session_unusable`), or ``""``.
+
+    The governance guide for a registry withhold, the dashboard's MCP Servers page
+    for a switch or a url (``""`` when no dashboard origin is configured), nothing
+    for a closed feature gate, which no Settings row names yet. Blocking (the
+    origin is read from config).
+    """
+    at = _FIX_AT.get(how)
+    if at == "guide":
+        return GOVERNANCE_GUIDE_URL
+    if at != "mcp":
+        return ""
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        origin = str(KiroCrewConfig.load().dashboard.url or "").rstrip("/")
+    except Exception:  # noqa: BLE001 - no origin is no link
+        logger.debug("no dashboard origin for the MCP page link", exc_info=True)
+        return ""
+    return f"{origin}/mcp" if origin else ""
+
+
+def worker_unusable(spec: dict[str, Any], reports: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """``{server: {worker session key: how}}`` for *spec*'s servers a live worker cannot use.
+
+    *reports* maps each live worker session's key to its MCP report payload
+    (``crewmate_dispatch_capabilities.live_worker_reports``). Only servers *spec*
+    mounts (:func:`_mounted`), each read through :func:`session_unusable`, so a
+    server no report records is never named.
+    """
+    mounted = _mounted(spec)
+    out: dict[str, dict[str, str]] = {}
+    for key in sorted(reports):
+        for name, how in session_unusable(reports[key]).items():
+            if name in mounted:
+                out.setdefault(name, {})[key] = how
+    return out
+
+
+def unusable_omitted(reports: dict[str, Any]) -> dict[str, int]:
+    """``{worker session key: N}`` for each report that names fewer unusable servers
+    than it knows of: its withhold record's cut (``withheld_omitted``) plus the
+    report's own (``states_omitted``). Workers with nothing cut are left out."""
+    out: dict[str, int] = {}
+    for key in sorted(reports):
+        report = reports[key] if isinstance(reports[key], dict) else {}
+        n = sum(
+            v
+            for v in (report.get("withheld_omitted"), report.get("states_omitted"))
+            if type(v) is int and v > 0
+        )
+        if n:
+            out[key] = n
+    return out
+
+
+def joined_how(sessions: dict[str, str]) -> str:
+    """Every distinct way *sessions* (worker key -> how) name one server, joined."""
+    return "; ".join(dict.fromkeys(sessions[key] for key in sorted(sessions)))
+
+
+def fix_links(sessions: dict[str, str]) -> str:
+    """Every distinct place (:func:`fix_link`) that fixes the ways *sessions* name, one per line."""
+    links = (fix_link(sessions[key]) for key in sorted(sessions))
+    return "\n".join(dict.fromkeys(link for link in links if link))
+
+
+def already_has_not_loaded(name: str, how: str) -> str:
+    """``request_capabilities``' refusal for a server the worker has that its session lacks."""
+    from kiro_crew import crewmate_prompts
+
+    return crewmate_prompts.fill(
+        "capabilities.already_has_not_loaded", server=_summary_names([name]), how=how
+    )
 
 
 def unusable_line(spec: dict[str, Any], unusable: dict[str, str]) -> str:

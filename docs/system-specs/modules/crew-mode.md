@@ -6012,8 +6012,14 @@ off the loop before the wake; one it declares without selecting its tools is one
 it lacks), one line names each with how: sign-in missing or expired (a failed
 server whose reason reads as a missing or rejected credential,
 `agent_sdk.drivers.acp.is_recoverable_auth_failure`), failed to start, waiting
-for authorization, started with no tools (`mate_capability_catalog.unusable_line`,
-`dispatch.worker_unusable`; names
+for authorization, started with no tools, or the reason a server Kiro Crew
+withheld from the session was recorded with (the report's `withheld` key,
+`McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
+in an MCP config, its url is not https, removed by the worker's latest
+settings, its feature is off), and the host's own registry drop and a
+switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
+`unusable_line`, `dispatch.worker_unusable`; a server with no record is never
+named; names
 only, never the failure text, which is the server's own output), and says a gap
 on one of them is not a missing capability, so the conductor tells the user what
 to fix instead of asking to add a server the worker has. A mounted server named
@@ -6836,7 +6842,14 @@ registry's install plan (`mcp_discover.official_install_plan`, the spec
 it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
-`not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`not_loaded` (the worker has it, but a live worker session of this Bot cannot use
+it, read through `session_unusable` from reports of the session each worker's next
+turn runs in: not an ended session, a reload owed or an MCP re-inject pending;
+the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
+link where the person fixes it, when there is one: the governance guide for a
+registry, the dashboard's MCP Servers page for a switch or a url,
+`mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
+row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused

@@ -30,6 +30,12 @@ from kiro_crew.acp.kas_tool_limits import (
     _KAS_CARRIED_ELSEWHERE,
     _KAS_DISCARDED_ENTRY_KEYS,
 )
+from kiro_crew.acp.mcp_session_report import (
+    WITHHELD_FEATURE_OFF,
+    WITHHELD_INSECURE_URL,
+    WITHHELD_REGISTRY,
+    WITHHELD_SWITCHED_OFF,
+)
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
@@ -90,6 +96,7 @@ def _project_mcp_servers(
     forward_ssh_auth_sock: bool = False,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The spec's ``mcpServers``, minus stubbed names and minus two field classes.
 
@@ -101,6 +108,12 @@ def _project_mcp_servers(
     pointers to an engine that announced it accepts them. *prereg_out*,
     when given and the engine announced ``mcpOAuthClientSecret``, gets each
     confidential client's secret by server name (``kas_engine_features.carry_oauth``).
+
+    *dropped_out*, when given, gets ``{server: reason code}`` for each server this
+    projection does not declare, or declares to a url KAS refuses
+    (``mcp_session_report.WITHHELD_REASONS``): the session's own decisions, never
+    the conditional registry case. A stubbed name is not one: the session-level
+    array declares it.
 
     *withheld_out*, when given, maps each declared server Crew did not author that
     lost something to the credential filter onto ``(env key names, fields, stdio)``. Names
@@ -246,9 +259,13 @@ def _project_mcp_servers(
 
                 if withheld_out is not None and _named_in_tools({name: entry}, spec.get("tools")):
                     withheld_out[name] = ((), (NOT_RUN_SCOPE_MUTED,), bool(entry.get("command")))
+                if dropped_out is not None:
+                    dropped_out[name] = WITHHELD_SWITCHED_OFF
             logger.info("agent %r: not declaring MCP server %r — %s", agent_id, name, why)
             continue
         if name in gated_off:
+            if dropped_out is not None:
+                dropped_out[name] = WITHHELD_FEATURE_OFF
             logger.info(
                 "agent %r: not declaring MCP server %r: its spec_gate is closed, so a "
                 "fresh spec would not declare it, and its backend would advertise no "
@@ -273,6 +290,10 @@ def _project_mcp_servers(
             reason = NOT_RUN_REGISTRY_IF_GOVERNED if managed else NOT_RUN_REGISTRY
             withheld_out[name] = ((), (reason,), bool(entry.get("command")))
         if registry_withheld(name, entry, registry_mode):
+            if dropped_out is not None and registry_mode:
+                # Only the registry policy's own withhold: a marked entry outside
+                # registry mode is one kiro-cli drops for the marker, not a policy.
+                dropped_out[name] = WITHHELD_REGISTRY
             logger.info(
                 "agent %r: withholding MCP server %r — %s",
                 agent_id,
@@ -419,12 +440,15 @@ def _project_mcp_servers(
             )
             if bridged:
                 withheld = [w for w in withheld if w != "headers"]
-        if (
-            withheld_out is not None
-            and projected.get("url")
+        # Still declared, but KAS refuses the url, so the server never runs.
+        refused_url = bool(
+            projected.get("url")
             and not projected.get("command")
             and not kas_env_launch.kas_accepts_url(projected["url"])
-        ):
+        )
+        if refused_url and dropped_out is not None:
+            dropped_out[name] = WITHHELD_INSECURE_URL
+        if withheld_out is not None and refused_url:
             withheld_out[name] = ((), (NOT_RUN_INSECURE_URL,), False)
         elif withheld_out is not None and withheld and not managed:
             fields = tuple(field.split(" ", 1)[0] for field in withheld)
