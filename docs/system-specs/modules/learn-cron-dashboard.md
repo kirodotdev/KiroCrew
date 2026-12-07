@@ -1108,7 +1108,7 @@ channel-first ladder above and keep Slack as the fallback:
   while it prepares the re-run, in the step's teardown or just before the re-run,
   cancels the re-run as the single-agent arm's failed reset does: the error that
   asked for it backs off when `_cron_turn_backs_off` allows, and otherwise ends
-  the step, a lost session's behind `SESSION_NOT_FOUND_GIVE_UP_TEXT`. Three cases differ by
+  the step, a lost session's behind `SESSION_NOT_FOUND_GIVE_UP_TEXT`. Two cases differ by
   design. A sequence step whose tools ran is never re-run, as a lost session's
   is not, where the single-agent arm still re-runs on the process's own words
   ("not running", "process exited") at any point. When such a step's process
@@ -1117,11 +1117,11 @@ channel-first ladder above and keep Slack as the fallback:
   it even when those words name a lost session. A closing gateway that
   refuses a later step ends the run as an error that is neither deferred,
   which would run the earlier steps again, nor charged.
-  And after a re-run lands, a later error in the step's cleanup or the run's
-  delivery is reported and charged as itself, where the single-agent arm, whose
-  re-run is a nested call, reports it as the re-run's failure ahead of the death
-  that caused the re-run, and charges the job only when that death was its own
-  runtime's.
+  In both arms, once a re-run's turn returns, a later error in its cleanup or the
+  run's delivery is reported and charged as itself, to the runtime the re-run ran
+  on, and not again when the re-run's verdict already counted the run. The
+  single-agent arm's re-run is a nested call, so it hands that runtime and its
+  verdict to the frame that re-ran it (`_cron_rerun_returned` on the job).
   `test/test_cron_agent_arm_parity.py` runs the same scenarios through both arms;
 - a run its deadline ended, of any kind. `_execute_with_timeout`'s `wait_for` and
   the reaper's force-reap never return to the callback above, so the service
@@ -1190,8 +1190,8 @@ channel-first ladder above and keep Slack as the fallback:
   readable row gets none (see [cli](cli.md)).
 
 A single-agent run that `_cron_run_single` retried once after a reset, for a process
-death or a lost session, and whose retry failed too, is alerted by how the retry
-ended, whatever the first attempt's error says. A retry that ran a tool had
+death or a lost session, and whose retry failed too before its turn returned, is
+alerted by how the retry ended, whatever the first attempt's error says. A retry that ran a tool had
 reconnected, so it opens with "The run was retried and failed again:" and its own
 error, whatever that error is. Before any tool, a retry whose agent could not load
 its cloud credentials opens with `credential_give_up_text`, the provider's remedy,
