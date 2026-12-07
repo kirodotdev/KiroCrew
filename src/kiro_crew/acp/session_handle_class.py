@@ -443,6 +443,10 @@ class AcpSessionHandle:
         # session's on the shared runtime. Empty when the gateway injected no
         # stubs. Never logged: it is a bearer name for this session's identity.
         self.stub_session_token: str = ""
+        # The MCP set the start request carried
+        # (``acp.mcp_projection_fingerprint``); "" when unknown, which a live
+        # re-inject treats as changed.
+        self.mcp_projection_fingerprint: str = ""
         # Watchdog windows are snapshotted here (construction time) so the
         # dispatch loop never reads config; the liveness oracle carries the
         # per-session evidence state (tracked child, counter samples).

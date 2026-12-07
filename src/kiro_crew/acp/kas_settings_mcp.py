@@ -31,6 +31,8 @@ agent, which is not read from a file, sets it ``true``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Iterable, Mapping
@@ -377,6 +379,13 @@ def stamp_settings_mcp(
     stamp = {
         "timeout": _default_timeout_ms(work_dir),
         "fileServers": {name: _glob_disabled_tools(entry) for name, entry in files.items()},
+        # The whole entries KAS reads from these files itself, as a digest: a live
+        # MCP re-inject compares the stamp (``acp.mcp_projection_fingerprint``), and
+        # a change in a file the engine reads on load must make it differ. A digest,
+        # never the entries, because an entry's env may hold a secret.
+        "filesDigest": hashlib.sha256(
+            json.dumps(files, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest(),
         "declared": sorted(n for n in declared if isinstance(n, str)),
         "legacy": legacy_mcp_json,
         "optedIn": opted_in,
