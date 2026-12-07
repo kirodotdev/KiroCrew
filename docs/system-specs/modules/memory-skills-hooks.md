@@ -4391,7 +4391,10 @@ Three bounds make it acceptable, and each is pinned by
   `color: red` remain active when the owner changes `pref.color`. Normalization
   ignores case and JSON quotes; word boundaries keep `redwood` from matching
   `red`. Negation, historical markers and uncertain paraphrases stay active.
-  This conservative rule does not call an embedding model.
+  A sentence end inside a closed quotation (`"…"`, `“…”`, `「…」` or `『…』`) does
+  not start a clause, so a quoted example such as `Example: "Done. pref.color:
+  red."` stays active; an opening quote with no closing quote after it changes
+  nothing. This conservative rule does not call an embedding model.
 - **A per-write ceiling**, `_MAX_EPISODIC_RETIRED_PER_WRITE` = 3, on both versions. A
   candidate beyond the
   cap stays **alive**: a stale episode is outranked by the newer semantic row that
