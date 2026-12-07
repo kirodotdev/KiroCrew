@@ -216,7 +216,7 @@ def build(
             # caller may not see.
             "parent_id": ids.get(parent_key) if isinstance(parent_key, str) else None,
             "conductor": row.get("crew_mode_root") is True,
-            "created_at": unix_seconds(row.get("created")),
+            "created_at": unix_seconds(transcript_created(row, slots.get(row["key"]))),
             "last_turn_at": unix_seconds(row.get("last_turn_ts")),
             "last_activity_at": unix_seconds(row.get("last_activity_ts")),
             "status": _status(row),
@@ -225,6 +225,15 @@ def build(
         out.append({name: built[name] for name in FIELDS})
     out.sort(key=sort_key)
     return out
+
+
+def transcript_created(row: Mapping[str, Any], slot: Any) -> object:
+    """When the chat's transcript was created: the time the slot read from or wrote to
+    its file, else, for a chat not saved yet, the slot's own time, which its first
+    save writes. A slot's own time can be its tab's, which moves when a tab closes
+    and opens again on the same transcript."""
+    on_disk = getattr(slot, "_disk_meta_created_at", "")
+    return on_disk if isinstance(on_disk, str) and on_disk else row.get("created")
 
 
 def sort_key(row: Mapping[str, Any]) -> tuple[int, str]:
