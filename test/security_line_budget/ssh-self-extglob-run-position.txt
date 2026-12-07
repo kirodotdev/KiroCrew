@@ -1,0 +1,12 @@
++56
+The ssh-to-self floor's extglob reader named an ssh verb for a live extglob wherever it sat, so an
+argument such as `ls @(ss|x)h 0` or `printf "%s\n" @(src*|test*) 0` was refused although bash only
+prints it. `_frame_verb_choices` in `argv_floor_ssh.py` now keeps an extglob's verbs at a command
+word or at the word a wrapper main's run reading (`argv_rules._executed_program_indices`, read on
+the unmasked frame tokens) unwraps. Anywhere else the new `_extglob_argument_reaches_self`
+replaces the group with each ssh-family name it can expand to and asks the floor's plain-name
+reading, so a `find -exec` extglob is refused as its plain spelling is. A read nested in that check
+(`_EXTGLOB_SUBSTITUTING`, also part of the per-call memo key) keeps the other extglobs' verbs
+instead of substituting again, and the frame stops substituting once one reaches self, so the cost
+stays linear in the number of extglobs. A glued verb and an unreadable substitution fail closed.
+No new program list and no new parser.

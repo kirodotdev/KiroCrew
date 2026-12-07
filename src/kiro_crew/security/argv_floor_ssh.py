@@ -215,6 +215,10 @@ _MAIN_READING = contextvars.ContextVar("ssh_floor_main_reading", default=False)
 # the main-reading passes read a body's quotes exactly as origin/main does and
 # this pass can only ADD a denial, never remove one.
 _HEREDOC_RESET = contextvars.ContextVar("ssh_floor_heredoc_reset", default=False)
+#: True while :func:`_extglob_argument_reaches_self` reads a substituted frame: a read nested in
+#: it keeps every argument extglob's verbs instead of substituting again, so the check costs one
+#: level per extglob, never a fan-out over the frame's other extglobs (fail closed).
+_EXTGLOB_SUBSTITUTING = contextvars.ContextVar("ssh_floor_extglob_substituting", default=False)
 
 # Set for the git/tar floor's EXTRA, additive echo pass only (``_is_git_tar_to_self``):
 # a flat ``echo`` substitution splices as every word it prints, not one operand.
@@ -492,11 +496,16 @@ def _frame_verb_choices(
     That test reads *run_globs*, *executed* plus the glued-split run positions.
     A ``case`` arm's pattern word (*case_patterns*) is never a verb.
     """
+    # Where bash runs an extglob, read on the UNMASKED tokens: inside a folded payload a
+    # separator rides as a control byte (``true\\x00``), which hides the program word after it.
+    extglob_run: "set[int] | None" = None
+    frame_reaches_self = False
     for i, token in enumerate(tokens):
         if i in case_patterns:
             yield i, token, None, False
             continue
         verbs = _ssh_family_verbs(token)
+        glued_hit = False
         # A live extglob (``@(ss|s\\))h``) lost its ``\\)`` at tokenization, so
         # ``_ssh_family_verbs`` cannot see the group that matches ``ssh``.  The
         # gate read the escape off the frame source into dequoted token-forms; a
@@ -516,7 +525,29 @@ def _frame_verb_choices(
                     hit = extglob_verb_tokens.get(_dequote_unquoted(word))
                     if hit:
                         verbs = hit
+                        glued_hit = True
                         break
+            # A command-word extglob (or the word a wrapper ``_executed_program_indices``
+            # steps over runs) keeps its verbs. In any other position the group is judged
+            # by substitution: each ssh-family name it can expand to replaces it in the
+            # frame, and the floor's plain-name reading decides. ``ls @(ss|x)h 0`` reads
+            # as ``ls ssh 0`` and passes; ``find . -exec @(ss|x)h localhost`` reads as
+            # ``find . -exec ssh localhost`` and is refused, as the plain spelling is. A
+            # verb glued to a separator inside one token keeps counting, and so does a
+            # substitution the floor cannot read: both fail closed.
+            if verbs and not glued_hit and i not in run_globs:
+                if extglob_run is None:
+                    plain = [_unmask_separators(t) for t in tokens]
+                    extglob_run = _argv_rules._executed_program_indices(
+                        plain, None, glue_split=True
+                    )
+                if i not in extglob_run:
+                    # Once one substitution in this frame reaches self the frame is refused, so
+                    # the later argument extglobs keep their verbs without another read.
+                    if not frame_reaches_self:
+                        frame_reaches_self = _extglob_argument_reaches_self(tokens, i, verbs)
+                    if not frame_reaches_self:
+                        verbs = ()
         globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
         if globbed and i not in executed and token.endswith((";", "|")):
             verbs = ()
@@ -531,6 +562,30 @@ def _frame_verb_choices(
             verbs = bound.get(stripped, ()) or bound.get(_program_basename(stripped), ())
         for verb in verbs or (None,):
             yield i, token, verb, glob_verb
+
+
+def _extglob_argument_reaches_self(
+    tokens: "list[str]", index: int, verbs: "tuple[str, ...]"
+) -> bool:
+    """Whether the frame reaches this machine once the argument-position extglob at *index*
+    is spelled as any ssh-family name in *verbs*, read by :func:`_is_ssh_to_self`. A read
+    that raises counts as reaching self (fail closed). Inside such a read
+    (:data:`_EXTGLOB_SUBSTITUTING`) the answer is True: the frame's other extglobs keep their
+    verbs, so the check never fans out over them."""
+    if _EXTGLOB_SUBSTITUTING.get():
+        return True
+    plain = [_unmask_separators(t) for t in tokens]
+    token = _EXTGLOB_SUBSTITUTING.set(True)
+    try:
+        for verb in verbs:
+            try:
+                if _is_ssh_to_self(" ".join([*plain[:index], verb, *plain[index + 1 :]])):
+                    return True
+            except Exception:  # noqa: BLE001 - an unreadable substitution fails closed
+                return True
+    finally:
+        _EXTGLOB_SUBSTITUTING.reset(token)
+    return False
 
 
 def _routing_option_key_value_targets_self(key: str, value: str) -> bool:
@@ -907,6 +962,7 @@ def _is_ssh_to_self(
         _HEREDOC_RESET.get(),
         _WHOLE_ECHO.get(),
         _ssh_reading_depth.get(),
+        _EXTGLOB_SUBSTITUTING.get(),
     )
     key = ("ssh_to_self", text_lower, own_line, raw_text, *reading)
     if memo is None:
