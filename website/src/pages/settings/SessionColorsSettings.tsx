@@ -125,6 +125,7 @@ export function SessionColorsSettings({ firstCardIndex = 0 }: { firstCardIndex?:
             onChange={v => dispatch(setSessionColorsMode(v as SessionColorMode))}
           />
           <SettingsToggle
+            /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.displayPanel.color_thread_header')}
             hint={i18nT('pages.settings.displayPanel.color_thread_header_hint')}
             checked={headerBand}
