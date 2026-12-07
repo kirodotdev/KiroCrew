@@ -821,7 +821,15 @@ def _hold_unsettled(tree: Path, owners: frozenset[str]) -> None:
 #: Ownership evidence the tree index could not take, kept beside it in the masked
 #: root (``scratch/.owners.json``, masked by name like the index) and outside the
 #: index's size cap: ``{"owner": {tree name: [keys]}, "refused": {tree name: [keys]}}``.
-#: ``owner`` lists keys whose binding the index could not persist; ``refused`` lists
+#: ``owner`` lists keys whose binding the index could not persist: at the cap
+#: (``_TREE_INDEX_MAX_ENTRIES`` 4096, ``_TREE_INDEX_MAX_BYTES`` 1 MiB),
+#: ``record_tree`` refuses a key and it has no index row at all, so these are not
+#: duplicate index rows. Without the file, a restart forgets such a key and a later
+#: joiner the index can take mounts its directory alone. The
+#: ``test_a_join_the_binding_cache_refuses_is_still_recorded_or_refused[False]``
+#: case in ``test/test_subagent_scratch_tree_ownership.py`` is the measurement: with
+#: ``_write_owner_row`` refused, B returns ``unrecorded`` and its restart assertion
+#: fails. ``refused`` lists
 #: the owners of a retirement whose mark the index could not persist; ``provenance``
 #: keeps the owners of a mark or former-owner row a check cleared, because they still
 #: staged files there and may later leave the tree (kept until the sweep reclaims it).
