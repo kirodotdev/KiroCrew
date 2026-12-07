@@ -379,6 +379,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Memory
   'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+  'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],

@@ -6714,7 +6714,9 @@ missing, unreadable or malformed file, a time without a zone, or a time in the f
 reads as "not sent yet" with a warning, and the next send rewrites it. The switch is a
 row at the top of the card (`RepeatedFailuresNoticeToggle.tsx`), saved through the
 config PATCH (`memory.repeated_failures_notice` is in `_EDITABLE_CONFIG` and classed as
-unable to widen what an agent may do). `test_repeated_failures_notice.py` pins
+unable to widen what an agent may do). Settings search and `find_setting` find it as
+`memory.weekly-note-in-the-bell`, whose link opens the Failures tab and highlights the
+row. `test_repeated_failures_notice.py` pins
 off-by-default, once a week, the restart read and each bad-file case.
 
 ### Conflict resolution: which layer wins

@@ -2467,6 +2467,15 @@
       "guidable": true
     },
     {
+      "id": "memory.weekly-note-in-the-bell",
+      "label": "Weekly note in the bell",
+      "tab": "memory",
+      "route": "/settings/memory?focus=failures&highlight=key%3Amemory.repeated_failures_notice",
+      "description": "Once a week, when a tool failure keeps coming back, the bell tells you. Off by default.",
+      "configKey": "memory.repeated_failures_notice",
+      "guidable": true
+    },
+    {
       "id": "notifications.sound-category-approval",
       "label": "Approvals and questions",
       "tab": "notifications",

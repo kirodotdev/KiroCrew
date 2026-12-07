@@ -310,6 +310,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // switch is a bare Toggle, so it has no extractable primitive; mapped so its
   // hand-written search entry (`memory.pinned-memory`) stays anchored to its source.
   'MemoryTab.tsx': 'memory',
+  // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
+  // Memory page's Failures tab; `focus` opens that tab.
+  'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
   'OrchestratorMemoryToggle.tsx': 'agent',
   // The conductor remote-dispatch card FeaturePreviewsSection mounts: its
   // `work_ledger.remote_dispatch` switch is a Developer-tab row.
@@ -611,6 +614,7 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
     { dir: path.join(srcDir, 'pages', 'settings') },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },
