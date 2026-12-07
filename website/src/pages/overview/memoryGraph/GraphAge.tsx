@@ -40,22 +40,25 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = fa
   if (savedAt === undefined) return null
   const reading = refreshing && !held
   const stage = reading ? steps?.stages.find(s => s.state === 'current') ?? null : null
-  // The age and Refresh on one line, one group that wraps whole.
-  return <span role="group" className="inline-flex items-center gap-2 whitespace-nowrap text-sm font-normal" data-testid="memory-graph-age">
-    <span className="relative inline-flex items-center self-stretch">
-      <span id={id} data-testid="memory-graph-age-text" className={held ? 'text-muted invisible' : 'text-muted'}>
+  // The age and Refresh on one line, one group that wraps whole. On a screen
+  // too narrow for it the words give way, never Refresh: a stage's name is cut
+  // with an ellipsis and its count stays whole (the bar's name and the live
+  // region keep the full text).
+  return <span role="group" className="inline-flex min-w-0 max-w-full items-center gap-2 whitespace-nowrap text-sm font-normal" data-testid="memory-graph-age">
+    <span className="relative inline-flex min-w-0 items-center self-stretch">
+      <span id={id} data-testid="memory-graph-age-text" className={held ? 'flex min-w-0 items-center text-muted invisible' : 'flex min-w-0 items-center text-muted'}>
         {!reading
-          ? i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })
+          ? <span className="truncate">{i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })}</span>
           : stage
-            ? <>{stage.label}{stage.count && <> <span data-testid="memory-graph-age-count" className="ml-1 tabular-nums">{stage.count}</span></>}</>
-            : i18nT('pages.overview.memoryGraphTab.loading_graph_data')}
+            ? <><span data-testid="memory-graph-age-stage" className="truncate">{stage.label}</span>{stage.count && <> <span data-testid="memory-graph-age-count" className="ml-1 shrink-0 tabular-nums">{stage.count}</span></>}</>
+            : <span className="truncate">{i18nT('pages.overview.memoryGraphTab.loading_graph_data')}</span>}
       </span>
       {reading && <GraphBar progress={bar} labelledBy={id} className="absolute inset-x-0 bottom-0 [&_[role=progressbar]]:h-0.5" />}
     </span>
     {/* The one live region of the read: the stage's name, so each stage is heard once. */}
     <span aria-live="polite" data-testid="memory-graph-age-live" className="sr-only">{reading ? stage?.label ?? '' : ''}</span>
     {/* A press during a read starts no second one. */}
-    <Btn data-testid="memory-graph-refresh" disabled={held} aria-disabled={refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
+    <Btn data-testid="memory-graph-refresh" disabled={held} aria-disabled={refreshing || undefined} className="shrink-0 aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
       <RefreshCw className="lucide-inline" aria-hidden="true" /> {i18nT('pages.overview.memoryGraphTab.refresh')}
     </Btn>
   </span>

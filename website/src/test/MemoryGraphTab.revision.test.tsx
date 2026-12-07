@@ -249,7 +249,8 @@ describe('the memory graph reads its store only for a refresh', () => {
     const refresh = screen.getByTestId('memory-graph-refresh')
     const row = refresh.closest('[role="group"]')!
     expect(row).toBe(screen.getByTestId('memory-graph-age'))
-    const slot = within(row as HTMLElement).getByText(/^Updated /)
+    const slot = within(row as HTMLElement).getByTestId('memory-graph-age-text')
+    expect(slot.textContent).toMatch(/^Updated /)
     // A held read: its words take the age's own slot, and the bar it names runs inside that slot.
     let land!: () => void
     const held = new Promise<void>(resolve => { land = resolve })
@@ -353,6 +354,15 @@ describe('the memory graph reads its store only for a refresh', () => {
       const read = i18nT('pages.overview.memoryGraphTab.build_phase_read')
       await waitFor(() => expect(slot.textContent).toBe(`${link} ${i18nT('pages.overview.memoryGraphTab.build_count', { done: '1', total: '3' })}`), LAZY_INIT)
       expect(screen.getByTestId('memory-graph-age-count').textContent).toBe(i18nT('pages.overview.memoryGraphTab.build_count', { done: '1', total: '3' }))
+      // A screen too narrow for the row: the group shrinks to it, the stage's name
+      // is cut, and the count and Refresh stay whole.
+      const classes = (testId: string) => screen.getByTestId(testId).className.split(' ')
+      expect(classes('memory-graph-age')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-full']))
+      expect(classes('memory-graph-age-text')).toContain('min-w-0')
+      expect(screen.getByTestId('memory-graph-age-text').parentElement!.className.split(' ')).toContain('min-w-0')
+      expect(classes('memory-graph-age-stage')).toContain('truncate')
+      expect(classes('memory-graph-age-count')).toContain('shrink-0')
+      expect(classes('memory-graph-refresh')).toContain('shrink-0')
       // The build is in and the tiles are read: the slot names that one stage, the bar stays.
       await waitFor(() => expect(slot.textContent!.startsWith(read)).toBe(true), { timeout: 4000 })
       expect(within(screen.getByTestId('memory-graph-age')).getByRole('progressbar')).toBeTruthy()

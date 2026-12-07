@@ -2682,9 +2682,13 @@ its count in place of `Updated …`, with a 2 px bar (`GraphBar`) along the slot
 bottom edge inside the row's height, so the title row keeps its height before,
 during and after the read and nothing under it moves; a screen reader hears each
 stage's name once (an `aria-live` region holding the name alone, never a count).
+On a screen too narrow for the row, the row shrinks to it and Refresh stays
+whole: the stage's name (or the age) is cut with an ellipsis and the count is
+kept; the bar's name and the live region keep the full text.
 `Reading memories` stays the copy of a Refresh's tile read too: it names the
 step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
-check runs, nothing of the dropped picture is drawn or takes input, and nothing
+check runs, nothing of the dropped picture takes input or is drawn (its names
+only fade out over `MOTION_MS`, 250 ms, hidden from screen readers), and nothing
 moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
 fieldset, with the last kind counts), only the canvas is cleared, and the same
 stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
