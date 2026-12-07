@@ -316,7 +316,7 @@ Not captured: main at `37f635e3e1`. There #40671 trims the built-ins (item 9); t
 
 ### Phase 0 capture
 
-Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
+Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 and 2026-12-07 on KAS 0.66.157 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
 
 ## Open questions
 
