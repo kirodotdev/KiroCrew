@@ -298,6 +298,7 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
