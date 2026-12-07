@@ -28,9 +28,9 @@ Four parts, in the order you will need them:
   declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
-  code give you the shape of it: `acp/runtime_liveness.py` recycles a long-lived
-  multiplexed backend once it passes 500 MiB RSS
-  (`_DEFAULT_MAX_RSS_MB = 500.0`), and the embedding model is loaded in-process
+  code give you the shape of it: `session_background.py` recycles the shared
+  background runtime once its process tree passes 1536 MiB RSS
+  (`BACKGROUND_RSS_FALLBACK_MB`), and the embedding model is loaded in-process
   from a ~610MB GGUF file. Measure your own steady state, then leave headroom:
   MCP cold starts and heavy tool calls spike well above it.
 - **CPU**: a couple of vCPUs is fine for a single user; extra cores help with
