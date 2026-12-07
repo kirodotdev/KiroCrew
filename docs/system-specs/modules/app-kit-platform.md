@@ -637,7 +637,10 @@ definite no), or `lost` (no answer). Both hosts pass `turnScoped` with the
 slot's turn identity (`turn_gen:turn`), so a reply to a press made in one turn
 is dropped once that turn is over: a slow refusal never shows its notice on
 the next turn. Only the embed passes the backend's `stop_declined`
-marker.
+marker. A remote crew's chat window (`CrewChatWindow`) runs the same hook
+and the embed's transport over its crew proxy, turn-scoped and with the
+peer's `stop_declined` marker, so a double-click on its Stop reaches the
+crew as one press rather than a queue-clearing hard kill.
 The embed has no WebSocket, so it reads
 the stop phase from the `stop_state` field of `GET /api/chat/slots/{slot}`, and
 it holds its own soft press as an optimistic `soft_pending` until the poll
@@ -728,9 +731,11 @@ generic `stop_failed` message, with the raw `API <status>: <body>` text as its
 detail.
 Writers: `website/src/chat-core/stop/useStopPress.ts`, `website/src/app-sdk/embedStopTransport.ts`,
 `website/src/app-sdk/ChatEmbed.tsx`, `website/src/components/useChatPaneTurnControl.ts`,
+`website/src/pages/chat/crew-window/CrewChatWindow.tsx`,
 `src/kiro_crew/dashboard/chat_api/slot_detail.py` (`stop_declined`).
 Tests: `website/src/test/useStopPress.test.ts`, `website/src/test/ChatEmbed.stop.test.tsx`,
-`website/src/test/ChatPane.stopEscalation.test.tsx`, `test/test_slot_detail_stop_state.py`.
+`website/src/test/ChatPane.stopEscalation.test.tsx`, `website/src/test/CrewChatWindow.stopDoubleTap.test.tsx`,
+`test/test_slot_detail_stop_state.py`.
 
 ## ChatEmbed live updates
 
