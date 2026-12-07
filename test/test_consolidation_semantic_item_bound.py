@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from consolidation_lease_helpers import lease_aware_log
+from kind_label_helpers import label_answer
 
 from kiro_crew import history_consolidation, memory_stores
 from kiro_crew.context_assembly import budget
@@ -545,14 +546,13 @@ async def test_an_item_a_skip_rule_covers_reaches_its_writer_unscreened(
     assert [line for line in left["lines"] if _CODE in line[2]] == []
 
     # And the writer handles it under its own rule, so the screen's copy still matches
-    # it: no row holds the value over the bound but a lesson the reroute made of it.
+    # it: no row holds the value over the bound. A lesson the reroute made of it
+    # meets the lesson writer's own length cap, which refuses it whole.
     rows = {key: (value, deleted) for key, value, deleted in left["rows"]}
     holding = [key for key, (value, _) in rows.items() if _LARGE in value]
     if handled == "a-lesson":
         assert "lesson.misfiled" not in rows
-        assert [key[:7] for key in holding] == ["lesson."]
-    else:
-        assert holding == []
+    assert holding == []
     deleted = path == "v1" and handled == "deleted"
     assert rows[_SEEDED_KEY] == (json.dumps(_SEEDED), int(deleted))
     lines = [message for name, _, message in left["lines"] if name == _LOGGER]
@@ -639,6 +639,18 @@ async def test_prompt_states_the_bound(monkeypatch: pytest.MonkeyPatch, path: st
     ) in prompts[0]
 
 
+@pytest.mark.asyncio
+async def test_prompt_states_the_lesson_field_cap() -> None:
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    _, prompts = await _run(_consolidator(_v1_double()), include_history=True)
+
+    assert (
+        f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: a longer '
+        "lesson is refused whole, never shortened, so state it briefly."
+    ) in prompts[0]
+
+
 def test_bound_fits_the_per_turn_facts_block() -> None:
     # A facts-block line is ``<key>: <value>``; one at the bound with the longest key
     # must fit the block on its own, or a fact the bound admits can never be shown.
@@ -681,7 +693,9 @@ def _import(store: VectorMemoryStore) -> str | None:
 
 
 def _lesson(store: VectorMemoryStore) -> str | None:
-    result = store.write_lesson(rule=_OUTSIDE_VALUE, category="knowledge")
+    # A NEW lesson is capped at MAX_SHORT_STRING; the legacy import is the lesson
+    # writer that still meets only the store's ceiling.
+    result = store.write_lesson(rule=_OUTSIDE_VALUE, category="knowledge", source="migration")
     assert result.wrote, result
     return None
 
@@ -954,6 +968,8 @@ async def test_a_refused_value_takes_its_writes_turn(
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
             nonlocal disabled
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             if change == "writes-off-before-its-turn":
                 disabled = True
             return {"semantic": list(answer)}
@@ -1092,6 +1108,8 @@ async def test_a_history_pass_that_fails_after_a_refusal_is_retried_as_without_t
         abandon = MagicMock(wraps=c._advance_history_marker_now)
 
         async def fake_llm(prompt: str, *, memory_store: str = "", session_key: str = "") -> dict:
+            if (labels := label_answer(prompt)) is not None:
+                return labels
             return {"semantic": list(answer), "lessons": [{"rule": "keep facts short"}]}
 
         with monkeypatch.context() as patched:
@@ -1504,7 +1522,7 @@ def _v1_summary(*, written: int = 0, deleted: int = 0, skipped: int = 0, refused
     return (
         f"Semantic consolidation: {written} written, {deleted} deleted, {skipped} skipped "
         "(no value), "
-        f"{refused} refused, 0 protected (standing rule), 0 absent, 0 unreadable, "
+        f"{refused} refused, 0 protected (standing or person-saved), 0 absent, 0 unreadable, "
         "0 stale-skipped (compare-and-delete no-op), "
         "0 withheld (delete of a key not in the rendered table)"
     )

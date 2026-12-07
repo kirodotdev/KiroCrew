@@ -50,7 +50,7 @@ def gate():
 @pytest.fixture(autouse=True)
 def _frontend_toolchain_present(gate, _floor_monkeypatch):
     """A plan under test must not depend on whether this host has Node or ran ``npm ci``."""
-    _floor_monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: True, raising=False)
+    _floor_monkeypatch.setattr(gate, "frontend_install_problem", lambda: None)
     _floor_monkeypatch.setattr(
         importlib.import_module("run_scoped_tests"), "_node_launcher", lambda name: f"/usr/bin/{name}"
     )
@@ -66,9 +66,7 @@ def test_script_exists(gate) -> None:
     assert _SCRIPT.is_file()
 
 
-# ---------------------------------------------------------------------------
 # classify(): the three-bucket rules
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     ("path", "expected"),
@@ -195,9 +193,7 @@ def test_classify_ignores_blank_lines(gate) -> None:
     assert gate.classify(["", "  "]) == (False, False, False)
 
 
-# ---------------------------------------------------------------------------
 # CI parity: the buckets MUST be the ones ci.yml uses
-# ---------------------------------------------------------------------------
 
 def test_bucket_prefixes_match_ci_changes_job(gate) -> None:
     """The bucket rules must be exactly ci.yml's — in BOTH directions.
@@ -288,9 +284,7 @@ def test_electron_filter_is_still_mirrored_from_ci(gate) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # build_plan(): never a full suite unless asked; fail closed on doubt
-# ---------------------------------------------------------------------------
 
 def _plan_labels(plan) -> list[str]:
     return [label for label, _cmd, _cwd in plan.commands]
@@ -524,9 +518,7 @@ def test_selector_failure_fails_closed(gate, monkeypatch) -> None:
         gate.build_plan(_args())
 
 
-# ---------------------------------------------------------------------------
 # build_plan(): the related shapes
-# ---------------------------------------------------------------------------
 
 def test_frontend_only_diff_runs_related_on_both_surfaces(gate, monkeypatch) -> None:
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
@@ -624,12 +616,86 @@ def test_only_websites_own_vitest_counts_as_installed(gate, tmp_path, monkeypatc
     (global_bin / "vitest").chmod(0o755)
     monkeypatch.setenv("PATH", f"{global_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(real_gate, "_REPO_ROOT", tmp_path)
-    assert real_gate.frontend_dependencies_installed() is False
+    assert real_gate.frontend_install_problem() == real_gate._NO_NODE_MODULES
 
     entry = website / real_gate.VITEST_ENTRY
     entry.parent.mkdir(parents=True)
     entry.write_text("", encoding="utf-8")
-    assert real_gate.frontend_dependencies_installed() is True
+    _write_website_lockfiles(website, locked={"vitest": "4.0.0"}, installed={"vitest": "4.0.0"})
+    assert real_gate.frontend_install_problem() is None
+
+
+def _write_website_lockfiles(website: Path, *, locked: dict[str, str], installed: dict[str, str]) -> None:
+    """``package-lock.json`` and the ``node_modules/.package-lock.json`` npm writes on install."""
+    def entries(packages: dict[str, str]) -> dict[str, dict[str, str]]:
+        return {f"node_modules/{name}": {"version": version} for name, version in packages.items()}
+
+    root = {"": {"name": "website"}}
+    for path, packages in (
+        (website / "package-lock.json", {**root, **entries(locked)}),
+        (website / "node_modules" / ".package-lock.json", entries(installed)),
+    ):
+        path.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}), encoding="utf-8")
+
+
+@pytest.fixture
+def worktree_install(tmp_path, monkeypatch):
+    """A worktree whose website has the locked vitest entry point, checked by the real gate."""
+    real_gate = _load_gate()
+    entry = tmp_path / "website" / real_gate.VITEST_ENTRY
+    entry.parent.mkdir(parents=True)
+    entry.write_text("", encoding="utf-8")
+    monkeypatch.setattr(real_gate, "_REPO_ROOT", tmp_path)
+    return tmp_path / "website", real_gate.frontend_install_problem
+
+
+def test_an_install_older_than_the_lockfile_stops_a_frontend_diff(
+    gate, monkeypatch, capsys, worktree_install
+) -> None:
+    """A reused worktree installed before main added a package fails that import in
+    every spec, which would read as a branch failure. The gate runs nothing and says
+    to reinstall."""
+    website, frontend_install_problem = worktree_install
+    _write_website_lockfiles(
+        website,
+        locked={"vitest": "4.0.0", "@cosmos.gl/graph": "2.6.4"},
+        installed={"vitest": "4.0.0"},
+    )
+    monkeypatch.setattr(gate, "frontend_install_problem", frontend_install_problem)
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
+    _related(monkeypatch, gate, {"frontend": ["src/test/MemberMemoryPanel.test.tsx"]})
+    ran: list[list[str]] = []
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda cmd, *_a, **_k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0)
+    )
+
+    assert gate.main([]) == 2
+    assert not [cmd for cmd in ran if cmd and cmd[0] != "git"]
+    err = capsys.readouterr().err
+    assert "does not match website/package-lock.json" in err
+    assert "@cosmos.gl/graph" in err
+    assert "run `npm ci` in website/" in err
+
+    with pytest.raises(gate.GateCannotSee, match="run `npm ci` in website/"):
+        gate.build_plan(_args(full=True))
+
+
+def test_an_install_matching_the_lockfile_still_runs_the_frontend_set(
+    gate, monkeypatch, worktree_install
+) -> None:
+    website, frontend_install_problem = worktree_install
+    _write_website_lockfiles(
+        website,
+        locked={"vitest": "4.0.0", "@cosmos.gl/graph": "2.6.4"},
+        installed={"vitest": "4.0.0", "@cosmos.gl/graph": "2.6.4"},
+    )
+    monkeypatch.setattr(gate, "frontend_install_problem", frontend_install_problem)
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
+    _related(monkeypatch, gate, {"frontend": ["src/test/MemberMemoryPanel.test.tsx"]})
+
+    plan = gate.build_plan(_args())
+    assert _plan_labels(plan) == ["frontend (related)"]
+    assert plan.skipped == []
 
 
 def test_missing_website_packages_skip_the_cross_surface_set_on_a_backend_diff(
@@ -637,7 +703,7 @@ def test_missing_website_packages_skip_the_cross_surface_set_on_a_backend_diff(
 ) -> None:
     """A fresh worktree has Node but no ``website/node_modules``. A diff that
     touched no frontend file keeps its backend run and exits 0, naming the fix."""
-    monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: False)
+    monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
     _related(monkeypatch, gate, {
         "backend": ["test/test_gatewayd_diag.py"],
@@ -665,7 +731,7 @@ def test_missing_website_packages_fail_closed_on_a_frontend_diff(
 ) -> None:
     """A frontend change with nothing installed to test it runs nothing and
     exits 2: a skip here would pass a frontend diff no spec ever ran on."""
-    monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: False)
+    monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
     _related(monkeypatch, gate, {
         "backend": ["test/test_gatewayd_diag.py"],
@@ -699,9 +765,7 @@ def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:
     assert fe_cmd[-1] == "src/test/AcpAdapter.defaults.test.ts"
 
 
-# ---------------------------------------------------------------------------
 # admission: a selected target must never reach a runner as an option
-# ---------------------------------------------------------------------------
 
 HOSTILE_TARGETS = [
     "--config=evil.ini",       # reaches pytest as an OPTION, not a path
@@ -778,9 +842,7 @@ def test_vitest_targets_are_not_preceded_by_a_double_dash(gate, monkeypatch) -> 
     assert "--" not in cmd
 
 
-# ---------------------------------------------------------------------------
 # execution: Node's Windows launchers are .cmd shims
-# ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ["npm", "npx"])
 def test_node_command_resolves_platform_launcher(gate, monkeypatch, name: str) -> None:
@@ -879,9 +941,7 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
     assert "1 of 3 batch(es) failed: batch 2 rc=2" in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------------------
 # End-to-end dry run against the real repo (no tests executed)
-# ---------------------------------------------------------------------------
 
 def test_dry_run_full_exits_zero_and_prints_plan(gate, capsys) -> None:
     rc = gate.main(["--dry-run", "--full"])
@@ -938,9 +998,7 @@ def test_the_reference_scan_reads_each_test_file_once_and_drops_it(gate) -> None
     )
 
 
-# ---------------------------------------------------------------------------
 # selection: a platform's collect-ignore list reaches the related set
-# ---------------------------------------------------------------------------
 
 _LISTED = "test_posix_only_suite.py"
 
@@ -1006,9 +1064,7 @@ def test_an_empty_platform_list_drops_nothing(
     assert "not collected" not in verdict
 
 
-# ---------------------------------------------------------------------------
 # selection: a fixture tree is read from disk, never from a walk kept by its path
-# ---------------------------------------------------------------------------
 
 
 def test_a_second_tree_at_the_same_path_is_walked_afresh(
@@ -1173,10 +1229,8 @@ def test_a_windows_excluded_suite_is_not_re_enabled_by_the_related_set(
     assert rel in targets
 
 
-# ---------------------------------------------------------------------------
 # selection: a test that reaches a changed module through a facade
 # (the re-export parser these reach is scripts/run_scoped_tests_facades.py)
-# ---------------------------------------------------------------------------
 
 
 def _facade_repo(tmp_path: Path) -> Path:

@@ -796,6 +796,8 @@ class _LessonDeleteDecision(NamedTuple):
     * ``"allow"`` -- not protected; the delete proceeds.
     * ``"tier"`` -- a standing (``always``/unstated) or non-mapping lesson row:
       a real tier refusal.
+    * ``"person"`` -- an ``on_topic`` row whose writer is a person
+      (``user_explicit``) or unknown: not a finding the model wrote.
     * ``"absent"`` -- no active row under a ``lesson.*`` key: nothing exists to
       protect, refused only to keep an unconditional delete out of the
       delete-plus-re-add window.
@@ -938,11 +940,12 @@ def _lesson_delete_decision(
     """Whether a consolidation delete of *del_key* must be refused, and the
     exact stored body the decision was read from.
 
-    A model's guessed contradiction may retire an ``on_topic`` finding but
-    never a standing rule the user taught -- the same invariant the
+    A model's guessed contradiction may retire an ``on_topic`` finding an
+    automatic writer stored, never a standing rule the user taught and never a
+    lesson a person saved or whose writer is unknown -- the same invariants the
     ``/api/lessons`` contradiction sweep enforces before it supersedes a
-    candidate. Only ``lesson.*`` keys carry a tier, so a non-lesson key is
-    never protected here. The stored row is read authoritatively (the tier is
+    candidate (``lesson_writer_is_automatic``). Only ``lesson.*`` keys carry a
+    tier, so a non-lesson key is never protected here. The stored row is read authoritatively (the tier is
     write-once, so the persisted value is the author's), and anything that is
     not the ``on_topic`` tier -- ``always``, an unstated row, an unreadable or
     missing value -- is protected: the narrowest fail-safe, since demoting a
@@ -994,6 +997,14 @@ def _lesson_delete_decision(
     if not isinstance(decoded, dict):
         return _LessonDeleteDecision(protected=True, checked_value_json=None, reason="tier")
     protected = authored_lesson_applies(decoded.get("applies")) != LESSON_APPLIES_ON_TOPIC
+    # A person's ``kirocrew learn add --applies on_topic``, an agent's ``learn_add``
+    # on their behalf and a re-tier through ``PATCH /api/lessons`` all leave
+    # ``user_explicit`` on an ``on_topic`` row, so the tier alone does not make it
+    # the model's to retire.
+    from kiro_crew.lesson_events import lesson_writer_is_automatic
+
+    if not protected and not lesson_writer_is_automatic(row.get("source")):
+        return _LessonDeleteDecision(protected=True, checked_value_json=None, reason="person")
     return _LessonDeleteDecision(
         protected=protected,
         checked_value_json=None if protected else checked_value_json,
@@ -1195,6 +1206,7 @@ def _write_structured_memory(
     # pass and either can arm the latch for the other.
     budget = _EmbedBudget(_EMBED_BUDGET_SECS_PER_PASS, self._logger)
 
+    from kiro_crew.lesson_events import LESSON_SOURCE_USER
     from kiro_crew.memory_kind_routing import (
         capture_prior,
         record_kind_routing,
@@ -1248,7 +1260,7 @@ def _write_structured_memory(
                 # only this call site knows the delete is an inference.
                 decision = self._lesson_delete_decision(vector_store, item["key"])
                 if decision.protected:
-                    # Three protected causes mean different things to an
+                    # The protected causes mean different things to an
                     # operator, so they log and count apart rather than as one
                     # "protected" total that hid a store outage among real
                     # tier refusals.
@@ -1266,6 +1278,14 @@ def _write_structured_memory(
                             "Semantic consolidation could not read lesson %r to "
                             "check its tier; refused the delete (store read "
                             "failed)",
+                            item["key"],
+                        )
+                    elif decision.reason == "person":
+                        protected += 1
+                        self._logger.info(
+                            "Semantic consolidation refused to retire lesson %r: a "
+                            "person saved it (or its writer is unknown), and a guess "
+                            "never retires that",
                             item["key"],
                         )
                     else:
@@ -1291,26 +1311,32 @@ def _write_structured_memory(
                         # makes the delete a no-op when the row moved, so a
                         # guess cannot tombstone a replacement it never checked.
                         # A non-lesson key carries None and deletes as before.
+                        # A lesson key also re-checks its writer in that UPDATE,
+                        # as the sweep does: a person's same-body re-save after
+                        # the read makes the row theirs.
                         published = vector_store.delete_semantic(
                             item["key"],
                             source,
                             expect_value_json=decision.checked_value_json,
+                            refuse_source=(
+                                LESSON_SOURCE_USER if item["key"].startswith("lesson.") else None
+                            ),
                         )
                         if published:
                             deleted += 1
                             if item["key"].startswith("lesson."):
                                 lessons_removed += 1
                         elif decision.checked_value_json is not None:
-                            # The compare-and-delete lost: the row body moved
-                            # between the guard's read and the UPDATE, so
-                            # nothing was tombstoned. Announce it like the
-                            # sibling paths do rather than letting it vanish
+                            # The compare-and-delete lost: the row body or its
+                            # writer moved between the guard's read and the
+                            # UPDATE, so nothing was tombstoned. Announce it like
+                            # the sibling paths do rather than letting it vanish
                             # into "0 deleted", which reads as no delete items.
                             stale_skipped += 1
                             self._logger.info(
                                 "Semantic consolidation skipped delete of %r: "
-                                "the row changed under the key after the tier "
-                                "check (compare-and-delete no-op)",
+                                "the row's body changed or a person re-saved it "
+                                "after the check (compare-and-delete no-op)",
                                 item["key"],
                             )
                     if published:
@@ -1421,7 +1447,7 @@ def _write_structured_memory(
         ):
             self._logger.info(
                 "Semantic consolidation: %d written, %d deleted, %d skipped (no value), "
-                "%d refused, %d protected (standing rule), %d absent, %d unreadable, "
+                "%d refused, %d protected (standing or person-saved), %d absent, %d unreadable, "
                 "%d stale-skipped (compare-and-delete no-op), "
                 "%d withheld (delete of a key not in the rendered table)",
                 written,

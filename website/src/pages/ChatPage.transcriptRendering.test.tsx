@@ -37,7 +37,7 @@ function props(over: Partial<Props> = {}): Props {
   return {
     embedded: false, mode: '', popout: false, filteredSlots: [], connected: true, activeSlot: 'slot-a',
     voiceRecoverySlot: null, appToolCallIds: new Set(), mcpAppPanel: false, messages: [], messagesRef: { current: [] },
-    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), slotState: 'idle' as Props['slotState'], activityOpen: false,
+    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), activityOpen: false,
     slotHasMore: false, slotOldestIndex: 0, cursorIsForActiveSlot: true, loadingOlder: false, chatConfig: loadChatConfig(),
     activeSlotRemoteBound: false, automationId: undefined, setAutomationOpen: fn(), handleArtifactOpen: vi.fn(async () => undefined),
     handleFileOpen: fn() as never, handleFolderOpen: fn(), handleOpenDiff: fn(), handleSubagentPanelOpen: fn(), sessionTitles: new Map(),

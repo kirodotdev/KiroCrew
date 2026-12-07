@@ -1322,7 +1322,7 @@ async def test_mixed_internal_app_token_keeps_layer_row(monkeypatch, remote):
     route is a distinct security decision, so its per-layer
     ``source=token_auth`` row survives.
     """
-    monkeypatch.setattr(token_auth_mod, "app_token_path_allowed", lambda app_name, path: True)
+    monkeypatch.setattr(token_auth_mod, "app_token_path_allowed", lambda *_a: True)
     calls = _capture_sel(monkeypatch)
     token = generate_token("someapp", ttl_seconds=300, app="someapp")
     bind_token_ip(token, remote)

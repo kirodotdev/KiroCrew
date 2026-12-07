@@ -109,7 +109,7 @@ def test_duplicate_edition_id_keeps_the_first(monkeypatch) -> None:
 
 
 def test_a_pattern_the_matcher_would_disable_is_not_published(monkeypatch) -> None:
-    """A pattern ``_DeniedMatcher`` refuses to run must not be published as a rule.
+    """A pattern ``_DenyMatcher`` refuses to run must not be published as a rule.
 
     The matcher DISABLES a malformed or ReDoS-prone regex and only logs, so a
     published row would read enabled in Settings → Security and toggle cleanly

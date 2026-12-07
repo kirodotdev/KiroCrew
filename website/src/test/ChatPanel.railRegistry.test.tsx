@@ -51,6 +51,12 @@ vi.mock('../api/client', () => ({
       dashboard: { user_role: 'other', user_role_other: 'SRE', user_technical_level: 'expert' },
     }),
     models: () => Promise.resolve([{ model_name: 'auto', description: 'Default' }]),
+    // The Optimize Prompt Instructions editor renders once its prompt has loaded.
+    optimizerInstructions: () => Promise.resolve({
+      framing: 'Fixed framing.\n\n', default_instructions: 'Rules.', max_chars: 4000,
+    }),
+    // The Title instructions editor renders once the built-in prompt loads.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     patchConfig: () => Promise.resolve({}),
     updateDashboardConfig: () => Promise.resolve({}),
     updateVoiceConfig: () => Promise.resolve({}),

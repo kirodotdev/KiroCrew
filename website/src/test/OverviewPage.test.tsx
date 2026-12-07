@@ -26,11 +26,6 @@ vi.mock('../hooks/useUptime', () => ({
 vi.mock('../api/client', () => ({
   api: {
     memorySettings: vi.fn().mockResolvedValue({ history_idle_hours: 3, history_max_days: 90, migrated: false }),
-    wakatimeStats: vi.fn().mockResolvedValue({
-      configured: true,
-      range: 'last_7_days',
-      stats: { total_seconds: 1800, total_seconds_including_other_language: 7200 },
-    }),
     // Read only on KAS, where the health line asks whether the agents can sign in.
     kasLoginStatus: vi.fn().mockResolvedValue({ authenticated: false }),
     // Whether the gateway says a new chat needs Kiro Crew's own sign-in, read
@@ -95,7 +90,11 @@ describe('OverviewPage — mission control', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     expect(screen.getByText('All systems running')).toBeInTheDocument()
     expect(screen.getByText('Uptime')).toBeInTheDocument()
-    expect(screen.getByText('Sessions')).toBeInTheDocument()
+    expect(screen.getByText('Cron Jobs')).toBeInTheDocument()
+    // The four activity counts are not tiles: the Usage card carries today's activity.
+    for (const label of ['Sessions', 'Messages', 'Subagents', 'Lessons']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
     // The landing view has no sub-tab bar.
     expect(screen.queryByText('KiroCrew Config')).not.toBeInTheDocument()
     expect(screen.queryByText('Agent Config')).not.toBeInTheDocument()
@@ -121,7 +120,9 @@ describe('OverviewPage — mission control', () => {
     expect(screen.getByText('Usage')).toBeInTheDocument()
     expect(await screen.findByText(/Today:/)).toBeInTheDocument()
     expect(screen.queryByText('Memory')).toBeNull()
-    expect(screen.getAllByRole('button', { name: /View details/ })).toHaveLength(2)
+    // Usage is the one summary card: the WakaTime report has no card here.
+    expect(screen.queryByText('WakaTime')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /View details/ })).toHaveLength(1)
   })
 
   it('reads the Today line as one phrase with plural counts and a formatted cost', async () => {
@@ -165,20 +166,13 @@ describe('OverviewPage — mission control', () => {
     expect(screen.queryByTestId('usage-tab')).not.toBeInTheDocument()
   })
 
-  it('shows the WakaTime summary total from the include-other field, not the classified-only total', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    // Fixture: classified total_seconds=1800 (30m), include-other=7200 (2h).
-    // The card must read the include-other total so it matches the drill-in.
-    expect(await screen.findByText('2h')).toBeInTheDocument()
-    expect(screen.queryByText('30m')).not.toBeInTheDocument()
-  })
-
-  it('drills into WakaTime and back', () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    fireEvent.click(screen.getAllByRole('button', { name: /View details/ })[1])
+  // The WakaTime report is reached by its link (Settings > Secrets), not from a card.
+  it('opens the WakaTime report from its link and goes back to Overview', () => {
+    renderWithProviders(<OverviewPage />, { store: statusStore(), route: '/settings/overview?view=wakatime' })
     expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
     expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
+    expect(screen.getByText('All systems running')).toBeInTheDocument()
   })
 
   // Overview reads state and edits nothing, so it offers no apply/restart
@@ -373,12 +367,6 @@ describe('OverviewPage — whole-sentence lines', () => {
     }
   })
 
-  it('keeps the WakaTime total styled inside its sentence', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    const total = await screen.findByText('2h')
-    expect(total).toHaveClass('font-mono')
-    expect(total.parentElement).toHaveTextContent(/^Last 7 days 2h$/)
-  })
 })
 
 // The status tiles printed the raw JS number, so Bengali read Latin digits
@@ -390,17 +378,22 @@ describe('OverviewPage — status tile counts', () => {
 
   it('writes the counts in the reader\'s digits and keeps an unknown count loading', async () => {
     await act(async () => { await i18next.changeLanguage('bn') })
-    const store = createTestStore({
+    const storeWith = (cronJobs: number | null) => createTestStore({
       dashboard: {
-        status: { uptime: '2h', sessions: 3, messages: 42, cron_jobs: 1, subagents: 0, lessons: null, version: '0.1.0' },
+        status: { uptime: '2h', sessions: 3, messages: 42, cron_jobs: cronJobs, subagents: 0, lessons: 5, version: '0.1.0' },
         connected: true,
         slots: [],
         refreshTrigger: 0,
       } as RootState['dashboard'],
     })
-    renderWithProviders(<OverviewPage />, { store })
-    // Uptime comes from the mocked hook; lessons is unknown, so it stays a skeleton.
-    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m', '৩', '৪২', '১', '০'])
+    const known = renderWithProviders(<OverviewPage />, { store: storeWith(12) })
+    // Uptime comes from the mocked hook.
+    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m', '১২'])
+    expect(screen.queryAllByTestId('stat-card-skeleton')).toHaveLength(0)
+    known.unmount()
+    // An unknown count stays a skeleton.
+    renderWithProviders(<OverviewPage />, { store: storeWith(null) })
+    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m'])
     expect(screen.getAllByTestId('stat-card-skeleton')).toHaveLength(1)
   })
 })

@@ -58,8 +58,9 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
 and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
-auto-approve rules as any other user server. Sessions on the Claude and KAS
-backends still withhold every marked entry.
+auto-approve rules as any other user server. Sessions on the Claude backend
+still withhold every marked entry, and so do KAS sessions unless the engine takes
+pointers (see "Your own MCP servers in registry mode" below).
 
 Governance also **fails closed**: if the client cannot reach the governance API,
 MCP is disabled entirely rather than falling open.
@@ -101,6 +102,16 @@ telling you to turn registry mode off, doctor asks `kiro-cli whoami` for the
 account type. If whoami cannot answer either, the section says the identity is
 unknown and asks you to check with `kiro-cli whoami`, rather than assuming a
 personal account.
+
+Doctor reads the identity on this machine; the KAS start check reads the
+host's own answer, and that answer wins. Where KAS chats start, a chat started
+with registry mode off that fails at once, naming Crew's servers as filtered by
+this account's MCP registry, means the profile is registry-governed, whatever
+doctor says about the sign-in. Registry mode belongs on there, and Crew's servers
+run only once the registry's catalog lists them (section 2, and the KAS section
+below). So wherever doctor, the chat's registry-mode notice or the gateway log
+says how to turn the mode off on this machine, it says this too. Under a security
+policy that sets the mode, they name the policy instead.
 
 #### For a whole fleet: the security policy
 
@@ -448,7 +459,7 @@ catalog is a session-level element carrying `_meta.kiro.type: "registry"`, and
 for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
-From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
+From engine **0.66.117** Kiro Crew marks its
 own session-level elements that way, and only where registry mode is declared:
 `kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
 flag is read when the gateway starts). A host that does not declare it sends them
@@ -536,6 +547,18 @@ one that names them: that the registry does not list them, or, when Kiro said
 it could not read the organization's MCP settings, that this was the cause and
 a new session may get them. A gateway that does not hold the port keeps the
 notice it showed before, on every chat with the mode on.
+
+Your own MCP servers in registry mode: with `agent.mcp_registry_mode` on, Kiro
+Crew does not send the servers you added yourself to KAS, which in registry
+access mode drops every server a client declares; the chat's notice names them.
+An entry that carries the registry marker goes out as a pointer instead on an
+engine that says it takes one (`mcpRegistryPointers`). KAS itself starts a
+server that a Kiro `mcp.json` it reads (`~/.kiro/settings/mcp.json`, the one
+under `KIRO_HOME`, or the workspace's) declares as a `"type": "registry"` entry,
+once the registry's catalog lists it, and the notice says so. To keep one of
+your own servers under a registry, the administrator adds it to the registry's
+catalog and you install it from there: Kiro IDE and the Kiro CLI write that
+entry into `~/.kiro/settings/mcp.json`.
 
 ### When the organization requires Kiro's sandbox for MCP servers
 

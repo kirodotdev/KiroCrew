@@ -479,10 +479,13 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     shell = call.is_shell and bool(_SHELL_NAMES.intersection(names))
     by_name = bool(grant.builtins.intersection(names))
     if _WEB_FETCH in names:
-        # By name only when the URL is clear of every readable blocked entry; the
-        # projection lifts it only where its asks alone held the fetch back.
+        # By name only when the URL is clear of every blocked entry, so only when
+        # the record carries them all; the projection lifts it only where its asks
+        # alone held the fetch back.
         return _web_fetch_granted(call, grant) or (
-            _WEB_FETCH in grant.builtins and web_fetch_blocked_match(call, grant) is False
+            _WEB_FETCH in grant.builtins
+            and grant.web_fetch_blocked_complete
+            and web_fetch_blocked_match(call, grant) is False
         )
     by_command = (
         shell

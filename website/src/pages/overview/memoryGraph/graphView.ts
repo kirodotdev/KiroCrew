@@ -28,10 +28,6 @@ export const PHI = (1 + Math.sqrt(5)) / 2
 export const LEVEL_STEP = PHI * PHI
 /** Levels of zoom past "the whole store in view": 0 at the fit, 1 at PHI ** 2. */
 export const zoomLevel = (zoom: number) => Math.log(Math.max(1, zoom)) / Math.log(LEVEL_STEP)
-/** Most nodes the canvas holds and draws; past it the view shows clusters. A
- *  store up to this size is drawn as memories at every zoom, as the earlier
- *  graph was: cosmos.gl draws 100k points in under a millisecond a frame. */
-export const NODE_BUDGET = 50000
 /** Extra margin fetched around the view, as a share of its size, so a short pan needs no request. */
 export const FETCH_MARGIN = 0.5
 
@@ -90,27 +86,6 @@ export function zoomAt(view: View, size: Size, at: Point, factor: number): View 
   return { k, cx: fixed.x - (at.x - size.width / 2) / k, cy: fixed.y + (at.y - size.height / 2) / k }
 }
 
-/** The share of cluster `c`'s square (centre, half-width `r`) that lies inside `a`. */
-function shareInside(a: GraphBbox, c: GraphCluster): number {
-  const w = Math.min(a[2], c.x + c.r) - Math.max(a[0], c.x - c.r)
-  const h = Math.min(a[3], c.y + c.r) - Math.max(a[1], c.y - c.r)
-  if (w < 0 || h < 0) return 0
-  return c.r > 0 ? Math.min(1, (w * h) / (4 * c.r * c.r)) : 1
-}
-
-/**
- * Whether the view shows nodes or clusters: nodes once the view holds about
- * `NODE_BUDGET` rows or fewer, counting each cluster by the share of it in view.
- * A small store shows every node at once; a large one, or one large cluster,
- * opens into nodes as you zoom in.
- */
-export function showsNodes(view: View, size: Size, clusters: GraphCluster[]): boolean {
-  const box = visibleBox(view, size)
-  let rows = 0
-  for (const c of clusters) { rows += c.count * shareInside(box, c); if (rows > NODE_BUDGET) return false }
-  return true
-}
-
 /** Layout kept around the view for the memories the canvas holds, as a share of
  *  the view's size on each side: a pan or a zoom out by one step stays inside it. */
 export const DRAW_MARGIN = 1
@@ -165,9 +140,9 @@ export function canvasLabel(node: { kind: string; label: string; record?: { id: 
   const flat = node.label.replace(/\s+/g, ' ').trim()
   // A leading date or time ("2026-08-13 14:05 PDT:") names nothing: it is skipped.
   const body = flat.replace(LEADING_STAMP, '') || flat
-  const clause = body.split(/(?<=[.;:!?\u3002\uff1b\uff1a\uff01\uff1f])\s*|\s[\u2014\u2013-]\s|,\s|\uff0c/u)
+  const clause = body.split(/(?<=[.;:!?\u3002\uff1b\uff1a\uff01\uff1f\u0964\u0965\u061f\u06d4])\s*|\s[\u2014\u2013-]\s|,\s|\uff0c/u)
     .map(part => part.trim()).find(part => (part.match(/\p{L}/gu)?.length ?? 0) >= 3)
-  return (clause ?? body).replace(/[.:;,]+$/u, '')
+  return (clause ?? body).replace(/[.:;,\u3002\u0964\u0965\u06d4]+$/u, '')
 }
 
 /** A memory's title: at most MEMORY_LINES lines of MEMORY_LINE_PX each (about 22

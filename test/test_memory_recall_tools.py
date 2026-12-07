@@ -1149,11 +1149,12 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
     assert (await answer(q="alpha", mode="words", kind="fact"))[0] == 400
     # A filter that does not parse is refused too, not dropped.
     assert (await answer(q="alpha", mode="words", since="not-a-date"))[0] == 400
-    # The session's own memory also holds a notebook, which a mode does not read.
+    # The session's own memory also holds a notebook, which a mode reads too
+    # (test_memory_recall_notebook.py), so a mode answers here.
     assert env.tiers[""].set_semantic("project.alpha", "alpha", 1, "user_explicit") is None
-    for mode in tools.MODES[1:]:
+    for mode in ("words", "latest"):
         status, body = await answer(store="default", q="alpha", mode=mode)
-        assert (status, body["code"]) == (409, "memory_mode_not_supported")
+        assert (status, body["ids"]) == (200, ["key:project.alpha"])
     assert (await answer(store="default", q="alpha"))[0] == 200
     # The body is sent as written, not ASCII-escaped.
     assert tier.set_semantic("project.beta", "发布说明 beta", 1, "user_explicit") is None

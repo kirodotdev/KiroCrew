@@ -15,7 +15,8 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import McpSwitchAllMenu from './McpSwitchAllMenu'
-import { clearStagedChanges, stagedChangesSnapshot, useStagedChangesMemory } from '../../hooks/useMcpStagedChangesMemory'
+import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
+import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
 import { useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
@@ -706,8 +707,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     const currentlyEnabled = !currentlyDisabled
     setPendingTools(prev => {
       const overrides = { ...(prev[serverName] || {}) }
-      if (enabled === currentlyEnabled) {
-        // Matches on-disk — remove override
+      if (enabled === currentlyEnabled && submittedDraft(apply.isPending ? apply.context : undefined)?.pendingTools[serverName]?.[tool] === undefined) {
+        // Matches on-disk and no running Apply writes the other value: remove override
         delete overrides[tool]
       } else {
         overrides[tool] = enabled
@@ -726,8 +727,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // If the uninstall flag is set, scope toggles are disabled — ignore.
       if (current.uninstall) return prev
       const scopes = { ...(current.scopes || {}) }
-      // If the new value matches the server's ORIGINAL presence, this is a revert.
-      if (newValue === serverPresence[scope]) {
+      // Back to the server's ORIGINAL presence is a revert, unless a running Apply writes the other value.
+      if (newValue === serverPresence[scope] && submittedDraft(apply.isPending ? apply.context : undefined)?.pending[name]?.scopes?.[scope] === undefined) {
         delete scopes[scope]
       } else {
         scopes[scope] = newValue
@@ -801,8 +802,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
       // would read as the opposite verdict.
       setApplyMsg(notRewritten ? '' : i18nT('pages.overview.mcpTab.applied_change', { count: r.applied ?? 0 }))
       setSpecNotRewritten(notRewritten)
-      setPending({})
-      setPendingTools({})
+      // Keep what was staged while this Apply ran, and build the next Apply on what it wrote.
+      setPending(prev => dropSubmittedScopes(prev, submitted))
+      setPendingTools(prev => dropSubmittedTools(prev, submitted))
+      queryClient.setQueryData<McpServer[]>(['mcp-servers'], list => list && withSubmittedDraft(list, submitted))
       clearStagedChanges(submitted)
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
       // MCP Management shares this panel (#24920) and reads ['mcpGatewayServers']
@@ -821,10 +824,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     setApplyMsg('')
   }
 
+  const probeRound = useMcpProbeRound(queryClient)
   const probe = useMutation({
     mutationFn: () => api.mcpProbe(),
+    onMutate: probeRound.start,
     onSuccess: (data) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], data)
+      probeRound.writeRound(data)
       // These rows are a fresh check, so a Retry server failure notice that
       // said "the status shown is from the last check" is no longer true.
       // Only a FAILED Retry is reset: resetting one still running would detach
@@ -844,12 +849,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const resetFailures = useMutation({
     mutationFn: async (name: string) => {
       await api.mcpResetProbeFailures(name)
-      return api.mcpProbeOne(name)
+      const round = probeRound.current()
+      return { row: await api.mcpProbeOne(name), round }
     },
-    onSuccess: (row) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
-    },
+    onSuccess: ({ row, round }) => probeRound.writeOne(row, round),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
     },
@@ -859,11 +862,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // row, so the other rows keep the state the user is looking at.
   const testOne = useMutation({
     mutationFn: (name: string) => api.mcpProbeOne(name),
-    onSuccess: (row) => {
-      // The row is fully annotated server-side, so it replaces the old one: a merge
-      // would keep a stale failing badge or sign-in note the response no longer carries.
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
+    onMutate: probeRound.current,
+    onSuccess: (row, _name, round) => {
+      probeRound.writeOne(row, round)
       // A fresh check of the row a Retry server failure was about makes that
       // notice untrue; one about another row stays.
       if (resetFailures.isError && resetFailures.variables === row.name) resetFailures.reset()

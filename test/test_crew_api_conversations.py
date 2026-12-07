@@ -77,7 +77,10 @@ def store(tmp_path, clock) -> ConversationStore:
 
 
 def _files(directory: Path | None) -> list[str]:
-    return sorted(p.name for p in directory.iterdir()) if directory and directory.exists() else []
+    """The record files; the event streams' directory beside them is not one."""
+    if not (directory and directory.exists()):
+        return []
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
 
 
 # ── the record ───────────────────────────────────────────────────────────────

@@ -512,6 +512,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Epoch seconds (backend clock) the running run started: the chat's live clock
    * counts up from it. Null while no turn is in flight; absent from an older gateway. */
   run_started_ts?: number | null
+  /** Shared Crew: the turn is accepted but still waits in fair admission, so it
+   *  has not started. Only ever true while `running`; absent from an older gateway. */
+  admission_queued?: boolean
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -692,6 +695,8 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
   key: string
   title?: string
   running: boolean
+  /** The running turn still waits in Shared Crew fair admission (has not started). */
+  admission_queued?: boolean
   stopping?: boolean
   messages: ChatMessage[]
   queue?: unknown[]
@@ -825,7 +830,12 @@ export interface ToolActivity {
   /** True while `output` holds only a MID-STREAM frame (a shell's streamed
    *  stdout): the call is still running. Cleared by its terminal result. */
   output_partial?: boolean
+  /** The call's turn ended with no result for it (the stall watchdog cancelled
+   *  it, its backend died, a Stop left it pending): it reads finished, not
+   *  running, though it never returned (`settleUnreturnedToolCalls`). */
+  turn_ended?: boolean
   ts: number
+  created_at?: number  // when the entry was pushed; a refinement never moves it
   execution_started_at?: number // when execution began (after approval); survives remount
   auto?: boolean        // auto-approved tool call
   approval_id?: string  // pending approval ID

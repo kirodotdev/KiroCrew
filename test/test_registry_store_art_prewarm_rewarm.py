@@ -33,9 +33,7 @@ from kiro_crew.apps.registry import (
 )
 from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # The rewarm-age import guard
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeGuard:
@@ -57,9 +55,7 @@ class TestRewarmAgeGuard:
         store_art._check_rewarm_age(200.0, 100.0)
 
 
-# ---------------------------------------------------------------------------
 # A clone-LEVEL failure backs the row off instead of stalling every fetch
-# ---------------------------------------------------------------------------
 
 
 def _failing_fetch(monkeypatch, error="git fetch failed (exit 128)"):
@@ -307,9 +303,7 @@ class TestCloneFailureBackoff:
         assert record != _manifest_cache_path(entry)
 
 
-# ---------------------------------------------------------------------------
 # _REWARM_AGE is derived from the checker's return, and non-servable is not recorded
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeDerivation:
@@ -350,9 +344,7 @@ class TestNonServablePathIsSkippedNotRecorded:
         assert unobtainable == frozenset()
 
 
-# ---------------------------------------------------------------------------
 # The blob cache is swept on the manifest-GC schedule
-# ---------------------------------------------------------------------------
 
 
 def _blob_gc_cutoff() -> float:

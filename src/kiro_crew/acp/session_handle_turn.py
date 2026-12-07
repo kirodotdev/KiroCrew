@@ -29,7 +29,8 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 
 Instance fields read: ``_abandoned_steering``, ``_awaited_responses``, ``_batch_window``,
 ``_cloud_replayed_permissions``, ``_drained_child_events``, ``_engine_fallback``, ``_mode_model_unjudged``,
-``_mcp_sign_in_needed``, ``_mcp_sign_in_wanted``, ``_queue``, ``_runtime``, ``_sent_images``, ``_session_id``, ``_session_key``,
+``_mcp_sign_in_needed``, ``_mcp_sign_in_wanted``, ``_model``, ``_queue``, ``_resolved_model_id``,
+``_runtime``, ``_sent_images``, ``_session_id``, ``_session_key``,
 ``_steering_cancel_tasks``.
 """
 
@@ -294,6 +295,7 @@ async def prompt(
             message,
             allow_image=allow_image,
             agent_accepts_image=self._runtime.supports_image_prompt,
+            model=self._resolved_model_id or self._model,
             sent_images=staged,
         )
         # Content-free outbound STRUCTURE diagnostics: one
@@ -906,6 +908,8 @@ async def _run_turn(
             # below, and this arm runs OUTSIDE the _turn_done restoration
             # guard — an escape would wedge the handle permanently.
             if _is_between_turn_state(stale):
+                # KAS re-advertises its commands after each prompt's answer, read here.
+                self._note_kas_advertised_commands(stale)
                 _stale_state += 1
                 continue
             _stale_dropped += 1

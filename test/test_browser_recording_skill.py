@@ -118,15 +118,18 @@ class TestRunnerValidation:
         assert p.returncode != 0
         assert "http(s)" in p.stderr
 
-    def test_rejects_bad_size(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--size", "huge")
+    @pytest.mark.parametrize(
+        ("flag", "value", "needle"),
+        [
+            pytest.param("--size", "huge", "1280x800", id="bad_size"),
+            pytest.param("--scenario", "/nonexistent/s.mjs", "not found", id="missing_scenario"),
+            pytest.param("--name", "../../evil", "plain filename", id="traversal_name"),
+        ],
+    )
+    def test_rejects(self, flag: str, value: str, needle: str) -> None:
+        p = self._run("--url", "http://127.0.0.1:1/", flag, value)
         assert p.returncode != 0
-        assert "1280x800" in p.stderr
-
-    def test_rejects_missing_scenario(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--scenario", "/nonexistent/s.mjs")
-        assert p.returncode != 0
-        assert "not found" in p.stderr
+        assert needle in p.stderr
 
     def test_rejects_non_mjs_scenario(self, tmp_path: Path) -> None:
         s = tmp_path / "scenario.js"
@@ -134,11 +137,6 @@ class TestRunnerValidation:
         p = self._run("--url", "http://127.0.0.1:1/", "--scenario", str(s))
         assert p.returncode != 0
         assert ".mjs" in p.stderr
-
-    def test_rejects_traversal_name(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--name", "../../evil")
-        assert p.returncode != 0
-        assert "plain filename" in p.stderr
 
     def test_missing_playwright_fails_loud_without_install(self, tmp_path: Path) -> None:
         """Empty project dir → precise remediation message, no auto-install."""

@@ -60,8 +60,8 @@ class _Rows:
         self.rows.append(kwargs)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, _floor_monkeypatch):
+@pytest.fixture(autouse=True, name="_isolated_home")
+def isolated_home_fixture(tmp_path, _floor_monkeypatch):
     """Every test writes into its own data home, never the live one."""
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
@@ -73,15 +73,15 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     reset_degraded_observations()
 
 
-@pytest.fixture()
-def rows(monkeypatch) -> list[dict[str, Any]]:
+@pytest.fixture(name="rows")
+def rows_fixture(monkeypatch) -> list[dict[str, Any]]:
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     return sink.rows
 
 
-@pytest.fixture()
-def granted(monkeypatch) -> dict[str, Any]:
+@pytest.fixture(name="granted")
+def granted_fixture(monkeypatch) -> dict[str, Any]:
     """Both apps declare the grant and stand enabled; each switchable."""
     state: dict[str, Any] = {"declares": True, "enabled": True}
 
@@ -137,7 +137,7 @@ class _Manager:
         self.agents[key] = agent or ""
         self.live.add(key)
         if self.on_open is not None:
-            self.on_open(key)
+            await asyncio.to_thread(self.on_open, key)
         return _Provider(), True, False
 
     def get_agent(self, key: str) -> str:
@@ -268,8 +268,12 @@ def test_no_method_takes_an_app_name() -> None:
         AppMembersSDK.retire,
     ):
         assert "app" not in inspect.signature(method).parameters
+    # Only a create names an agent, one of the app's own (level 63,
+    # ``test_app_members_agent``): a turn runs the Bot's worker and a list or a retire
+    # reads no agent. No method takes a template: the Bot runs the conductor and its
+    # worker as every Bot does, on its own file.
+    for method in (AppMembersSDK.list, AppMembersSDK.run, AppMembersSDK.retire):
         assert "agent" not in inspect.signature(method).parameters
-    # Nor a template: the Bot runs the conductor and its worker as every Bot does.
     assert "template" not in inspect.signature(AppMembersSDK.create).parameters
 
 

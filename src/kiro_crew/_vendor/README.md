@@ -59,11 +59,13 @@ What was changed relative to the upstream wheel:
 platform, extracted from the official prebuilt CPU wheels
 (https://abetlen.github.io/llama-cpp-python/whl/cpu) — except `macos_x86_64/`
 and `linux_aarch64_dotprod/`, which upstream does not publish and are built
-from the pinned PyPI sdist (see below):
+from the pinned PyPI sdist (see below), and `linux_x86_64/libllama.so`, which
+is built from that sdist with one patch (see "LM head skipped on
+linux_x86_64" below):
 
 | Dir | Source wheel |
 |-----|--------------|
-| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366) |
+| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366); `libllama.so` built from sdist `llama_cpp_python-0.3.34.tar.gz` with a patch — see below |
 | `linux_aarch64/` | `llama_cpp_python-0.3.34-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl` (sha256 725d8a324032b3f1143c20eee62e47415476eb85127e8a134e3a431d666d21d1) |
 | `linux_aarch64_dotprod/` | built from sdist `llama_cpp_python-0.3.34.tar.gz` with `+dotprod` — see below |
 | `macos_arm64/`   | `llama_cpp_python-0.3.34-py3-none-macosx_11_0_arm64.whl` (sha256 d42e069db63c11494f429589fb0b7b5d3862d72d4ad5e8ef311e0ece7865b33d) |
@@ -204,6 +206,40 @@ a45ca40cab2825576218359bcee9de11ba46c00216074ace5ba052642a4d3321  libggml-cpu.so
 bd0f8bc6b22d5cde4365332ba87c1151416bfc6fa4c51c6f669308de507bd35f  libgomp-d22c30c5.so.1.0.0
 ```
 
+### LM head skipped on linux_x86_64
+
+In pooled-embedding mode 0.3.34 still multiplies every output token by the
+151,669-wide output matrix (`result_output`), and nothing reads those logits:
+about a quarter of each decode for the shipped Qwen3-Embedding-0.6B.
+`scripts/llama-cpp/qwen3-lmhead-skip.patch` returns before that node in the
+qwen3 graph when the context has embeddings on and a pooling type other than
+NONE; the embeddings come from the node before it, so they keep every bit. It
+is a qwen3-only backport of ggml-org/llama.cpp#30445: 0.3.34 builds the LM head
+inside each of its 115 model graphs, so the general change does not apply.
+A context without embeddings (generation) builds the same graph as before.
+Drop the patch on a bump to a llama.cpp that has #30445.
+
+Only `libllama.so` is rebuilt; the ggml and `libgomp` files keep upstream's
+bytes. `scripts/build-vendored-libllama.sh` runs upstream's own Linux wheel
+job (`build-and-release.yaml` in the sdist: cibuildwheel's manylinux2014 image,
+`CMAKE_ARGS=-DGGML_NATIVE=off`, `auditwheel repair`, source at `/project`)
+with the patch, takes `libllama.so` from the repaired wheel and points its
+`NEEDED` entries at the private ggml names. `.github/workflows/build-vendored-libllama.yml`
+runs it on a pull request that touches the script or a patch, twice: with the
+patch and without. Without the patch it gives upstream's file byte for byte
+(9c1b95c4… before the rename, 4ea570af… after), so the patch is the only
+difference:
+
+```
+# sdist sha256 d849d286d808284f1d3ec1bd6875572430d29d1f9574a010232caa4e9cef0e35
+# image quay.io/pypa/manylinux2014_x86_64:2026.03.20-1 (gcc 10.2.1)
+86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202  libllama.so (before the rename)
+40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b  libllama.so (shipped)
+```
+
+The other five directories still compute the LM head: their builds have not
+been checked for byte-identical vectors with the patch.
+
 ### Private ggml names on Linux
 
 Applied to `linux_x86_64/`, `linux_aarch64/` and `linux_aarch64_dotprod/` after
@@ -254,7 +290,7 @@ every upgrade):
 
 | Dir | Before | After |
 |-----|--------|-------|
-| `linux_x86_64/` | `libllama.so` 9c1b95c4b475cceb91a65e5685befcb798f0921dcc81c28fec8793442bc6ffbb | `libllama.so` 4ea570afcc181e027127c955aa4cc5a70c4a846dab2473ca42d899766e54c4b2 |
+| `linux_x86_64/` | `libllama.so` 86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202 (patched build) | `libllama.so` 40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b |
 | `linux_x86_64/` | `libggml.so.0` f8c1924a465a5cb65beab9a441472ad6404c47da946ea4fb07f0f5b4c3324832 | `libggml-f8c1924a.so.0` b2aac95dfa2da41086d6a72fd70f0fdcfceac5e8105b3d77673c7aeaea0f221c |
 | `linux_x86_64/` | `libggml-base.so.0` 5cdc9aad31bf77160b64bd1275a55bec4e809408cd8e26427bd8e035ffffd3b2 | `libggml-base-5cdc9aad.so.0` d67918267231fcf4f35dc2aac76733d078f3f9b8180e5e27a8919dd3c0dad483 |
 | `linux_x86_64/` | `libggml-cpu.so.0` c29a841c67b6ac4df1e8acbfd20fab16345eaad816b6e421e3dd2b18456cd97c | `libggml-cpu-c29a841c.so.0` 7295b019b79af98aa55fcfee179f85cb604227eb1d86714a06ae295d9d39197a |
@@ -327,7 +363,9 @@ The `ggml-base` file has no ggml import, so only its name changes.
 
 To upgrade: download the four wheels for the new version (plus rebuild
 `macos_x86_64/` from the new sdist with the CMAKE_ARGS above, and
-`linux_aarch64_dotprod/` with the recipe above), re-extract the
+`linux_aarch64_dotprod/` with the recipe above, and drop or rebuild the
+patched `linux_x86_64/libllama.so` as "LM head skipped on linux_x86_64"
+says), re-extract the
 same closure (`libllama` + `libggml*` + vendored `libgomp` on Linux; top-level
 dylibs on macOS), apply the rename step in "Private ggml names on Linux" to the
 three Linux directories and the one in "Private ggml names on Windows" to

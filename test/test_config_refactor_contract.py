@@ -290,6 +290,7 @@ class TestMonitoringRuntimeCeiling:
             "max_runtime_secs",
             "prefer_structured_arming",
             "budget_notice_pct",
+            "require_system_cli",
         ]
         ceiling = fields[0]
         assert ceiling.type == "int"
@@ -307,11 +308,13 @@ class TestMonitoringRuntimeCeiling:
             "max_runtime_secs",
             "prefer_structured_arming",
             "budget_notice_pct",
+            "require_system_cli",
         ]
         assert section == {
             "max_runtime_secs": 604800,
             "prefer_structured_arming": False,
             "budget_notice_pct": 0,
+            "require_system_cli": False,
         }
 
     def test_unset_value_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:

@@ -499,6 +499,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             only when the task allows that tool, every file it touches")
         lines.append("             is in the app's own folder and your policy allows it; any")
         lines.append("             other call is refused, never asked")
+    if perms.slack:
+        lines.append("  Slack:     posts and edits its own messages in the Slack channels you set")
+        lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
+        lines.append("             a thread it started; never another message or channel")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
     if host_data:
         lines.append("  Your data: the gateway, for it:")

@@ -18,7 +18,9 @@ The gate applies the shell ``denyByDefault`` allowlist, the write
 ``deniedPaths`` lists a deny record (``CREW_SPEC_DENIES_KEY``) carries, and the
 spec's own ``preToolUse`` hooks only to the agent the session runs: a native
 sub-agent's request reaches the gate with that agent's limits, never its own, so
-the target would run without its own limits.
+the target would run without its own limits. One target with hooks is registered:
+the one whose every ``preToolUse`` hook the session agent's spec carries as the
+same entry, which the turn fires on its calls too (:mod:`kiro_crew.acp.kas_target_hooks`).
 
 With no ``availableAgents`` the engine's own roster answers. A parent that leaves
 out built-in tools then gets the engine's wide bundled agents
@@ -83,6 +85,15 @@ from kiro_crew.acp.kas_permissions import (
 )
 from kiro_crew.acp.kas_prompt import prompt_unread_notice
 from kiro_crew.acp.kas_spec_denies import gate_refused_blocked
+from kiro_crew.acp.kas_target_hooks import (
+    NOT_FIRED,
+    OwnHooks,
+    declared_hooks,
+    hooks_left_out,
+    session_cover,
+    session_hooks,
+    unfired_under,
+)
 from kiro_crew.acp.kas_tool_limits import with_switched_off_tools
 from kiro_crew.agent_files import (
     OWNED_KIRO_AGENT_NAMES,
@@ -136,8 +147,26 @@ _CLI_ONLY_FILE = (
 #: target, so the reason stops at :data:`_CLI_ONLY_FILE` there.
 _CLI_ONLY = _CLI_ONLY_FILE + " unless toolsSettings.subagent.availableAgents names it"
 _GATE_ONLY = (
-    "Kiro Crew applies its shell or file-write limits, its blocked web addresses "
-    "and its preToolUse hooks only to the agent a chat runs"
+    "Kiro Crew applies its shell or file-write limits and its blocked web addresses "
+    "only to the agent a chat runs"
+)
+_OWN_HOOKS = "its preToolUse hooks aren't in {parent}'s file"
+_OTHER_HOOKS = "its hooks run only in a chat of its own"
+#: The session-start line for the agents left out for their hooks (:func:`_notice`),
+#: one line per reason. ``{names}`` is one agent or several, ``{why}`` the reason as
+#: a person reads it and ``{one}`` that agent's name, or ``each``. The other ways to
+#: use such an agent are in the user docs (``docs/subagents.md``, "An agent that
+#: can't be used from this chat").
+_HOOKS_NOTICE = (
+    "ℹ {names} can't be used from this chat: {why}. Open a new chat session with {one} instead."
+)
+#: ``{why}`` for :data:`_OWN_HOOKS` and :data:`_OTHER_HOOKS`; ``{its}`` is ``its`` or ``their``.
+_OWN_HOOKS_WHY = "this chat doesn't run all of {its} preToolUse hooks"
+_OTHER_HOOKS_WHY = "{its} hooks run only in a chat of {its} own"
+#: The line for the names no agent answers to, which no chat can be opened with.
+_NOT_FOUND_NOTICE = (
+    "ℹ No agent named {names} was found, so {it} can't be used from this chat. "
+    "Your agents are listed under Customize > Custom agents."
 )
 _GATE_LIMIT = (
     "Kiro Crew applies a limit its file sets, such as a blocked web address, only "
@@ -407,7 +436,8 @@ def project_subagent_targets(
     """The entries to append to *parent*'s batch, and the notice for what is left out.
 
     *refused_out* gains each named target Crew found and refused to register
-    (:data:`_DENIED_WHEN_REFUSED`). Leaving it out of the batch does not stop the
+    (:func:`_denied_when_refused`), and each target left out past
+    :data:`MAX_SUBAGENT_TARGETS` or a full batch. Leaving it out of the batch does not stop the
     engine: its on-disk loader keeps a profile that carries a ``permissions``
     block (AIM-installed specs carry one beside their kiro-cli keys), and runs
     it inside this turn without the target's own hooks or gate-only limits. The
@@ -499,6 +529,11 @@ def project_subagent_targets(
     entries: list[dict[str, Any]] = []
     notices: list[str] = []
     session_hooks = _session_hook_matchers(parent, parent_spec) if names else ()
+    # The entries the turn fires from the session agent's own spec: a target's own
+    # preToolUse hooks are no loss when each is one of these. Only a registered
+    # target is read again at each claim, so with no mount nothing covers one.
+    cover = session_cover(parent, session_key) if names and mounted else []
+    target_hooks: dict[str, OwnHooks | None] = {}
     for i, name in enumerate(names):
         if len(entries) >= room:
             full = names[i:]
@@ -516,6 +551,8 @@ def project_subagent_targets(
                 parent_servers=parent_servers,
                 parent_declared=parent_declared,
                 session_hooks=session_hooks,
+                cover=cover,
+                declared_out=target_hooks,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 scope_muted=scope_muted,
                 folder_gated_out=folder_gated_out,
@@ -525,7 +562,9 @@ def project_subagent_targets(
             logger.warning("sub-agent %r could not be registered", name, exc_info=True)
             projected = _UNUSABLE
         if isinstance(projected, str):
-            missed[name] = projected
+            missed[name] = projected.format(parent=parent) if projected == _OWN_HOOKS else projected
+            # The notice gives a person the reason in plain words; the log keeps this one.
+            logger.info("sub-agent %r of %r is not registered: %s", name, parent, missed[name])
             if refused_out is not None and _denied_when_refused(projected):
                 refused_out.add(name)
         else:
@@ -535,10 +574,53 @@ def project_subagent_targets(
         # snapshots, Connection bridges), as a refused projection does.
         kas_env_launch.discard_batch(entries)
         return [], ""
+    # A target left out for its hooks is denied to the registered targets too, and
+    # so is one with hooks that is left out for another reason: only a registered
+    # target is read again at each claim.
+    hook_reasons = (_OWN_HOOKS.format(parent=parent), _OTHER_HOOKS)
+    hooked = {name for name, own in target_hooks.items() if own and own[0]}
+    left_out = [name for name, why in missed.items() if why in hook_reasons or name in hooked]
+    entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
+    if refused_out is not None:
+        refused_out.update(pattern_only[MAX_SUBAGENT_TARGETS:], full)
     notice = _notice(parent, missed, overflow, untried, full, whole_folder=every_agent)
     return entries, "\n\n".join(n for n in (*notices, notice) if n)
+
+
+def _deny_unfired(
+    parent: str,
+    entries: list[dict[str, Any]],
+    declared: dict[str, OwnHooks | None],
+    left_out: Sequence[str],
+    session_key: str,
+) -> list[dict[str, Any]]:
+    """Registered target *entries*, each denied the agents whose own PreToolUse
+    hooks its turn would not fire.
+
+    A mode switch moves the session to a registered target, whose turn then fires
+    that target's spec hooks and not *parent*'s. So each target is judged as the
+    agent the turn runs (``kas_target_hooks.unfired_under``): *parent* and every
+    other registered target whose hooks its spec does not carry is denied to its
+    sub-agent tool (:func:`deny_refused_targets`), and so is each of *left_out*,
+    the targets *parent* is denied for their hooks. A batch with no such hook
+    gains no rule.
+    """
+    registered = {str(e.get("id")) for e in entries}
+    batch: dict[str, OwnHooks | None] = {
+        parent: session_hooks(parent, session_key),
+        **{n: h for n, h in declared.items() if n in registered},
+        **{n: None for n in left_out},
+    }
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        name = str(entry.get("id"))
+        # The engine checks the id an agent is registered under (*parent*'s may differ).
+        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key)]
+        [entry] = deny_refused_targets([entry], name, unfired)
+        out.append(entry)
+    return out
 
 
 #: The refusals that leave a spec the engine's own loader may still run. A name
@@ -781,7 +863,9 @@ def _project_target(
     parent_servers: frozenset[str],
     parent_declared: dict[str, Any],
     session_hooks: tuple[str, ...],
+    cover: list[dict[str, Any]],
     forward_ssh_auth_sock: bool,
+    declared_out: dict[str, OwnHooks | None] | None = None,
     scope_muted: frozenset[str] | None = None,
     folder_gated_out: set[str] | None = None,
     for_default_mount: bool = False,
@@ -798,7 +882,11 @@ def _project_target(
     *parent_declared* is the session's own spec's ``mcpServers`` its ``tools`` names,
     which the pooled stubs launch: a pooled server the target declares otherwise refuses it
     (:func:`_pooled_elsewhere`). *session_hooks* are the session agent's own spec
-    PreToolUse matchers, whose coverage the entry withholds too. A server the spec
+    PreToolUse matchers, whose coverage the entry withholds too. *cover* is what
+    the turn fires from that spec (``kas_target_hooks.session_cover``): a target
+    with a PreToolUse hook of its own is registered only when each is one of
+    those entries (``kas_target_hooks.hooks_left_out``), and *declared_out* gains
+    the hooks of each target that passes. A server the spec
     switches off is excluded whole (:func:`_excluding_switched_off`).
     *withheld_out* and *notices* gain this target's lines only once it registers;
     *folder_gated_out* gains *name* when its folder hooks, kept because the session
@@ -856,11 +944,15 @@ def _project_target(
     ) as exc:
         logger.warning("sub-agent %r is not registered for this session: %s", name, exc)
         return _UNUSABLE
-    if _spec_pre_tool_matchers(name, spec):
+    own = declared_hooks(name, spec, folder=prompt_dir, session_key=session_key)
+    left_out = hooks_left_out(own, cover)
+    if declared_out is not None and not left_out:
+        declared_out[name] = own
+    if left_out:
         folder = paths_mod.project_agents_dir(work_dir) if work_dir else None
         if folder_gated_out is not None and project_hooks and prompt_dir == folder:
             folder_gated_out.add(name)
-        return _GATE_ONLY
+        return _OWN_HOOKS if left_out == NOT_FIRED else _OTHER_HOOKS
     if for_default_mount and _denies_by_default(spec):
         return _GATE_ONLY
     from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
@@ -1319,6 +1411,34 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 
+def on_legacy_negotiation(entry: dict[str, Any], alike: Any = None) -> dict[str, Any]:
+    """*entry* with each stdio server that names no ``versionNegotiation`` on ``legacy``.
+
+    KAS reads the key in a sub-agent's own entry and otherwise probes the server with
+    ``server/discover`` first, so a classic-only one is started, killed and started again.
+    A server declared exactly as *alike* (the session agent's wire entry) declares it is
+    left as is, so the two stay one declaration.
+    """
+    declared = entry.get("mcpServers")
+    if not isinstance(declared, dict):
+        return entry
+    theirs = alike.get("mcpServers") if isinstance(alike, dict) else None
+    theirs = theirs if isinstance(theirs, dict) else {}
+    servers = {
+        n: (
+            {**e, "versionNegotiation": "legacy"}
+            if isinstance(e, dict)
+            and e.get("command")
+            and e.get("type") != "registry"
+            and "versionNegotiation" not in e
+            and theirs.get(n) != e
+            else e
+        )
+        for n, e in declared.items()
+    }
+    return {**entry, "mcpServers": servers}
+
+
 def _without_servers(entry: dict[str, Any], names: list[str]) -> dict[str, Any]:
     """*entry* without the *names* servers, whose launch files are removed.
 
@@ -1349,12 +1469,33 @@ def _notice(
     *,
     whole_folder: bool = False,
 ) -> str:
-    """The session-start line naming the targets the sub-agent tool cannot reach.
+    """The session-start lines naming the targets the sub-agent tool cannot reach.
 
     *whole_folder* is the default agent's engine mount, which reads no pattern of
     anyone's: its overflow is counted without the pattern wording.
     """
-    parts = [f"{name} ({reason})" for name, reason in missed.items()]
+    # Three groups, each with a next step that is true for it: the targets left out
+    # for their hooks (a line per reason), the names no agent answers to, and every
+    # other reason.
+    hook_reasons = (_OWN_HOOKS.format(parent=parent), _OTHER_HOOKS)
+    hooked = [name for name, why in missed.items() if why in hook_reasons]
+    absent = [name for name, why in missed.items() if why in (_NOT_FOUND, _NO_MATCH)]
+    lines: list[str] = []
+    for reason, why in zip(hook_reasons, (_OWN_HOOKS_WHY, _OTHER_HOOKS_WHY)):
+        left = [name for name, given in missed.items() if given == reason]
+        if left:
+            its, one = ("its", left[0]) if len(left) == 1 else ("their", "each")
+            lines.append(
+                _HOOKS_NOTICE.format(names=_listed(left, "and"), why=why.format(its=its), one=one)
+            )
+    if absent:
+        it = "it" if len(absent) == 1 else "they"
+        lines.append(_NOT_FOUND_NOTICE.format(names=_listed(absent, "or"), it=it))
+    parts = [
+        f"{name} ({why})"
+        for name, why in missed.items()
+        if name not in hooked and name not in absent
+    ]
     if overflow and whole_folder:
         parts.append(
             f"{overflow} more agents (only the first {MAX_SUBAGENT_TARGETS} own agents "
@@ -1371,10 +1512,17 @@ def _notice(
             f"{len(full)} more agents ({', '.join(full)}) (a chat registers at most "
             f"{kas_agents_mod.KAS_MAX_CUSTOM_AGENTS} agents, its own included)"
         )
-    if not parts:
-        return ""
-    return (
-        f"ℹ In this chat, agent {parent} cannot hand work to {'; '.join(parts)}. "
-        "Choose that agent for a chat of its own, or start it with spawn_run, which "
-        "runs it with its own limits and hooks."
-    )
+    if parts:
+        lines.append(
+            f"ℹ In this chat, agent {parent} cannot hand work to {'; '.join(parts)}. "
+            "Choose that agent for a chat of its own, or start it with spawn_run, which "
+            "runs it with its own limits and hooks."
+        )
+    return "\n\n".join(lines)
+
+
+def _listed(names: Sequence[str], word: str) -> str:
+    """*names* as ``a``, ``a <word> b`` or ``a, b <word> c``."""
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} {word} {names[-1]}"

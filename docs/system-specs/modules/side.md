@@ -197,7 +197,12 @@ second time.
 **Stop.** A stop raises `SideState.is_stopping`, which the busy gate treats as a
 turn in flight, cancels the provider turn and waits for it for at most 5 s
 (`_STOP_CLEANUP_TIMEOUT`), then appends a terminal `(side response stopped)` error
-row. The queue is held, not drained, until the next submit. The panel's Stop
+row. What streamed before the stop is stored first and broadcast as its own final
+frame, with the interrupted turn's credential pass, by the turn as it unwinds or
+by the stop itself when the wait runs out (`SideState.keep_streamed`), so a
+restored panel draws the stopped turn as the live one did; a cancel the stop did
+not make (a shutdown) stores nothing. The queue is held, not drained, until the
+next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
 pins it.
 
@@ -806,7 +811,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.107.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli

@@ -11,11 +11,9 @@ import { emitSlotRead } from '../lib/slotReadRelay'
 import { copySessionLink } from '../utils/shareUrl'
 import { useMoveSlotToFolder } from './useMoveSlotToFolder'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { closeConfirmPrompt, decideClosePrompt } from '../lib/closeConfirmPrompt'
-import { openWorkerCount } from '../lib/closeBusyGate'
+import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
-import type { ConfirmOptions } from '../components/ConfirmDialog'
 import { forgetClosedSessionRef, rememberClosedSession, trackClosedSessionClose } from '../lib/recentlyClosedSessions'
 import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
@@ -520,29 +518,17 @@ export function useSessionActions(mode?: string, opts?: {
   return { duplicate, forkError, clearForkError, toggleRead, togglePin, pin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close }
 }
 
-/** The confirmation a close of *slotKey* would raise now, or `null` when it closes at once.
- *  A close that may take open workers always asks, so it never returns `null`. */
-export function closeAskFor(slotKey: string): ConfirmOptions | null {
-  const state = store.getState()
-  const workers = openWorkerCount(state, slotKey) === 0 ? 0 : null
-  return closeConfirmPrompt(state, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, workers)
-}
-
 /**
- * Close (delete) a session, asking first where the rules say so. The sidebar row ✕,
- * every session menu close and the follow-up close chip land here. A busy session
+ * Close (delete) a session, asking first where the rules say so. The sidebar row ✕
+ * and every session menu close land here. A busy session
  * always asks, on the same rule as Cmd+W (`closeBusyReasons`); an idle one keeps the
  * user's `confirmCloseSession` setting, and a chat another person in a shared Crew
  * started always asks, as does a conductor whose close takes open workers
  * (`decideClosePrompt`). The prompt names what made it ask (`closeConfirmPrompt`). The
  * question is the in-app dialog, never the browser's native confirm(): in the desktop
  * app that one can leave the window unable to take input once it closes.
- *
- * `onNoAsk`, when given, runs in place of the close when the final decision asks
- * nothing. The chip passes its arm, so a close that `closeAskFor` expected to ask, and
- * that the server's worker count then let through, still takes a second click.
  */
-export function closeSessionAsking(dispatch: AppDispatch, slotKey: string, onNoAsk?: () => void): void {
+export function closeSessionAsking(dispatch: AppDispatch, slotKey: string): void {
   const closeSlot = () => {
     // Recorded as the close is dispatched, not on `fulfilled` (which trails
     // the peer session's transcript load); a refused close drops the record.
@@ -553,7 +539,7 @@ export function closeSessionAsking(dispatch: AppDispatch, slotKey: string, onNoA
   }
   // A conductor with workers asks the server how many its close takes first.
   decideClosePrompt(store.getState, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, ask => {
-    if (ask === null) { if (onNoAsk) onNoAsk(); else closeSlot(); return }
+    if (ask === null) { closeSlot(); return }
     void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
   })
 }

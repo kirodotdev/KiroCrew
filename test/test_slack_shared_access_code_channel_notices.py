@@ -794,7 +794,9 @@ def test_the_openers_inline_stop_is_judged_again_right_before_it_stops(
     stop_turn = AsyncMock(return_value="soft")
     orch = SimpleNamespace(
         slack=SimpleNamespace(update_message=update_then_remove, post_ephemeral=ephemeral),
-        sessions=SimpleNamespace(stop_turn=stop_turn),
+        sessions=SimpleNamespace(
+            stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+        ),
     )
     # Through the facade: these names are shared by the interactions family.
     monkeypatch.setattr(interactions, "_orch", orch)

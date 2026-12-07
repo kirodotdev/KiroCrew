@@ -80,8 +80,8 @@ answer on a repository this size is "mostly, with a recorded backlog":
   for a name it cites so a reader avoids it. The declaration covers that doc and
   this check only, and fails the run once the code defines the name or the doc
   stops citing it.
-* ``anchor-exists`` -- a link written under ``docs/`` whose ``#fragment`` names no
-  heading slug and no explicit ``id`` in its markdown target. The file resolves,
+* ``anchor-exists`` -- a link in any scanned doc or entry point whose ``#fragment``
+  names no heading slug and no explicit ``id`` in its markdown target. The file resolves,
   so check 1 stays green while the reader lands at the top of the page.
 
 Every fact-check finding is a ``(check-id, path, token)`` triple, and the triples
@@ -312,8 +312,8 @@ _MAX_LINE_DIGITS = 9
 # join the citation onto: a doc cites a source file relative to whatever root its
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
-# ``website/src/``), an app's own root (``providers/pagerduty.py``, really under
-# ``apps/builtins/ops_mission_control/backend/``) or a skill's
+# ``website/src/``), an app's own root (``backend/routes.py``, really under
+# ``apps/builtins/auto_improvement/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -364,12 +364,12 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # -- This crew's own RUNTIME data, under ~/.kiro/crew. Written by the code
         #    that resolves each path; never present in a checkout.
         #
-        # ops-mission-control's app data dir. `store.py`'s `incidents_dir()` /
-        # `index_path()` join `app_data_dir(APP_NAME)` from `apps/manager.py`.
+        # An app's data dir, `app_data_dir(name)` from `apps/manager.py`: the generic
+        # config file every app has, and Ops Mission Control's incident index.
         "data/config.json",
         "incidents/index.json",
-        # The same two files spelled from the home root, in security.py's
-        # write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
+        # That app's two write-protected files spelled from the home root, in
+        # security.py's write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
         "apps/ops-mission-control/data/rotation.yaml",
         "apps/ops-mission-control/data/incidents/index.json",
         # spec-builder's decision record, in the `trust/` directory its manifest
@@ -1331,7 +1331,6 @@ if _HERE not in sys.path:
 sys.modules.pop("docs_lint_fact_checks", None)
 sys.modules.pop("docs_lint_selftest", None)
 from docs_lint_fact_checks import (  # noqa: E402,F401
-    _ANCHOR_SCOPE_PREFIX,
     _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,

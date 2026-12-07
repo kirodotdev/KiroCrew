@@ -722,7 +722,13 @@ the same reason); and `PATCH
 key segment starting `allow` or equal to `dm_policy`, so a new allow-list is covered
 by its name; `dashboard.entry_port` has no rule on that route, so the route refuses
 the owner too, 400 `field not editable`). Reading the Remote Control
-state stays open. The teammate's screens follow the same line: an owner-only control
+state stays open. Outside `is_owner_only_for_teammates`, which Kiro account the Crew
+runs as is the machine owner's too, since it decides the credit pool and Region every
+session uses: in their own handlers the Kiro sign-in starts and the sign-out (`POST
+/api/kas-login/device`, `/loopback`, `/logout`, `kas_login._require_machine_owner`)
+and the profile change refuse a teammate 403 `owner_only`, and the sign-in status
+read, poll and cancel stay open ([kas-auth](kas-auth.md)). The teammate's screens
+follow the same line: an owner-only control
 is hidden or replaced by an "Only the Crew's owner can …" notice
 (`useViewerIsNotOwner`), never offered and then refused: Secrets, Remote Control's
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
@@ -732,7 +738,18 @@ team" and names an owner known only by machine name "Crew owner". The Kiro accou
 the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
 the account popup names it (the sign-in header and `AccountIdentity`), a teammate
 reads that the Crew runs on this account for everyone who uses it
-(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+(`CrewAccountNote`); it does not say whose. Signing the Crew in to Kiro, switching its
+account and signing it out are the Crew's owner's, so there a teammate reads "Only the
+Crew's owner can sign this Crew in to Kiro or out of it." in place of the sign-in
+choices, Sign in again, Switch account and Sign out, and so do the lapsed sign-in notice,
+a failed turn's sign-in strip, the composer's sign-in prompt and the kiro-cli row. The
+lapsed notice and the lapsed card read `components.kasLogin.crew_ask_owner` ("Ask the
+Crew's owner to sign this Crew in again.") in place of their "Sign in again" line, and
+the kiro-cli relay row reads `components.kasLogin.crew_signed_out` in place of the
+turn's text and shows them no terminal commands. They
+read the same `chat_needs_sign_in` as the owner, since it is the Crew's state, but the
+first-run sign-in never holds them, the top bar and phone drawer offer them no Sign in
+to Kiro, and `sign_in_moves_to_engine` is the machine owner's.
 Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
 (`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
 person circle while it names no one. When that owner check fails, those places say
@@ -1114,11 +1131,13 @@ different people names no one and gets no line. Brackets, parentheses and contro
 characters are stripped from the label. On a Crew others can write in
 (`crew_is_shared`), on a turn that carries a sender line, or in a session where a
 person other than the owner wrote (`attribution.others_wrote`, read off the stored
-authors, so it holds after a restart), a line of the tag's shape in text a person wrote (`[from:`
+authors, so it holds after a restart; a steer the person took back is not counted), a line of the tag's shape in text a person wrote (`[from:`
 where a line opens, after markdown marks, in any case, spacing or compatibility
 form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
 `turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
-from the start of the user's range to the end of the turn (so a quick prompt's
+from the start of the user's range, or of the typed message when it starts earlier
+(`sender_tags_from`: an API request's earlier messages ahead of its last user
+message), to the end of the turn (so a quick prompt's
 argument and an `@prompt` turn's `Additional context from user:` text are covered),
 or the whole turn when there is no range or a hook rewrote it; and in the text put
 before the typed text (a cancelled turn's request, queued notices) before the line
@@ -1203,7 +1222,9 @@ byline does: the viewer's creator id is You, a human creator is that person, a
 creator nobody can name with no trigger is Unattributed, a triggered session is
 no one's, and a row with no attribution (a peer row) is hidden while the filter
 narrows. You matches every id in the mode route's `viewer_ids`, so the
-owner's sessions under another local id are theirs too. While any row is ticked, a chip under the search box
+owner's sessions under another local id are theirs too; the row's byline, the
+decision lines and the raised-by label read You by the same list
+(`viewerIdsFor`, `useViewerIds`). While any row is ticked, a chip under the search box
 names the selection ("Started by You or Bob") and its line says how many
 sessions it keeps and how many it leaves out, counted over the rows every other
 filter keeps ("3 matching · 3 hidden by this filter"); its × clears the
@@ -1345,7 +1366,7 @@ the job.
 
 Consolidation. `extraction_block` adds one block to the history consolidation prompt,
 just before the conversation, when the span holds a turn a person typed
-(`memory_origin_gate.classify_turn` is `human`) with an author. `writers` reads only
+(`memory_origin_gate.classify_turn` is `human`; a steer the person took back is not) with an author. `writers` reads only
 those turns, so a cron prompt or a subagent result names nobody, and tells people apart
 by principal id, with the owner one writer under every id they write with. A span in which anyone but the owner typed a turn
 (`owner.is_owner_principal`, which folds every id the owner writes under) gets the
@@ -1472,10 +1493,26 @@ and counted in `queued` capacity, but never dispatched. The queue entry carries 
 work id (`admission_entry.QUEUED_WORK_META_KEY`); the session's drain runs the turn
 as that work (`turn_gate.queued_work`, `AdmissionService.start_parked`), which takes
 its place in the fair queue then. Messages a drain merges into one turn end with that
-turn's outcome (`extra.merged_into`). A parked message's expiry is a check-in: while
-its queue card exists it waits on; once the card is gone it ends `cancelled`
-(`queue_entry_gone`). A card cancelled through the work API, or whose sender was
-removed, does not run.
+turn's outcome (`extra.merged_into`).
+
+Parked message states. Who owns a parked message's work decides who may end it;
+`sweep_parked` follows this table on every tick, re-reading `is_parked` before it acts
+on each ticket because its snapshot goes stale across an `_end`:
+
+| State | Tell | Owner | The sweep |
+|---|---|---|---|
+| Being sent | parked, `Ticket.stamped` false | the send (`admit`, then the route that stamps or refuses) | waits one `queue_expiry` from the reservation (`Ticket.enqueued_at`), then treats it as a send that never finished |
+| In the queue | stamped, the probe finds the card | the card, that is, the person | never ends it; renews an expiry that passed |
+| Left the queue | stamped, card gone, not handed off | nobody | ends it `cancelled` (`queue_entry_gone`) at once |
+| Handed off | `Ticket.handed_off` (`turn_gate.queued_work` → `note_handed_off`) | the turn starting it | ends it once the expiry the hand-off renewed passes |
+| No longer parked | started, merged as a follower | scheduler, turn, primary | never touches it |
+
+`stamp_queued_work` sets `Ticket.stamped` (`note_stamped`); the bounded queue-id cache
+is not read for it. With no probe, a parked message expires on `expires_at`. A
+person's cancel, admission turned off and restart reconcile may also end any of these.
+Leaving the queue frees its place at once, so repeated cancels cannot fill
+`principal_queue`. A card cancelled through the work API, or whose sender was removed,
+does not run.
 
 Capacity lives in memory (the scheduler and the live table); the store is the
 durable record. When any admission write fails (promotion, the pre-start
@@ -1540,8 +1577,28 @@ Starvation bound: with `P` principals holding eligible queued work, a continuous
 eligible principal is admitted within `(P - 1) * (quantum + max_weight - 1)`
 admissions of others, which is `P - 1` with the defaults. Every admitted root ends
 within its run deadline, so the wall-clock wait is at most
-`ceil(P / crew_active)` root deadlines; work that would wait past `queue_expiry`
-expires `queue_expired`, reported, never hidden.
+`ceil(P / crew_active)` root deadlines. A message a person sent from an open chat waits
+for capacity as long as that chat is open. Which work that is gets decided once, at
+admission, and kept only in memory: the chat send route marks a person's own send
+(`admission_entry.PERSON_SEND_KEY`, never set for an app, a script cron or an agent),
+and the drain marks a turn admitted afresh for queue entries that people wrote
+(`turn_gate._queued_people`). That work's `Ticket.wait_while` reads `slot_is_live` for
+its chat, and the three places that end queued work for its age skip it while that
+holds (`Ticket.waits`, read by `FairScheduler.expire` and `_promote`). So it starts
+when capacity frees, or ends on the next tick once its chat closes, or when a Stop
+cancels it, and it keeps its place in line. Other queued work (a channel reply, an
+app, cron or agent-started turn, a turn whose chat closed) that would wait past
+`queue_expiry` expires `queue_expired`, reported, never hidden. A restart still ends
+queued chat turns: the mark is not stored. While a chat turn waits
+the slot reports `admission_queued`: the queued message shows what it waits on with the
+live running count, and the chat shows no working indicator, run clock or sidebar
+"Thinking" for it. The slot's `running` stays true (the turn is in flight), so every
+dashboard place that shows a session or Bot as running reads `sessionLane.turnRunning`
+(or `hasRunningWork` / `onlyWaitsForAdmission`, built on it), never `running` alone:
+the sidebar row and its Bot word, the compact live dot, the crew header, the Workers
+panel's lead row, `openedSessionRunning` and the Bot avatar. Places that mean "in
+flight" keep `running`: the close warning, the In progress filter, the active sort, the
+stale fold and the board's Working lane.
 
 Who is charged. The initiator, read from `request[ACTOR_REQUEST_KEY]`
 (`admission_gate.actor_budget`); never the session creator. The owner's local token
@@ -1841,7 +1898,7 @@ when the turn started; a message queued behind the turn writes its row on arriva
 the newest user row can be a person still waiting). A dashboard send and the queue
 drain hand the turn the row they wrote (`_current_message`), so a row another person
 writes before the turn starts never becomes its `_turn_row`; for any other turn (a recovery
-replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+replay, a nudge, a sub-agent completion) the newest user row's stamp, past any steer the person took back. For a
 background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
@@ -2002,7 +2059,7 @@ Rules:
    People Advanced row shows the restart badge. A timer armed on the event loop at the
    earliest lease's idle end (`arm_idle_timer`) ends it on time; the socket status
    tick's presence sweep also sweeps leases.
-5. The host enforces it. `chat_send._composer_locked_answer` runs before the
+5. The host enforces it. `send_gates._composer_locked_answer` runs before the
    send race: a dashboard user's send while someone else holds the lease answers
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
@@ -2089,7 +2146,7 @@ host's `current_revision`, even when lower, so a tab open across a host restart
 (the host counts from zero again) recovers on its first conflict and Send now goes
 at the host's revision.
 
-`chat_send` settles the race (`_settle_send_race`) after the empty-message guard
+`chat_send` settles the race (`send_gates._settle_send_race`) after the empty-message guard
 and before the responsive, steer, busy-queue, sub-agent-hold and new-turn branches,
 so a losing send reaches none of them. `SendRaceRegistry.claim` decides, in order:
 

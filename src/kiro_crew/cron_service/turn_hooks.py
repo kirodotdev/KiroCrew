@@ -64,7 +64,7 @@ class CronTurnHooks:
         agent = running_agent(provider, agent)
         turn = ScriptHookTurn(session_key, prompt, store_hooks=False)
         # Cron is unchanged by a folder's project-hooks choice: its turn never
-        # reads a KAS folder agent's own hooks, only the user-level spec's.
+        # reads a KAS folder agent's own hooks; a user-level or crewmate spec's fire.
         hooks = await ChannelTurnHooks.prepare(provider, agent, turn, project_hooks=False)
         stale = await cls._stale(
             provider,

@@ -59,9 +59,7 @@ def _write_raw(state_dir, text: str) -> None:
     (state_dir / STATE_FILE_NAME).write_text(text, encoding="utf-8")
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fail-safe reads
-# ──────────────────────────────────────────────────────────────────────────
 class TestFailSafeToDisabled:
     def test_absent_file_is_disabled(self, state_dir):
         assert enable_state.load_state() == {}
@@ -222,9 +220,7 @@ class TestByteOrderMarkAndVisibleFailure:
         ]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Policy config coercion
-# ──────────────────────────────────────────────────────────────────────────
 class TestPolicyConfig:
     def test_lists_are_normalized(self, state_dir):
         _write_raw(
@@ -330,9 +326,7 @@ class TestPolicyConfig:
         assert enable_state.load_policy_config().bot_name == "Atlas"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Writes
-# ──────────────────────────────────────────────────────────────────────────
 class TestSaveState:
     def test_save_then_load_round_trip(self, state_dir):
         enable_state.save_state({STATE_KEY_ENABLED: True, STATE_KEY_ALLOWED_APPS: ["Preview"]})
@@ -388,9 +382,7 @@ class TestSaveState:
         assert enable_state.is_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE keystone assertions
-# ──────────────────────────────────────────────────────────────────────────
 class TestKeystoneProtection:
     def test_leaf_is_registered_on_the_secret_floor(self):
         assert STATE_FILE_NAME in security._CREW_SECRET_LEAVES

@@ -28,6 +28,9 @@ What these routes serve:
   records of the turns it lists. ``409 response_in_progress`` while a turn runs in
   it; the delete holds the conversation as a turn does, so a turn asked for during
   it is ``409`` too.
+* Each conversation made, here or by a turn that starts one, and each one deleted is
+  announced on the instance stream (``crew_api_instance_events``), once its record is
+  written or removed. A conversation removed because its time is up is not.
 
 Who a record belongs to is its ``created_by_grant``, written here from the caller the
 route verified: ``None`` for the machine owner, the grant's id for an app credential
@@ -70,6 +73,12 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_instance_events import (
+    CONVERSATION_CREATED,
+    CONVERSATION_DELETED,
+    InstanceLog,
+    gateway_instance_log,
+)
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
     NAMESPACE,
@@ -192,6 +201,8 @@ class ConversationStore:
     #: The conversations a turn is running in. Memory only: a restart empties it.
     _busy: set[str] = field(default_factory=set)
     _swept_at: float | None = None
+    #: The instance streams a test's directory keeps; ``None``: the gateway's own.
+    _instance: InstanceLog | None = None
 
     def __post_init__(self) -> None:
         # A test's directory keeps its streams inside it; the gateway's own are the
@@ -199,6 +210,17 @@ class ConversationStore:
         if self.directory is not None and self.events.directory is None:
             self.events.directory = self.directory / "events"
             self.events.clock = self.clock
+        if self.directory is not None and self._instance is None:
+            # Where the gateway's own are: inside the conversation streams' directory.
+            self._instance = InstanceLog(
+                directory=self.directory / "events" / "instance", clock=self.clock
+            )
+
+    @property
+    def instance(self) -> InstanceLog:
+        """The instance streams that hear of each conversation made and deleted
+        (``GET /v1/crew/events`` with no ``conversation``)."""
+        return self._instance if self._instance is not None else gateway_instance_log()
 
     def _dir(self) -> Path:
         if self.directory is None:
@@ -276,7 +298,11 @@ class ConversationStore:
             "created_by_grant": caller.grant,
             "namespace": NAMESPACE,
         }
-        self._write(record)
+        instance = self.instance
+        with RETENTION_LOCK, instance.change():
+            # Written first: a record that is not written is announced to nobody.
+            self._write(record)
+            instance.announce(CONVERSATION_CREATED, str(record["id"]))
         self.sweep()
         return record
 
@@ -441,12 +467,28 @@ class ConversationStore:
         yet. A turn's record that cannot be removed is logged and goes with the
         sweep when its time is up.
         """
+        instance = self.instance
         with RETENTION_LOCK:
             record = self.load(conversation_id, caller)
             if record is None:
                 return False
-            path = self._path(conversation_id)
-            path.unlink()
+            with instance.change():
+                path = self._path(conversation_id)
+                path.unlink()
+                try:
+                    # Synced before it is announced: a power loss does not bring back
+                    # a conversation whose deletion a reader was told of.
+                    fsync_dir(path.parent)
+                except OSError as exc:
+                    # Deleted; only its survival of a power loss is unconfirmed.
+                    logger.warning(
+                        "Crew API conversation %s was deleted, and it is not confirmed that "
+                        "the deletion survives a power loss: %s",
+                        conversation_id,
+                        type(exc).__name__,
+                    )
+                # After the record is gone: a delete that failed is announced to nobody.
+                instance.announce(CONVERSATION_DELETED, conversation_id)
             self._drop_events(conversation_id)
             for response_id in record["turns"]:
                 try:
@@ -459,16 +501,6 @@ class ConversationStore:
                         conversation_id,
                         type(exc).__name__,
                     )
-            try:
-                fsync_dir(path.parent)
-            except OSError as exc:
-                # Deleted; only its survival of a power loss is unconfirmed.
-                logger.warning(
-                    "Crew API conversation %s was deleted, and it is not confirmed that "
-                    "the deletion survives a power loss: %s",
-                    conversation_id,
-                    type(exc).__name__,
-                )
             return True
 
     def _drop_events(self, conversation_id: str) -> None:

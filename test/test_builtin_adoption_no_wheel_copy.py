@@ -219,9 +219,7 @@ async def test_a_pending_record_is_never_orphaned_or_cleaned_up_while_pinned(
     assert NAME in manager.detect_orphaned_builtins(force_refresh=True)
 
 
-# --------------------------------------------------------------------------- #
 # E9 and the swap compare with the row's frozen copy once the wheel copy is gone
-# --------------------------------------------------------------------------- #
 
 OWN = [f"/api/apps/{NAME}", f"/api/apps/{NAME}/*"]
 #: The last copy a release shipped: a host path, a direct-check flag (``chatSlots``)

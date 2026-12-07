@@ -299,6 +299,21 @@ class TestBotMemory:
         agent, _project = _read_thread_overrides(_KEY, log)
         assert agent == "vault"
 
+    def test_a_bots_missing_memory_rings_the_dashboard_bell(self, vault, audit, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.memory_stores import MEMORY_DB_FILE, _named_store_dir
+
+        database = _named_store_dir(vault) / MEMORY_DB_FILE
+        database.unlink()
+        notes: list[tuple] = []
+        bell = SimpleNamespace(notify=lambda *args, **kwargs: notes.append(args))
+        monkeypatch.setattr(_handler, "_dashboard_state", bell)
+        _run(_first("!bot vault"), conversation_log=ConversationLog())
+        assert [note[1] for note in notes] == ["A Bot's memory was not found"]
+        assert database.exists()
+
     def test_a_thread_with_history_cannot_take_a_private_bot(self, vault, audit, monkeypatch):
         from kiro_crew.history import ConversationLog
 

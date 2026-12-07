@@ -19,6 +19,7 @@ from kiro_crew.apps.manifest import KEBAB_RE
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX as _CU_MAX_SCREENSHOT_MAX_PX
 from kiro_crew.computer_use.types import MAX_TREE_NODES_LIMIT as _CU_MAX_TREE_NODES_LIMIT
 from kiro_crew.computer_use.types import MIN_SCREENSHOT_MAX_PX as _CU_MIN_SCREENSHOT_MAX_PX
+from kiro_crew.config.integration_sections import APP_AUTO_UPDATE_OVERRIDES, APP_UPDATE_MODES
 from kiro_crew.config.loader import (
     AUTOCOMPACT_PCT_MAX,
     AUTOCOMPACT_PCT_MIN,
@@ -45,6 +46,7 @@ from kiro_crew.config.loader import (
     _clamp_compact_wait_secs,
     _safe_float,
 )
+from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
@@ -67,11 +69,13 @@ from kiro_crew.config.sections import (
     LIVE_QUALITIES,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     REMOTE_EDITOR_HOST_PATTERN,
     REMOTE_EDITOR_IDS,
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
     STRANDS_PROVIDER_CHOICES,
+    TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
@@ -256,6 +260,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # Optimize prompt's rewrite instructions, free text; "" = the built-in ones.
+    "agent.optimizer_instructions": {"type": "str", "max_len": OPTIMIZER_INSTRUCTIONS_MAX_CHARS},
     "agent.approval_mode": {"type": "enum", "values": ["auto", "interactive"]},
     # How long an AD-HOC auto-approve grant lasts. Editable from Settings because
     # every value here still ends: the timed ones are capped at the SafetyOverride
@@ -360,6 +366,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",
         "min": MCP_PROBE_TIMEOUT_MIN,
@@ -388,6 +395,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "min": 0,
         "max": TITLE_REFRESH_EVERY_TURNS_MAX,
     },
+    # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
+    # keeps the built-in style. The gate refuses what the loader would cut.
+    "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -424,6 +434,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
             },
         },
     },
+    # Whether the dashboard and the desktop app remind about updates (the popup,
+    # the system notification, the top-bar pill). Settings → About writes it; a
+    # required update is shown either way.
+    "dashboard.update_reminders": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -610,6 +624,16 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
+    # turn it on or off, as the Settings -> Memory switch already can (the
+    # Advanced row links to that switch). ``resettable`` keeps the reset it had as
+    # a schema-derived key (``unset``): it carries no guard a removal could step
+    # around.
+    "memory.pinned_memory": {
+        "type": "enum",
+        "values": list(PINNED_MEMORY_MODES),
+        "resettable": True,
+    },
     # Seconds, or "auto" (600 on a machine with 16 GiB or less, 3600 elsewhere). The
     # field is ``int | str``, which the schema-derived rule cannot edit, so the row
     # keeps its number box here and also takes the one word.
@@ -646,6 +670,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The extraction pool's own harness, in ``agent.acp_backend``'s stored vocabulary
+    # and allowlist; the pool judges a pick as it judges that key, and the schema
+    # endpoint offers only the harnesses it can run now (``extraction_backend.choices``).
+    "knowledge.extraction_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
     "knowledge.extraction_pool_size": {
         "type": "int",
         "min": EXTRACTION_POOL_SIZE_MIN,
@@ -863,6 +891,9 @@ _APP_MODEL_SPEC: dict = {
 # Notifications → Sources writes: mute the sessions that app opens.
 _APP_MUTE_SESSIONS_SPEC: dict = {"type": "bool"}
 
+#: ``apps.<name>.auto_update``: follow the global mode (``""``), always, or never.
+_APP_AUTO_UPDATE_SPEC: dict = {"type": "enum", "values": list(APP_AUTO_UPDATE_OVERRIDES)}
+
 
 def _editable_config_spec(path_key: object) -> dict | None:
     """The PATCH spec for *path_key*: a listed field, a per-app setting path, or the
@@ -879,6 +910,8 @@ def _editable_config_spec(path_key: object) -> dict | None:
                 return _APP_MODEL_SPEC
             if parts[2] == "mute_sessions":
                 return _APP_MUTE_SESSIONS_SPEC
+            if parts[2] == "auto_update":
+                return _APP_AUTO_UPDATE_SPEC
         # The Advanced page's schema-derived rule, for a key with no curated one.
         from kiro_crew.dashboard.handlers.config_all_settings import generic_spec
 

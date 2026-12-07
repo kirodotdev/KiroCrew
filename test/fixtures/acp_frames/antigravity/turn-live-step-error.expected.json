@@ -1,0 +1,638 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "antigravity": {
+          "systemPrompt": {
+            "append": true
+          },
+          "tier": true
+        }
+      },
+      "auth": {
+        "logout": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "audio": true,
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "list": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.4.4",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gemini-2.5-flash",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Scripted",
+            "name": "Scripted",
+            "value": "gemini-2.5-flash"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "id": "mode",
+        "name": "Session Mode",
+        "options": [
+          {
+            "description": "Default permission prompt flow",
+            "name": "Default",
+            "value": "default"
+          },
+          {
+            "description": "Auto-approve file edit tools",
+            "name": "Auto Edit",
+            "value": "auto_edit"
+          },
+          {
+            "description": "Auto-approve all tools",
+            "name": "YOLO",
+            "value": "yolo"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "default",
+      "ids": [
+        "default",
+        "auto_edit",
+        "yolo"
+      ]
+    },
+    "session_id": "antigravity-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      0,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 3
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 500
+        },
+        "title": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo run >> <workspace>/counter.txt; sleep 8; echo done\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 500\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo run >> <workspace>/counter.txt; sleep 8; echo done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always (risky)"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 500
+        },
+        "shell_classified": true,
+        "title": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"CommandLine\": \"echo run >> <workspace>/counter.txt; sleep 8; echo done\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 500\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command_line": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+          "working_dir": "<workspace>"
+        },
+        "title": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"command_line\": \"echo run >> <workspace>/counter.txt; sleep 8; echo done\",\n  \"working_dir\": \"<workspace>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo run >> <workspace>/counter.txt; sleep 8; echo done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "diff_path": "<workspace>/denied.txt",
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CodeContent": "denied\n",
+          "Description": "Create the file.",
+          "Overwrite": false,
+          "TargetFile": "<workspace>/denied.txt"
+        },
+        "title": "Run create_file?",
+        "tool_call_id": "call-2",
+        "tool_input": "--- <workspace>/denied.txt\n+++ <workspace>/denied.txt\n@@ -0,0 +1 @@\n+denied",
+        "tool_kind": "edit",
+        "wire_title": "Run create_file?"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CodeContent": "denied\n",
+          "Description": "Create the file.",
+          "Overwrite": false,
+          "TargetFile": "<workspace>/denied.txt"
+        },
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "Run create_file?",
+        "tool_call_id": "call-2",
+        "tool_input": "--- <workspace>/denied.txt\n+++ <workspace>/denied.txt\n@@ -0,0 +1 @@\n+denied",
+        "tool_kind": "edit"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-2",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "sleep 12; echo waited",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 20000
+        },
+        "title": "sleep 12; echo waited",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"sleep 12; echo waited\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 20000\n}",
+        "tool_kind": "execute",
+        "wire_title": "sleep 12; echo waited"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always (risky)"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "sleep 12; echo waited",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 20000
+        },
+        "request_id": 2,
+        "shell_classified": true,
+        "title": "sleep 12; echo waited",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"sleep 12; echo waited\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 20000\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command_line": "sleep 12; echo waited",
+          "working_dir": "<workspace>"
+        },
+        "title": "sleep 12; echo waited",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"command_line\": \"sleep 12; echo waited\",\n  \"working_dir\": \"<workspace>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "sleep 12; echo waited"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      30,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "command_line": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+          "working_dir": "<workspace>"
+        },
+        "title": "echo run >> <workspace>/counter.txt; sleep 8; echo done",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"command_line\": \"echo run >> <workspace>/counter.txt; sleep 8; echo done\",\n  \"working_dir\": \"<workspace>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo run >> <workspace>/counter.txt; sleep 8; echo done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_final": true,
+        "tool_output": "{\"commandLine\": \"echo run >> <workspace>/counter.txt; sleep 8; echo done\", \"workingDir\": \"<workspace>\", \"exitCode\": 0, \"exit_code\": 0, \"combinedOutput\": \"done\\r\\n\", \"formatted_output\": \"done\\r\\n\"}",
+        "tool_output_bytes": 196,
+        "tool_output_digest": "7bcff0aeae99518375328c08213baf668461aa100233c208280d0a991e968aea",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Scenario A finished."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Scenario A finished.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-3",
+        "tool_final": true,
+        "tool_output": "{\"commandLine\": \"sleep 12; echo waited\", \"workingDir\": \"<workspace>\", \"exitCode\": 0, \"exit_code\": 0, \"combinedOutput\": \"waited\\r\\n\", \"formatted_output\": \"waited\\r\\n\"}",
+        "tool_output_bytes": 166,
+        "tool_output_digest": "f6ea2d67943766cfd29c33a04b4545ed9c928d4f20bc99a108bef2c5a24c33a1",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Scenario A finished."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Scenario A finished.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      50,
+      25,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "echo plain >> <workspace>/plain.txt; echo plain-done",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 10000
+        },
+        "title": "echo plain >> <workspace>/plain.txt; echo plain-done",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"CommandLine\": \"echo plain >> <workspace>/plain.txt; echo plain-done\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 10000\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo plain >> <workspace>/plain.txt; echo plain-done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always (risky)"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "echo plain >> <workspace>/plain.txt; echo plain-done",
+          "Cwd": "<workspace>",
+          "WaitMsBeforeAsync": 10000
+        },
+        "request_id": 3,
+        "shell_classified": true,
+        "title": "echo plain >> <workspace>/plain.txt; echo plain-done",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"CommandLine\": \"echo plain >> <workspace>/plain.txt; echo plain-done\",\n  \"Cwd\": \"<workspace>\",\n  \"WaitMsBeforeAsync\": 10000\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command_line": "echo plain >> <workspace>/plain.txt; echo plain-done",
+          "working_dir": "<workspace>"
+        },
+        "title": "echo plain >> <workspace>/plain.txt; echo plain-done",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"command_line\": \"echo plain >> <workspace>/plain.txt; echo plain-done\",\n  \"working_dir\": \"<workspace>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "echo plain >> <workspace>/plain.txt; echo plain-done"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-4",
+        "tool_final": true,
+        "tool_output": "{\"commandLine\": \"echo plain >> <workspace>/plain.txt; echo plain-done\", \"workingDir\": \"<workspace>\", \"exitCode\": 0, \"exit_code\": 0, \"combinedOutput\": \"plain-done\\r\\n\", \"formatted_output\": \"plain-done\\r\\n\"}",
+        "tool_output_bytes": 205,
+        "tool_output_digest": "4bc12acd3cb941fe39cfc774e08061ccd16ec5c42a47e38ae1b02702caa37c66",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Scenario P finished."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Scenario P finished.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      15,
+      100000
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 5,
+    "prompt_tokens": [
+      20,
+      10,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

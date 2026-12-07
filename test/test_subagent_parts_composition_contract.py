@@ -581,6 +581,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "async method",
         "(self, info: 'SubagentInfo', session_key: 'str', runtime: \"'AcpRuntime'\", handle: 'Any') -> \"'LLMProvider'\"",
     ),
+    "_cancel_digest_hold_timers": ("method", "(self) -> 'None'"),
     "_cancel_task_intentionally": (
         "method",
         "(self, task: \"'asyncio.Task | asyncio.TimerHandle'\", info: \"'SubagentInfo | None'\" = None, *, reason: 'str') -> 'None'",
@@ -867,6 +868,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "method",
         "(self, cfg: 'KiroCrewConfig', *, max_concurrent: 'int | None' = None) -> 'None'",
     ),
+    "arm_digest_hold_deadline": ("method", "(self, info: 'SubagentInfo') -> 'None'"),
     "arm_report_in_flight": ("method", "(self, info: 'SubagentInfo') -> 'None'"),
     "batch_members_pending": ("method", "(self, batch_id: 'str') -> 'bool'"),
     "batch_members_pending_async": ("async method", "(self, batch_id: 'str') -> 'bool'"),

@@ -23,7 +23,6 @@ from kiro_crew.crew_log.entry_types import (
     OBJECTS_FOLD_NAME,
     PANEL_ENTRY_TYPE,
     PANEL_FOLD_NAME,
-    RADAR_ENTRY_TYPE,
     WAITING_ENTRY_TYPE,
     WAITING_FOLD_NAME,
     WORK_CHARGE_ENTRY_TYPE,
@@ -110,7 +109,6 @@ from kiro_crew.crew_log.projection_otel_usage import (
     _otel_usage_start,
     _otel_usage_step,
 )
-from kiro_crew.crew_log.projection_radar import _radar_render, _radar_start, _radar_step
 from kiro_crew.crew_log.projection_side_panel import (
     TIMELINE_TYPES,
     _approvals_render,
@@ -335,23 +333,6 @@ def _subagents_copy(state: dict[str, Any]) -> dict[str, Any]:
     return grown
 
 
-def _radar_copy(state: dict[str, Any]) -> dict[str, Any]:
-    """An item's fields and its ``tried`` list are edited in place; so is each
-    ``phase_lines`` list. ``events``, ``skips`` and ``last_update`` gain and lose rows,
-    and a row in any of them is never edited. ``ci_state`` and ``labels_applied`` are
-    replaced whole, so they stay shared.
-    """
-    grown = dict(state)
-    grown["items"] = {
-        key: {**item, "tried": list(item["tried"])} for key, item in state["items"].items()
-    }
-    grown["phase_lines"] = {key: list(rows) for key, rows in state["phase_lines"].items()}
-    grown["events"] = list(state["events"])
-    grown["skips"] = dict(state["skips"])
-    grown["last_update"] = dict(state["last_update"])
-    return grown
-
-
 def _panel_copy(state: dict[str, Any]) -> dict[str, Any]:
     """An owner's fields and its ``history`` list are edited in place; ``data`` is
     replaced whole and a history row is never edited."""
@@ -411,32 +392,6 @@ def _ledger_rows(state: Mapping[str, Any]) -> int:
         _rows_in(state.get("tried"))
         + _rows_in(state.get("events"))
         + _rows_in(state.get("artifacts"))
-    )
-
-
-def _radar_rows(state: Mapping[str, Any]) -> int:
-    """``radar``: the widest, and the one with TWO nested containers.
-
-    Each item keeps its own ``tried`` list (:data:`RADAR_TRIED_LIMIT`) and ``phase_lines``
-    holds one list per item (:data:`RADAR_PHASE_LINE_LIMIT`), so the cap-state is
-    500 x 100 plus 500 x 200 rows -- about 156,500 in total, where the items and skips
-    alone are 5,500. Counting only the top level would under-charge a full cell by 28x.
-    """
-    items = state.get("items")
-    rows = _rows_in(items)
-    if isinstance(items, dict):
-        for item in items.values():
-            if isinstance(item, Mapping):
-                rows += _rows_in(item.get("tried"))
-    phase_lines = state.get("phase_lines")
-    if isinstance(phase_lines, dict):
-        for lines in phase_lines.values():
-            rows += _rows_in(lines)
-    return (
-        rows
-        + _rows_in(state.get("skips"))
-        + _rows_in(state.get("events"))
-        + _rows_in(state.get("last_update"))
     )
 
 
@@ -657,10 +612,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
     # a ``copy_state``: the deep-copy fallback cost one copy of every retained row per
     # folded entry, which a resumed tail paid once per entry.
     #
-    # ALL FOUR ARE EAGER, which is the default and so is written nowhere below. Each is
+    # ALL THREE ARE EAGER, which is the default and so is written nowhere below. Each is
     # read by a loop that wakes on a timer and each wakes the worker for one entry type
     # in a log that is otherwise message bodies, so the read it serves is a memo lookup
-    # rather than a walk of every unit the slot ran under. What their four warm cells
+    # rather than a walk of every unit the slot ran under. What their three warm cells
     # cost resident is bounded by the slot fold cache budget
     # (``projection_budget.DEFAULT_SLOT_FOLD_CACHE_BYTES``), not by this table.
     "ledger": _Fold(
@@ -671,15 +626,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({LEDGER_ENTRY_TYPE}),
         copy_state=_ledger_copy,
         count_rows=_ledger_rows,
-    ),
-    "radar": _Fold(
-        "radar",
-        _radar_start,
-        _radar_step,
-        _radar_render,
-        affects=frozenset({RADAR_ENTRY_TYPE}),
-        copy_state=_radar_copy,
-        count_rows=_radar_rows,
+        # One past the base. A slot's warm ledger cell applies the ledger carry of the
+        # spelling its join leads with inside that spelling's units
+        # (``projection_slot_memo._leading_run``), so a savepoint folded without that
+        # rule describes another state and retires cold.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
     ),
     "work": _Fold(
         "work",
@@ -715,7 +666,7 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_panel_copy,
         count_rows=_panel_rows,
     ),
-    # The two dashboard folds, EAGER like their four siblings and for the same
+    # The two dashboard folds, EAGER like their three siblings and for the same
     # reason: each answers one entry type in a log that is otherwise message bodies,
     # so the read they serve is a memo lookup rather than a walk of every unit the
     # slot ran under. That matters more here than anywhere else in this table --

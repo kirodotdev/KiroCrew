@@ -98,6 +98,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         acp_error_needs_sign_in,
         connection_recovery_open,
         connection_retry_delay,
+        credential_give_up_detail,
         credential_give_up_text,
         is_context_overflow_error,
         is_prompt_busy,
@@ -343,6 +344,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_exfiltration_urls,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        would_deny,
     )
     from kiro_crew.security.mcp_body_fields import (  # noqa: F401
         body_field_keys,

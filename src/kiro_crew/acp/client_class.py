@@ -389,6 +389,13 @@ class AcpClient:
         # of denied calls, which must never reach ``completed``.
         self._pi_gate_request_tool: dict[str, str] = {}
         self._pi_gate_denied_ids: set[str] = set()
+        # Google Antigravity's asked new-file prompts (prompt id -> path) and the
+        # step each one vouches for (step id -> prompt id); acp.antigravity_new_file_ask.
+        self._antigravity_new_file_prompts: dict[str, str] = {}
+        self._antigravity_new_file_steps: dict[str, str] = {}
+        # Google Antigravity only: allowed toolCallIds it reported ``failed`` while
+        # the call may still be running; each vouches for one later ``completed``.
+        self._pi_gate_flushed_ids: set[str] = set()
         self._session_key = session_key
         # Set by ``runtime_ownership.acquire_session_lease`` once the gateway
         # registers this client's session: the one tenant of its own process,

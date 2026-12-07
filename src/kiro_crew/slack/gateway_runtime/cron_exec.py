@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         CronJob,
         CronQueueTimeout,
         CronStoreBusy,
+        CronStoreMigrationError,
         CronStoreUnreadable,
         CronVetOverran,
         GatewayOrchestrator,
@@ -237,7 +238,12 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
-            job.record_failure()
+            if not result.get("shell_refusal_cached"):
+                # A shell refusal from a probe failure this job already counted
+                # is not counted again: each job counts each failure once, so a
+                # job firing faster than the retry interval reaches the
+                # re-probe unpaused.
+                job.record_failure()
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",
@@ -580,7 +586,7 @@ async def _deliver_script_result(
                 source="cron",
                 one_shot_path="cron_gateway",
             )
-        except (CronStoreBusy, CronStoreUnreadable):
+        except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError):
             # No caller to retry this fire-and-forget removal, so hand
             # it to the service's deferred-removal queue: the job is
             # disabled in memory immediately (can't re-fire) and the

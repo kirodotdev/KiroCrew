@@ -688,9 +688,18 @@ class TestAnchorExists:
         )
         assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == set()
 
-    def test_judges_only_links_written_under_docs(self, tree: Path) -> None:
+    def test_judges_links_written_outside_docs(self, tree: Path) -> None:
         _write(tree, "src/kiro_crew/docs/README.md", "# Packaged\n\n[x](#gone)\n")
-        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == set()
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {"#gone"}
+
+    @pytest.mark.parametrize("entry", ["AGENTS.md", "website/AGENTS.md", "CONTRIBUTING.md"])
+    def test_judges_a_section_link_in_an_entry_point(self, tree: Path, entry: str) -> None:
+        _write(tree, "docs/ok.md", "# Ok\n\n## Real\n")
+        prefix = "../" if "/" in entry else ""
+        _write(
+            tree, entry, f"# Rules\n\n[a]({prefix}docs/ok.md#real) [b]({prefix}docs/ok.md#gone)\n"
+        )
+        assert _tokens(tree, gate.CHECK_ANCHOR_EXISTS) == {f"{prefix}docs/ok.md#gone"}
 
     def test_a_link_from_docs_into_another_tree_is_judged(self, tree: Path) -> None:
         _write(tree, "src/kiro_crew/docs/README.md", "# Packaged\n\n## Setup\n")

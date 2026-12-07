@@ -57,6 +57,9 @@ from typing import Any, NamedTuple
 from kiro_crew import (
     _sqlite_compat,
     memory_edit,
+)
+from kiro_crew import memory_recall_notebook as notebook_mod
+from kiro_crew import (
     memory_record_facets,
     memory_record_meaning,
 )
@@ -96,6 +99,13 @@ NOTE_CLOSEST = "These rows hold the most of its words, most first; the first hol
 NOTE_ABSENT_WORDS = "Words no stored memory holds: {}"
 NOTE_ABSENT_WORDS_HIDDEN = "Some words of the query that no stored memory holds are not shown here."
 NOTE_NO_MEANING = "No stored memory is close in meaning to the query."
+#: Lines for a session whose memory is database rows and a notebook.
+NOTE_NO_ROW_WORDS = "No stored database row holds every word of the query."
+NOTE_NO_ROW_MEANING = "No stored database row is close in meaning to the query."
+NOTE_NOTEBOOK_NO_VECTORS = "The notebook has no meaning vectors and was not compared."
+NOTE_NOTEBOOK_NO_KEYS = "The notebook has no keys, so only database rows were listed."
+NOTE_NOTEBOOK_BLOCK = "Notebook entries, not database rows:"
+NOTE_MORE_NOTEBOOK = "More notebook entries match; ask a narrower question to see others."
 NOTE_UNSCORED = "{} stored memories have no meaning vector yet and were not compared."
 NOTE_NOT_MENTIONED = "No stored memory mentions {}"
 NOTE_NOT_MENTIONED_HIDDEN = (
@@ -664,7 +674,19 @@ def meaning_rows(
     return listed, more, unscored
 
 
-def exact_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, list[str], int]:
+def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
+    """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
+    names none), and how many past ``MAX_IDENTIFIERS`` were left out."""
+    identifiers = identifier_tokens(query)
+    if not identifiers:
+        phrase = memory_edit._normalized(query.strip())
+        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
+    return identifiers[:MAX_IDENTIFIERS], max(0, len(identifiers) - MAX_IDENTIFIERS)
+
+
+def exact_rows(
+    rows: Iterable[dict], query: str, held_elsewhere: Iterable[str] = ()
+) -> tuple[list[dict], bool, list[str], int]:
     """Rows holding an identifier in *query* (or the whole query as a phrase), newest first.
 
     A PR or issue number is also an ordinary number, so the rows that spell it as a
@@ -672,15 +694,11 @@ def exact_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, list
     spells it never decides whether the identifier is reported missing.
 
     Returns the rows, whether more were found, the identifiers no row holds, and how
-    many identifiers past ``MAX_IDENTIFIERS`` were not looked for.
+    many identifiers past ``MAX_IDENTIFIERS`` were not looked for. *held_elsewhere* are
+    needles another part of the memory (the notebook) holds: they are not missing.
     """
-    identifiers = identifier_tokens(query)
-    if not identifiers:
-        phrase = memory_edit._normalized(query.strip())
-        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
-    skipped = max(0, len(identifiers) - MAX_IDENTIFIERS)
-    identifiers = identifiers[:MAX_IDENTIFIERS]
-    held: set[str] = set()
+    identifiers, skipped = exact_identifiers(query)
+    held: set[str] = set(held_elsewhere)
 
     def holding() -> Iterator[tuple[tuple[bool, bool, int, str, str], dict]]:
         for row in rows:
@@ -776,6 +794,15 @@ def _row_text(row: dict, redact: Callable[[str], str]) -> str:
     return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
 
 
+def _entry_text(entry: notebook_mod.Entry, redact: Callable[[str], str]) -> str:
+    """One listed notebook entry, shaped and redacted like :func:`_row_text`: a head line
+    naming its file and time, the text indented under it, redacted whole and then cut."""
+    head = f"[notebook:{entry.source}]" + (f" recorded {entry.when}" if entry.when else "")
+    head = " ".join(redact(head).splitlines())
+    body = cut_text(redact(entry.text))
+    return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
+
+
 def render(
     mode: str,
     rows: list[dict],
@@ -784,6 +811,8 @@ def render(
     notes: list[str],
     redact: Callable[[str], str],
     more_note: Callable[[int], str] | None = None,
+    notebook: list[notebook_mod.Entry] | None = None,
+    notebook_more: bool = False,
 ) -> dict:
     """The model-facing reply: header, notes, rows, footer.
 
@@ -792,25 +821,35 @@ def render(
     so the reply carries one opener and one closer: the genuine ones.
 
     When rows were left out, the reply ends with ``more_note(count)`` for the
-    ``count`` rows it shows, or ``NOTE_MORE`` without one.
+    ``count`` rows it shows, or ``NOTE_MORE`` without one. *notebook* entries are listed
+    in their own block under the rows, and are the first to be dropped to fit; ``ids``
+    names rows only.
     """
     from kiro_crew.context_assembly.markers import neutralize_memory_frame
 
     lines = [neutralize_memory_frame(redact(note)) for note in notes]
     blocks = [neutralize_memory_frame(_row_text(row, redact)) for row in rows]
-    shown = list(rows)
+    entry_blocks = [neutralize_memory_frame(_entry_text(e, redact)) for e in notebook or ()]
 
     def text(count: int) -> str:
+        # *count* items of the rows followed by the notebook entries.
+        shown_rows = min(count, len(blocks))
+        listed = entry_blocks[: count - shown_rows]
         tail = []
-        if count < len(blocks) or more:
-            line = more_note(count) if more_note else NOTE_MORE
+        if shown_rows < len(blocks) or more:
+            line = more_note(shown_rows) if more_note else NOTE_MORE
             tail.append(neutralize_memory_frame(redact(line)))
-        return "\n\n".join([_HEADER, f"mode={mode}", *lines, *blocks[:count], *tail, _FOOTER])
+        block = [NOTE_NOTEBOOK_BLOCK, *listed] if listed else []
+        if len(listed) < len(entry_blocks) or notebook_more:
+            block.append(NOTE_MORE_NOTEBOOK)
+        return "\n\n".join(
+            [_HEADER, f"mode={mode}", *lines, *blocks[:shown_rows], *tail, *block, _FOOTER]
+        )
 
-    count = len(blocks)
+    count = len(blocks) + len(entry_blocks)
     while count and len(text(count).encode("utf-8")) > REPLY_BYTES:
         count -= 1
-    shown = shown[:count]
+    shown = list(rows)[: min(count, len(blocks))]
     return {"mode": mode, "context": text(count), "ids": [redact(_ref(row)) for row in shown]}
 
 
@@ -895,8 +934,16 @@ def run(
     query: str,
     project_dir: str | Path | None,
     redact: Callable[[str], str],
+    notebook_documents: Callable[[], Iterable[tuple[str, str]]] | None = None,
 ) -> dict:
-    """Answer one recall request in *mode* (anything but ``auto``)."""
+    """Answer one recall request in *mode* (anything but ``auto``).
+
+    *notebook_documents* opens the ``(path, content)`` documents of the session's
+    notebook when it has one beside its rows (a session with no Bot). ``words``,
+    ``exact`` and ``latest`` then read it too, one document at a time on this thread, so
+    a "none" is said only after both parts were read; ``browse`` and ``meaning`` say
+    what they did not read. ``None`` is a store whose rows are all of it.
+    """
     query = query.strip()
     longest = MAX_NEEDLE if mode == "browse" else 2000
     if not MIN_NEEDLE <= len(query) <= longest:
@@ -922,6 +969,15 @@ def run(
     notes: list[str] = []
     echo = QueryEcho(query, redact)
     more_note: Callable[[int], str] | None = None
+    check = _deadline_check()
+    book = notebook_documents is not None
+
+    def notebook() -> Iterator[notebook_mod.Entry]:
+        assert notebook_documents is not None
+        return notebook_mod.entries(notebook_documents(), check)
+
+    listed: list[notebook_mod.Entry] = []
+    listed_more = False
     with (
         _reading(store) as snapshot,
         contextlib.closing(visible_rows(snapshot, project_dir)) as visible,
@@ -930,8 +986,14 @@ def run(
             found = words_rows(visible, query)
             rows, more, held, wanted, absent = found[:5]
             more_note = _words_more_note(found, echo)
+            if book:
+                listed, listed_more, in_notebook = notebook_mod.holding_words(
+                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                )
+                # A word the notebook holds is not one that no stored memory holds.
+                absent = [w for w in absent if w not in in_notebook]
             if held < wanted:
-                notes.append(NOTE_NO_WORDS)
+                notes.append(NOTE_NO_ROW_WORDS if listed else NOTE_NO_WORDS)
                 # Rows that mention an identifier are not ordered by the words they hold.
                 if rows and not found.named:
                     notes.append(NOTE_CLOSEST.format(held, wanted))
@@ -946,9 +1008,17 @@ def run(
             if unscored:
                 notes.append(NOTE_UNSCORED.format(unscored))
             elif not rows:
-                notes.append(NOTE_NO_MEANING)
+                notes.append(NOTE_NO_ROW_MEANING if book else NOTE_NO_MEANING)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_VECTORS)
         elif mode == "exact":
-            rows, more, missing, skipped = exact_rows(visible, query)
+            held_elsewhere: set[str] = set()
+            if book:
+                identifiers, _ = exact_identifiers(query)
+                listed, listed_more, held_elsewhere = notebook_mod.holding_identifiers(
+                    notebook(), identifiers, ROW_LIMIT
+                )
+            rows, more, missing, skipped = exact_rows(visible, query, held_elsewhere)
             # One line for every identifier that cannot be shown, however many there are.
             notes.extend(
                 dict.fromkeys(
@@ -962,10 +1032,25 @@ def run(
             rows, more = latest_rows(visible, query)
             more_note = _older_left_out
             notes.append(NOTE_LATEST)
-            if not rows:
+            if book:
+                listed, listed_more, _ = notebook_mod.holding_words(
+                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                )
+            if not rows and not listed:
                 notes.append(NOTE_NO_WORDS)
         else:
             rows, more = browse_rows(visible, query)
             if not rows:
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
-    return render(mode, rows, more=more, notes=notes, redact=redact, more_note=more_note)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_KEYS)
+    return render(
+        mode,
+        rows,
+        more=more,
+        notes=notes,
+        redact=redact,
+        more_note=more_note,
+        notebook=listed,
+        notebook_more=listed_more,
+    )

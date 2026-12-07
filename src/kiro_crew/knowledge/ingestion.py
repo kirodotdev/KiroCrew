@@ -543,6 +543,15 @@ class IngestionPipeline:
                 "items_processed, created_at, updated_at) "
                 f"VALUES (?, ?, '{DUPLICATE_JOB_STATUS}', 0, 0, ?, ?)",
                 (job_id, source_id, now, now))
+            if source_id:
+                # An upload stamps its row 'syncing' before the ingest and leaves the
+                # terminal write to the pipeline; a refused ingest is the one end that
+                # writes none. Compare-and-set, so a pause or an error stays.
+                # shortcut: a row whose best-effort 'syncing' stamp failed still reads
+                # 'pending' and is not moved; widen only if that stamp starts failing.
+                self.store.db.execute(
+                    "UPDATE sources SET sync_status = 'synced', last_synced = ? "
+                    "WHERE id = ? AND sync_status = 'syncing'", (now, source_id))
             # The caller's terminal state row, written INSIDE this transaction.
             # After the COMMIT is too late: the row may not exist yet (a first-time
             # aggregate document), and a `delete_source_cascade` landing in the gap
@@ -1537,15 +1546,14 @@ class IngestionPipeline:
                                     source_id)
                 else:
                     self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
-                if hash_keyed_source:
-                    # Restore the hash a failed attempt forgot, or every repeat
-                    # drop re-ingests; a key delta, as in _ingest_file_body.
-                    self.store.merge_source_properties(
-                        source_id, set_keys={'content_hash': content_hash},
-                        sync_status='synced', last_synced=now)
-                else:
-                    self.store.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (source_id,))
-                    self.store.update_source(source_id, last_synced=now)
+                # A hash-keyed text restores the hash a failed attempt forgot,
+                # or every repeat drop re-ingests; a key delta, as in
+                # _ingest_file_body. The store's take also keeps a pause
+                # clicked during this ingest.
+                self.store.merge_source_properties(
+                    source_id,
+                    set_keys={'content_hash': content_hash} if hash_keyed_source else None,
+                    sync_status='synced', last_synced=now)
             elif processed < total:
                 # Partial failure: remove only items created during THIS call so we
                 # never delete another item group sharing this source_id. Taken

@@ -852,6 +852,22 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     "moving, not because of a new problem -- act on that verdict yourself, "
                     "or start a new watch if you expect it to change."
                 )
+            elif reason == "provider_setup" and (
+                cli := {
+                    "github_pull_request": ("gh", "gh auth login"),
+                    "gitlab_merge_request": ("glab", "glab auth login"),
+                }.get(monitor.kind)
+            ):
+                # These kinds read their provider only through this CLI, so a setup
+                # stop names it and the step before Restart. Same words as the
+                # panel's `provider_setup_hint`.
+                title = "Pull request monitor stopped on a terminal blocker"
+                body = (
+                    f"Kiro Crew could not find or run the {cli[0]} command-line tool on "
+                    "this computer, or does not trust the copy it found. Install it or "
+                    f"check where it is installed, sign in with `{cli[1]}`, then restart "
+                    "the monitor."
+                )
             else:
                 title = "Pull request monitor stopped on a terminal blocker"
                 body = {

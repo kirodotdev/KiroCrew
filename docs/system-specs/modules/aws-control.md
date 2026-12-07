@@ -168,6 +168,17 @@ still the account a confirmation applies to; a grant recorded for one account
 and used under another fails closed in `aws_consent.is_granted`, and the gate's
 own row names the account it would bill so the mismatch is visible.
 
+The page's consent card calls core's `/api/aws/consent` itself (`api.awsConsent`:
+`GET`, `POST` and `DELETE` on the one path) with the owner's session, and the handler
+serves only the owner (`_deny_non_owner`). The wheel copy declares that path by its
+exact entry, `=/api/aws/consent`, so the app repository's page, which calls it through
+the App Kit scoped client, adopts with no widening (`app-kit-platform.md` § 33,
+"Permission parity of the wheel copies"). The entry gives the app's backend token no
+reach: the handler refuses every app token. The route serves every gated service, and
+an entry cannot name a query value, so the card asks only for `s3` and `ce`, as this
+page does; the repository's card sends nothing for any other service. `test/test_aws_control_permission_parity.py`
+pins the entry, its undeclared neighbours and that refusal.
+
 Registration is reversible from the same surface. `POST /profiles/unregister`
 drops the named profiles from the registry and nothing else: it never reaches
 `deploy.profiles.create_aws_profile` (the module's one `aws configure` writer)

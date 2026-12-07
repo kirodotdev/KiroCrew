@@ -217,6 +217,11 @@ interval, and it still delivers there, which also bounds a stall the probe's
 rate limit folded forward without waking. A new worker report keeps the
 shipped floor. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
+One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
+in one wake body; the rest stay uncharged, and the next ticks name them in order.
+A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
+then is bounded, like a stall the rate limit folded forward, by the delivered
+quiet-floor turn.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
@@ -323,6 +328,8 @@ item ids and statuses, the same text `irq` may already persist outside the store
 gated read path. `AutoNudgeService.notify_turn_complete` brings the busy-retry
 forward to `delay=0` on turn end instead of waiting for the loop deadline, and the
 per-loop wake text is held in `_pending_monitor_wake`, a `dict` keyed by loop id.
+A report pulled forward while a wake is still owed adds its briefs to that text
+rather than replacing it, so the delivered wake names each item that moved.
 
 The steered wake keeps the ROW the fire writes. `steer_into_running_turn` takes the
 loop's `nudge_meta` (`{"cycle", "loop_id"}`) and persists the steer as a `nudge` row
@@ -434,6 +441,21 @@ stored one and is not re-checked. API creation caps the shipped runtime default
 to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
+
+`monitoring.require_system_cli` (boolean, default `false`) decides which `gh`,
+`glab` and `az` a monitor may run (`_RELAXABLE_MONITOR_CLIS`, the three the maintainer's
+decision names); every other monitor CLI keeps the strict rule. It feeds the one decision
+`monitoring.provider_cli.monitors_require_system_cli`, which
+`resolve_provider_cli` and `resolve_monitor_gh` (the GitHub pull
+request and workflow-run providers, and the prompt loop's pull request fetcher
+`probes/gh_pr.py`) both read on every `gh`, `glab` or `az` probe. A `monitoring` section that is not an
+object is kept as degraded (`config/validation.py` `_FAIL_CLOSED_PATHS`) and
+answers on. Off, a monitor runs
+the binary the gateway user could run in a terminal; on, or with
+`KIROCREW_PROVIDER_BIN_STRICT=1`, only a root-owned, symlink-free one. It has no
+Settings control: `kirocrew config set monitoring.require_system_cli true` sets it
+(a hand edit of `config.json` waits for the owner's review like any other), and the
+Advanced page shows it read-only. The rule and its accepted risk are in [security](security.md).
 
 `monitoring.budget_notice_pct` (0, the default, is off; 1 to 99 turns it on, and
 any other value reads as 0 through `coerce_budget_notice_pct`) lets a structured
@@ -967,7 +989,23 @@ Extras never end the watch and never change the target's completion rule. One se
 of budgets bounds everything: the runtime budget measured from arming
 (`DEFAULT_MONITOR_RUNTIME_SECS`), the agent-turn and token budgets, and
 `max_provider_errors` as a lifetime limit of the watch (`MAX_MONITOR_PROVIDER_ERRORS`
-at most); there is no separate probe budget. The tool descriptions tell an agent
+at most); there is no separate probe budget. The runtime budget is awake time
+while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
+`keep_monitor_budget_awake` takes the watch's anchor when it is armed, and each
+`MonitorController.tick` of a running watch (through
+`align_monitor_budget_clock`) and each wake turn's completion first move the
+watch's `created_ts`, under the service lock, by the wall clock's gain over
+that awake time once the gain reaches a second, so every reader of
+`now - created_ts` sees awake time and `created_ts` reads as the budget's
+start rather than the arming time. A host suspend on Linux and macOS, or a
+wall-clock step either way, therefore neither spends the budget nor gives it
+back (`test_monitor_controller_suspend.py`), while on Windows, whose monotonic
+clock counts a suspend, a suspend is spent, as a prompt loop's is. The moved
+`created_ts` is stored with the watch's next write, which a probe makes, so a
+suspend a tick saw stays out of the budget across a restart; one no tick saw
+before a restart, such as a gateway stopped while the host slept, is read from
+the stored `created_ts` on the wall clock and spent, as a prompt loop's is. The
+tool descriptions tell an agent
 waiting on a slow extra to raise `max_runtime_secs` and, for a long wait,
 `max_provider_errors` in the same call, noting that a higher limit also slows
 retiring a mistyped extra. When the target's own rules stop the watch, open extras

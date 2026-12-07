@@ -22,6 +22,7 @@ from kiro_crew.atomic_write import fsync_dir, rename_with_retry
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.messaging.link import canonical_key, is_legacy_slack_key, legacy_key
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+from kiro_crew.platform_compat import remove_with_retry
 
 #: Moved code logs under the facade's own logger name.
 logger = logging.getLogger("kiro_crew.history")
@@ -467,15 +468,23 @@ def restore_staged_archive(moved: list[tuple[Path, Path]]) -> None:
             logger.warning("archive segment left aside at %s", staged, exc_info=True)
 
 
+#: Logged with a staged file a delete could not remove: nothing serves it any more.
+STAGED_PURGE_HINT = "Nothing reads it any more; remove it once that process lets go."
+
+
 def purge_staged_archive(moved: list[tuple[Path, Path]]) -> None:
     """Delete staged segments once their transcript is gone.
 
-    A segment that cannot be removed is an orphan for an operator: its name no
-    longer matches the segment glob, so it is never served as history.
+    Each unlink rides out a Windows sharing violation the way the staging rename
+    does, so a file a scanner holds for a moment is still removed.
+    A segment that still cannot be removed is an orphan for an operator: its staged
+    name does not match the segment glob, so it is never served as history.
     """
     for _original, staged in moved:
         try:
-            staged.unlink(missing_ok=True)
+            remove_with_retry(staged, retry_hint=STAGED_PURGE_HINT)
+        except FileNotFoundError:
+            continue
         except OSError:
             logger.warning("staged archive segment %s not removed", staged, exc_info=True)
 

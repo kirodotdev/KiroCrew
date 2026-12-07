@@ -32,9 +32,7 @@ from kiro_crew.testing.wait import async_wait_until
 # takes milliseconds, so this only names a hang.
 _LOST_RUN_SECS = 30.0
 
-# ---------------------------------------------------------------------------
 # ffmpeg discovery: bundled with desktop releases, with system fallback for source
-# ---------------------------------------------------------------------------
 
 # Floor for a plausible pinned ffmpeg payload. The minimal audio-only release
 # executables are 2-4 MB, so this sits well below the smallest of them: it is here

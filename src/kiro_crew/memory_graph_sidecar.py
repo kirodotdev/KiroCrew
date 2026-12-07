@@ -37,6 +37,15 @@ from kiro_crew.sqlite_uri import read_write_uri
 
 #: Ids per ``IN (...)`` lookup, under SQLite's variable limit on every build.
 _IN_CHUNK = 500
+
+#: Newest removals the layout file names (:meth:`LayoutSidecar.removed_since`).
+#: A page that last asked before the oldest of them reloads its whole picture.
+REMOVED_KEEP = 20_000
+
+#: Every row that left the layout (:meth:`LayoutSidecar.remove`), by the
+#: ``removals`` counter it moved to. Made by the first removal, so a file
+#: written before it gets it then.
+_REMOVED_TABLE = "CREATE TABLE IF NOT EXISTS removed (seq INTEGER PRIMARY KEY, id TEXT NOT NULL)"
 #: The signed 64-bit range SQLite binds an integer in.
 _SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
 
@@ -492,8 +501,22 @@ class LayoutSidecar:
                     # its text: the topic goes unnamed until the next build names it from
                     # the rows that are left. A band's name (id < 0) is fixed text.
                     db.execute("UPDATE clusters SET label = NULL WHERE id = ? AND id >= 0", row)
+                    # The page drops the row at once when it next asks what left
+                    # (removed_since), however its own tile reads are going.
+                    db.execute(_REMOVED_TABLE)
+                    _bump(db, "removals")
+                    db.execute(
+                        "INSERT INTO removed (seq, id) "
+                        "SELECT CAST(value AS INTEGER), ? FROM meta WHERE key = 'removals'",
+                        (rid,),
+                    )
                     removed += 1
                 if removed:
+                    db.execute(
+                        "DELETE FROM removed WHERE seq <= "
+                        "(SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'removals') - ?",
+                        (REMOVED_KEEP,),
+                    )
                     # Each forgotten row counts toward the rebuild that names topics again.
                     db.execute(
                         "UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = 'incr_count'",
@@ -501,6 +524,36 @@ class LayoutSidecar:
                     )
                     _bump(db, "content")
                 db.commit()
+            finally:
+                db.close()
+
+    def removed_since(self, since: int | None) -> tuple[str, int, list[str] | None]:
+        """``(built_at, removals, ids)`` read in one snapshot: the file's build,
+        its removals counter, and the ids that left the layout after *since*
+        (that counter as an earlier call returned it), oldest first.
+
+        *ids* is None when it cannot be told: *since* is None, ahead of the
+        counter, or older than the :data:`REMOVED_KEEP` newest removals the file
+        keeps. ``("", 0, None)`` with no usable file.
+        """
+        if self.meta() is None:
+            return "", 0, None
+        with self._lock:
+            db = self._connect()
+            try:
+                db.execute("BEGIN")
+                meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+                built_at = str(json.loads(meta.get("built_at", '""')))
+                removals = int(meta.get("removals", 0))
+                if since is None or since > removals or since < removals - REMOVED_KEEP:
+                    return built_at, removals, None
+                if since == removals:
+                    return built_at, removals, []
+                rows = db.execute(
+                    "SELECT id FROM removed WHERE seq > ? AND seq <= ? ORDER BY seq",
+                    (since, removals),
+                ).fetchall()
+                return built_at, removals, [r[0] for r in rows]
             finally:
                 db.close()
 

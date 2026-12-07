@@ -185,6 +185,7 @@ from kiro_crew.agent_parts.spec_prompts import (
     _CONDUCTOR_PATROL_REPLY,
     _CONDUCTOR_PROMPT_SECTIONS,
     _CONDUCTOR_SYSTEM_PROMPT,
+    _CONDUCTOR_THREAD_REPLY,
     _CONDUCTOR_WORK_LEDGER_PROTOCOL,
     _DASHBOARD_MANAGER_SYSTEM_PROMPT,
     _DEPENDENT_CALLS_RULE,
@@ -257,6 +258,7 @@ from kiro_crew.agent_parts.spec_unreadable import (
 )
 from kiro_crew.agent_parts.spec_upgrades import (
     _claim_propagated_model,
+    _global_agent_model,
     _hooks_sanitized_mtimes,
     _load_existing_config,
     _read_existing_spec,
@@ -414,6 +416,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _merge_kiro_hooks,
         _parse_hook_script_headers,
         _resolved_hook_command,
+        _spec_hook_script,
         _validate_hook_command,
         hook_documents_suppressed_commands,
         hook_documents_to_object_form,
@@ -1016,6 +1019,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_infer_hook_event",
         "_autoimport_kiro_hooks",
         "_merge_kiro_hooks",
+        "_spec_hook_script",
         "_apply_user_kiro_hooks",
         "is_unc_shape",
         "unc_probe_allowed",
@@ -1417,7 +1421,7 @@ def _refresh_dynamic_fields(
     # Imported lazily: config.loader imports this module, so a top-level import
     # would close the cycle. Warm by the time this runs (importing agent pulls
     # config.loader in), so the lookup costs nothing on the caller's thread.
-    from kiro_crew.config.loader import DEFAULT_MODEL, coerce_config_field, normalize_agent_model
+    from kiro_crew.config.loader import DEFAULT_MODEL
 
     # Default-model tracking: when the model is managed (not an explicit user
     # pick), re-sync it from the shipped defaults.json so a default bump reaches
@@ -1447,11 +1451,11 @@ def _refresh_dynamic_fields(
         shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
         config["model"] = shipped_model or DEFAULT_MODEL
 
-    # config.json agent.model is the user-facing authority (kirocrew config set
-    # agent.model). An explicit pick (not the "auto" sentinel) is propagated into
-    # the agent file so kiro-cli's --agent startup load matches it; otherwise the
-    # stale agent-file model shadows config.json and session/set_model loses the
-    # startup race. "auto" defers to managed/shipped resolution above.
+    # The global agent.model, config.local.json merged over config.json, is the
+    # user-facing authority. An explicit pick (not the "auto" sentinel) is
+    # propagated into the agent file so kiro-cli's --agent startup load matches it;
+    # otherwise the stale agent-file model shadows it and session/set_model loses
+    # the startup race. "auto" defers to managed/shipped resolution above.
     #
     # Read through normalize_agent_model, the resolver's own chokepoint for
     # hand-edited values: it collapses "auto", surrounding whitespace and any
@@ -1460,7 +1464,7 @@ def _refresh_dynamic_fields(
     # (` auto `, an int) from reaching a spec kiro-cli validates with
     # deny_unknown_fields — a spec it rejects wholesale, silently falling back to
     # the default agent.
-    mc_model = normalize_agent_model(coerce_config_field(mc_cfg, "agent", dict, {}).get("model"))
+    mc_model = _global_agent_model()
     if mc_model and not fork:
         config["model"] = mc_model
 

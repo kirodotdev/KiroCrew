@@ -444,8 +444,13 @@ def missing_agent_reason(agent: str, *, member: str = "") -> str:
     )
 
 
-def list_apps() -> list[dict[str, Any]]:
-    """Return metadata for all installed apps."""
+def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
+    """Return metadata for all installed apps.
+
+    ``grant_rows=False`` leaves out the per-family grant rows, for a caller that reads
+    only ``name``, ``enabled`` and ``manifest`` (the hook reconcile tick). The listing's
+    own record and manifest reads, the containment check and ``_approved_grants_row`` stay.
+    """
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
     from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
     from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
@@ -458,6 +463,7 @@ def list_apps() -> list[dict[str, Any]]:
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
     root = apps_dir()
@@ -514,28 +520,34 @@ def list_apps() -> list[dict[str, Any]]:
         app_info: dict[str, Any] = {
             **meta.to_row_dict(),
             **_approved_grants_row(entry.name),
-            **link_preview_grant_row(entry.name, manifest_data),
-            **message_action_grant_row(entry.name, manifest_data),
-            **link_open_grant_row(entry.name, manifest_data),
-            **composer_action_grant_row(entry.name, manifest_data),
-            **selection_action_grant_row(entry.name, manifest_data),
-            **worker_auto_approve_grant_row(entry.name, manifest_data),
-            **user_session_reach_grant_row(entry.name, manifest_data),
-            **desktop_capabilities_grant_row(entry.name, manifest_data),
-            **frame_sources_grant_row(entry.name, manifest_data),
-            **browser_sites_grant_row(entry.name, manifest_data),
-            **kiro_operations_grant_row(entry.name, manifest_data),
-            **members_grant_row(entry.name, manifest_data),
-            **unattended_grant_row(entry.name, manifest_data),
-            **agent_tools_grant_row(entry.name, manifest_data),
-            **github_cli_grant_row(entry.name, manifest_data),
-            **aws_cli_grant_row(entry.name, manifest_data),
-            **workflows_grant_row(entry.name, manifest_data),
-            **host_data_grant_row(entry.name, manifest_data),
-            **browser_grant_row(entry.name, manifest_data),
-            **browser_recipes_grant_row(entry.name, manifest_data),
-            "manifest": manifest_data,
         }
+        if grant_rows:
+            app_info.update(
+                {
+                    **link_preview_grant_row(entry.name, manifest_data),
+                    **message_action_grant_row(entry.name, manifest_data),
+                    **link_open_grant_row(entry.name, manifest_data),
+                    **composer_action_grant_row(entry.name, manifest_data),
+                    **selection_action_grant_row(entry.name, manifest_data),
+                    **worker_auto_approve_grant_row(entry.name, manifest_data),
+                    **user_session_reach_grant_row(entry.name, manifest_data),
+                    **desktop_capabilities_grant_row(entry.name, manifest_data),
+                    **frame_sources_grant_row(entry.name, manifest_data),
+                    **browser_sites_grant_row(entry.name, manifest_data),
+                    **kiro_operations_grant_row(entry.name, manifest_data),
+                    **members_grant_row(entry.name, manifest_data),
+                    **unattended_grant_row(entry.name, manifest_data),
+                    **slack_grant_row(entry.name, manifest_data),
+                    **agent_tools_grant_row(entry.name, manifest_data),
+                    **github_cli_grant_row(entry.name, manifest_data),
+                    **aws_cli_grant_row(entry.name, manifest_data),
+                    **workflows_grant_row(entry.name, manifest_data),
+                    **host_data_grant_row(entry.name, manifest_data),
+                    **browser_grant_row(entry.name, manifest_data),
+                    **browser_recipes_grant_row(entry.name, manifest_data),
+                }
+            )
+        app_info["manifest"] = manifest_data
         # Include migratedTo if non-empty
         if meta.migratedTo:
             app_info["migratedTo"] = meta.migratedTo
@@ -563,6 +575,7 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
     # The record's consent check and the row share one read of the manifest.
@@ -600,6 +613,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **kiro_operations_grant_row(name, manifest_data),
         **members_grant_row(name, manifest_data),
         **unattended_grant_row(name, manifest_data),
+        **slack_grant_row(name, manifest_data),
         **agent_tools_grant_row(name, manifest_data),
         **github_cli_grant_row(name, manifest_data),
         **aws_cli_grant_row(name, manifest_data),

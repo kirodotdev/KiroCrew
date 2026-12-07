@@ -380,6 +380,7 @@ def dispatch_hidden_turn(
     human_seen: bool,
     actor: str = "gateway",
     mirror_reply_only: bool = False,
+    sound_automation: bool | None = None,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -394,6 +395,11 @@ def dispatch_hidden_turn(
 
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
+
+    *sound_automation* is a server-only sound hint for runtime-authored turns such
+    as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
+    so unmarked ``gateway`` welcome and goal kickoffs chime. Callers pass True
+    only when the turn is known automation.
 
     Returns False, starting nothing, while a pause holds *slot*
     (``crew_pause.holds_slot``), or while the app is stopping
@@ -437,6 +443,7 @@ def dispatch_hidden_turn(
                 _text_injected=True,
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
+                _sound_automation=sound_automation,
             ),
         ),
     )

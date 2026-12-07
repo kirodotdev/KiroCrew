@@ -220,11 +220,19 @@ cancellation at either earlier await records no target permission decision.
 A cancelled delivery leaves the pre-RPC audience fence on the slot unpopped,
 which withholds that turn's cross-surface reply legs for its remainder:
 fail-closed, and the correct
-direction for a delivery whose authorization stopped being re-checkable. The
-bound's value tracks the per-target allowance the MCP client spends on the same
-call (`BROADCAST_TARGET_ALLOWANCE_SECS`), since a per-delivery ceiling above the
-client's per-target share would let a full audience expire the one HTTP request
-and discard the per-target report the verb exists to produce.
+direction for a delivery whose authorization stopped being re-checkable.
+
+A full audience of slow targets takes `MAX_BROADCAST_TARGETS` x
+`BROADCAST_TARGET_ALLOWANCE_SECS` (250 s), longer than kiro-cli lets one MCP tool
+call run (`KIRO_CLI_MCP_TIMEOUT_MS`, 120 s). A call cut off there returns no
+report, so its caller's retry would deliver to every target again. The backend
+therefore runs the fan-out inside `BROADCAST_DELIVERY_BUDGET_SECS` (that deadline
+less two `BROADCAST_RESPONSE_MARGIN_SECS`, both in `validation_parts.input_bounds`)
+and starts a target only while a whole per-target allowance is left in it. Each
+target it does not start gets a `broadcast_out_of_time` row with `not_sent: true`,
+saying nothing was handed to it and sending to it again is safe. The MCP tool waits
+for the budget plus one margin, and its reply names those targets so a retry goes
+to just them.
 
 `session_status` is read-only and is the roster half of the same picture. It
 answers a question no source can answer alone: live slots know what is RUNNING
@@ -303,9 +311,12 @@ contributed no rows. `history_omitted` counts transcript rows the scan itself
 dropped at its bound. The UNION's own cut is a third, separate fact with a third
 field: when the three sources together exceed `MAX_SESSION_STATUS_ROWS`,
 `roster_omitted` carries the exact number of rows dropped, and it is zero when the
-union was retained whole. The cut keeps the sessions open now ahead of the gone
-ones, each group in key order, so a closed, lost or unknown row is never kept in
-place of an open session. It must never be reported by degrading a source's
+union was retained whole. The cut keeps the sessions open now first, then the
+`lost` and `unknown` rows, then the `closed` ones, each group in key order, so a
+closed, lost or unknown row is never kept in place of an open session and a
+closed row is never kept in place of a lost or unknown one. The closed/lost fold
+runs over every tree-attested gone slot before the cut so the cut can rank on it.
+The cut must never be reported by degrading a source's
 quality instead — that blames a read which completed and, since no source omitted
 anything, reports nothing cut while rows are missing. The ownership fence applies to all rows and not merely to
 the verb: a history candidate is admitted only when its persisted `created_by`
@@ -2845,16 +2856,19 @@ a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would
 silently skip everything in between. The caller falls back to a tail read.
 
-A local `session_read_message` reply (not a `crew` read, which `run_crew_read`
-renders) is never torn by the tool-reply cut, which keeps the
+A `session_read_message` reply, local or `crew` (`run_crew_read` renders the crew one
+through the same helper), is never torn by the tool-reply cut, which keeps the
 first `MAX_RESPONSE_LEN` characters of the sanitized reply and so would drop the newest
 rows and the `Pass since=` line. `mcp_session_read_fit.fit_read_reply` measures the
 rendered reply after the same `sanitize_string` pass; when it passes the cut, rows are
 left out until it is under `MAX_READ_REPLY_CHARS` (`MAX_RESPONSE_LEN` less 10,000). A
 tail read leaves out its oldest rows and keeps its cursor; a `since` read leaves out its
 newest and its cursor resumes at the first one left out, so `total` past it tells the
-caller to read again at once. At least one row stays. A reply the cut keeps whole is
-unchanged, and the HTTP read itself always returns every row in its window.
+caller to read again at once. At least one row stays; a crew row carries no length cap
+(the local read caps each at `MAX_READ_CONTENT_CHARS`), so one that passes the cut alone
+is cut short to fit and ends `…[truncated]`. A crew tail read of a running session keeps
+its "no cursor" line. A reply the cut keeps whole is unchanged, and the HTTP read itself
+always returns every row in its window.
 
 `running` is what makes the loop terminable: `running: false` with an empty
 window means the target finished and went idle, which is different from "nothing

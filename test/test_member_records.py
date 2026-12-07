@@ -118,7 +118,7 @@ def test_the_leaf_is_masked_precreated_and_never_aliased() -> None:
 
 
 def test_the_spelled_names_match_their_owners() -> None:
-    from kiro_crew.apps import app_turn_transcripts, protected_app_ui
+    from kiro_crew.apps import app_slack_posts, app_turn_transcripts, protected_app_ui
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -139,6 +139,8 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_event_records.EVENTS_KIND,
         app_turn_transcripts.KIND,
         crew_api_idempotency.IDEMPOTENCY_KIND,
+        app_slack_posts.KIND,
+        members.SOUL_DIR_NAME,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

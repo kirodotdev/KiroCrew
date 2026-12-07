@@ -28,6 +28,7 @@ from aiohttp import web
 
 from kiro_crew import memory_edit
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
@@ -40,7 +41,7 @@ from kiro_crew.dashboard.handlers._shared import (
 # (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
 from kiro_crew.memory_graph_progress import share
-from kiro_crew.memory_record_facets import BOX_KINDS, FacetError, parse_box, record_ref
+from kiro_crew.memory_record_facets import BOX_IDS, BOX_KINDS, FacetError, parse_box, record_ref
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +55,22 @@ def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
 
     The revision is read before and after, so a rebuild adopted by another
     request mid-read is reported as :data:`LAYOUT_CHANGED`, never as either side.
+    Rows placed mid-read under the same build name the newer placement: every
+    other row kept its place. A read that names the revision it used (a box
+    count, which its hand-off reads under) keeps it.
     """
     before = graph.sidecar.revision()
     body = read()
     after = graph.sidecar.revision()
-    return {**body, "layout": before if before == after else LAYOUT_CHANGED}
+    same = before == after or (bool(before) and _build_of(before) == _build_of(after))
+    if not same:
+        return {**body, "layout": LAYOUT_CHANGED}
+    return {"layout": after, **body}
+
+
+def _build_of(revision: str) -> str:
+    """The build part of a layout revision (``built_at.positions``)."""
+    return revision.rsplit(".", 1)[0]
 
 
 #: This gateway process. A node page's label and record text come from code
@@ -74,15 +86,45 @@ def _nodes_revision(graph: Any) -> str:
     (:func:`kiro_crew.memory_graph_redact.exemptions`: its code and the installed
     context's two exemption sets). A redacted label and the salted ids depend on
     those, so a rule that masks more moves it and the browser asks again."""
-    exempt = hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4)
-    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{exempt.hexdigest()}"
+    return f"{graph.sidecar.nodes_revision()}.{_PROCESS}.{_exempt_digest()}"
+
+
+def _exempt_digest() -> str:
+    """A digest of the redaction chain's inputs besides the text: a change spells
+    the salted ids differently."""
+    return hashlib.blake2b(repr(graph_redact.exemptions()).encode(), digest_size=4).hexdigest()
+
+
+def _gone(graph: Any, since: str | None) -> dict:
+    """``gone_at``, the token a later overview names its removals from, and with
+    *since* (an earlier ``gone_at``) ``gone``: the page ids, spelled as the nodes
+    route spells them, of every row that left the layout after it, or None when
+    that cannot be told (another build, process or redaction set, a token older
+    than the kept removals, or one this route did not write). The page drops a
+    gone row from every cached picture at once and reloads on None."""
+    exempt = _exempt_digest()
+    parts = (since or "").rsplit(".", 3)
+    mine = len(parts) == 4 and parts[1].isdigit() and parts[2:] == [_PROCESS, exempt]
+    built_at, removals, raws = graph.sidecar.removed_since(int(parts[1]) if mine else None)
+    if mine and parts[0] != built_at:
+        raws = None
+    body: dict = {"gone_at": f"{built_at}.{removals}.{_PROCESS}.{exempt}"}
+    if since is not None:
+        salt = graph.sidecar.id_salt() if raws else b""
+        # Through this process's redaction memory only: a forgotten row files nothing.
+        body["gone"] = (
+            None
+            if raws is None
+            else [
+                _salted(r, s, salt)
+                for r, s in zip(raws, graph_redact.redact_many([(r, None) for r in raws]))
+            ]
+        )
+    return body
 
 
 #: A graph node kind -> the Memories list's record kind for the same row.
 _RECORD_KIND = {"episode": "episode", "fact": "fact", "lesson": "directive"}
-
-#: Most search matches one reply carries; ``total`` still counts all of them.
-SEARCH_CAP = 50_000
 
 
 def _redacted(text: str, cut: int | None = None) -> str:
@@ -176,18 +218,26 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
             {"status": status} if done is None else {"status": status, "progress": done, **state}
         )
 
+    since = request.query.get("gone_since")
+
     def read() -> dict:
+        # First, so a row that leaves while the rest is read is named next time.
+        gone = _gone(graph, since)
         clusters = graph.sidecar.clusters()
         for c in clusters:
             if c["label"] is not None:
                 c["label"] = _redact_memory_field(c["label"])
         # ``revision`` moves whenever a node page could differ, so the browser
-        # reads its memories again only when it does.
+        # reads its memories again only when it does. It is read before the
+        # summary: a row placed in between then shows as a newer revision at
+        # the next poll, instead of new-revision counters over the old bounds.
+        revision = _nodes_revision(graph)
         return {
             "status": STATUS_READY,
             "clusters": clusters,
             **graph.sidecar.summary(),
-            "revision": _nodes_revision(graph),
+            "revision": revision,
+            **gone,
         }
 
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
@@ -250,15 +300,6 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
     return response
 
 
-def _placed_matches(
-    graph: Any, scores: dict[str, float], kinds: list[str] | None
-) -> tuple[list[str], dict]:
-    """The laid-out matches of *scores*, best first, and where each one sits."""
-    ranked = sorted(scores, key=lambda i: -scores[i])
-    at = graph.sidecar.placed(ranked, kinds)
-    return [i for i in ranked if i in at], at
-
-
 async def api_memory_graph_search(request: web.Request) -> web.Response:
     """The list's word-search matches for ``q``, each with its place and cluster."""
     q = request.query.get("q", "")
@@ -277,18 +318,19 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
 
     def read() -> dict:
-        ranked, at = _placed_matches(graph, scores, kinds)
+        ranked, at = selection.placed_matches(graph, scores, kinds)
         matches = [
             {"id": i, "x": at[i][0], "y": at[i][1], "cluster": at[i][2], "score": scores[i]}
             for i in ranked
         ]
         # Only the id is text; the numbers and the cluster index carry none.
         salt = graph.sidecar.id_salt()
-        for m in matches[:SEARCH_CAP]:
+        # ``total`` still counts every match; one reply carries the first SEARCH_CAP.
+        for m in matches[: selection.SEARCH_CAP]:
             m["id"] = _graph_id(m["id"], salt)
         return {
             "status": STATUS_READY,
-            "matches": matches[:SEARCH_CAP],
+            "matches": matches[: selection.SEARCH_CAP],
             "total": len(matches),
             "meaning": meaning,
         }
@@ -310,13 +352,17 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
         return web.json_response({"status": status, "count": 0})
 
     def read() -> dict:
-        ids = graph.sidecar.ids_in_box(box, kinds)
-        if q:
-            scores = memory_edit.matching_scores(tier, {"q": q})[0]
-            # Only the matches the search reply carries are lit, so only those count.
-            lit = set(_placed_matches(graph, scores, kinds)[0][:SEARCH_CAP])
-            ids = [node_id for node_id in ids if node_id in lit]
-        return {"status": STATUS_READY, "count": len(ids)}
+        # The box as every other reader resolves it (``memory_edit._with_box``): the
+        # list it hands off to and a Copy of it take this same set.
+        filters = {
+            "box": list(box),
+            "box_layout": graph.sidecar.revision(),
+            "box_kinds": kinds or [],
+        }
+        ids = memory_edit._with_box(tier, filters, q)[BOX_IDS]
+        # The count names the revision it was counted at: its hand-off reads the
+        # box at exactly that one, and refuses it once a placement moved it.
+        return {"status": STATUS_READY, "count": len(ids), "layout": filters["box_layout"]}
 
     try:
         return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))

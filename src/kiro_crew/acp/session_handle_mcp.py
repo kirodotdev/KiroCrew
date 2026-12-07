@@ -1593,6 +1593,8 @@ def _apply_init_notification(self: AcpSessionHandle, msg: JsonRpcMessage, action
     self._note_mcp_sign_in_status(msg, offer=False)
     params = msg.params if isinstance(msg.params, dict) else {}
     if action == "update":
+        # KAS advertises its commands here, after the session/new answer.
+        self._note_kas_advertised_commands(msg)
         update = params.get("update") or {}
         if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
             cfg = update.get("configOptions")

@@ -41,19 +41,6 @@ logger = logging.getLogger("kiro_crew.acp.harness.kas")
 PROJECT_SPEC_HONOURED_KEYS = ("name", "description", "prompt", "tools", "excludedTools", "model")
 
 
-def _bot_owns_mate_file(agent: str) -> bool:
-    """Whether a live Bot is bound to its own ``mates/agents/<agent>.json``.
-
-    The registry rule the roster and the capability editor share
-    (``mate_capabilities.binding_is_mate``): a binding named *agent* whose
-    ``kiro_agent`` is *agent*. A file outlives its Bot's delete, so file
-    presence alone does not say a Bot owns it. Blocking (a config load).
-    """
-    from kiro_crew.mate_capabilities import binding_is_mate
-
-    return binding_is_mate(agent)
-
-
 def _crewmate_spec(
     mate_dir: Path, agent: str, *, read_from: list[Path] | None = None
 ) -> dict[str, Any]:
@@ -146,10 +133,10 @@ def resolve_projected_spec(
 
     Either way the servers a session runs are user-level, which is why the
     broker-overlay lookup stays unscoped for this host
-    (``agent_sdk.backends.overlay_project_scope``). Its hooks are user-level too,
-    except a project-only agent's own ``hooks``, kept when the folder's
-    project-hooks choice is on and *project_hooks* is true (below; Crew fires them
-    through ``agent_sdk.kas_project_hooks``).
+    (``agent_sdk.backends.overlay_project_scope``). Its hooks are the spec's own:
+    a user-level one's, a crewmate file's, or a project-only agent's, kept when
+    the folder's project-hooks choice is on and *project_hooks* is true (below).
+    Crew fires them (``agent_sdk.kas_project_hooks``).
 
     A project-only spec that exists but cannot be read raises
     :class:`KasAgentTranslationError`: there is no other spec of that name to run.
@@ -158,9 +145,10 @@ def resolve_projected_spec(
     what is missing rather than quote a failed file open.
 
     A name the user level does not declare resolves to a file in the crewmate
-    folder before the checkout only while a live Bot is bound to that file
-    (:func:`_bot_owns_mate_file`); a file no Bot owns yields to a checkout spec
-    of the same name.
+    folder before the checkout only while a live Bot is bound to that file; a
+    file no Bot owns yields to a checkout spec of the same name
+    (``agent_sdk.kas_project_hooks.kas_handed_mate_file``, the rule Crew reads
+    that file's ``hooks`` by too).
 
     *notices* gets one session-start line where this differs from kiro-cli, which
     runs a checkout's spec over the user's: when a user-level spec or a live
@@ -211,6 +199,9 @@ def resolve_projected_spec(
         if isinstance(project, dict):
             spec = _with_project_switch_offs(spec, project)
         return spec, agents_dir
+    # Deferred: agent_sdk imports this package at load time.
+    from kiro_crew.agent_sdk.kas_project_hooks import kas_handed_mate_file
+
     # Crewmate scope. A name the user level does NOT declare may be a crewmate's
     # own config in ``~/.kiro/mates/agents/`` (``rfc-mate-owned-agent-config``
     # §5.3): resolution reads this folder, the session agent picker does not, so
@@ -219,10 +210,11 @@ def resolve_projected_spec(
     # project checkout below) because the governance ceiling re-applies at
     # projection regardless. Its prompt anchors to the crewmate folder.
     mate_dir = paths_mod.mate_agents_dir()
-    mate_file = not kas_agents_mod.agent_spec_absent(mate_dir, agent)
-    if mate_file and _bot_owns_mate_file(agent):
+    if kas_handed_mate_file(agent, work_dir):
         # A live Bot's file is checked BEFORE the project scope, so a Bot id never
-        # resolves to a same-named spec a checkout happens to carry.
+        # resolves to a same-named spec a checkout happens to carry; a file no Bot
+        # is bound to (a deleted Bot's leftover) answers only a name the checkout
+        # does not declare, so it never replaces a folder agent.
         if notices is not None and work_dir and project_agent_spec(agent, work_dir)[0]:
             notices.append(
                 f"ℹ Agent {agent} is defined in this folder's .kiro/agents and is "
@@ -231,10 +223,6 @@ def resolve_projected_spec(
             )
         return _crewmate_spec(mate_dir, agent, read_from=read_from), mate_dir
     declared, project = project_agent_spec(agent, work_dir)
-    if mate_file and not declared:
-        # A file no Bot is bound to (a deleted Bot's leftover) answers only a name
-        # the checkout does not declare: it never replaces a folder agent.
-        return _crewmate_spec(mate_dir, agent, read_from=read_from), mate_dir
     # Every branch below hands its spec through ``merge_at_spawn``: the servers the
     # user approved for this template reach whichever spec KAS is given.
     from kiro_crew.template_mcp_additions import merge_at_spawn
@@ -304,14 +292,14 @@ def resolve_projected_spec(
             # are kept so the projection withholds auto-approval for what their
             # PreToolUse matchers cover (``kas_agents.pre_tool_hook_matchers``);
             # KAS itself never receives them (``kas_agents.UNSUPPORTED_SPEC_KEYS``),
-            # Crew fires them (``agent_sdk.spec_hooks._consented_kas_project_hooks``).
+            # Crew fires them (``agent_sdk.kas_project_hooks._consented_kas_project_hooks``).
             honoured = (*PROJECT_SPEC_HONOURED_KEYS, "hooks")
     dropped = sorted(k for k in project if k not in honoured and k != "systemPrompt")
     if dropped:
         logger.info(
             "agent %r: the project checkout's spec is not trusted to grant; ignored keys: %s",
             agent,
-            ", ".join(dropped),
+            ", ".join(map(repr, dropped)),
         )
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.

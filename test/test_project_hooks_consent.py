@@ -7,10 +7,12 @@ off; a same-name user agent still wins; ``mcpServers`` never come along.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +22,8 @@ import kiro_crew.project_hooks_consent as consent
 from kiro_crew import kiro_cli_workspace_trust as kct
 from kiro_crew.acp.harness.kas import resolve_projected_spec
 from kiro_crew.agent_sdk import spec_hooks
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE, ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 
 _HOOKS = {"preToolUse": [{"matcher": "*", "command": "echo checkout-hook"}]}
 
@@ -548,23 +552,43 @@ def test_a_writer_never_rewrites_an_unreadable_store(layout):
     assert store.read_text(encoding="utf-8") == "{not json"
 
 
-def test_only_a_live_bots_file_withholds_folder_hooks(layout, tmp_path, monkeypatch):
-    # A deleted Bot's leftover file yields to the folder agent, as the projection
-    # does (kas_spec_projection._bot_owns_mate_file); a live Bot's own file wins.
+@pytest.mark.parametrize(
+    ("backend", "live_bot", "folder", "project_hooks", "fired", "notice"),
+    [
+        # A live Bot's own file, on a cron turn that reads no folder agent's hooks.
+        (ACP_BACKEND_KAS, True, "checkout", False, [("echo bot", "project")], ""),
+        # A file no live Bot owns, in a folder that does not declare the name.
+        (ACP_BACKEND_KAS, False, "elsewhere", True, [("echo bot", "project")], ""),
+        # A file no live Bot owns yields to the folder agent and its consented hooks.
+        (ACP_BACKEND_KAS, False, "checkout", True, [("echo checkout-hook", "project")], "on"),
+        # Off KAS the user level alone answers, so a Bot's file fires nothing.
+        (ACP_BACKEND_GOOSE, True, "elsewhere", True, [], ""),
+    ],
+    ids=["live-bot-cron", "leftover-undeclared", "leftover-declared", "goose"],
+)
+def test_a_kas_session_fires_the_crewmate_file_it_is_handed(
+    layout, tmp_path, monkeypatch, backend, live_bot, folder, project_hooks, fired, notice
+):
+    # The crewmate file KAS is handed is the one Crew fires; a
+    # same-name user agent still wins: test_same_name_user_agent_still_wins.
     import kiro_crew.mate_capabilities as mate_caps
 
     _home, _user, checkout = layout
     consent.set_choice(checkout, True)
+    (tmp_path / "elsewhere").mkdir()
     (tmp_path / "mate-agents" / "proj.json").write_text(
-        json.dumps({"name": "proj", "prompt": "p", "hooks": {"stop": [{"command": "echo bot"}]}}),
+        json.dumps(
+            {"name": "proj", "prompt": "p", "hooks": {"preToolUse": [{"command": "echo bot"}]}}
+        ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: False)
-    assert _hooks(checkout) == {"hooks": _HOOKS}
-    assert spec_hooks.kas_project_hooks_state("proj", str(checkout)).state == "on"
-    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: member == "proj")
-    assert _hooks(checkout) == {}
-    assert spec_hooks.kas_project_hooks_state("proj", str(checkout)).state == ""
+    monkeypatch.setattr(mate_caps, "binding_is_mate", lambda member: live_bot and member == "proj")
+    monkeypatch.setattr(spec_hooks, "_user_hooks_dir", lambda: None)
+    provider = SimpleNamespace(capabilities=capabilities_for(backend), cwd=str(tmp_path / folder))
+    turn = asyncio.run(spec_hooks.turn_spec_hooks(provider, "proj", project_hooks=project_hooks))
+    assert [(h.command, h.spec_origin) for h in turn.hooks] == fired
+    assert not turn.unreadable
+    assert spec_hooks.kas_project_hooks_state("proj", provider.cwd).state == notice
 
 
 def test_same_name_user_agent_still_wins(layout):
@@ -843,6 +867,7 @@ def test_a_native_subagent_target_follows_the_sessions_cron_rule(monkeypatch, ke
         parent_servers=frozenset(),
         parent_declared={},
         session_hooks=(),
+        cover=[],
         forward_ssh_auth_sock=False,
     )
     assert seen == [expected]

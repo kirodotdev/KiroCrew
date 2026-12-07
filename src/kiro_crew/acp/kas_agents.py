@@ -563,19 +563,22 @@ def resolve_prompt(
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
     if _is_unsafe_prompt_path(path):
         raise KasAgentTranslationError(
-            f"agent {agent_id!r} prompt path {path} is not an allowed location; refusing to inline it"
+            f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
+            "refusing to inline it"
         )
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise KasPromptFileUnreadable(
-            f"agent {agent_id!r} prompt file {path} is unreadable: {exc}. Point the "
+            f"agent {agent_id!r} prompt file {str(path)!r} is unreadable: {exc}. Point the "
             f"spec's prompt at a readable file, delete the {agent_id!r} spec in "
             f"{agents_dir}, or choose another agent",
             path,
         ) from exc
     if not text.strip():
-        raise KasPromptFileUnreadable(f"agent {agent_id!r} prompt file {path} is empty", path)
+        raise KasPromptFileUnreadable(
+            f"agent {agent_id!r} prompt file {str(path)!r} is empty", path
+        )
     return text
 
 
@@ -1411,7 +1414,9 @@ def load_agent_spec(
     return raw
 
 
-def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ...]:
+def pre_tool_hook_matchers(
+    agent_id: str, spec: dict[str, Any], *, session_key: str = ""
+) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
     Three sources, all fired by Crew's permission path on KAS: the spec's own
@@ -1429,7 +1434,16 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
     Fails toward gating. A source that cannot be read answers ``("*",)``, which
     withholds every auto-approval, rather than an empty tuple that would let a call
     past a hook nobody could list.
+
+    A Hooks-page hook scoped to a bot or a folder counts only for a *session_key*
+    it fires in (:func:`kiro_crew.hook_scope.hook_in_scope`), so it does not take
+    auto-approval away from every other chat. With no *session_key* yet (a pooled
+    runtime projected before any session claims it) every scoped hook counts:
+    withholding costs a permission prompt, and the gate then decides from the
+    claiming session.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
@@ -1443,10 +1457,15 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
             exc_info=True,
         )
         return ("*",)
+    key = str(session_key or "")
+    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
     return tuple(
         h.matcher
         for h in hooks
-        if h.enabled and h.event == HOOK_EVENT_PRE_TOOL_USE and h.command.strip()
+        if h.enabled
+        and h.event == HOOK_EVENT_PRE_TOOL_USE
+        and h.command.strip()
+        and (not key or not is_scoped(h) or in_scope(h, scope, key))
     )
 
 
@@ -1519,7 +1538,7 @@ def build_kas_custom_agents(
             member_dispatch=member_dispatch,
             crew_panel=crew_panel,
             session_key=session_key,
-            pre_tool_hook_matchers=pre_tool_hook_matchers(agent_id, spec),
+            pre_tool_hook_matchers=pre_tool_hook_matchers(agent_id, spec, session_key=session_key),
             skill_scope_rules=skill_scope_rules,
             withheld_out=withheld_out,
             engine_features=engine_features,

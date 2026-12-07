@@ -176,6 +176,8 @@ class AcpSessionHandle:
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
     _handle_kas_update = _sh_kas._handle_kas_update
+    advertised_commands = _sh_kas.advertised_commands
+    _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
     _apply_kas_turn_completion = _sh_kas._apply_kas_turn_completion
@@ -441,6 +443,10 @@ class AcpSessionHandle:
         # session's on the shared runtime. Empty when the gateway injected no
         # stubs. Never logged: it is a bearer name for this session's identity.
         self.stub_session_token: str = ""
+        # The MCP set the start request carried
+        # (``acp.mcp_projection_fingerprint``); "" when unknown, which a live
+        # re-inject treats as changed.
+        self.mcp_projection_fingerprint: str = ""
         # Watchdog windows are snapshotted here (construction time) so the
         # dispatch loop never reads config; the liveness oracle carries the
         # per-session evidence state (tracked child, counter samples).
@@ -953,6 +959,9 @@ class AcpSessionHandle:
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
+        # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
+        # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
+        self.kas_client_origin_notice: str = ""
         # The notice that this chat runs on kiro-cli because the build default's
         # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
         self.kas_engine_fallback_notice: str = ""
@@ -1204,6 +1213,11 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+
+    # The command list a KAS session's ``available_commands_update`` last listed,
+    # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never
+    # mutated; empty on every other backend.
+    _advertised_commands: tuple[dict[str, str], ...] = ()
 
     @property
     def last_steer_monotonic(self) -> float:

@@ -43,10 +43,11 @@ from kiro_crew.agent_sdk.backends import (
 #: the array is the only channel CREW has onto the session's MCP surface (the harness
 #: mounts what its own user- and project-scope ``mcpServers`` and plugins declare
 #: beside it): an empty one means the harness works while every Crew tool is
-#: silently absent. The round trip is recorded live on claude-agent-acp 0.107.0
+#: silently absent. The round trip is recorded live on claude-agent-acp 0.113.0
 #: (``test/fixtures/acp_frames/claude/mcp-stdio-mount-live.jsonl``): one element
 #: shaped by ``_acp_server_entry`` mounted, and its tool ran as
-#: ``mcp__crew-probe__crew_probe_echo`` after a ``session/request_permission``.
+#: ``mcp__crew-probe__crew_probe_echo`` (titled ``crew-probe: crew_probe_echo``)
+#: after a ``session/request_permission``.
 #:
 #: codex-acp is the second member, and it joins on the same terms rather than on
 #: an exact likeness to claude: it does load a config file of its OWN
@@ -401,11 +402,11 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # empty (``refuse_claude_zero_tool_mounts``), and an adapter below
 # ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`` is stopped before its first prompt.
 # Membership also binds ``_deny_zero_tools``, for any request that still arrives.
-# Measured on claude-agent-acp 0.107.0, the installers' pin:
+# Measured on claude-agent-acp 0.113.0, the installers' pin:
 # ``test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl``. With a project
 # allow rule for Bash, Write and WebFetch in force, a prompt asking for all three
 # raised no ``tool_call`` and no permission request and nothing reached the disk;
-# the same session without the options ran all three unasked.
+# the same session without the options ran Bash and Write unasked.
 #
 # codex is NOT a member: its sessions are served by ``AcpRuntime`` /
 # ``AcpSessionHandle`` (``acp/runtime_class.py``, ``acp/session_handle_class.py``). The

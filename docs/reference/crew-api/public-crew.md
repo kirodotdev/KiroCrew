@@ -118,7 +118,7 @@ Read the app's own grant.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
 
-Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants.
+Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused, and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
 
 Request headers:
 
@@ -150,6 +150,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |
+| `chat_titles` | boolean or null | no | Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed). |
 | `status` | `active`, `throttled`, `paused` | yes | After a revocation the token stops working and this object cannot be read (401 token_revoked). |
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |

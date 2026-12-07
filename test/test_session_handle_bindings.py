@@ -58,6 +58,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_acp_config_options": ("property", False, "7eb96c2fda05", "session_handle_class"),
     "_harness_mode": ("data", False, "", ""),
     "_harness_mode_names": ("data", False, "", ""),
+    "_advertised_commands": ("data", False, "", ""),
+    "advertised_commands": ("function", False, "92d6193dbe19", "session_handle_kas"),
+    "_note_kas_advertised_commands": ("function", False, "aa7b59b6efad", "session_handle_kas"),
     "backend": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "_claude_children_declared": (
         "function",
@@ -179,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_emit_tool_interrupted_sel": ("function", False, "866fc4f75f7c", "session_handle_updates"),
     "_emit_watchdog_metric": ("function", False, "8cf581201a27", "session_handle_watchdog"),
     "_end_human_wait": ("function", False, "b60c5fea256e", "session_handle_watchdog"),
-    "_end_stalled_tool": ("function", "agen", "b1d688a00791", "session_handle_watchdog"),
+    "_end_stalled_tool": ("function", "agen", "f2408b09ee3f", "session_handle_watchdog"),
     "_feed_advertised_model_cache": (
         "function",
         False,
@@ -877,9 +880,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # Moved classes keep the facade as their module.
-# --------------------------------------------------------------------------- #
 
 #: The runtime exception family: an error chain renders each raised class as
 #: ``module.qualname``, so the path callers import them from is the one it names.
@@ -929,9 +930,7 @@ def test_a_moved_class_without_a_module_reader_keeps_its_owner_module(name: str)
     assert vars(session_handle)[name] is cls
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"
 _SPELLINGS = {_FACADE: _FACADE}
@@ -1090,9 +1089,7 @@ def test_a_patch_of_a_served_helper_lands_on_its_reader_and_is_undone(
     assert session_handle._DRAIN_CLOSED_STOP_REASONS is before
 
 
-# --------------------------------------------------------------------------- #
 # The class home: the class statement lives in session_handle_class.py.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_class_keeps_the_facade_as_its_module_name_and_pickle_path() -> None:
@@ -1163,9 +1160,7 @@ def test_the_model_parsers_normalize_through_the_function_the_class_binds(
     assert models.parse_advertised_models({"models": [{"modelId": "raw"}]}) is normalized
 
 
-# --------------------------------------------------------------------------- #
 # The facade imports nothing beyond its frozen inventory (F401's stand-in).
-# --------------------------------------------------------------------------- #
 
 
 def _is_type_checking(node: ast.stmt) -> bool:

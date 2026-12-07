@@ -48,10 +48,10 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # imports this module (a derived value here would be a cycle), so the relation is
 # held by a test instead: ``test_session_broadcast.py`` asserts
 # ``MAX_BROADCAST_TARGETS >= MAX_SLOTS_PER_CREATOR``. Raise that cap and the test
-# names this line; lower this one and it names it too. Note the second consumer of
-# this number: ``mcp_dashboard`` sizes its one HTTP request as
-# ``cap * BROADCAST_TARGET_ALLOWANCE_SECS + BROADCAST_RESPONSE_MARGIN_SECS``, so
-# the worst-case broadcast request budget moves with it (50 -> 260s).
+# names this line; lower this one and it names it too. A full audience of slow
+# targets takes ``cap * BROADCAST_TARGET_ALLOWANCE_SECS`` (250 s), longer than an
+# MCP tool call lives, so the backend stops starting targets at
+# ``BROADCAST_DELIVERY_BUDGET_SECS`` and the targets past it come back unsent.
 #
 # It lives HERE, with the other input bounds, because the argument schema and the
 # verb must refuse at the same number: two literals would let one layer enforce a
@@ -76,23 +76,39 @@ MAX_TRIGGER_SKILL_KEY_LEN = 200
 
 # Seconds ONE broadcast delivery may take before the loop stops waiting for it and
 # moves to the next target. Enforced per delivery, never over the fan-out: the
-# bound exists so a single unresponsive session cannot starve the ones behind it,
-# and a shared budget the early targets could spend would do exactly that.
+# bound exists so a single unresponsive session cannot starve the ones behind it.
+# The delivery budget (``BROADCAST_DELIVERY_BUDGET_SECS``) is shared over the
+# fan-out, but it only decides which targets START: one is started only while a
+# whole allowance is left, and every target it does not reach comes back named as
+# not sent.
 #
 # It lives beside the cap because the two bound the same fan-out from opposite
-# ends and BOTH layers read it: the backend enforces it per delivery, and the MCP
-# client multiplies it by the cap to size its one HTTP request. A client budget
-# below the enforced bound would let a full audience expire the request and
-# discard the per-target report the verb exists to produce, so the two must move
-# together -- which is what one name guarantees and two literals only hope for.
+# ends: the backend enforces it per delivery and starts a target only while one is
+# left in the budget, so the two move together -- which is what one name
+# guarantees and two literals only hope for.
 BROADCAST_TARGET_ALLOWANCE_SECS = 5.0
 
-# Seconds the one broadcast request allows beyond the backend's worst-case
-# delivery time. This covers the per-target gate and audit work, the broadcast's
-# own audit write, and the HTTP response itself. It is an allowance, not a value
-# derived from measurement: the client budget must EXCEED the sequential delivery
-# bound, never merely equal it, so the per-target report still reaches the caller.
+# Seconds the one broadcast request allows beyond the delivery budget. This covers
+# the per-target gate and audit work, the broadcast's own audit write, and the
+# HTTP response itself. It is an allowance, not a value derived from measurement:
+# the client's wait must EXCEED the delivery budget, never merely equal it, so the
+# per-target report still reaches the caller.
 BROADCAST_RESPONSE_MARGIN_SECS = 10.0
+
+# kiro-cli's per-server timeout when none is set (``default_timeout``), in ms: how
+# long kiro-cli lets one MCP tool call run. KAS reads ``timeout`` in ms too and
+# defaults it to 60 000. ``acp.kas_settings_mcp`` stamps it on the servers it
+# projects; it lives here so a tool server can size its work to it without
+# importing the ACP layer.
+KIRO_CLI_MCP_TIMEOUT_MS = 120_000
+
+# Seconds the gateway may spend delivering one broadcast. A full audience of slow
+# targets takes ``MAX_BROADCAST_TARGETS * BROADCAST_TARGET_ALLOWANCE_SECS``, longer
+# than the MCP tool call that asked for it lives, and a call ended there returns
+# no report, so its caller's retry would deliver to every target again. Two
+# response margins are left inside the call: one for the HTTP reply the tool
+# waits for, one for the tool's answer to reach kiro-cli.
+BROADCAST_DELIVERY_BUDGET_SECS = KIRO_CLI_MCP_TIMEOUT_MS / 1000 - 2 * BROADCAST_RESPONSE_MARGIN_SECS
 # Longest backend-authored ACP session id Kiro Crew RETAINS in a store of its
 # own: the native-child rosters and a created slot's frozen creator id (held in
 # memory only, never written to the transcript), and through it the crew log's

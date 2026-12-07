@@ -308,6 +308,11 @@ def _run(argv, cwd=None):
         return ("pass", output or "exit 0")
     if raw == "gh" and proc.returncode == _GH_PENDING_EXIT:
         return ("pending", output or "checks still running")
+    # gh exits 1 both for a failing check (the table is on stdout) and for any
+    # error (no such PR, no checks reported; stderr only), and 2 or 4 for a
+    # cancel or a missing login. Only the table is a verdict on the work.
+    if raw == "gh" and not (proc.returncode == 1 and proc.stdout.strip()):
+        return ("error", f"gh could not read the checks: exit {proc.returncode}: {output}")
     return ("fail", f"exit {proc.returncode}: {output}")
 
 
