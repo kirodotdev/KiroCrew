@@ -117,7 +117,9 @@ def _summarize(snapshot: dict) -> str:
     if status == "finished":
         result = snapshot.get("result")
         try:
-            body, fence = json.dumps(result, indent=2, default=str), "json"
+            # Non-ASCII text stays as written: escaped, a person reads `\u00e9` for
+            # `é`, and the cut below counts six characters for each one.
+            body, fence = json.dumps(result, indent=2, default=str, ensure_ascii=False), "json"
         except Exception:  # noqa: BLE001
             body, fence = str(result), "text"
         if len(body) <= _MAX_RESULT_CHARS:

@@ -2018,10 +2018,13 @@ A finished run's message carries its result as a `json` block when the serialize
 result is at most `_MAX_RESULT_CHARS` (4,000) characters. A longer result is cut to
 that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
-`workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
-so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too. The message also lists the files the
-result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+`workflow_result('<run_id>')` as the complete value. The result is serialized with its
+non-ASCII text as written (`ensure_ascii=False`), so an accented, CJK or emoji result
+reads as itself and the cut counts its own characters, not `\uXXXX` escapes. A cut
+JSON document is not JSON, so a preview is never labelled `json`. A result
+`json.dumps` cannot serialize is shown as its `str()` form, in a `text` block too.
+The message also lists the files the result names under `Artifacts`: an absolute
+POSIX path with a file extension, and on a
 Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
 whose folder names may hold a space between words, parentheses, `~` or a dot
 (`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
