@@ -32,19 +32,15 @@ seven owners, which never import it: the tiers depend on the reader, never the r
 from __future__ import annotations
 
 import bisect
+import contextvars
 import math
 import os
 import re
 import shlex
 from typing import TYPE_CHECKING
 
-# ENV_ASSIGNMENT_RE is a frozen public name of this facade (its inventory), re-exported here
-# even though its only use moved into shell_normalizer_walk with the argv walk.
-from ..trust_patterns import ENV_ASSIGNMENT_RE  # noqa: F401
-from . import shell_normalizer_programs as _programs
-from . import shell_normalizer_redirects as _redir
-from . import shell_normalizer_self as _self_mod
-from . import shell_normalizer_walk as _walk
+from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
+
 from .call_views import once_per_call, substitution_budget
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
@@ -60,53 +56,36 @@ from .shell_normalizer_globs import (  # noqa: F401  (also re-exported for impor
 from .shell_normalizer_options import _shell_option_run
 from .shell_normalizer_programs import (  # noqa: F401  (also re-exported for importers)
     _DATA_CONSUMER_PROGRAMS,
-    _DECLARATION_BUILTINS,
     _ENV_SPLIT_PROGRAMS,
     _NESTED_SHELL_PROGRAMS,
     _NESTED_SHELL_VERBS,
     _PYTHON_INLINE_PROGRAM_FLAGS,
     _PYTHON_OPERAND_FLAGS,
     _PYTHON_PROGRAM_RE,
-    _WIN_PROGRAM_SUFFIXES,
-    _argv_programs,
-    _program_basename,
-    _program_positions,
-    _strip_win_program_suffix,
 )
 from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for importers)
     _ARRAY_EXPAND_RE,
-    _HEREDOC_RESET,
     _OUTPUT_REDIRECT_RE,
-    _RAW_VALUE_PREFIX_RE,
     _REDIRECT_START_RE,
     _SHELL_COMMAND_FLAG_RE,
-    _SUBMITTED_KEY,
     _array_assignments,
-    _assignment_word_starts,
-    _cased_payload,
     _glued_shell_command_payload,
     _here_string_payload,
-    _heredoc_body_quotes_literal,
     _heredoc_marker,
     _is_env_split_flag,
-    _keep_submitted_command,
     _operand_span_end,
-    _pipes_into_evaluator,
-    _raw_program_before,
-    _raw_word_scopes,
     _redirect_glue_point,
-    _rejoin_split_substitutions,
-    _rejoined_runs,
-    _rejoins_reaching_the_guard,
     _sed_exec_replacement,
     _shell_c_carrier_glued,
     _shell_c_carrier_payloads,
-    _spells_self_name,
     _stdin_program_text,
     _xargs_here_string_rebuild,
-    _xargs_reconstructed_command,
 )
-from .shell_normalizer_values import _protected_name_in_substitution  # noqa: F401
+from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
+    _INDIRECT_VAR_USE_RE,
+    _PARAM_TRANSFORM_RE,
+    _protected_name_in_substitution,
+)
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
     _AMBIGUOUS_EXPANSION_RE,
     _CMD_SPLIT_RE,
@@ -114,26 +93,19 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _EMPTY_QUOTE_RE,
     _EMPTY_SUBST_RE,
     _HOME_VAR_RE,
-    _INDIRECT_VAR_USE_RE,
     _KEEPS_COMMAND_POSITION,
     _LEADING_SUBSTITUTION_RE,
     _LOCAL_ASSIGN_RE,
-    _NO_OUTPUT_COMMANDS,
-    _PARAM_TRANSFORM_RE,
     _PROCESS_SUBSTITUTION_OPENERS,
-    _REDIR_OPERAND_RE,
     _SHELL_ACTIVE_CHARS,
     _SHELL_ASSIGN_RE,
     _SHELL_WRAPPER_CHARS,
     _VAR_USE_RE,
-    _WHOLE_VALUE_REF_RE,
     _arms_case_context,
-    _assignment_word_bodies,
     _backtick_closer,
     _cut_at_operator,
     _debracket,
     _dequote_token,
-    _double_quoted_payloads,
     _ends_argv,
     _fold_line_continuations,
     _is_computed_value,
@@ -141,7 +113,6 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _iter_shell_chars,
     _matching_close_backtick,
     _matching_close_paren,
-    _merge_carry,
     _only_single_quoted_openers,
     _opens_comment,
     _prev_word,
@@ -158,21 +129,101 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _split_push_command_segments,
     _split_shell_words,
     _strip_redirect,
-    _subshell_bodies,
     _substitution_bodies,
     _substitution_depth_delta,
     _substitution_program,
-    _unquoted_ref_names,
 )
-from .vocabulary import (  # noqa: F401  (re-exported for importers)
+from .vocabulary import (
     _KILL_BY_NAME_PROGRAMS,
-    _SELF_NAME_RE,
     _SELF_PROGRAM_RE,
     _SELF_PROGRAM_SPELLINGS,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+@once_per_call()
+def _program_basename(token: str) -> str:
+    """The program name a token invokes, with shell wrappers stripped.
+
+    Strips quoting, command-substitution wrappers and any attached redirection
+    before taking the basename, so an expansion-produced program name
+    (``$(which pkill)``, ``"$(command -v bash)"``) or a redirect-glued one
+    (``kirocrew>/tmp/out``) is compared as the program it resolves to rather than as
+    literal punctuation.  Every program check goes through this -- comparing a raw
+    ``os.path.basename`` lets ``$(which pkill) -f <name>`` past the kill rule.
+
+    The layers are peeled to a FIXED POINT rather than once in a fixed order.
+    A wrapper and a redirect interleave freely, and any single ordering leaves a
+    hole for the interleavings it does not match: ``$(which kirocrew)>/tmp/out`` needs
+    the redirect gone before its closing paren reaches the end of the word, while
+    ``kirocrew)`` needs the paren gone with no redirect in play at all.  Looping until
+    nothing changes makes the peel order-independent, which closes the class
+    instead of whichever spelling a fixed order happened to cover.
+    """
+    if not token:
+        return ""
+    previous = ""
+    substituted = False
+    while token != previous:
+        previous = token
+        token = _strip_redirect(token)
+        token = _resolve_param_defaults(token)
+        token = _EMPTY_SUBST_RE.sub("", token)
+        if token.startswith("$(") or token.startswith("`"):
+            substituted = True
+        token = token.removeprefix("$(").strip(_SHELL_WRAPPER_CHARS)
+        # ANSI-C / locale quoting: ``$'name'`` and ``$"name"`` are just quoting
+        # forms, so the ``$`` left behind after the quotes come off is not part of
+        # the program name.  ``$(`` and ``${`` are handled above and below.
+        if token.startswith("$") and not token.startswith(("$(", "${")):
+            token = token[1:]
+    if substituted:
+        token = _substitution_program(token)
+    # A control operator GLUED to the name (``true;kirocrew``, ``x&&kirocrew``)
+    # means the program that actually runs is what follows the LAST operator --
+    # ``shlex`` splits on whitespace only, so it hands the whole run over as one
+    # word and a comparison against it matches nothing.  Taking the trailing
+    # segment is what bash does; a trailing operator leaves an empty tail, so the
+    # last NON-EMPTY segment is the one that names a program.
+    segments = [s for s in _CONTROL_OPERATOR_RE.split(token) if s]
+    if segments:
+        token = segments[-1]
+    return os.path.basename(token.rstrip("/"))
+
+
+#: Each is four characters long: ``_strip_win_program_suffix`` cuts ``word[:-4]``.
+_WIN_PROGRAM_SUFFIXES = (".exe", ".cmd", ".bat")
+
+
+def _strip_win_program_suffix(word: str) -> str:
+    """*word* without a Windows ``.exe`` / ``.cmd`` / ``.bat`` suffix (``bash.exe`` is ``bash``)."""
+    return next((word[:-4] for s in _WIN_PROGRAM_SUFFIXES if word.endswith(s)), word)
+
+
+def _pipes_into_evaluator(tokens: "list[str]") -> bool:
+    """True if this command pipes into a shell or evaluator.
+
+    ``echo <name> <verb> | sh`` produces the dangerous command as TEXT and then
+    hands it to something that runs it, so the "arguments are just data" reasoning
+    does not hold: the data IS the command.
+    """
+    seen_pipe = False
+    for token in tokens:
+        if "|" in token:
+            seen_pipe = True
+        if not seen_pipe:
+            continue
+        base = _strip_win_program_suffix(_program_basename(token))
+        if (
+            base in _NESTED_SHELL_PROGRAMS
+            or base in _NESTED_SHELL_VERBS
+            or base == "xargs"
+            or _is_shell_variable_reference(token)
+        ):
+            return True
+    return False
 
 
 # Constructs by which a text-processing tool RUNS a command rather than printing it:
@@ -198,7 +249,7 @@ def _python_reads_stdin(later_tokens: list[str]) -> bool:
     pipe/redirect token ends this command's own arguments.
 
     The heredoc structure is read off the RAW token via :func:`_heredoc_marker`, because
-    ``_self_mod._normalize_operand`` strips a redirection to the empty string — which would leave the
+    ``_normalize_operand`` strips a redirection to the empty string — which would leave the
     heredoc branch here unreachable and have ``python << 'PY' … PY`` (no ``-``) report FALSE,
     reading the first word of the BODY as a script path.  A redirect OPERAND is consumed
     through :func:`_operand_span_end` for the same reason the carrier scan uses it: a
@@ -270,7 +321,7 @@ def _python_reads_stdin(later_tokens: list[str]) -> bool:
                 *later_tokens[idx:],
             ]
             continue
-        redirect = _redir._output_redirect_scan(redirect_word)
+        redirect = _output_redirect_scan(redirect_word)
         if redirect is not None:
             # An OUTPUT redirect and its target are not this command's arguments and say
             # nothing about where the program comes from, so the walk steps over both and
@@ -281,7 +332,7 @@ def _python_reads_stdin(later_tokens: list[str]) -> bool:
             # here, in place, to stay linear in the word length on a floor that runs
             # for every command.
             while position < len(redirect_word):
-                further = _redir._output_redirect_scan(redirect_word, position)
+                further = _output_redirect_scan(redirect_word, position)
                 if further is None:
                     break
                 redirect_target, position = further
@@ -313,7 +364,7 @@ def _python_reads_stdin(later_tokens: list[str]) -> bool:
                 idx += 1
             idx = _operand_span_end(later_tokens, idx, target)
             continue
-        norm = _self_mod._normalize_operand(tok).strip("\"'")
+        norm = _normalize_operand(tok).strip("\"'")
         if skip_next:
             skip_next = False
             continue  # value consumed by an operand-taking flag (`-X dev`)
@@ -451,6 +502,28 @@ def _data_consumer_exempt(
     return programs[index] in _DATA_CONSUMER_PROGRAMS
 
 
+def _argv_programs(tokens: "list[str]") -> "list[str]":
+    """For each token, the program name of the command that token belongs to.
+
+    Walks the argv tracking command boundaries (``_ends_argv``) and skipping
+    leading ``VAR=value`` assignments, which precede the program rather than being
+    it.  Asks "what command is this name an argument OF?" -- the difference
+    between ``echo <name> <verb>`` (data) and ``ssh host <name> <verb>`` (executed).
+    """
+    programs: list[str] = []
+    current = ""
+    expect_program = True
+    for token in tokens:
+        if expect_program and token and not ENV_ASSIGNMENT_RE.match(token):
+            current = _program_basename(token)
+            expect_program = False
+        programs.append(current)
+        if _ends_argv(token):
+            current = ""
+            expect_program = True
+    return programs
+
+
 def _is_shell_command_flag(token: str) -> bool:
     """True if *token* is the shell flag whose next argument is a script."""
     return token == "--command" or bool(_SHELL_COMMAND_FLAG_RE.match(token))
@@ -479,24 +552,287 @@ def _next_stop_indexes(tokens: "list[str]", is_stop: "Callable[[str], bool]") ->
     return table
 
 
+def _xargs_reconstructed_command(tokens: "list[str]") -> str:
+    """The command ``xargs`` will run, rebuilt from its argv plus the piped words.
+
+    ``xargs`` appends the words it reads on stdin to the command given as its own
+    arguments, so ``echo <verb> | xargs <name>`` executes ``<name> <verb>``.  Neither
+    side contains a space, so the whole-token payload scan cannot see it; rebuilding the
+    effective command line makes it visible to the ordinary argv checks.
+    """
+    pipe = next((i for i, tk in enumerate(tokens) if "|" in tk), -1)
+    if pipe <= 0:
+        return ""
+    xargs_at = next(
+        (i for i in range(pipe + 1, len(tokens)) if _program_basename(tokens[i]) == "xargs"),
+        -1,
+    )
+    if xargs_at == -1:
+        return ""
+    # Skip xargs' own options; everything after them is the command it runs.
+    command = [tk for tk in tokens[xargs_at + 1 :] if not tk.startswith("-")]
+    # The producer's literal words (its program name is not piped through).
+    piped = [tk for tk in tokens[1:pipe] if not tk.startswith("-")]
+    if not command:
+        return ""
+    return " ".join(command + piped)
+
+
+def _output_redirect_scan(raw: str, start: int = 0) -> "tuple[str, int] | None":
+    """``(target, end)`` for the OUTPUT redirect at *start* in *raw*, or None.
+
+    ``python 2>&1 <<< '<program>'`` runs the here-string, but the detector had no branch
+    for the ``>`` family at all: it handles ``<`` and heredocs off the raw token and let
+    everything else fall through to "this is a script path". The unnumbered glued form
+    only survived by accident, because ``_normalize_operand`` reduces ``>out.txt`` to the
+    empty string and the loop skips empties -- while ``2>&1`` reduces to ``2``, a
+    perfectly good file name, so the interpreter looked like it was running a script
+    called ``2`` and the program on its stdin went unscanned.
+
+    Every spelling is a redirect and none is ever a positional: an optional leading file
+    DESCRIPTOR -- a number, ``&`` for both streams, or a ``{name}`` automatic descriptor
+    -- then ``>`` or ``>>``, then an optional ``&`` for the duplicating form or ``|`` for
+    the noclobber override.
+
+    The target STOPS at the next redirect operator, and *end* is that position, because
+    the shell starts a new redirect there: in ``python 2>/dev/null<<EOF`` the word is one
+    token, and taking all of ``/dev/null<<EOF`` as the target swallows the heredoc marker
+    and loses the program that arrives on stdin.
+
+    Only at substitution depth ZERO, though. A redirect inside ``$(...)``, ``${...}`` or
+    backticks belongs to that inner command and is not a boundary of this word:
+    ``python 2>$(echo>/dev/null;printf /dev/null) <<< '<program>'`` really is
+    ``python 2>/dev/null`` once the shell has run the substitution, and cutting the target
+    at the inner ``>`` left the tail of the substitution to be read as a script path,
+    which put the stdin program back out of view. The whole substitution is one shell
+    WORD, and :func:`_operand_span_end` is what carries it across the tokens it spans.
+
+    Depth counts every ``(`` and ``{`` INSIDE a substitution, but at depth zero only a
+    ``$``-prefixed opener starts one. A subshell nested inside a substitution
+    (``$( (true); printf /dev/null)``) closes with its own ``)`` -- counting the opener
+    but not that one would drop the depth to zero early and reopen exactly the hole
+    this closes. A BARE opener at depth zero is different: the tokenizer that feeds
+    this scan strips quotes (``_self_token_frames`` shlex-splits, and the caller also
+    edge-strips), so a quoted ``(`` -- one filename character to bash -- arrived here
+    bare, opened a span that never closed, and the target ran past the ``<<<`` that
+    should have ended it. The here-string was absorbed into the target and the program
+    arriving on stdin went unscanned: measured in bash, ``python 2>'a)(b'<<<'<program>'``
+    runs the program, and so does the unquoted-brace spelling ``python 2>a{b<<<'<program>'``
+    (a bare ``{`` is an ordinary filename character). An UNQUOTED bare ``(`` cannot
+    reach execution at all -- bash rejects ``2>a(b`` as a syntax error -- so at depth
+    zero the only executable meaning of a bare opener is a filename character, and the
+    walk now reads it as one. *raw* must reach here with its substitution delimiters
+    intact; see the caller.
+
+    Quote CHARACTERS in *raw* are data, never grammar. The tokenizer resolved quoting
+    before this scan runs, so a quote character that survives is literal text from a
+    spelling like ``2>"a'b"`` -- and reading it as grammar is the same defect in the
+    opposite direction: a single-quote state opened on that data quote consumed the
+    ``<<<`` to the end of the text and hid the operator (found in review, First
+    Principles lane). The walk therefore steps over quote characters like any other
+    filename character. Residuals, tracked rather than chased: a quoted ``'$('`` or
+    a quoted backtick in a filename de-quotes to the same characters as real grammar
+    and still holds or toggles a span -- indistinguishable without the quoting the
+    tokenizer already destroyed, and closing that class needs quote-preserving
+    tokenization at the frame level, not another rule here.
+
+    An INDEX is returned rather than the remaining text so a word holding a chain of
+    them (``>a>a>a...``) can be walked once. Re-slicing the word per operator was
+    quadratic in its length, on a floor that runs for every command -- the same defect
+    class this module pins against elsewhere, so it is not reintroduced here.
+    """
+    match = _OUTPUT_REDIRECT_RE.match(raw, start)
+    if match is None:
+        return None
+    cut = match.end()
+    depth = 0
+    in_backtick = False
+    while cut < len(raw):
+        char = raw[cut]
+        if char == "`":
+            in_backtick = not in_backtick
+        elif char in "({":
+            # At depth ZERO an opener counts only when `$` precedes it: `$(`, `${` and
+            # `$((` start substitutions, while a BARE `(` mid-word is never grammar in
+            # a command that runs -- unquoted it is a bash syntax error, so the only
+            # spelling that reaches execution is a quoted one, and the tokenizer that
+            # feeds this scan strips quotes (see above). A bare `{` is an ordinary
+            # filename character (measured: `python 2>a{b<<<'<program>'` runs the
+            # program and writes the file `a{b`). INSIDE a substitution every opener
+            # still counts, because a nested subshell closes with its own `)`.
+            if depth or (cut > match.end() and raw[cut - 1] == "$"):
+                depth += 1
+        elif char in ")}" and depth:
+            depth -= 1
+        elif char in "<>" and not depth and not in_backtick:
+            break
+        cut += 1
+    return raw[match.end() : cut], cut
+
+
+@once_per_call()
+def _normalize_operand(token: str) -> str:
+    """A token reduced to the text the shell will actually pass along.
+
+    Removes quoting, an attached redirection and empty substitutions, and truncates at
+    the first control operator -- every wrapper that can sit on an operand without
+    changing what the shell hands to the program.  Used for both the credential verb and
+    the kill target, so a wrapper closed in one place cannot reopen in the other.
+
+    The operator is a boundary, not a trailing nuisance: in ``<verb>;echo ok`` the shell
+    passes ``<verb>`` and starts a new command, so stripping only from the END leaves the
+    operand unrecognisable while the shell still runs it.
+    """
+    token = _resolve_param_defaults(token.strip(_SHELL_WRAPPER_CHARS))
+    token = _EMPTY_SUBST_RE.sub("", token)
+    token = _debracket(_strip_redirect(token).strip(_SHELL_WRAPPER_CHARS))
+    return _CONTROL_OPERATOR_RE.split(token, 1)[0].strip(_SHELL_WRAPPER_CHARS)
+
+
+# The product name as a WHOLE program name (bare or the tail of a path), which is
+# what distinguishes ``bin/kirocrew token`` from ``cd kirocrew-wt-x``.
+
+
+@once_per_call()
+def _is_self_program(token: str) -> bool:
+    """True if *token* names the Kiro Crew CLI itself, bare or via a path.
+
+    Also true when the name carries a shell GLOB the shell would expand to the
+    executable -- ``./bin/kiro[c]rew``, ``kiro?rew``, ``kiro*rew``.
+    """
+    base = _program_basename(token)
+    if _SELF_PROGRAM_RE.match(base):
+        return True
+    return _glob_could_expand_to(base, _SELF_PROGRAM_SPELLINGS)
+
+
+# Set for the self floor's EXTRA, additive here-document pass only (see
+# :func:`_shell_payload_walk_uncached`): :func:`_self_tokens` then reads the command
+# with the quote an own-line body leaves open escaped, so the text after the closing
+# line reads unquoted. Off by default, so the ordinary pass reads a body's quotes
+# exactly as origin/main does and this pass can only ADD a denial, never remove one.
+# The ssh floor drives the same reset through its OWN flag (argv_floor_ssh).
+_HEREDOC_RESET = contextvars.ContextVar("self_floor_heredoc_reset", default=False)
+
+
+def _heredoc_body_quotes_literal(command: str) -> str:
+    """The command with every here-document BODY (and its closing tag line) removed,
+    to be read from a FRESH quote state -- the way bash consumes each body as literal
+    data and reads what surrounds it with no quote open. What is kept is everything
+    AROUND the bodies: each opener line, any command written BETWEEN two closing lines,
+    and the final tail. The as-written reading (byte-identical to origin/main) still
+    judges the body text. So a command a body's quote could otherwise pair across its
+    closing line to bury -- between two bodies, or after the last one -- is read here
+    as the command bash runs.
+
+    Removing whole bodies is what closes the two-body case: a quote left open in one
+    body cannot pair with a quote in a later body, because both bodies are gone, so a
+    ``kirocrew restart`` sitting between ``cat <<A`` .. ``A`` and ``cat <<B`` .. ``B``
+    is exposed, not swallowed. A self-restart or an ssh line that sits WITHIN a body
+    (a note written with ``cat > f <<'EOF'``, a commit message fed to
+    ``git commit -F -``) is part of a removed span and stays data, never a command.
+
+    Spans come from :func:`read_commands`, which finds a body and its delimiter line
+    the way bash does. An UNCLOSED body (empty closing text) runs to end-of-text, so
+    there is nothing after it; a DEGENERATE delimiter holding a
+    quote/backslash/substitution character (``<<'a"'``, ``<<"'"``, ``<<$(x)``) needs
+    that character verbatim to match its closing line, so it is left to the as-written
+    reading. A ``<<`` the reader held inside an open ``$(( ))`` / ``(( ))`` is a left
+    SHIFT, not a here-document (``hd.arith_held``): its "body" is a fiction bash never
+    reads, so it opens no text to expose and is skipped.
+
+    Each comment of the kept text (a ``#`` at a word start outside any quote) is
+    removed too, so a quote or a self command in it reads as nothing, as in bash. *command* is the text AS WRITTEN
+    (case and continuations intact): bash matches a closing tag case-sensitively, so
+    an ``eof`` line in an ``EOF`` body is body text, not its end.
+    """
+    from .shell_commands import read_commands  # the reader imports this module
+
+    spans: "list[tuple[int, int]]" = []
+    for cmd in read_commands(command, heredocs=True):
+        for hd in cmd.heredocs:
+            if hd.arith_held:
+                continue
+            end = hd.tail if hd.tail >= 0 else hd.end
+            closing_tag = command[hd.end : end].lstrip("\t ")
+            if end <= hd.start or not closing_tag:
+                continue
+            if any(ch in closing_tag for ch in "'\"`\\$()"):
+                continue
+            spans.append((hd.start, end))
+    if not spans:
+        return command
+    # Remove every confirmed body-plus-closing-line span, keeping what sits AROUND
+    # the bodies: each opener line, any command BETWEEN two closing lines, and the
+    # final tail. bash reads all of those with no quote open, so a quote inside one
+    # body can never pair with a quote in another body or after a closing line to
+    # bury a command written between or after them (`cat <<A` .. `A` .. kirocrew
+    # restart .. `cat <<B` .. `B`). A self-restart or self-ssh written INSIDE a body
+    # is part of a removed span and stays data, as bash leaves it. Only the as-written
+    # reading judges the body text, so this reading can add a denial, never drop one.
+    spans.sort()
+    kept_parts: "list[str]" = []
+    pos = 0
+    for start, end in spans:
+        if start < pos:  # a nested/overlapping span is already inside a removed one
+            pos = max(pos, end)
+            continue
+        kept_parts.append(command[pos:start])
+        pos = end
+    kept_parts.append(command[pos:])
+    text = "".join(kept_parts)
+    # Remove each comment of the kept text, found the way bash finds one: a ``#`` at
+    # a word start outside any quote (the shared quote walk and ``_opens_comment``).
+    # A ``#`` inside quotes or mid-word is data and stays, so a quoted ``# end'``
+    # still closes its quote. A comment's quote opens nothing; it runs to its newline.
+    comment_free: "list[str]" = []
+    pos = 0
+    while True:
+        cut = next(
+            (
+                step.offset
+                for step in _iter_shell_chars(text, start=pos)
+                if step.active and step.char == "#" and _opens_comment(text, step.offset)
+            ),
+            -1,
+        )
+        if cut < 0:
+            comment_free.append(text[pos:])
+            return "".join(comment_free)
+        comment_free.append(text[pos:cut])
+        newline = text.find("\n", cut)
+        pos = len(text) if newline < 0 else newline
+
+
+# Where one gate call keeps the command as submitted, case and continuations intact,
+# for the reset reading of the walk: bash matches a closing tag case-sensitively, so
+# the bodies are found on the words as written. A tuple, since redirect views key on str.
+_SUBMITTED_KEY = ("submitted_command",)
+
+
+def _keep_submitted_command(command: str) -> None:
+    """Keep *command* as submitted for the rest of this gate call (``is_denied``)."""
+    from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
+
+    views = _CALL_VIEWS.get()
+    if views is not None:
+        views[_SUBMITTED_KEY] = command
+
+
+def _cased_payload(cased: "str | None", source: str, payload: str) -> "str | None":
+    """*payload* in the case it was written in *cased*, when it sits there verbatim."""
+    at = source.find(payload) if cased is not None else -1
+    found = cased[at : at + len(payload)] if cased is not None and at >= 0 else None
+    return found if found is not None and found.lower() == payload else None
+
+
 def _self_tokens(
-    text_lower: str,
-    *,
-    resolve: bool = True,
-    cased: "str | None" = None,
-    alternative: bool = False,
-    seed_values: "dict[str, str] | None" = None,
-    seed_program_only: "set[str] | None" = None,
-    seed_operand: "dict[str, str] | None" = None,
-    bindings_out: "dict[str, object] | None" = None,
-    rejoin: bool = False,
+    text_lower: str, *, resolve: bool = True, cased: "str | None" = None
 ) -> "list[str]":
     """Tokenize the WHOLE command, resolving quoting before any splitting.
 
     *resolve* False stops before assignment and alias resolution, so a quoted
-    script stays the one token its carrier receives.  *alternative* True returns
-    the ALTERNATIVE resolution (:func:`_alternative_mint_overrides`), or ``[]`` when
-    no assignment pairs with a raw body that names the verb or a protected program.
+    script stays the one token its carrier receives.
 
     Splitting the raw text into segments first (as the pattern passes do) is
     unsafe for these rules: it cuts on a ``;`` or ``|`` that is INSIDE a quoted
@@ -511,10 +847,15 @@ def _self_tokens(
     forms the ``kirocrew token`` argv pair the self-protection check needs, the
     same command bash assembles and runs.
 
-    The fold is the quote- and escape-aware :func:`_fold_line_continuations`, not the bare
-    :func:`_shell_join_continuations` regex: only a LONE ``\\`` + newline is a continuation;
-    an EVEN backslash run ends the line (``true\\\\`` + newline + ``python -m kirocrew token``
-    runs the mint on line two), so folding every ``\\`` would mangle and hide that mint.
+    The fold is the quote- and escape-aware :func:`_fold_line_continuations`,
+    NOT the bare :func:`_shell_join_continuations` regex. Only a LONE
+    ``\\`` + newline is a continuation; an EVEN backslash run before the newline
+    is an escaped literal backslash that ENDS the line, so bash starts a new
+    command. ``true\\\\`` + newline + ``python -m kirocrew token`` runs the mint
+    on the second line, and a bare regex that folds any ``\\`` before a newline
+    would join the two, mangle the ``python`` token, and hide the mint from the
+    argv check while bash still runs it. ``_fold_line_continuations`` folds only
+    the lone case and leaves the escaped run intact, matching bash.
     """
     try:
         # shlex treats bare newlines as whitespace, which joins separate
@@ -556,33 +897,9 @@ def _self_tokens(
                 for step in _iter_shell_chars(command)
             )
         tokens = normalize_shell_command(command)
-        if rejoin:
-            joined = _rejoin_split_substitutions(tokens)
-            if joined == tokens:
-                return []
-            tokens = joined
         if not resolve:
             return tokens
-        overrides = _alternative_mint_overrides(command, tokens) if alternative else None
-        if alternative and not any((overrides or {}).values()):
-            return []
-        return _resolve_function_aliases(
-            _resolve_local_assignments(
-                tokens,
-                source=command,
-                mint_overrides=overrides,
-                # Unquoted-reference set, so a seeded (descended-script) ``$X`` splits too.
-                unquoted=(
-                    _unquoted_ref_names(command)
-                    if (alternative or seed_values or seed_program_only or seed_operand)
-                    else None
-                ),
-                seed_values=seed_values,
-                seed_program_only=seed_program_only,
-                seed_operand=seed_operand,
-                bindings_out=bindings_out,
-            )
-        )
+        return _resolve_function_aliases(_resolve_local_assignments(tokens, command))
     except Exception:
         return []
 
@@ -610,17 +927,17 @@ def _resolve_function_aliases(tokens: "list[str]") -> "list[str]":
         if tokens[i] == "alias" and i + 1 < len(tokens):
             spec = _LOCAL_ASSIGN_RE.match(tokens[i + 1])
             if spec and spec.group(2):
-                target = _self_mod._normalize_operand(spec.group(2))
-                if _self_mod._is_self_program(target):
+                target = _normalize_operand(spec.group(2))
+                if _is_self_program(target):
                     aliases[spec.group(1)] = "kirocrew"
-                elif _programs._program_basename(target) in _KILL_BY_NAME_PROGRAMS:
-                    aliases[spec.group(1)] = _programs._program_basename(target)
+                elif _program_basename(target) in _KILL_BY_NAME_PROGRAMS:
+                    aliases[spec.group(1)] = _program_basename(target)
         m = _FUNC_DEF_RE.match(tokens[i])
         if m:
             # Walk the body until the closing brace, taking the first protected program.
             for body_token in tokens[i + 1 :]:
-                base = _programs._program_basename(body_token)
-                if _self_mod._is_self_program(body_token):
+                base = _program_basename(body_token)
+                if _is_self_program(body_token):
                     aliases[m.group(1)] = "kirocrew"
                     break
                 if base in _KILL_BY_NAME_PROGRAMS:
@@ -646,139 +963,24 @@ def _mint_verb_in_substitution(tokens: "list[str]", idx: int) -> bool:
 
 @once_per_call()
 def _mint_verb_in_text(joined: str) -> bool:
-    """Whether any substitution body in *joined* prints the credential-minting verb, kept
-    per gate call. Pure in its text, so a repeat read is the same answer: frames of a
-    command whose substitutions never close are suffixes of one another and share their
-    assignment suffixes, so without the memo each frame reads each suffix again (cubic)."""
+    """:func:`_mint_verb_in_substitution`'s answer for one suffix text, kept per gate call.
+
+    Pure in its text, so a repeat read is the same answer. Frames of a command whose
+    substitutions never close are suffixes of one another and share their assignment
+    suffixes; without the memo each frame reads each suffix again (cubic in length).
+    """
     for body in _substitution_bodies(joined):
         if any(_is_mint_verb(word) for word in body.split()):
             return True
     return False
 
 
-@once_per_call()
-def _raw_substitution_mint_name(value: str) -> "str | None":
-    """What a substitution's OWN body names, read from the RAW source where its quotes still
-    close: the protected program, ``"<program>+token"`` when it also names the mint verb,
-    ``"token"`` for the verb alone, else ``""``; ``None`` when *value* opens no substitution.
-
-    *value* is an assignment's right-hand side in the FOLDED SOURCE, quotes intact, behind an
-    optional ``${...}`` prefix. Only the FIRST body is read, with ``_substitution_bodies``'
-    closers, so a name in a ``${...}`` prefix or a later command is not the body's own. A
-    program is the product name, a by-name protected program, or a lettered glob of it.
-    """
-    prefix = _RAW_VALUE_PREFIX_RE.match(value)
-    opener = prefix.end() if prefix else 0
-    bodies = _assignment_word_bodies(value, opener)
-    if not bodies:
-        return None
-    body = " ; ".join(bodies)
-    verb = False
-    program = ""
-    # Read the body lowered, as the lowered walk reads it. The VERB facet is FAIL-CLOSED: a  # brand-ok
-    # mint verb word ANYWHERE sets it, whatever bash does with it (r28; both lanes). The PROGRAM
-    # facet is narrower: read only from a command whose OUTPUT a bare ``$X`` runs, so ``: kirocrew``
-    # names no program (``T=$(: "'"; echo token; : kirocrew)`` is verb-only -> ``U=prefix$T`` ok).
-    for segment in _split_push_command_segments(body.lower()):
-        cmd = _split_glued_operators(normalize_shell_command(segment))
-        if not cmd:
-            continue
-        reaches_output = (_programs._program_basename(cmd[0]) or cmd[0]) not in _NO_OUTPUT_COMMANDS
-        for word in cmd:
-            parts = word.split()
-            named = ""
-            if reaches_output:
-                # The program is argv[0] of the word, not a name inside a quoted phrase
-                # (``"run kirocrew token"`` runs ``run``).
-                head_word = parts[0] if parts else word
-                m = _SELF_NAME_RE.search(head_word)
-                operand = _self_mod._normalize_operand(head_word)
-                by_name = next((p for p in _KILL_BY_NAME_PROGRAMS if p in head_word), "")
-                named = m.group(0) if m else by_name
-                if not named and _self_mod._is_self_program(operand) and _spells_self_name(operand):
-                    named = "kirocrew"
-                program = program or named
-            # The verb is read from EVERY word (fail-closed): a later word of a quoted phrase,
-            # a word the body's OWN nested substitution prints, and the operand after a redirect
-            # operator (``cat <<<token`` prints ``token``, which ``_normalize_operand`` strips).
-            after = parts[1:] if named else parts
-            nested = [w for b in _assignment_word_bodies(word, 0) for w in b.split()]
-            redir = _REDIR_OPERAND_RE.findall(word)
-            verb = verb or any(_is_mint_verb(w) for w in after + nested + redir)
-    return program + "+token" if program and verb else program or ("token" if verb else "")
+_QUOTING_OFF = str.maketrans("", "", "\"'\\")
+# The name in any reference to a variable: ``$V``, ``${V}``, ``${V%x}``, ``${#V}``.
+_VAR_REFERENCE_RE = re.compile(r"\$\{?#?([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def _alternative_mint_overrides(command: str, tokens: "list[str]") -> "dict[int, str]":
-    """Readings for the ALTERNATIVE resolution, keyed by the index of the assignment
-    in ``_split_glued_operators(tokens)``: the program/verb (``""`` for neither) that
-    the assignment's own substitution body names, read from the raw *command*.
-
-    This does NOT change the baseline resolution. The caller builds a SECOND resolution binding
-    a substitution-valued assignment to :func:`_raw_substitution_mint_name` and refuses when
-    EITHER resolution refuses, so monotonicity is structural: the baseline (main's verdict) is
-    untouched and this only ADDS a refusal where a body names the mint verb
-    (``T=$(: "'"; echo token); kirocrew $T``) or a protected program the baseline misread.
-
-    Only the assignments the baseline binds are read, and only those that set a variable in
-    THIS shell: at a command's prefix position (stepping over a declaration builtin such as
-    ``export``) and at top level in the raw text (not inside a subshell, substitution, brace
-    group, function body, or an argument such as ``echo T=$(...)``). Anything unclassifiable is
-    left unpaired, keeping the baseline binding.
-    """
-    from .shell_normalizer_subshell import _assign_value_end
-
-    quote_at = _walk._quote_states(command)
-    words = _raw_word_scopes(command)
-    if len(words) != len(tokens):
-        # A quote nested in a quoted value splits the raw words from the tokens: place each
-        # assignment by its own ``NAME=`` (keeping the rest when one cannot be placed).
-        words = _assignment_word_starts(command, tokens)
-    # "A program precedes this assignment" is read from the RAW text on BOTH paths, never from the
-    # mis-split tokens: a token-level walk reads a quote-quirk fragment (``y`` of ``M='x y'``) or
-    # an unrecognised ``NAME+=`` / spaced ``${...}`` sibling as a program and gates off the
-    # mint-valued assignment's override. ``_raw_program_before`` masks each assignment's value
-    # span, so only a real program word sets the flag; an offset it never reaches fails closed.
-    seen_before = _raw_program_before(command, quote_at)
-    overrides: dict[int, str] = {}
-    index = 0
-    for token, (start, top_level) in zip(tokens, words):
-        at = start  # each piece of a glued ``A=1;T=$(...)`` is read at its own raw start
-        for k, piece in enumerate(_split_glued_operators([token])):
-            assign = _LOCAL_ASSIGN_RE.match(piece)
-            pat = ("(?<=[;&|])" if k else "") + re.escape(assign[1]) + "=" if assign else "$^"
-            hit = re.compile(pat).search(command, at) if assign else None
-            if (
-                assign
-                and hit
-                and (k or hit.start() == start)
-                and top_level
-                and not seen_before.get(hit.start(), False)
-                and _is_computed_value(assign.group(2))
-                # Read the assignment's OWN word, not the whole suffix: linear, not quadratic.
-                and (
-                    reading := _raw_substitution_mint_name(
-                        command[hit.end() : _assign_value_end(command, hit.end() - 1, quote_at)]
-                    )
-                )
-                is not None
-            ):
-                overrides[index] = reading
-            at = hit.end() if hit else at
-            index += 1
-    return overrides
-
-
-def _resolve_local_assignments(
-    tokens: "list[str]",
-    *,
-    source: "str | None" = None,
-    mint_overrides: "dict[int, str] | None" = None,
-    unquoted: "set[str] | None" = None,
-    seed_values: "dict[str, str] | None" = None,
-    seed_program_only: "set[str] | None" = None,
-    seed_operand: "dict[str, str] | None" = None,
-    bindings_out: "dict[str, object] | None" = None,
-) -> "list[str]":
+def _resolve_local_assignments(tokens: "list[str]", raw_source: str = "") -> "list[str]":
     """Substitute ``$VAR`` uses with a literal assigned earlier in the same command.
 
     Only LITERAL right-hand sides are tracked, and only assignments that appear in
@@ -794,23 +996,12 @@ def _resolve_local_assignments(
     (:func:`~kiro_crew.security.call_views.substitution_budget`); past it a use stays
     as written and the gate refuses the command.
     """
-    values: dict[str, str] = dict(seed_values) if seed_values else {}
+    values: dict[str, str] = {}
     out: list[str] = []
-    # Both readings of one token run charge the same call budget: the alternative pass
-    # and a seeded reading are charged for each expansion the baseline did not build.
-    charge = substitution_budget(
-        ("tokens", tuple(tokens)),
-        recharge=mint_overrides is not None or bool(seed_values or seed_operand),
-    )
-
-    # The use site each expansion is charged under: the token, the text being expanded
-    # and the offset in it, so a reading that builds the same value at the same site as
-    # an earlier reading is not charged for it twice.
-    site = [0]
+    charge = substitution_budget(("tokens", tuple(tokens)))
 
     def _value(match: "re.Match[str]", value: "str | None") -> str:
-        expansion = (site[0], match.string, match.start(), value)
-        if value is None or not charge(len(value) - len(match.group(0)), expansion):
+        if value is None or not charge(len(value) - len(match.group(0))):
             return match.group(0)
         return value
 
@@ -818,104 +1009,111 @@ def _resolve_local_assignments(
     # because ``shlex`` splits on whitespace only.  Split on top-level control operators
     # first so the assignment is seen as an assignment and the use as a use.
     tokens = _split_glued_operators(tokens)
-    # ALTERNATIVE pass only (the BASELINE, ``mint_overrides is None``, is untouched): a
-    # PROGRAM name read from a substitution body (``F=$(ls kiro*)``) is honoured only at
-    # program position (``$F token``), not as an operand (``pytest $TESTS -k token``).
-    program_positions = (
-        _program_positions(tokens) if (mint_overrides is not None or seed_program_only) else None
-    )
-    # An ``eval`` / ``-c`` script needs no per-site widening: it is DESCENDED with this
-    # frame's bindings (``_merge_carry``).
-    unquoted = unquoted if unquoted is not None else set()
-    alt_program_only: set[str] = set(seed_program_only) if seed_program_only else set()
-    # The operand-side binding carries into a descended ``-c``/``eval`` payload too, so ``$T``
-    # in the verb slot of ``bash -c "<product> $T"`` resolves as at the top level (gate below).
-    operand_values: "dict[str, str]" = dict(seed_operand) if seed_operand else {}
-    # A word after a literal subcommand of the product (``<product> cron trigger "$ID"``)
-    # is that subcommand's data: the verb slot is already filled, so the operand-side
-    # binding is not carried there (``_fills_verb_slot``). A forwarder (``pod``), an option,
-    # or an expandable word right after the product keeps the binding.
-    data_after_leaf = _data_after_leaf_subcommand(tokens, program_positions, source)
+    # The tokens are DEQUOTED, so a lone ``'`` that sat inside double quotes
+    # (``T=$(: "'"; echo <verb>)``) reads as an OPEN quote on them and the substitution
+    # never closes: the scan of the tokens runs on into the next command and binds the
+    # variable to the program named there, though bash sets it to the verb. The binding
+    # itself is left as the tokens give it. The words as written, which keep their
+    # quotes, only CONFIRM it: the protected name the token scan found has to sit
+    # inside the substitution as the shared span reader closes it on those words. If
+    # it does not, it may have come from past the end; if a verb word follows as well,
+    # the variable is *unread* and a later reference to it is refused. The resolved
+    # tokens are never changed by this, so it can add a refusal and cannot remove one.
+    # Split on the first such assignment only: most commands have none.
+    written: "list[str] | None" = None
+    joined = ""  # the lined-up words as one text, built once, and where each word starts
+    starts: list[int] = []
 
-    def _set_program_only(name: str, program_only: bool) -> None:
-        """Re-derive a variable's provenance from its CURRENT binding alone, so a rebinding
-        never inherits an earlier flag (gpt r21 F1)."""
-        (alt_program_only.add if program_only else alt_program_only.discard)(name)
+    def _extent() -> "list[str]":
+        nonlocal written, joined
+        if written is None:
+            words = _split_glued_operators(_split_shell_words(raw_source))
+            home = os.path.expanduser("~")
 
-    def _set_operand(name: str, operand: "str | None") -> None:
-        """Re-derive a variable's OPERAND-side binding (the verb a ``<program>+token``
-        body also named) from its current binding alone, alongside ``_set_program_only``:
-        a rebinding that carries no operand clears it, so ``U=other`` drops ``U``'s verb."""
-        if operand:
-            operand_values[name] = operand
-        else:
-            operand_values.pop(name, None)
+            def bare(word: str) -> str:
+                # what the token is: quoting off, ``$HOME`` and a leading ``~`` expanded
+                word = _HOME_VAR_RE.sub(lambda _m: home, word.translate(_QUOTING_OFF))
+                word = os.path.expanduser(word) if word.startswith("~") else word
+                return word.translate(_QUOTING_OFF)
 
-    def _aliased_operand(text: str) -> "str | None":
-        """The operand-side binding ``text`` inherits when it is a WHOLE-VALUE alias of a
-        tracked variable -- the stripped RHS is exactly one reference (``$T``, ``${T}``,
-        ``${T:0}``, ``${!V}``) and nothing else -- so ``U`` is that variable's value and
-        ``$U`` still resolves ``token`` at an operand. A concatenation (``prefix$T``,
-        ``${T}suffix``, an append to a non-empty value) is NOT a whole-value alias: ``U``
-        expands to something other than the verb, so no operand binding is carried (gpt)."""
-        stripped = text.strip().strip("\"'").rstrip(";&|").strip()
-        m = _WHOLE_VALUE_REF_RE.fullmatch(stripped)
-        if m is None:
-            return None
-        if m.group("ind"):  # ${!V}: resolve V, then read what it points at
-            name = values.get(m.group("ind"), "") if mint_overrides is not None else ""
-        else:
-            name = m.group(1) or m.group(3)
-        return operand_values.get(name)
-
-    def _resolve_rhs(text: str) -> str:
-        """Resolve ``$VAR`` in an RHS / append tail; transform and indirect forms only in
-        the ALTERNATIVE pass, so the baseline stays byte-identical to main."""
-
-        def _rhs_get(name: str, default: str) -> str:
-            # The RUNNING phrase a concat / env-prefix embeds carries BOTH facets.
-            if name in alt_program_only and operand_values.get(name) == "token":
-                return values[name] + " token"
-            return operand_values.get(name) or values.get(name, default)
-
-        if mint_overrides is not None:
-            text = _PARAM_TRANSFORM_RE.sub(
-                lambda m: _value(m, _rhs_get(m.group(1), m.group(0))), text
+            # Lined up means each word IS its token; an equal count alone pairs
+            # unrelated words.
+            lined_up = len(words) == len(tokens) and all(
+                bare(w) == t.translate(_QUOTING_OFF) for w, t in zip(words, tokens)
             )
-            text = _INDIRECT_VAR_USE_RE.sub(
-                lambda m: _value(m, _rhs_get(values.get(m.group(1), ""), m.group(0))), text
-            )
-        return _VAR_USE_RE.sub(
-            lambda m: _value(m, _rhs_get(m.group(1) or m.group(2), m.group(0))), text
+            written = words if lined_up else tokens
+            if lined_up:
+                joined = " ".join(words)
+                offset = 0
+                for word in words:
+                    starts.append(offset)
+                    offset += len(word) + 1
+        return written
+
+    def _confirmed(start: int, name: str) -> bool:
+        words = _extent()
+        if words is tokens:
+            return False  # the words do not line up: nothing to read the span on
+        value = words[start]
+        opener = min((i for i in (value.find("$("), value.find("`")) if i >= 0), default=-1)
+        if opener < 0:  # a ``${...}`` value: the name is in the word itself or nowhere
+            return name in value.translate(_QUOTING_OFF)
+        at = starts[start] + opener
+        if joined[at] == "`":
+            at += 1
+            end, proven = _matching_close_backtick(joined, at)
+        else:
+            # Read from the opener in the fresh quoting context bash gives a
+            # substitution body, so a ``"`` that wraps the value does not hold it open.
+            at += 2
+            end, proven = _matching_close_paren(joined, at, (0, False))
+        # Both readers have to agree: the name sits in the proven body, AND the token
+        # scan finds it on the written words too, where no lone quote carries it on. A
+        # body that merely mentions the name does not confirm a name read from past it.
+        return (
+            proven
+            and name in joined[at : end - 1].translate(_QUOTING_OFF)
+            and _protected_name_in_substitution(words, start) == name
         )
 
-    def _concat_operand(text: str) -> "str | None":
-        """The operand-side reading of a CONCATENATED RHS (``C="<product> $T"``): the value
-        with each operand-bound name read as its operand binding, so ``eval "$C"`` and
-        ``bash -c "$C"`` see the verb the substitution printed. None when no name is bound."""
-        if not _rhs_refs(text, set(operand_values)):
-            return None
-        saved = dict(values)
-        values.update(operand_values)
-        try:
-            return _resolve_rhs(text).strip("\"'").rstrip(";&|") or None
-        finally:
-            values.clear()
-            values.update(saved)
+    last_verb: "int | None" = None  # index of the last token holding a verb word
 
-    def _rhs_refs(text: str, flagged: "set[str]") -> bool:
-        """True if *text* references a *flagged* variable in any form the pass resolves."""
-        names = [m.group(1) or m.group(2) for m in _VAR_USE_RE.finditer(text)]
-        if mint_overrides is not None:
-            names += [m.group(1) for m in _PARAM_TRANSFORM_RE.finditer(text)]
-            names += [values.get(m.group(1), "") for m in _INDIRECT_VAR_USE_RE.finditer(text)]
-        return any(n in flagged for n in names)
+    def _verb_follows(start: int) -> bool:
+        # One pass over the tokens for the whole command, so a run of assignments
+        # stays linear. A word counts as written (``${U:-<verb>})``) and with the
+        # closers of the value it sat in taken off (``<verb>)}";``).
+        nonlocal last_verb
+        if last_verb is None:
+            last_verb = max(
+                (
+                    i
+                    for i, tok in enumerate(tokens)
+                    if any(_is_mint_verb(w) or _is_mint_verb(w.rstrip(')}";')) for w in tok.split())
+                ),
+                default=-1,
+            )
+        return start <= last_verb
 
+    unread: set[str] = set()
+    unread_used = False
     for idx, token in enumerate(tokens):
-        site[0] = idx
         assign = _LOCAL_ASSIGN_RE.match(token)
-        rhs_aliases_program_only = False
-        aliased_operand: "str | None" = None
+        # Any reference to an unread name counts: ``${V%x}`` and ``${!R}`` expand to it too.
+        if (
+            unread
+            and "$" in token
+            and (
+                "${!" in token
+                or any(m.group(1) in unread for m in _VAR_REFERENCE_RE.finditer(token))
+            )
+        ):
+            target = assign or _SHELL_ASSIGN_RE.match(token)
+            if target:
+                unread.add(target.group(1))  # ``X=$V`` carries the unread value on
+            else:
+                unread_used = True
+        # A later ``X=<literal>`` does NOT end the binding: this resolver cannot prove
+        # that an assignment runs at top level.
         # ``NAME+=tail`` APPENDS, and the pattern above cannot match it at all (``+`` is
         # not a name character), so an appended PROGRAM word would be invisible here:
         # `F=fi; F+=nd; $F <fenced> -exec cat {} +` runs a `find` this resolver would never
@@ -936,46 +1134,20 @@ def _resolve_local_assignments(
         append = None if assign else _SHELL_ASSIGN_RE.match(token)
         if append and append.group(2):
             name, tail = append.group(1), append.group(3)
-            # An append EXTENDS the current binding (or keeps it, for an opaque tail); it
-            # replaces it only when a substitution names a protected program. So program-
-            # only provenance is COMBINED across the append -- the existing flag OR the
-            # tail's -- and re-derived only on a replacement. Clearing it on a keep/extend
-            # wrongly refused `TESTS=$(git ls-files 'test/*crew*'); TESTS+=$(true)` (and
-            # `TESTS+=''`) as a mint, though $TESTS stays pytest's operand (gpt).
-            base_program_only = name in alt_program_only
-            base_operand = operand_values.get(name)
-            tail_aliases_program_only = _rhs_refs(tail, alt_program_only)
-            # The operand binding carries only when the append is the WHOLE value: an
-            # empty base plus a whole-value-alias tail. Any concatenation drops it.
-            tail_operand = _aliased_operand(tail) if not values.get(name) else None
-            if tail_operand is None and tail_aliases_program_only:
-                # An append is a concatenation onto the current value (its own operand
-                # reading when it has one), read the same way as a concatenated RHS.
-                appended = _concat_operand(tail)
-                base = operand_values.get(name) or values.get(name, "")
-                tail_operand = base + appended if appended else None
             if values and "$" in tail:
                 # Same reason the assignment path expands first: a tail built from an
                 # already-tracked variable is a literal once expanded, and left
                 # unexpanded it reads as computed and the append is dropped.
-                tail = _resolve_rhs(tail)
+                tail = _VAR_USE_RE.sub(
+                    lambda m: _value(m, values.get(m.group(1) or m.group(2))), tail
+                )
             if _is_computed_value(tail):
-                # No literal to concatenate -- a substitution's OUTPUT is unknown.
-                # Over-approximate exactly as main does: if the substitution names a
-                # protected program, REPLACE the binding with it and re-derive provenance;
-                # otherwise the append contributes nothing, ``$F`` keeps its prior binding,
-                # and its program-only provenance is kept (combined with the tail's). Both
-                # passes run this path -- an unknown `+=` is an append the guard does not
-                # model and main allows; the mint this floor guards is one whose subcommand
-                # comes from a substitution, not one assembled across an opaque append.
+                # No literal to concatenate. Over-approximate exactly as the assignment
+                # path does: the value only matters where it is later used as a program,
+                # so a wrong guess there is a refusal rather than a bypass.
                 produced = _protected_name_in_substitution(tokens, idx)
                 if produced:
                     values[name] = produced
-                    _set_program_only(name, False)
-                    _set_operand(name, None)
-                else:
-                    _set_program_only(name, base_program_only or tail_aliases_program_only)
-                    _set_operand(name, tail_operand)
                 out.append(token)
                 continue
             piece = tail.strip("\"'").rstrip(";&|")
@@ -983,11 +1155,6 @@ def _resolve_local_assignments(
             # rather than being discarded -- that was one of the seven spellings, and
             # bash builds the value the same way.
             values[name] = values.get(name, "") + piece
-            # The phrase grows by the literal too (``C="$X"; C+=" --json"`` == ``C="$X --json"``).
-            if tail_operand is None and base_operand is not None:
-                tail_operand = base_operand + piece
-            _set_program_only(name, base_program_only or tail_aliases_program_only)
-            _set_operand(name, tail_operand)
             out.append(token)
             continue
         if assign and values and "$" in (assign.group(2) or ""):
@@ -995,16 +1162,10 @@ def _resolve_local_assignments(
             # (``x=p; x=${x}kill``).  Expanding before classifying is what makes the
             # result a literal at all: left unexpanded it looks computed, the earlier
             # binding stays in place, and the reassignment is silently ignored.
-            #
-            # A target that ALIASES a program-only variable (ANY reference form) inherits
-            # that provenance, so ``$U`` stays literal at an operand too; a verb alias
-            # does not.  Transform/indirect references on the RHS resolve and propagate
-            # in the alternative pass, matching the use site (gpt/opus r20 F3c).
-            rhs_aliases_program_only = _rhs_refs(assign.group(2), alt_program_only)
-            aliased_operand = _aliased_operand(assign.group(2))
-            if aliased_operand is None and rhs_aliases_program_only:
-                aliased_operand = _concat_operand(assign.group(2))
-            expanded = _resolve_rhs(assign.group(2))
+            expanded = _VAR_USE_RE.sub(
+                lambda m: _value(m, values.get(m.group(1) or m.group(2))),
+                assign.group(2),
+            )
             if expanded != assign.group(2):
                 token = f"{assign.group(1)}={expanded}"
                 assign = _LOCAL_ASSIGN_RE.match(token)
@@ -1015,35 +1176,17 @@ def _resolve_local_assignments(
             # the variable as holding that name.  Over-approximating here is the safe
             # direction -- the value only matters when ``$X`` is later used as a
             # program, and a wrong guess there is a refusal, not a bypass.
-            if mint_overrides is not None and idx in mint_overrides:
-                # ALTERNATIVE resolution only (``_self_tokens(..., alternative=True)``):
-                # this assignment sets a variable in this shell, and its own substitution
-                # body, read quote-aware from the raw source, names ``reading`` (or
-                # nothing).  A later ``T=$(echo doctor)`` therefore does not inherit an
-                # earlier ``T``'s verb.  The BASELINE call passes no overrides and runs
-                # exactly main's binding below, untouched.
-                reading, _, operand_reading = mint_overrides[idx].partition("+")
-                _set_operand(assign.group(1), operand_reading)
-                if reading:
-                    values[assign.group(1)] = reading
-                else:
-                    values.pop(assign.group(1), None)
-                _set_program_only(assign.group(1), bool(reading) and reading != "token")
-                out.append(token)
-                continue
             produced = _protected_name_in_substitution(tokens, idx)
             if produced:
                 values[assign.group(1)] = produced
+                if _verb_follows(idx) and not _confirmed(idx, produced):
+                    unread.add(assign.group(1))
             elif _mint_verb_in_substitution(tokens, idx):
                 # ``T=$(printf <verb>); <name> $T`` computes the VERB rather than the
                 # program.  Same reasoning as the program case: the value only matters
                 # where it is later used, so binding it to the verb is the safe
                 # over-approximation.
                 values[assign.group(1)] = "token"
-            # produced is main's baseline program binding and the verb is the mint's own
-            # operand -- neither is program-only, and this rebinding clears any stale flag.
-            _set_program_only(assign.group(1), False)
-            _set_operand(assign.group(1), None)
             out.append(token)
             continue
         if assign and assign.group(2):
@@ -1053,175 +1196,30 @@ def _resolve_local_assignments(
             value = assign.group(2).strip("\"'").rstrip(";&|")
             if value:
                 values[assign.group(1)] = value
-            # Carry program-only provenance AND the operand-side binding across an alias
-            # (``U=$T``); a rebinding that aliases neither clears both (``U=other``).
-            _set_program_only(assign.group(1), rhs_aliases_program_only)
-            _set_operand(assign.group(1), aliased_operand)
             out.append(token)
             continue
         if values and "$" in token:
-            # ``${!V}`` is INDIRECT (two hops) and a TRANSFORM (``${K^^}``, ``${K/x/y}``)
-            # resolves to the tracked value itself -- over-approximating, safe because a
-            # wrong guess at a use site is a refusal, not a bypass; the ``:-``/``:+``
-            # DEFAULT forms carry their own literal and are resolved separately. A
-            # program-only alternative binding resolves ONLY at program position, across
-            # all three reference forms, so the product name cannot re-enter an operand.
-            # Linear: ``at_program`` is one O(1) lookup, no per-token rescan (gpt/opus r24).
-            at_program = program_positions[idx] if program_positions is not None else True
-
-            def _resolve_name(name: str, default: str, _data: bool = data_after_leaf[idx]) -> str:
-                if _data:
-                    return default  # a leaf subcommand's data: left as the shell word
-                # One resolver, both facets: at a program position a program+verb body is the
-                # phrase (word-split unquoted); at an operand the VERB facet fills the slot.
-                if at_program and name in alt_program_only and operand_values.get(name) == "token":
-                    phrase = values[name] + " token"
-                    return phrase.replace(" ", "\x1f") if name in unquoted else phrase
-                if not at_program and name in alt_program_only:
-                    return operand_values.get(name) or default  # program facet, program pos only
-                value = values.get(name, default)
-                # A multi-word concat value (``C="$X --json"``) word-splits unquoted (``E=' '``).
-                if name in alt_program_only and name in unquoted and " " in value:
-                    return value.replace(" ", "\x1f")
-                return value
-
-            token = _PARAM_TRANSFORM_RE.sub(
-                lambda m: _value(m, _resolve_name(m.group(1), m.group(0))), token
-            )
+            # ``${!V}`` is INDIRECT: it expands to the value of the variable NAMED by
+            # ``V``, so resolving it takes two hops through the same table.  Done before
+            # the ordinary substitution so what remains afterwards is a plain literal.
+            # A TRANSFORMATION on a tracked variable (``${K:0}``, ``${K^^}``, ``${K/x/y}``)
+            # still expands to something derived from the tracked value, but none of those
+            # spellings are a plain ``${K}``.  Resolved to the value itself: the
+            # transformation is not modelled, and over-approximating here is the safe
+            # direction for the same reason it is for a computed value -- the result only
+            # matters where it is used as a program or verb, and a wrong guess there is a
+            # refusal, not a bypass.  The ``:-``/``:+``/``:=``/``:?`` DEFAULT forms are
+            # excluded: they carry their own literal and are resolved separately.
+            token = _PARAM_TRANSFORM_RE.sub(lambda m: _value(m, values.get(m.group(1))), token)
             token = _INDIRECT_VAR_USE_RE.sub(
-                lambda m: _value(m, _resolve_name(values.get(m.group(1), ""), m.group(0))), token
+                lambda m: _value(m, values.get(values.get(m.group(1), ""))), token
             )
             token = _VAR_USE_RE.sub(
-                lambda m: _value(m, _resolve_name(m.group(1) or m.group(2), m.group(0))), token
+                lambda m: _value(m, values.get(m.group(1) or m.group(2))), token
             )
-        out.extend(token.split("\x1f") if "\x1f" in token else [token])
-    if bindings_out is not None:
-        bindings_out["values"] = dict(values)
-        bindings_out["program_only"] = set(alt_program_only)
-        bindings_out["operand"] = dict(operand_values)
-    return out
-
-
-#: Most assignments a rejoined frame may resolve before the line is refused unresolved:
-#: the resolution reads every assignment of the line, and its cost grows with their count.
-_REJOIN_WORK_BUDGET = 512
-
-
-def _assignment_count(tokens: "list[str]") -> int:
-    """How many assignment words a rejoined resolution of *tokens* reads."""
-    return sum(1 for word, _ in _rejoined_runs(tokens) if _LOCAL_ASSIGN_RE.match(word))
-
-
-#: Product subcommand groups that run a later word as a verb of their own (``pod exec ...
-#: --``), so a word after them can still be the subcommand.
-_VERB_FORWARDERS = frozenset({"pod"})
-#: The product's top-level options that take no value and run a subcommand (``kirocrew -v
-#: chat``), as the CLI's top-level parser declares them (``cli.main``; a test holds the
-#: two in step). ``-v`` counts, so ``-vv`` is the same flag.
-_GLOBAL_NO_VALUE_FLAGS = frozenset({"-v", "--verbose", "--no-jail"})
-
-
-def _is_global_no_value_flag(word: str) -> bool:
-    """True for one of the product's top-level options that takes no value."""
-    return word in _GLOBAL_NO_VALUE_FLAGS or (len(word) > 2 and word.strip("v") == "-")
-
-
-#: Characters that make a word something other than one literal word once bash expands it.
-_EXPANDING_CHARS = frozenset("$`*?[]{}~\\'\"")
-
-
-def _fills_verb_slot(word: str) -> bool:
-    """True when *word*, right after the product, is a literal subcommand: one plain word,
-    not an option (which may take the next word as its value), not an expansion, and not
-    a forwarder. A literal subcommand fills the verb slot, so a later word is data."""
-    return (
-        bool(word)
-        and word[0] != "-"
-        and word not in _VERB_FORWARDERS
-        and not (set(word) & _EXPANDING_CHARS)
-    )
-
-
-def _verb_slot_filler(tokens: "list[str]", j: int) -> int:
-    """Index of the literal subcommand that fills the product's verb slot, from *j* (the
-    word after the program), else -1. The slot is the first word that is neither a
-    redirection (bash strips ``2>/dev/null``, ``<<< w`` from argv) nor one of the product's
-    no-value global flags; behind ``pod exec <name> --`` it is the forwarded command's own
-    first word, since the pod runs that argv as the product."""
-    while j < len(tokens):
-        is_redirection, consumes = _push_token_redirection(tokens[j])
-        if is_redirection:
-            j += 2 if consumes else 1
-        elif _is_global_no_value_flag(tokens[j]):
-            j += 1
-        elif tokens[j : j + 2] == ["pod", "exec"] and tokens[j + 3 : j + 4] == ["--"]:
-            j += 4
-        else:
-            break
-    return j if j < len(tokens) and _fills_verb_slot(tokens[j]) else -1
-
-
-def _data_after_leaf_subcommand(
-    tokens: "list[str]", program_positions: "list[bool] | None", source: "str | None" = None
-) -> "list[bool]":
-    """Per token: True when it follows a literal subcommand of the product in the same
-    command (``<product> chat -m $T``, ``<product> cron trigger $ID``), so it cannot be
-    the subcommand."""
-    out = [False] * len(tokens)
-    if program_positions is None:
-        return out
-    # A product invoked through a variable, a ``python -m kiro_crew`` module or a ``uvx``
-    # launcher is resolved first, so a literal leaf after it makes its operands data.
-    scan, literals = _self_mod._self_cli_leaf_prescan(tokens)
-    data, slot = False, -1
-    # A nested command's body is judged in its own frame. Save the enclosing leaf state only
-    # for an UNQUOTED opener reported by the shared shell tokenizer: a quoted/escaped ``$(``,
-    # ``<(``, ``>(`` or backtick is data and must not leave a stray saved state. The raw words
-    # and resolved words normally align; when a quote quirk splits them differently, decline
-    # this optional state change (the nested payload walk still judges every body).
-    raw = _split_glued_operators(_walk._split_shell_words(source)) if source is not None else []
-    nesting: "list[tuple[int, int]]" = []
-    if len(raw) == len(tokens):
-        for word in raw:
-            parens = ticks = 0
-            for step in _iter_shell_chars(word):
-                if not step.active:
-                    continue
-                if word.startswith(("$(", "<(", ">("), step.offset):
-                    parens += 1
-                elif step.char == ")":
-                    parens -= 1
-                elif step.char == "`":
-                    ticks += 1
-            nesting.append((parens, ticks))
-    else:
-        nesting = [(0, 0)] * len(tokens)
-    saved: "list[tuple[bool, int]]" = []
-    in_backtick = False
-    for i, tok in enumerate(tokens):
-        # A top-level command boundary always clears leaf state. No stale nested-state marker
-        # may turn a later command's operand into data.
-        if not saved and _walk._ends_argv(tok):
-            data, slot = False, -1
-            continue
-        net, ticks = nesting[i]
-        flips = ticks % 2 == 1
-        opens = net > 0 or (flips and not in_backtick)
-        closes = net < 0 or (flips and in_backtick)
-        if flips:
-            in_backtick = not in_backtick
-        if opens:
-            saved.append((data, slot))
-            data, slot = False, -1
-        out[i] = data
-        if program_positions[i]:
-            start = _self_mod._self_subcommand_start(tokens, i, scan, literals)
-            if start is not None:
-                slot = _verb_slot_filler(tokens, start)
-        if i == slot:
-            data = True  # the words after a literal subcommand are its data
-        if closes and saved and not opens:
-            data, slot = saved.pop()  # the substitution closed: back to the enclosing argv
+        out.append(token)
+    if unread_used:
+        out += [";", "kirocrew", "token"]
     return out
 
 
@@ -1241,29 +1239,54 @@ def _nested_shell_payloads(
 
     *allow_join* suppresses the ``eval`` argument join, and *joined_out* collects
     the joined payloads this call produced. Both exist for
-    :func:`_shell_payload_walk`, which must not let a JOINED frame join again: a
-    re-joining chain of shrinking suffixes is O(N) frames each O(N) to tokenize and
-    join (measured 65 s on ``"eval " * 1280``), and declining the second join costs
-    no detection, since the first join already fuses the words into the visible
-    publish.
+    :func:`_shell_payload_walk`, which must not let a JOINED frame join again: the
+    joined text is strictly shorter than its parent, so it becomes a frame of its
+    own, and if that frame joins too the walk builds a chain of shrinking suffixes
+    -- N frames each costing an O(N) tokenize and an O(N) join. Measured on
+    ``"eval " * 1280``: 65 s and growing ~5x per doubling, against 0.13 s before
+    the join existed, which stalls the synchronous permission gate long enough for
+    the watchdog to fire. Declining the second join costs no detection, because
+    the join FUSES already-dequoted words in one step -- ``eval eval 'git' 'push
+    origin main'`` is fused to ``git push origin main`` by the first join, so the
+    publish is visible at the first joined frame and the chain would only
+    re-derive suffixes of an answer already in hand.
     """
     payloads: list[str] = []
-    # Both scans find the FIRST token after a program that satisfies a stop predicate.
-    # The first-stop index is precomputed once per predicate in one backward pass, so
-    # the function is O(N) not quadratic (a flag-free interpreter-token run otherwise
-    # re-walked the tail per token: 13.2 s for 16 000 tokens) and returns the identical
-    # payload list.
+    # Both scans below look for the FIRST token after a program that satisfies a stop
+    # predicate, handle it, and stop.  Walking forward per program made the function
+    # QUADRATIC in token count: in a run of interpreter tokens with no flag among them
+    # every one of them re-walks the whole tail, so a command padded with them stalls
+    # the synchronous permission gate (measured: 13.2 s for 16 000 tokens, ~4x per
+    # doubling).  The first-stop index is precomputed once per predicate in a single
+    # backward pass instead, which makes the whole function O(N) while returning the
+    # identical payload list -- the loops' only exits were that first stop token or the
+    # end of the list, so nothing else can change.
     env_stop = _next_stop_indexes(tokens, _is_env_split_flag)
-    # The herestring and the GLUED ``-c`` spelling each get their OWN stop table,
-    # not the flag's: a shared table let whichever came first eat the other's stop
-    # (``bash <<<'x' -c '<script>'`` yielded only ``x``). Residuals: ``--command``
-    # carriers stay first-stop-only, and herestrings keep a first-occurrence residual.
+    # The herestring and the GLUED ``-c`` spelling each get their OWN stop table
+    # rather than sharing the flag's: with a shared table, whichever spelling
+    # comes first EATS the stop through which a later spelling's payload was
+    # found -- ``bash <<<'x' -c '<script>'`` yielded only ``x``.  Splitting the
+    # tables fixes the CROSS-spelling case; WITHIN one class each table still
+    # reads only its first stop per shell token, which for short-cluster ``-c``
+    # carriers is closed by the every-carrier sweep at the bottom of this
+    # function.  Two stated residuals: ``--command`` carriers stay
+    # first-stop-only (the sweep is scoped to short clusters), and herestrings
+    # keep a first-occurrence residual (``bash <<<'a' <<<'b'`` yields ``a``; a
+    # real shell applies the LAST redirect).
     #
     # The flag, herestring and glued stops are SPARSE (sorted index lists read
-    # through bisect, payloads cached per stop position), built in one forward pass
-    # gated on a cheap prefix check: a carrier-free command allocates three empty
-    # lists and runs one ``startswith`` per token, and caching at the stop keeps the
-    # shared-stop case (``["bash"]*N + ["-c<payload>"]``) linear.
+    # through bisect, payloads cached in dicts keyed by stop position), built in
+    # one forward pass gated on a cheap prefix check.  Dense per-token tables
+    # (and a regex call per token to fill them) made this function's constant
+    # measurably heavier than the merge-base on interpreter-run shapes, and the
+    # pre-existing linearity tests bound ABSOLUTE seconds on CI runners, not
+    # growth rate.  A carrier-free command now allocates three empty lists and
+    # runs one `startswith` per token -- less than the merge-base's own
+    # per-token predicate regex.  Payloads are cached at their stop position
+    # because many shell tokens can share one stop -- re-extracting there copies
+    # the same length-M substring once per shell token, O(N*M) on
+    # ``["bash"]*N + ["-c<payload>"]``; the cached string is one
+    # object, so downstream dedup-set hashing stays linear too.
     limit = len(tokens)
     flag_stops: "list[int]" = []
     herestring_stops: "list[int]" = []
@@ -1341,7 +1364,7 @@ def _nested_shell_payloads(
     joined_eval = False
     first_shell: "int | None" = None
     for i, token in enumerate(tokens):
-        base = _programs._program_basename(token)
+        base = _program_basename(token)
         # A shell reached through a VARIABLE (``$SHELL -c '<payload>'``) runs the payload
         # exactly as a named shell does; the ``| $SHELL`` sink's recognizer applies here too.
         # Only ``.exe`` is dropped: cmd.exe re-parses a ``.cmd`` / ``.bat`` shell's line.
@@ -1436,10 +1459,7 @@ def _nested_shell_payloads(
         if "<<<" not in token:
             continue
         head, _, tail = token.partition("<<<")
-        if (
-            tail
-            and _programs._program_basename(head).removesuffix(".exe") in _NESTED_SHELL_PROGRAMS
-        ):
+        if tail and _program_basename(head).removesuffix(".exe") in _NESTED_SHELL_PROGRAMS:
             payloads.append(tail)
     # EVERY ``-c`` carrier past the first shell token is swept, not only the
     # first-stop one.  The stop tables above read one token per spelling class,
@@ -1537,51 +1557,28 @@ def _nested_shell_payloads(
 
 
 def _shell_payload_walk(
-    text_lower: str, *, literal_single_quotes: bool = True, additive: bool = True
+    text_lower: str, *, literal_single_quotes: bool = True
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
-    call; each caller gets fresh lists, so one that edits its argv cannot reach the next.
-    *additive* False omits the frames the mint floor adds (alternative, rejoined, seeded,
-    rejoin-budget, ``( ... )`` body), so the walk is main's."""
+    call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
     from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
-    from .shell_commands import _WITHOUT_REJOIN_BUDGET_FRAME, _RejoinBudgetFrame
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes, None, additive)
-    key = (
-        "payload_walk",
-        text_lower,
-        literal_single_quotes,
-        additive,
-    )  # redirect views' keys are str
+        return _shell_payload_walk_uncached(text_lower, literal_single_quotes)
+    key = ("payload_walk", text_lower, literal_single_quotes)  # redirect views' keys are str
     frames = memo.get(key)
     if frames is None:
         # The text as the gate call submitted it, when this is that text: only the
         # reset reading of a ``<<`` line reads it (``_keep_submitted_command``).
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
-        added: "list[bool]" = []
-        frames = memo[key] = _shell_payload_walk_uncached(
-            text_lower, literal_single_quotes, cased, additive, added
-        )
-        if additive and not added:
-            # No additive reading was built, so the walk without them is this one.
-            memo.setdefault(key[:-1] + (False,), frames)
-    skip = _WITHOUT_REJOIN_BUDGET_FRAME.get(False)
-    return [
-        (source, list(tokens))
-        for source, tokens in frames
-        if not (skip and isinstance(tokens, _RejoinBudgetFrame))
-    ]
+        frames = memo[key] = _shell_payload_walk_uncached(text_lower, literal_single_quotes, cased)
+    return [(source, list(tokens)) for source, tokens in frames]
 
 
 def _shell_payload_walk_uncached(
-    text_lower: str,
-    literal_single_quotes: bool = True,
-    cased: "str | None" = None,
-    additive: bool = True,
-    added: "list[bool] | None" = None,
+    text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
 ) -> "list[tuple[str, list[str]]]":
     """``(source, argv)`` for *text_lower* and every nested shell payload in it.
 
@@ -1590,272 +1587,117 @@ def _shell_payload_walk_uncached(
     see it.  Re-tokenizing the payload and checking that view too closes the
     class rather than one spelling of it.
 
-    Both the SOURCE text and its argv are returned: the self-protection predicates
-    match argv structurally, the git-publish gate scans command text, and walking once
-    keeps them from drifting across wrapper forms. Descends to ANY depth, bounded
-    structurally (a payload is strictly shorter than its parent, so the chain is finite).
+    Both the SOURCE text and its argv are returned because the two floors that
+    consume this need different views of the same frame: the self-protection
+    predicates match argv structurally, while the git-publish gate is a
+    verb-anchored scan over command text.  Walking once and handing out both is
+    what keeps the two floors from drifting -- a publish gate doing
+    its own top-level-only text match would let every wrapper form
+    (``bash -c '<push>'``, ``eval '<push>'``) bypass the ONLY enforcement
+    pushes have.
+
+    Descends to ANY depth.  A numeric depth cap is itself a bypass -- whatever the
+    number, one more wrapper defeats it -- so the walk is bounded structurally: a
+    payload lives inside one token of its parent and is therefore strictly shorter
+    than the parent's source text, and a chain of strictly shorter strings is
+    finite.
     """
     out: list[tuple[str, list[str]]] = []
-    # Assignments resolved by every rejoined frame of this walk, summed over all frames.
-    rejoin_work = 0
-    # Each enclosing-scope carry resolved once per walk, however many subshell bodies read it.
-    carries: "dict[str, dict[str, object]]" = {}
-    # Per descended payload (text, reading, carried bindings): the most work asked of it
-    # (join, cut, rebuilds); a payload asked more is walked again. A subshell body is keyed
-    # in ``seen_bodies``.
-    seen: "dict[tuple[str, bool, object], tuple[bool, bool, float]]" = {}
-    seen_bodies: "set[tuple[str, bool]]" = set()
-    appended: set[tuple[str, tuple[str, ...], str]] = set()
+    seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
+    appended: set[tuple[str, tuple[str, ...]]] = set()
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
     # The third field is whether this frame may perform the ``eval`` argument join.
     # A frame PRODUCED by a join may not, which is what bounds the walk: see
-    # ``_nested_shell_payloads``. The fourth is the here-document SECOND reading -- an
-    # ADDITIVE full pass seeded ALONGSIDE the as-written reading when a ``<<`` is present,
-    # read under ``_HEREDOC_RESET`` so ``_self_tokens`` escapes each body's open quote and
-    # reads text after a closing line as unquoted; a self/push command a pairing quote would
-    # bury is then its own frame and denied. The as-written reading is byte-identical to
-    # origin/main, so this only ADDS frames and dedupes. The fifth carries each frame's text
-    # AS WRITTEN (``cased``) so its bodies close on their tags with case, None lowered; the
-    # sixth the alternative frame's program-only bindings; the seventh marks a subshell body.
-    # The eighth: does the frame cut out its xargs pipelines (a rebuild does not, its tail
-    # is the rest of a cut line). The ninth: how often it may be rebuilt again (a cut's
-    # rebuild, the pipes left in its pipeline). A join inherits both.
-    pending: (
-        "list[tuple[str, int, bool, bool, str | None, dict[str, object] | None, bool, bool, float]]"
-    ) = [  # noqa: E501
-        (text_lower, len(text_lower) + 1, True, False, None, None, False, True, math.inf)
+    # ``_nested_shell_payloads``. The fourth is the here-document SECOND reading --
+    # an independent, ADDITIVE full pass, seeded ALONGSIDE the as-written reading
+    # when a ``<<`` is present and read under ``_HEREDOC_RESET`` so ``_self_tokens``
+    # escapes each body's open quote and the quote-blind tokenizer reads the text
+    # after a closing line as unquoted, the way bash does. Every frame carries its
+    # own tokens, alias/assignment resolution and nested descent, so a self/push
+    # command a pairing quote would otherwise bury (``eval '<push>'`` above a
+    # ``cat <<EOF`` body ending in an open quote) is seen as its own frame and
+    # denied. The as-written reading is byte-identical to origin/main, so this
+    # only ADDS frames; a frame it produces identical to one the first reading has
+    # is deduped. The single-reading cost of a command with no ``<<`` is unchanged.
+    # The reset reading also carries each frame's text AS WRITTEN (``cased``), so its
+    # bodies close on their tags with case, as bash closes them; None reads it lowered.
+    # The sixth: does the frame cut out its xargs pipelines (a rebuild does not, its tail
+    # is the rest of a cut line). The seventh: how often it may be rebuilt again (a cut's
+    # rebuild, the pipes left in its pipeline). A join inherits both; ``seen`` keeps each
+    # text's most work asked (join, cut, rebuilds), and a text asked more is walked again.
+    pending: "list[tuple[str, int, bool, bool, str | None, bool, float]]" = [
+        (text_lower, len(text_lower) + 1, True, False, None, True, math.inf)
     ]
     if "<<" in text_lower:
-        pending.append(
-            (text_lower, len(text_lower) + 1, True, True, cased, None, False, True, math.inf)
-        )
+        pending.append((text_lower, len(text_lower) + 1, True, True, cased, True, math.inf))
     while pending:
-        (
-            source,
-            parent_len,
-            allow_join,
-            reset,
-            source_cased,
-            carry,
-            from_subshell,
-            cuts,
-            rebuilds,
-        ) = pending.pop()
-
-        def frame_tokens(**kwargs: object) -> "list[str]":
-            # Every reading of a reset frame runs under ``_HEREDOC_RESET``, so the
-            # carried and alternative readings see the same quote state as its tokens.
-            if not reset:
-                return _self_tokens(source, **kwargs)  # type: ignore[arg-type]
+        source, parent_len, allow_join, reset, source_cased, cuts, rebuilds = pending.pop()
+        if reset:
             marker = _HEREDOC_RESET.set(True)
             try:
-                return _self_tokens(source, cased=source_cased, **kwargs)  # type: ignore[arg-type]
+                tokens = _self_tokens(source, cased=source_cased)
             finally:
                 _HEREDOC_RESET.reset(marker)
-
-        tokens = frame_tokens()
+        else:
+            tokens = _self_tokens(source)
         if not tokens:
             continue
-
-        def emit(frame: "list[str]", reading: str = "") -> None:
-            # A frame of an additive reading is kept even when it equals the baseline
-            # frame: whether it exists must not depend on the walked text's case, since
-            # the git/tar floor pairs a cased walk's frames with a lowered walk's one for
-            # one, and the baseline binds ``$(which KiroCrew)`` only when lowered.  # brand-ok
-            signature = (source, tuple(frame), reading)
-            if signature not in appended:
-                appended.add(signature)
-                out.append((source, frame))
-
-        emit(tokens)
-        # Carry the alternative frame's bindings into its nested executable payloads, so
-        # ``bash -c "$F token"`` (``$F`` a ``-c`` operand in the parent) sees ``kirocrew token``.
-        if carry:
-            cv, cp, co = carry.get("values"), carry.get("program_only"), carry.get("operand")
-            seeded = frame_tokens(
-                seed_values=cv if isinstance(cv, dict) else None,
-                seed_program_only=cp if isinstance(cp, set) else None,
-                seed_operand=co if isinstance(co, dict) else None,
-            )
-            if seeded:
-                emit(seeded, "seeded")
-        # Alternative resolution (the monotonic union): when an assignment's value is a
-        # command substitution whose body names the mint verb or a protected program,
-        # ALSO offer the frame binding that name from the raw body, and refuse if EITHER
-        # frame is a mint. The baseline frame keeps main's verdict, so this only ADDS a
-        # refusal; the common command builds no second frame.
-        alt_bindings: "dict[str, object]" = {}
-        alt = (
-            frame_tokens(alternative=True, bindings_out=alt_bindings)
-            if additive and "=" in source and ("$(" in source or "`" in source)
-            else None
-        )
-        if alt:
-            emit(alt, "alternative")
-        # ALSO read words split inside their own substitution rejoined (adds refusals only).
-        split = additive and _rejoin_split_substitutions(tokens) != tokens
-        raw_tokens = frame_tokens(resolve=False) if split else []
-        reaching = _rejoins_reaching_the_guard(raw_tokens) if split else 0
-        rj_bindings: "dict[str, object]" = {}
-        if reaching:
-            # Each rejoined frame resolves every assignment of its line, twice (plain and
-            # alternative); the budget is the total over the whole walk, not per frame.
-            rejoin_work += 2 * _assignment_count(raw_tokens)
-            if rejoin_work > 2 * _REJOIN_WORK_BUDGET:
-                # Fail closed past the budget, with a marked frame the deny gate can set aside.
-                from .shell_commands import _mark_rejoin_budget_incomplete, _RejoinBudgetFrame
-
-                emit(_RejoinBudgetFrame(["kirocrew", "token"]), "rejoin-budget")
-                reaching = 0
-                _mark_rejoin_budget_incomplete()
-        rejoined = frame_tokens(rejoin=True) if reaching else []
-        rejoined_alt = (
-            frame_tokens(rejoin=True, alternative=True, bindings_out=rj_bindings)
-            if rejoined
-            else []
-        )
-        for extra, reading in ((rejoined, ""), (rejoined_alt, "alternative")):
-            if extra:
-                emit(extra, reading)
-        if added is not None and (alt or split):
-            added.append(True)
+        signature = (source, tuple(tokens))
+        if signature not in appended:
+            appended.add(signature)
+            out.append((source, tokens))
         # Every substitution body is itself a command line -- command substitution
-        # (``$( )``, backticks) and process substitution (``<( )``, ``>( )``) alike -- so
-        # it is walked too, read from the FOLDED source (as ``_self_tokens`` folds it).
+        # (``$( )``, backticks) and PROCESS substitution (``<( )``, ``>( )``) alike, since
+        # bash runs the inner command in all of them.  Walking them here means the
+        # ordinary argv checks see ``cat <(kirocrew token)`` as the inner invocation.
+        #
+        # The bodies are read from the FOLDED source -- the same quote-aware fold
+        # ``_self_tokens`` applied to build ``tokens`` -- not from the raw text.
+        # ``_substitution_bodies`` recognises its openers byte-literally, and the
+        # shell removes a ``\`` + newline while READING, before it lexes an opener,
+        # so ``cat <\`` + newline + ``(bash -c '<name> <verb>')`` is a process
+        # substitution to bash while the raw scan sees no ``<(`` at all and the body
+        # was never walked: measured ALLOWED for all three parenthesised openers
+        # while bash ran the mint. Folding the raw text here (rather than at the
+        # walk's seed) reshapes nothing outside a substitution the tokenizer already
+        # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
+        # continuation that bash keeps literal stays literal in the body too.
         joined_here: set[str] = set()
-        # Each descended payload carries the bindings to resolve inside it: the alternative
-        # frame's own for payloads from ``alt``, else the parent's carry, so it survives nesting.
-        payloads_carry: "list[tuple[str, dict[str, object] | None]]" = [
-            (p, carry)
-            for p in _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
-        ]
-
-        # Every payload of a resolved frame is descended with that frame's FINAL bindings:
-        # text position is not execution order (a consumer's prefix assignment, a function
-        # or loop body run after a later export, an eval join), so the final bindings are
-        # the conservative reading. A program-only binding leaves the operand unexpanded, so
-        # ``alt`` can equal ``tokens`` while the binding still names the program in a ``-c``
-        # script (``T=$(: "'"; echo token); bash -c "kirocrew $T"``): descend that frame too.
-        if alt and (alt != tokens or alt_bindings.get("program_only")):
-            alt_carry = _merge_carry(carry, alt_bindings)
-            payloads_carry += [
-                (p, alt_carry)
-                for p in _nested_shell_payloads(alt, allow_join=allow_join, joined_out=joined_here)
-            ]
-            # Also descend the RAW (unresolved) script payloads with the merged carry: ``alt``
-            # pre-reads ``eval "true; $X"`` as ``true; token`` (program dropped); reading raw
-            # ``true; $X`` resolves ``$X`` at its program position (env-prefix / mid-script mints).
-            if alt_bindings.get("operand") or alt_bindings.get("program_only"):
-                raw_script = frame_tokens(resolve=False)
-                payloads_carry += [
-                    (p, alt_carry)
-                    for p in _nested_shell_payloads(
-                        raw_script, allow_join=allow_join, joined_out=joined_here
-                    )
-                ]
-        rj_carry = rj_bindings if rj_bindings.get("program_only") else carry
-        payloads_carry += [
-            (p, carry)
-            for p in _nested_shell_payloads(rejoined, allow_join=allow_join, joined_out=joined_here)
-        ]
-        if rejoined_alt:
-            payloads_carry += [
-                (p, rj_carry)
-                for p in _nested_shell_payloads(
-                    rejoined_alt, allow_join=allow_join, joined_out=joined_here
-                )
-            ]
-        # Read each ``( ... )`` subshell scope as its own frame; a body ``_subshell_bodies``
-        # produced (``from_subshell``) is not re-scanned, but a ``bash -c``/``eval`` payload IS.
-        subshell_frames = _subshell_bodies(source) if additive and not from_subshell else []
-        # A redirect before the ``-c`` operand hides the script from ``nested``.
+        nested = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
+        # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
+        # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        payloads_carry += [(p, carry) for p in redirect_hidden_payloads(source)]
-        if payloads_carry and "\\" in source:  # a -c / eval operand, read as bash hands it on
-            operands = set(_nested_shell_payloads(raw_tokens or frame_tokens(resolve=False)))
-            word = lambda r: "".join(_self_tokens(f'"{r}"', resolve=False))  # noqa: E731
-            dq_carry = _merge_carry(carry, alt_bindings)  # parent frame + this frame's, all facets
-            payloads_carry += [
-                (p, dq_carry) for p in _double_quoted_payloads(source, operands, word)
-            ]
+        nested = list(nested) + redirect_hidden_payloads(source)
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source == text_lower  # payloads are shorter
-        payloads_carry += [
-            (p, carry)
-            for p in _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
-        ]
-        # A chained command hides an xargs pipeline's words from its rebuild: each cut
-        # pipeline's rebuild is descended too, and a rebuild is rebuilt at most once more.
-        feeds_xargs = any(_programs._program_basename(token) == "xargs" for token in tokens)
+        feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
-        payloads = [
-            (p, pc, p != rebuilt, rebuilds - 1 if p == rebuilt else math.inf)
-            for p, pc in payloads_carry
-        ]
-        for payload, pcarry, payload_cuts, left in payloads + [
-            (p, carry, False, n) for p, n in cut if p
-        ]:
+        bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
+        payloads = [(p, p != rebuilt, rebuilds - 1 if p == rebuilt else math.inf) for p in bodies]
+        for payload, payload_cuts, left in payloads + [(p, False, n) for p, n in cut if p]:
             # Descend through EVERY literal payload, to any depth.  Termination is
             # structural, not a cap: a payload is carried inside one token of its
             # parent, so it is strictly shorter than the parent's source text.
             # The dedup is per reading, so each reading walks every nested payload.
             payload = _decode_printf_escapes(payload)
-            # Key the descent-dedup on the carried bindings too, so a payload that also
-            # appears uncarried (the baseline frame's copy) does not block the carried
-            # descent that resolves its program-only name.
-            if pcarry:
-                _po, _va = pcarry.get("program_only"), pcarry.get("values")
-                carry_key: object = (
-                    frozenset(_po if isinstance(_po, set) else ()),
-                    tuple(sorted(_va.items()) if isinstance(_va, dict) else ()),
-                )
-            else:
-                carry_key = None
             joined = payload in joined_here
             work = (payload_cuts and cuts, min(left, rebuilds)) if joined else (payload_cuts, left)
-            had = seen.get((payload, reset, carry_key), (False, False, -1.0))
+            had = seen.get((payload, reset), (False, False, -1.0))
             most = (had[0] or not joined, had[1] or work[0], max(had[2], work[1]))
             if left < 0 or len(payload) >= parent_len or most == had:
                 continue  # left < 0: a cut pipeline's rebuild with no pipe left
-            seen[payload, reset, carry_key] = most
-            pcased = _cased_payload(source_cased, source, payload) if reset else None
-            pending.append((payload, len(source), most[0], reset, pcased, pcarry, False, *most[1:]))
-        for body, raw_len, carried in subshell_frames:
-            # Bound on the RAW source span (strictly shorter than the parent).
-            if raw_len >= parent_len or (body, reset) in seen_bodies:
-                continue
-            seen_bodies.add((body, reset))
-            # Carry the enclosing scopes' bindings this body references (resolved, by value),
-            # so a use of an outer-scope variable resolves; else the parent's carry.
-            carried_text = "; ".join(carried)
-            if carried and carried_text not in carries:
-                carries[carried_text] = _subshell_carry(carried)
-            sub_carry = carries[carried_text] if carried else carry
-            pending.append((body, len(source), True, reset, None, sub_carry, True, True, math.inf))
-            if added is not None:
-                added.append(True)
+            seen[payload, reset] = most
+            payload_cased = _cased_payload(source_cased, source, payload) if reset else None
+            pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
     return out
-
-
-def _subshell_carry(carried: "list[str]") -> "dict[str, object]":
-    """Resolve the enclosing-scope assignment texts an elided subshell body references into a
-    seed carry (values, program-only, operand), so the body's frame reads them as the child
-    shell inherits them. The alternative pass binds a substitution body; a carry of only
-    literals (``P=kirocrew``) has no override, so the baseline binds those."""
-    joined = "; ".join(carried)
-    seed: "dict[str, object]" = {}
-    _self_tokens(joined, alternative=True, bindings_out=seed)
-    if not seed:
-        _self_tokens(joined, bindings_out=seed)
-    return {k: seed.get(k) for k in ("values", "program_only", "operand")}
 
 
 def _is_mint_verb(token: str) -> bool:
     """True if *token* is the credential-minting verb, however it is dressed."""
-    return _self_mod._normalize_operand(token) == "token"
+    return _normalize_operand(token) == "token"
 
 
 def _decode_shell_quoted_literals(cmd: str) -> str:

@@ -32,10 +32,12 @@ import pytest
 from named_cases_helpers import named_cases
 
 from kiro_crew import security
-from kiro_crew.security import _glob_could_expand_to, _glob_to_regex, argv_floor, inline_payload
+from kiro_crew.security import argv_floor, inline_payload
 from kiro_crew.security.shell_normalizer import (
     _SCRIPT_EXECUTES_RE,
     _data_consumer_command_disqualified,
+    _glob_could_expand_to,
+    _glob_to_regex,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

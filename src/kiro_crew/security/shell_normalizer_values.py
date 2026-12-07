@@ -10,11 +10,9 @@ imports only the layers below it.
 
 from __future__ import annotations
 
-from .shell_normalizer_walk import (  # noqa: F401  (two regexes re-exported)
-    _INDIRECT_VAR_USE_RE,
-    _PARAM_TRANSFORM_RE,
-    _shell_quote_walk,
-)
+import re
+
+from .shell_normalizer_walk import _shell_quote_walk
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 
@@ -48,3 +46,14 @@ def _protected_name_in_substitution(tokens: "list[str]", start: int) -> str:
         if depth <= 0 and state == 0 and token is not tokens[start]:
             break
     return ""
+
+
+# ``${VAR:0}`` / ``${VAR^^}`` / ``${VAR/x/y}`` and friends TRANSFORM a variable's own
+# value.  The ``:-``/``:+``/``:=``/``:?`` default forms are deliberately NOT matched here --
+# those carry a literal of their own and are handled by ``_resolve_param_defaults``.
+_PARAM_TRANSFORM_RE = re.compile(r"\$\{([A-Za-z_]\w*)(?::(?![-+=?])[^}]*|[#%^,/@][^}]*)\}")
+
+
+# ``${!VAR}`` expands to the value of the variable NAMED by ``VAR`` -- one more hop
+# than ``${VAR}``, through the same table.
+_INDIRECT_VAR_USE_RE = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)\}")

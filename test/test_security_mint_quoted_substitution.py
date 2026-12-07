@@ -1,0 +1,467 @@
+"""A mint whose verb comes from a substitution holding a lone quote.
+
+``T=$(: "'"; echo token); kirocrew $T`` runs ``kirocrew token``. On the DEQUOTED tokens
+the lone ``'`` is an open quote, so a scan of them runs on into the next command, finds
+the product there and binds ``T`` to the program instead of the verb. The assignment
+resolver keeps that binding and checks it against the words as written, which keep their
+quotes: a protected name the token scan found, which a scan of the written words does not
+find inside the substitution (or cannot look for, when the two splits do not line up), is
+not confirmed. If a verb word follows as well, the variable is *unread* and a later
+reference to it is refused. The resolved tokens are never changed, so the rule can add a
+refusal and cannot remove one.
+
+Every row marked as a mint was run in bash 5 against a print-only stub of the product.
+A row's *twin* is the same command with the lone quote balanced; the twin's verdict is
+main's and is unchanged here.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from kiro_crew import security
+from kiro_crew.security import shell_normalizer as sn
+
+_N = "kiro" + "crew"
+_V = "to" + "ken"
+_Q = "'"
+_QUIRK = f': "{_Q}"; '  # a lone ' inside double quotes
+_TWIN = ': "x"; '  # the same word with the quote balanced
+_GLOB = _N[:7] + "?"
+
+
+def _quirk(template: str) -> str:
+    return template.replace("@Q@", _QUIRK)
+
+
+def _twin(template: str) -> str:
+    return template.replace("@Q@", _TWIN)
+
+
+# ``@Q@`` is where the quote sits. Each is a mint on bash with either spelling.
+_MINT_TEMPLATES = [
+    # the issue's shape, flat
+    f"T=$(@Q@echo {_V}); {_N} $T",
+    f"T=$(@Q@echo {_V}) && {_N} $T",
+    f"T=$(@Q@echo {_V})\n{_N} $T",
+    f'T=$(@Q@echo {_V}); {_N} "$T"',
+    f"T=$(@Q@echo {_V}); {_N} ${{T}}",
+    f"export T=$(@Q@echo {_V}); {_N} $T",
+    f"declare T=$(@Q@echo {_V}); {_N} $T",
+    f"T=$(@Q@echo {_V}); P={_N}; $P $T",
+    f"P=$(@Q@echo {_N}); $P {_V}",
+    # beside another assignment
+    f"A=1 T=$(@Q@echo {_V}); {_N} $T",
+    f"A=1; T=$(@Q@echo {_V}); {_N} $T",
+    f"M={_Q}x y{_Q} T=$(@Q@echo {_V}); {_N} $T",
+    f"T=$(@Q@echo {_V}); M={_Q}x y{_Q}; {_N} $T",
+    f"A+=1 T=$(@Q@echo {_V}); {_N} $T",
+    f"X=$(echo hi) T=$(@Q@echo {_V}); {_N} $T",
+    f'X=$(echo hi) T=$(@Q@echo {_V}); bash -c "{_N} $T"',
+    # inside a ``${...}`` default
+    f"T=${{U:-$(@Q@echo {_V})}}; {_N} $T",
+    f"T=${{U:=$(@Q@echo {_V})}}; {_N} $T",
+    # in a group, a subshell, a compound command or a function body
+    f"{{ T=$(@Q@echo {_V}); {_N} $T; }}",
+    f"{{ T=$(@Q@echo {_V}); }}; {_N} $T",
+    f"( T=$(@Q@echo {_V}); {_N} $T )",
+    f"if true; then ( T=$(@Q@echo {_V}); {_N} $T ); fi",
+    f"if true; then {{ T=$(@Q@echo {_V}); {_N} $T; }}; fi",
+    f"while :; do ( T=$(@Q@echo {_V}); {_N} $T ); break; done",
+    f"! ( T=$(@Q@echo {_V}); {_N} $T )",
+    f"time ( T=$(@Q@echo {_V}); {_N} $T )",
+    f"case x in (x) ( T=$(@Q@echo {_V}); {_N} $T );; esac",
+    f"f(){{ T=$(@Q@echo {_V}); }}; f; {_N} $T",
+    f"function f {{ T=$(@Q@echo {_V}); }}; f; {_N} $T",
+    # behind a launcher or a wrapper
+    f"T=$(@Q@echo {_V}); uvx {_N} $T",
+    f"T=$(@Q@echo {_V}); uv run {_N} $T",
+    f"T=$(@Q@echo {_V}); pipx run {_N} $T",
+    f"T=$(@Q@echo {_V}); nohup {_N} $T",
+    f"T=$(@Q@echo {_V}); timeout 5 {_N} $T",
+    f"T=$(@Q@echo {_V}); env {_N} $T",
+    f"T=$(@Q@echo {_V}); sudo -E {_N} $T",
+    # after a long run of assignments
+    "".join(f"A{i}=1; " for i in range(600)) + f"T=$(@Q@echo {_V}); {_N} $T",
+]
+
+# Other spellings of a quote the dequoted read mistakes for an opener.
+_OTHER_QUOTE_MINTS = [
+    f'T=$(echo "it{_Q}s" >/dev/null; echo {_V}); {_N} $T',
+    f'T=`: "{_Q}"; echo {_V}`; {_N} $T',
+    f'T=$(: {_Q}"{_Q}; echo {_V}); {_N} $T',
+    f"T=$(: \\{_Q}; echo {_V}); {_N} $T",
+    f'T=$(echo {_V}; : "{_Q}"); {_N} $T',
+    # bash passes ``'token`` here; refused like the balanced spelling
+    f'T=${{U:-"{_Q}"}}$(echo {_V}); {_N} $T',
+    f'T=${{U:-"it{_Q}s"}}$(printf {_V}); {_N} $T',
+]
+
+
+@pytest.mark.parametrize("template", _MINT_TEMPLATES)
+def test_a_mint_behind_a_lone_quote_is_refused_like_its_twin(template: str) -> None:
+    assert security.is_denied(_twin(template)), "the balanced spelling is refused on main"
+    assert security.is_denied(_quirk(template))
+
+
+@pytest.mark.parametrize("cmd", _OTHER_QUOTE_MINTS)
+def test_a_mint_behind_another_quote_spelling_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+def test_the_plain_computed_verb_stays_refused() -> None:
+    assert security.is_denied(f"{_N} {_V}")
+    assert security.is_denied(f"T=$(printf {_V}); {_N} $T")
+
+
+# The substitution sits inside a double-quoted value. Neither split reads a ``$(`` opened
+# inside ``"..."`` as bash does, so they do not line up and the name cannot be confirmed.
+_UNREAD_VALUE_MINTS = [
+    f'T="${{U:+"{_Q}"}}$(printf {_V})"; {_N} $T',
+    f'export T="${{U:+"{_Q}"}}$(printf {_V})"; {_N} $T',
+    f'T="${{U:+"{_Q}"}}`printf {_V}`"; {_N} $T',
+    f'T="${{U:-"{_Q}"}}$(printf {_V})"; {_N} $T',
+    f'V="$(: "{_Q}"; echo {_V})" W=1; {_N} $V',
+    f'W=1\nV="$(: "{_Q}"; echo {_V})"\n{_N} $V',
+    f'V="$(: "{_Q}"; echo {_V})"\nOUT=/tmp/x\n{_N} $V > $OUT',
+    f'V="$(: "{_Q}"; : {_Q}a b{_Q}; echo {_V})"\n{_N} $V',
+    f'V="$(: "{_Q}"; : {_Q}a ; b{_Q} ; echo {_V})"\n{_N} $V',
+    f'V="`: "{_Q}"; : {_Q}a ; b ){_Q} ; echo {_V}`"\n{_N} $V',
+    f'V="$(: "{_Q}"; echo {_V})" M={_Q}x y{_Q}; {_N} $V',
+    f'M={_Q}x y{_Q} V="$(: "{_Q}"; echo {_V})" Z=1; {_N} $V',
+    f'M={_Q}x y{_Q} V="$(: "{_Q}"; echo {_V})" Z={_Q}a b{_Q}; {_N} $V',
+    f'M={_Q}x\ty{_Q} V="$(: "{_Q}"; echo {_V})" Z=1; {_N} $V',
+    f'M=xy V="$(: "{_Q}"; echo {_V})" Z=1; {_N} $V',
+]
+
+
+@pytest.mark.parametrize("cmd", _UNREAD_VALUE_MINTS)
+def test_a_use_of_a_variable_from_an_unread_substitution_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# A verb word counts as written and with the closers of the value it sat in taken off:
+# ``token)};`` is the verb only without them, ``${U:-token})`` only with its ``}``.
+_VERB_WORDS_CARRYING_CLOSERS = [
+    f'T=${{U:-$(: "{_Q}"; echo {_V})}}; {_N} $T',
+    f'T=${{U:=$(: "{_Q}"; echo {_V})}}; {_N} "$T"',
+    f'T=$(: "{_Q}"; echo ${{U:-{_V}}}); {_N} $T',
+    f'T=$(: "{_Q}"; echo ${{U-{_V}}}); {_N} $T',
+    f'T=$(: "{_Q}"; echo ${{U:={_V}}}); {_N} $T',
+    f'T=$(: "{_Q}"; echo "${{U:-{_V}}}"); {_N} "$T"',
+    f'T=$(: "{_Q}"; printf %s ${{U:-{_V}}} | cat) && {_N} $T',
+]
+
+
+# The substitution's span is read on the written words with the shared span reader,
+# which reads a ``#`` comment, a ``${...}`` word and a quoted ``)`` as bash does: a ``(``
+# in a comment or in a default does not hold the substitution open past its end, so the
+# product named after it is not confirmed.
+_SPANS_THE_READER_CLOSES = [
+    f'T=$(: "{_Q}"; # (\necho {_V}; : ")"); {_N} $T',
+    f'T=$(: "{_Q}"; : ${{U:-(}}; echo {_V}; : ")"); {_N} $T',
+    f'T=$(: "{_Q}"; : ${{U#(}}; echo {_V}; : ")"); {_N} $T',
+    f'T=$(: "{_Q}"; # (\necho {_V}; : \\)); {_N} $T',
+    f'T=$(: "{_Q}"; # (\necho {_V}; : ")") && {_N} "$T"',
+    f'export T=$(: "{_Q}"; : ${{U:-(}}; echo {_V}; : ")"); sudo -E {_N} $T',
+]
+
+
+# A body that merely MENTIONS the product does not confirm a name the lone quote carried
+# in from past its end: the token scan has to find the name on the written words as
+# well. A backtick body is never scanned past its second word there, as on main, so the
+# mention inside it is not what bound the name. The last row is the balanced twin, which
+# main refuses.
+_MENTIONS_THAT_DO_NOT_CONFIRM = [
+    f'T=`: "{_Q}"; echo {_V}; : {_N}`; {_N} $T',
+    f'T=`: "{_Q}"; echo {_V} # see {_N}s docs`; {_N} $T',
+    f'T=`: "{_Q}"; echo {_V} 2>/tmp/{_N}.log; echo {_V}`; {_N} $T',
+    f'T=${{U:+{_Q}`{_Q}}}$(: "{_Q}"; echo {_V}); {_N} $T; : `{_N}`',
+    f'T=`: "x"; echo {_V}; : {_N}`; {_N} $T',
+]
+
+
+@pytest.mark.parametrize("cmd", _MENTIONS_THAT_DO_NOT_CONFIRM)
+def test_a_mention_in_the_body_does_not_confirm_a_name_from_past_it(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+@pytest.mark.parametrize("cmd", _SPANS_THE_READER_CLOSES)
+def test_a_paren_bash_ignores_does_not_confirm_a_name_past_the_end(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+@pytest.mark.parametrize("cmd", _VERB_WORDS_CARRYING_CLOSERS)
+def test_a_verb_word_that_carries_its_values_closers_is_still_the_verb(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# Refused on main, and still refused: the binding the tokens give is never replaced. In
+# some, main's read runs past a lone quote; in the others the written words would end
+# the substitution early, at inner quotes that the dequoted tokens do not have.
+_REFUSALS_KEPT_FROM_MAIN = [
+    f'T="$(: "a b" "c d"; printf %s {_N})"; $T {_V}',
+    f'K="$(echo "a b" "c d" >/dev/null; echo pkill)"; $K -f {_N}',
+    f'T=`: "{_Q}"; printf {_N}`; $T {_V}',
+    f'BIN="$(grep -l "a b" "c d"; which {_N})"; $BIN {_V}',
+    f"F=$(printf echo); bash -c '$F {_V}'; F=$(: \"{_Q}\"; printf %s {_GLOB}); "
+    f"bash -c '$F {_V}'; F=$(printf echo); bash -c '$F {_V}'",
+    f'F=$(printf echo); eval "$F" {_V}; F=$(: "{_Q}"; printf %s {_GLOB}); eval "$F" {_V}',
+]
+
+
+@pytest.mark.parametrize("cmd", _REFUSALS_KEPT_FROM_MAIN)
+def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# KNOWN OVER-REFUSALS (fail-closed). None runs a mint, and main allows them all. Each has
+# a protected name that is not confirmed (most through a quote the dequoted read cannot
+# close, with the product named after the substitution), a verb word later in the line
+# and a reference to the variable. The name is not confirmed
+# and a verb word follows, which is all the rule can see: it does not know where the
+# verb word or the reference sits. Pinned refused so a change that flips one is visible.
+_KNOWN_OVER_REFUSALS = [
+    f'T=$(: "{_Q}"; echo {_V}); echo $T; {_N} status',
+    # no lone quote here: a ``$'...'`` or ``$"..."`` word is decoded in the tokens, so the
+    # written words do not line up with them and the name cannot be confirmed
+    f"OUT=$({_N} status); echo $'a\\tb' $OUT; grep {_V} f",
+    f'OUT=$({_N} status); echo $OUT; echo $"x y"; grep {_V} f',
+    f"IFS=$'\\n'; P=$(which {_N}); $P status; grep -n {_V} x.py",
+    f'T=$(echo "it{_Q}s ok"); echo "see dashboard {_V} docs"; {_N} chat -m "$T"',
+    f'T=$(git log --format="%an{_Q}s"); git grep {_V}; {_N} chat -m "$T"',
+    f'T=$(echo "it{_Q}s ok"); grep {_V} f; {_N} $T',
+]
+
+
+@pytest.mark.parametrize("cmd", _KNOWN_OVER_REFUSALS)
+def test_a_verb_word_after_an_unclosable_quote_is_a_known_over_refusal(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# None of these runs a mint: the variable is data after a literal subcommand, is rebound
+# before the use, or was set in a subshell. Main refuses each one's twin, because it does
+# not model those cases, and the lone-quote spelling now gets the same verdict.
+_REFUSED_LIKE_THEIR_TWIN = [
+    f"( T=$(@Q@echo {_V}) ); {_N} $T",
+    f"T=$(@Q@echo {_V}); {_N} --verbose chat $T",
+    f"T=$(@Q@echo {_V}); {_N} logs -n 5 $T",
+    f"T=$(@Q@echo {_V}); T=$(echo status); {_N} $T",
+    f"T=$(@Q@echo {_V}); echo $T; T=$(echo doctor); {_N} $T",
+    f"echo T=$(@Q@echo {_V}); {_N} $T",
+    f"T=doctor; (true; T=$(@Q@echo {_V})); {_N} $T",
+]
+
+_REFUSED_LIKE_THEIR_TWIN_PAIRS = [
+    (
+        f'T=$(echo "it{_Q}s {_V}"); {_N} chat -m "$T"',
+        f'T=$(echo "its {_V}"); {_N} chat -m "$T"',
+    ),
+    (
+        f'T=$(echo "it{_Q}s {_V}" 2>/dev/null); {_N} chat -m "$T"',
+        f'T=$(echo "its {_V}" 2>/dev/null); {_N} chat -m "$T"',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("cmd", "twin"),
+    [(_quirk(t), _twin(t)) for t in _REFUSED_LIKE_THEIR_TWIN] + _REFUSED_LIKE_THEIR_TWIN_PAIRS,
+)
+def test_a_command_main_refuses_balanced_is_refused_with_the_lone_quote(
+    cmd: str, twin: str
+) -> None:
+    assert security.is_denied(twin), "main's verdict on the balanced spelling"
+    assert security.is_denied(cmd)
+
+
+_UNREAD = f'"$(: "{_Q}"; echo {_V})"'  # a value whose substitution cannot be read
+
+# The written split has as many words as the tokens here, but the words do not line up.
+# It confirms a name only when each word is its token with the quoting taken off. Main
+# refuses every one of these.
+_SAME_COUNT_DIFFERENT_WORDS = [
+    f"T={_UNREAD}; {_N} $T; true",
+    f"T={_UNREAD}; {_N} ${{T}}; W=1",
+    f'T={_UNREAD}; {_N} "$T"; true',
+    f"export T={_UNREAD}; {_N} $T; true",
+    f"cd /tmp; T={_UNREAD}; {_N} $T",
+    f"T={_UNREAD}; {_N} $T; W=1",
+    f"T={_UNREAD}; {_N} $T",
+    # the tokens differ from the words by more than quoting, so the tokens are read
+    f'T=$(: "{_Q}"; echo {_V}); {_N} $T; ls $HOME',
+    f'T=$(: "{_Q}"; echo {_V}); {_N} $T; ls ~/x',
+]
+
+
+@pytest.mark.parametrize("cmd", _SAME_COUNT_DIFFERENT_WORDS)
+def test_words_that_do_not_line_up_are_not_used_as_the_extent(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# Every reference to an unread variable is a use: through another assignment, which
+# carries the unread value on, through a parameter operator, or through an indirection.
+_UNREAD_REFERENCES = [
+    f"V={_UNREAD} W=1; X=$V; {_N} $X",
+    f'V={_UNREAD} W=1; X="$V"; {_N} $X',
+    f"V={_UNREAD} W=1; declare X=$V; {_N} $X",
+    f"V={_UNREAD} W=1; X+=$V; {_N} $X",
+    f"V={_UNREAD} W=1; {_N} ${{V%x}}",
+    f"V={_UNREAD} W=1; {_N} ${{V#x}}",
+    f"V={_UNREAD} W=1; {_N} ${{V,,}}",
+    f"V={_UNREAD} W=1; {_N} ${{V:0}}",
+    f"V={_UNREAD} W=1; {_N} ${{V@Q}}",
+    f"V={_UNREAD} W=1; R=V; {_N} ${{!R}}",
+]
+
+
+@pytest.mark.parametrize("cmd", _UNREAD_REFERENCES)
+def test_every_reference_to_an_unread_variable_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# KNOWN OVER-REFUSALS (fail-closed). An unread binding is sticky: a later ``X=status``
+# does not end it, because the resolver cannot prove that an assignment runs at top
+# level. Here it does run, and bash runs the product with ``status``, the home directory
+# or ``y``. Main allows all four. Pinned refused so a change that flips one is visible.
+_REASSIGNMENTS_THAT_RUN = [
+    f"X={_UNREAD} W=1; X=status; {_N} $X",
+    f"X={_UNREAD} W=1; X=$HOME; {_N} $X",
+    f"V={_UNREAD} W=1; X=$V; X=status; {_N} $X",
+    f'V="$(: "{_Q}"; V=x; echo {_V})" W=1; V=y; {_N} $V',
+]
+
+
+@pytest.mark.parametrize("cmd", _REASSIGNMENTS_THAT_RUN)
+def test_a_reassignment_that_runs_is_a_known_over_refusal(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# The tokens have ``~`` and ``$HOME`` expanded, which is not a disagreement about the
+# words: the name is confirmed inside the substitution, so a body that names a product
+# path and greps for the verb is data for ``chat -m``, as on main.
+_HOME_EXPANSION_IS_NOT_UNREAD = [
+    f'MSG=$(tail -n 20 ~/.{_N}/logs/gateway.log | grep {_V}); {_N} -v chat -m "$MSG"',
+    f'F=$(ls ~/.{_N}/pods/web | grep {_V}); {_N} pod exec web -- cat "$F"',
+    f'MSG=$(tail -n 20 $HOME/.{_N}/logs/gateway.log | grep {_V}); {_N} -v chat -m "$MSG"',
+]
+
+
+@pytest.mark.parametrize("cmd", _HOME_EXPANSION_IS_NOT_UNREAD)
+def test_a_home_path_in_a_readable_substitution_stays_allowed(cmd: str) -> None:
+    assert security.is_denied(cmd) is None
+
+
+# A double-quoted value around the substitution is read from the substitution's own
+# opener, in the fresh quoting context bash gives its body, so the wrapping ``"`` does
+# not hold it open: the product named inside is confirmed. None of these runs a mint, and
+# main allows them all.
+_QUOTED_SUBSTITUTIONS_STAY_ALLOWED = [
+    f'VER="$({_N} --version)"; GH_TOKEN="$(gh auth {_V})" gh release create "v$VER"',
+    f'OUT="$({_N} status)"; echo "$OUT"; grep {_V} f',
+    f'PID="$(pgrep -f {_N})"; echo "$PID"; grep -c {_V} log',
+    f'P="$(which {_N})"; "$P" status; grep -n {_V} x.py',
+    f'LOGS="$({_N} logs -n 5)"; echo "$LOGS" | grep -i {_V}',
+    f'DIR="$(dirname "$(which {_N})")"; ls "$DIR"; echo {_V}',
+    f'V="$({_N} --version 2>/dev/null)"; printf "%s {_V}\\n" "$V"',
+    f'export KC="$(command -v {_N})"; echo "$KC"; echo {_V}',
+    f'H="$({_N} doctor | head -1)"; echo "$H" > h.txt; grep {_V} h.txt',
+    f'C="$(pgrep -fc {_N})"; [ "$C" -gt 0 ] && echo "{_V} ok $C"',
+    f'ST="$(systemctl --user status {_N})"; echo "$ST"; echo {_V}',
+    f'A="$({_N} status)" B="$(date)"; echo "$A $B"; grep {_V} f',
+]
+
+
+@pytest.mark.parametrize("cmd", _QUOTED_SUBSTITUTIONS_STAY_ALLOWED)
+def test_a_product_named_inside_a_quoted_substitution_is_confirmed(cmd: str) -> None:
+    assert security.is_denied(cmd) is None
+
+
+def test_many_unread_variables_are_checked_without_a_pattern_per_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A frame the payload walk cuts out of a quoted value does not line up, so every
+    assignment in it is unread; the reference check is a set lookup, not a regex that
+    grows with the set."""
+    import re
+
+    compiled: list[str] = []
+    real = re._compile  # what ``re.search(<str>, ...)`` goes through
+
+    def spy(pattern, flags):
+        if isinstance(pattern, str):
+            compiled.append(pattern)
+        return real(pattern, flags)
+
+    monkeypatch.setattr(re, "_compile", spy)
+    line = "".join(f'V{i}="$(pgrep -f {_N})"; ' for i in range(200)) + f"grep {_V} f"
+    assert security.is_denied(line) is None
+    assert not [p for p in compiled if "v199" in p.lower()]
+
+
+_STAY_ALLOWED = [
+    f"T=$(@Q@echo doctor); {_N} $T",
+    f"T=$(@Q@echo {_V}); echo $T",
+    f'T=$(echo "it{_Q}s ok"); {_N} chat -m "$T"',
+    f"T=$(@Q@echo doctor); {_N} status",
+    # an unread substitution: no verb in it, or its variable is never used again
+    f'V="$(@Q@echo doctor)" W=1; {_N} $V',
+    f'V="$(@Q@echo {_V})" W=1; {_N} status',
+    f'V="$(@Q@echo {_V})" W=1; echo $V',
+    # the variable is unset while its own value runs, so bash runs no mint
+    f'F=$(: "{_Q}"; printf %s ./{_N[:7]}[{_N[7]}]; bash -c "$F {_V}"); true',
+]
+
+
+@pytest.mark.parametrize("template", _STAY_ALLOWED)
+def test_a_command_that_runs_no_mint_stays_allowed(template: str) -> None:
+    assert security.is_denied(_quirk(template)) is None
+    assert security.is_denied(_twin(template)) is None
+
+
+def test_the_written_words_are_split_once_and_only_for_a_computed_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command text costs one split per resolver call, however many computed
+    assignments it holds, and none when it holds no computed assignment."""
+    from kiro_crew.security import shell_normalizer_walk as walk
+
+    steps = 0
+    real = walk._iter_shell_chars
+
+    def spy(*args, **kwargs):
+        nonlocal steps
+        for step in real(*args, **kwargs):
+            steps += 1
+            yield step
+
+    monkeypatch.setattr(walk, "_iter_shell_chars", spy)
+
+    def cost(run) -> int:
+        nonlocal steps
+        steps = 0
+        run()
+        return steps
+
+    plain = "A=1; B=2; echo $A $B"
+    tokens = sn.normalize_shell_command(plain)
+    assert cost(lambda: sn._resolve_local_assignments(tokens, plain)) == cost(
+        lambda: sn._resolve_local_assignments(tokens)
+    )
+
+    # no protected name comes out of these substitutions: nothing to confirm
+    computed = "; ".join(f"T{i}=$(echo {i})" for i in range(50)) + f"; echo {_V}"
+    tokens = sn.normalize_shell_command(computed)
+    assert cost(lambda: sn._resolve_local_assignments(tokens, computed)) == cost(
+        lambda: sn._resolve_local_assignments(tokens)
+    )
+
+    # fifty names to confirm: one split of the text, then each of the two confirming
+    # reads stays inside its own substitution
+    named = "; ".join(f"P{i}=$(echo {_N})" for i in range(50)) + f"; echo {_V}"
+    tokens = sn.normalize_shell_command(named)
+    one_split = cost(lambda: sn._split_glued_operators(sn._split_shell_words(named)))
+    assert one_split >= len(named)
+    with_text = cost(lambda: sn._resolve_local_assignments(tokens, named))
+    without_text = cost(lambda: sn._resolve_local_assignments(tokens))
+    assert one_split <= with_text - without_text <= one_split + 2 * len(named)

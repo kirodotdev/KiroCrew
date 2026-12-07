@@ -313,7 +313,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_self import (  # noqa: F401
         _CALL_WRAPPER_WORDS,
         _CASE_BODY_KEYWORDS,
-        _CASED_SHORT_OPT_RE,
         _DEV_MODE_CONFIRM_FLAG,
         _DIR_LOOP_BODY_PROGRAMS,
         _ENV_ASSIGN_PREFIX_RE,
@@ -326,11 +325,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PYTHON_INERT_OPTIONS,
         _PYTHON_WRITE_METHODS,
         _RAW_ASSIGNMENT_RE,
-        _REDIRECT_OP_PREFIX,
         _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_FLOOR_MACHINERY_RE,
         _SELF_FLOOR_NAME_HINT_RE,
         _SELF_FLOOR_QUOTE_JUNK_RE,
+        _SELF_IMPORT_RE,
+        _SELF_MODULE_SPELLINGS,
         _VALUE_REWRITE_RE,
         _any_decorated_heredoc_tag,
         _assign_target_rebinds,
@@ -338,7 +338,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ast_call_is_inert,
         _ast_expr_is_inert,
         _bare_kill_raw_bodies,
-        _cased_twin_readings,
         _echo_output_words,
         _echo_placements,
         _for_list_directory_globs,
@@ -353,6 +352,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_self_cron_remove,
         _is_self_gateway_restart,
         _is_self_kill,
+        _is_self_module_flag,
         _is_self_module_invocation,
         _is_self_restart,
         _is_self_service_uninstall,
@@ -368,11 +368,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _powershell_tokens,
         _python_body_is_data,
         _quoted_assignment_scripts,
+        _self_cli_operands,
         _self_floor_can_fire,
         _self_frames,
         _self_kill_span,
+        _self_module_flag_scan,
+        _self_module_name_index,
+        _self_program_index,
         _self_subcommand_frames,
         _self_token_frames,
+        _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
     )
@@ -541,8 +546,6 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
-    from kiro_crew.security import shell_normalizer_programs as _programs  # noqa: F401
-    from kiro_crew.security import shell_normalizer_self as _self_mod  # noqa: F401
     from kiro_crew.security.call_views import substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
@@ -594,7 +597,9 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _decode_shell_quoted_literals,
         _dequote_token,
         _ends_argv,
+        _glob_could_expand_to,
         _is_mint_verb,
+        _is_self_program,
         _iter_shell_chars,
         _matching_close_paren,
         _nested_shell_payloads,
@@ -617,7 +622,6 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _substitution_depth_delta,
         _xargs_here_string_rebuild,
     )
-    from kiro_crew.security.shell_normalizer_self import _self_cli_operands  # noqa: F401
     from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
     from kiro_crew.security.vocabulary import (  # noqa: F401
         _KILL_BY_NAME_PROGRAMS,

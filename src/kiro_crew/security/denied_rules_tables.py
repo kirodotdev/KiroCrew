@@ -208,25 +208,12 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
 # anchor ``deny_guidance`` classifies a self-protection refusal by, so every entry
 # keeps it verbatim.
 _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
-    "credential-exfil-rejoin-budget-incomplete": (
-        "Matched structurally on the command's argv: the line splits a credential verb or "
-        "program across its own command substitutions, and resolving every rejoined frame "
-        "would walk more variable assignments than the reader's budget (512) allows. The "
-        "analysis is left incomplete, so the line is refused conservatively rather than read "
-        "as safe. No command the reader resolved runs the kirocrew-token mint, so this is NOT "
-        "a confirmed mint; it is a budget-exhaustion fail-closed. Shorten the line, or split it into "
-        "fewer assignments per command, to let the reader finish and clear it."
-    ),
     "credential-exfil-kirocrew-token": (
         "Matched structurally on the command's argv, not by the pattern text above: "
         "the product CLI is invoked to mint a dashboard token, or an inline "
         "interpreter program names the mint surface -- the CLI module, the token "
         "subcommand's module, or a token-producing product import (an imported CLI can "
-        "construct the token verb itself, so no 'token' argv word need appear). "
-        "A credential verb named inside a substitution is refused too, including one "
-        "assigned to a variable the command then runs; write the verb as a plain word "
-        "outside $( ) or backticks, or move the mint out of the substituted variable, "
-        "to clear it."
+        "construct the token verb itself, so no 'token' argv word need appear)."
     ),
     "self-protection-kill": (
         "Matched structurally on the command's argv, not by the pattern text above: "

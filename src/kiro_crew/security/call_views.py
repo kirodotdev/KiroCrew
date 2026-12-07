@@ -88,36 +88,29 @@ _SUBSTITUTION_NOTE = (
 _BUDGET = object()
 
 
-def _covered(added: int, expansion: "Hashable | None" = None) -> bool:
+def _covered(added: int) -> bool:
     return True
 
 
-def substitution_budget(key: Hashable, *, recharge: bool = False) -> Callable[..., bool]:
+def substitution_budget(key: Hashable) -> Callable[[int], bool]:
     """The charge for one resolution of *key* in the current gate call.
 
     A resolver calls it with the characters one substitution is about to add, before
     it builds them, and substitutes only on True. Past the budget every charge in the
     call answers False, so the use stays as written and the gate refuses the command.
     A *key* already resolved in this call adds nothing again: a text the floors
-    resolve many times is counted once. A *recharge* resolution of a seen key (a second
-    reading of the same text) is charged only for an *expansion* the first reading did
-    not build: each charged expansion of a key is kept in one per-command set, so an
-    expansion both readings build is charged once. Outside a call nothing is counted.
+    resolve many times is counted once. Outside a call nothing is counted.
     """
     views = _CALL_VIEWS.get()
     if views is None:
         return _covered
-    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set(), "built": {}})
+    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set()})
     first = key not in state["seen"]
     state["seen"].add(key)
-    built: "set[Hashable]" = state["built"].setdefault(key, set())
 
-    def charge(added: int, expansion: "Hashable | None" = None) -> bool:
-        counts = first or (recharge and expansion not in built)
-        if counts and state["spent"] <= SUBSTITUTION_BUDGET_CHARS:
+    def charge(added: int) -> bool:
+        if first and state["spent"] <= SUBSTITUTION_BUDGET_CHARS:
             state["spent"] += max(added, 0)
-            if expansion is not None:
-                built.add(expansion)
         return bool(state["spent"] <= SUBSTITUTION_BUDGET_CHARS)
 
     return charge
