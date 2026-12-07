@@ -1,15 +1,22 @@
 """``click_method: "sky_click"`` — the PRIVATE SkyLight background-window click.
 
-**This module is quarantine.** It is the ONLY file in the package allowed to touch
-undocumented Apple ABI, and it exists as its own module rather than living in
+**This module is quarantine.** It is the ONLY file in the package allowed to load a
+private framework, and it exists as its own module rather than living in
 ``macos_ffi.py`` so that:
 
-* ``macos_ffi.py`` keeps its "public frameworks only" property, which is what makes
-  it reviewable against Apple's documentation;
+* ``macos_ffi.py`` and its owners load no private framework, which is what makes
+  them reviewable against Apple's documentation. Their one private-but-stable
+  lookup, ``_AXUIElementGetWindow``, is an optional row of
+  ``macos_ffi_bind._OPTIONAL_FN_SPECS`` with a documented fallback;
 * every future macOS-compatibility break has ONE review boundary — if a point
   release changes a byte offset or drops a symbol, the blast radius is this file;
 * the private surface can be disabled wholesale (see :func:`available`) without
   touching any other code path.
+
+``test_computer_use_skylight.py`` pins each private symbol to the one file allowed to
+bind it. Another module of the package fails it when its code spells one of this
+module's symbols, as a string or a name, or reads a name here that holds one
+(``_SYM_POST_TO_PID``, ``_SKYLIGHT_PATH``, or a table built or grown from them).
 
 Other implementations of this technique isolate it the same way; at least one ships
 it in a separate signed helper process rather than inside the main binary, which is

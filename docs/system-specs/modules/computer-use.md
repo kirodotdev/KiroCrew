@@ -1237,11 +1237,38 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
 - the symbol declarations and event recipe come from prior permissively-licensed
   open-source reverse-engineering work, attributed in `NOTICE` rather than in code
   comments (no third-party code is copied — the implementation is independent);
-- the private ABI lives in ONE module, `macos_skylight.py`, so a macOS point release
-  that changes a byte offset has one review boundary. `macos_ffi.py` and its owners keep their
-  "public frameworks only" property, which is what makes them reviewable against
-  Apple's documentation. `test_computer_use_skylight.py` asserts that quarantine
-  structurally — the private symbols must not appear in any other module;
+- each private Apple symbol is bound in ONE file, so a macOS point release that
+  changes a byte offset or drops a symbol has one review boundary. The SkyLight
+  framework and its recipe live in `macos_skylight.py`, the only module that loads a
+  private framework. `macos_ffi.py` and its owners load none, which keeps them
+  reviewable against Apple's documentation. Their one private-but-stable lookup,
+  `_AXUIElementGetWindow`, is an optional row of `_OPTIONAL_FN_SPECS` in
+  `macos_ffi_bind.py` with a documented fallback, and `macos_ffi_ax.py` reads the
+  bound function through that file's `ax_get_window_function()`.
+  `test_computer_use_skylight.py` pins each private symbol to its one file. It reads
+  the code of every module in the computer-use package. Comments, docstrings and
+  `if TYPE_CHECKING:` blocks are skipped, because they never run. A second file fails
+  when it spells a symbol as a string or a name, or reads a name of the owner that
+  holds one (`_SYM_POST_TO_PID`, `_SKYLIGHT_PATH`, `_OPTIONAL_FN_SPECS`). Two
+  collectors find those names, and no list of them is kept by hand. One reads the
+  owner's code in every branch, for each assignment and each table grown in place
+  (`_ROWS.append(...)`). The other reads the owner's values once it is imported, so
+  however a table was built is one rule. In each owner the two must find the same
+  names, and at least one, so neither can go blind unseen. An owner name only one of
+  them sees, such as an attribute of an object or a table filled in a branch for
+  another platform, fails until it is bound in one plain statement. A new holder in
+  an owner needs no edit to the test. The test also fails on a private symbol
+  the map does not hold, found three ways: a string or name with a private export's
+  shape anywhere in the package, a symbol the SkyLight bind pass loads, or a new
+  optional row. A private shape is an Apple-prefixed C name behind leading
+  underscores (`__CFRunLoopRun`), a `CGS` or `SL` export, or a selector behind a
+  leading underscore (`_setFoo:`, `_setFoo_`, `_windowNumber`). A Python class name
+  is CamelCase too, so a private class with an Apple prefix (`_CGEventTap`) has that
+  shape and is renamed rather than mapped. A one-word, lower-case selector has a
+  Python name's shape when it takes no argument (`_close`, like `_lock`) or is spelled
+  the pyobjc way (`_close_`, like ctypes' `_fields_`). A symbol assembled from pieces
+  at run time, or put in an owner's table by a function that runs after the import,
+  is beyond both collectors. Review has to catch those;
 - it **fails closed with a readable refusal.** `available()` reports which symbols
   are missing, and every entry point refuses in prose naming `app_post`. A future
   macOS that drops `SLEventPostToPid` costs the model one clear refusal, never a
@@ -3103,9 +3130,9 @@ computer use.
 | `computer_use/driver_runtime/session.py` | Desktop session detection (X11, Wayland compositors, Windows Session 0, macOS console) and honest capabilities |
 | `computer_use/driver_runtime/linux_apps.py` | The Linux launch catalog: root-owned system desktop entries only |
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
-| `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to touch undocumented Apple ABI, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
+| `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), and key/scroll/mouse event synthesis |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` and `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list, `executable_path`, in-process window capture and the JPEG size check |
