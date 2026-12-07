@@ -1946,12 +1946,9 @@ def _registry_trusted_git_on_this_host(monkeypatch, request):
         monkeypatch.setattr(_checkout, "_resolve_gh_git", pinned, raising=False)
         _checkout._TRUSTED_GIT.clear()
     yield
-    try:
-        from kiro_crew.apps.registry_pipeline import checkout as _checkout
-
-        _checkout._TRUSTED_GIT.clear()
-    except Exception:  # noqa: BLE001 - teardown best-effort
-        pass
+    checkout_mod = sys.modules.get("kiro_crew.apps.registry_pipeline.checkout")
+    if checkout_mod is not None:
+        checkout_mod._TRUSTED_GIT.clear()
 
 
 seal_guards(globals())

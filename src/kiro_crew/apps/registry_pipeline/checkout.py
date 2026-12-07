@@ -373,9 +373,8 @@ async def _clone_origin_url(dest: Path) -> str | None:
     return origin_out.decode(errors="replace").strip()
 
 
-#: Absolute git a registry/app-repo spawn runs, resolved once PER ``PATH`` value.
-#: Keyed on PATH so a test that points PATH at its own git resolves fresh and no
-#: path leaks into the next test.
+#: Absolute git a registry/app-repo spawn runs, resolved once PER ``PATH`` value, so
+#: a test that points PATH at its own git resolves fresh and leaks into no other.
 _TRUSTED_GIT: dict[str, str] = {}
 
 
