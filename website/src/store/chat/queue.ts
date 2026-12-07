@@ -130,8 +130,8 @@ export const queueReducers = {
    *  this rebuild IS the row until the next reload, and without the lists the
    *  renderer resolves `[attached_file N]` markers by whitespace -- a spaced
    *  path (`/tmp/My Report.pdf`) truncates to `/tmp/My`. */
-  removeQueuedMessage(state: ChatState, action: PayloadAction<{ slot: string; content: string; queue_id?: string; drain_writes_row?: boolean; meta?: Record<string, unknown> }>) {
-    const { slot, content, queue_id, drain_writes_row, meta } = action.payload
+  removeQueuedMessage(state: ChatState, action: PayloadAction<{ slot: string; content: string; queue_id?: string; drained_queue_id?: string; drain_writes_row?: boolean; meta?: Record<string, unknown> }>) {
+    const { slot, content, queue_id, drained_queue_id, drain_writes_row, meta } = action.payload
     if (isUnsafeKey(slot)) return
     retireBeforePaneHydrate(state, slot, queue_id)
     const sendId = queueEntrySendId(meta).sendId
@@ -201,6 +201,14 @@ export const queueReducers = {
       // before it reaches the rebuilt row.
       const author = messageAuthor(meta)
       const rowMeta: Record<string, unknown> = { ...queueEntryAttachments(queued?.meta), ...queueEntryQuote(queued?.meta), ...queueEntryBanner(queued?.meta), ...queuedRowPastes(queued?.meta), ...queueEntryKnowledgeEnvelope(queued?.meta), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntryDecisionStrip(meta), ...queueEntrySendId(meta), ...queueEntryRelay(meta), ...(author ? { author } : {}) }
+      // A queue-pop is the authoritative hand-off from a queued batch to the
+      // user row that opens its run. Every pop in a merged batch carries the
+      // same canonical id while queue_id stays entry-specific for card removal.
+      // Keep it separate from queueId, which means "still pending" elsewhere.
+      const drainedQueueId = typeof drained_queue_id === 'string' && drained_queue_id
+        ? drained_queue_id
+        : undefined
+      if (drainedQueueId) rowMeta.drainedQueueId = drainedQueueId
       if (queue_id && sendId) rowMeta.queueId = queue_id
       if (at >= 0 && clientTs) rowMeta.clientTs = clientTs
       delete rowMeta.optimistic

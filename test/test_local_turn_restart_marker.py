@@ -154,6 +154,53 @@ async def test_marker_is_durable_before_dispatch_and_omitted_after_clear(tmp_pat
     )
 
 
+@pytest.mark.asyncio
+async def test_admission_publishes_the_visible_lineage_after_the_pending_boundary(tmp_path):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "run this", "msg msg-u")
+    pending_task = asyncio.get_running_loop().create_future()
+    slot.task = pending_task
+    generation = slot._turn_generation
+    pending = slot.to_dict()
+    assert pending["turn_lineage_pending"] is True
+    assert pending["turn_lineage_pending_gen"] == pending["turn_gen"]
+    assert pending["turn_lineage_pending_turn"] == generation
+
+    published: list[dict] = []
+    state.push_slots_update = MagicMock(side_effect=lambda: published.append(slot.to_dict()))
+    try:
+        await _begin_local_turn_marker(state, slot, generation)
+    finally:
+        pending_task.cancel()
+
+    state.push_slots_update.assert_called_once_with()
+    assert published[0]["turn_lineage"] == generation
+    assert "turn_lineage_pending" not in published[0]
+
+
+@pytest.mark.asyncio
+async def test_admission_slots_broadcast_failure_does_not_abort_marker(tmp_path):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.append("user", "run this", "msg msg-u")
+    slot._turn_generation = 4
+    generation = slot._turn_generation
+    failed_broadcast = MagicMock(side_effect=TypeError("poisoned slot projection"))
+    state._slots_broadcast_last = 0.0
+    state._do_slots_broadcast = failed_broadcast
+
+    await _begin_local_turn_marker(state, slot, generation)
+
+    failed_broadcast.assert_called_once_with()
+    assert slot._turn_in_flight_generation == generation
+    assert state.conversation_log is not None
+    assert (
+        state.conversation_log.get_metadata("dashboard:chat-1")["turn_in_flight_generation"]
+        == generation
+    )
+
+
 def test_marker_key_is_slot_owned():
     # Omission on the teardown save IS the durable clear. An unowned key would be
     # carried forward by carry_unowned_metadata and flag every later restart.

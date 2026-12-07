@@ -1335,6 +1335,15 @@ async def steer_into_running_turn(
 #: spelled in two places.
 TURN_ACTOR_META_KEY = "turnActor"
 
+#: Stable identity of the queue batch that became a persisted user turn.
+#:
+#: A drain can merge several queued entries into one user row. Open clients see
+#: one ``queue_pop`` per entry before a reload replaces those temporary rows
+#: with that single persisted row, so the drain stamps every pop and the row
+#: with the last consumed queue id. This key is gateway-minted row metadata;
+#: callers may not supply it on an ordinary chat send.
+DRAINED_QUEUE_ID_META_KEY = "drainedQueueId"
+
 #: Sound-only queue provenance. True marks a run the server knows is automation:
 #: a peer session's ``session_send`` or an app's own send. False marks words a
 #: person edited or chose and overrides any unchanged automation actor. Request

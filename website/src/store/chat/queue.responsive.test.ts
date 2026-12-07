@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import reducer, { appendSlotMessage, appendQueuedMessage, removeQueuedMessage, cancelQueuedMessage, markSendUnconfirmed, selectSendAccepted, selectSendConfirmed } from '../chatSlice'
 import type { RootState } from '../index'
+import { tipTurnOpenerKey } from '../../pages/chat/tipSurfaceArbitration'
 import { hydrateQueuedBubbles } from './queue'
 import { normalizeQueueEntries } from './wire'
 
@@ -39,6 +40,7 @@ describe.each([true, false])('exact queued-send identity (active=%s)', (active) 
     state = reducer(state, appendQueuedMessage(push))
     expect(rows(state)).toHaveLength(1)
     expect(rows(state)[0]).toMatchObject({ role: 'user', meta: push.meta })
+    expect(rows(state)[0].meta?.drainedQueueId).toBeUndefined()
     expect(selectSendConfirmed(root(state), SLOT, 'mine')).toBe(true)
   })
 
@@ -70,6 +72,43 @@ it.each([null, ['mine'], 42, '', 'x'.repeat(129), 'bad id'])('ignores malformed 
   const state = reducer(initial(true), appendQueuedMessage({ ...push, meta: { sendId } }))
   expect(rows(state)).toHaveLength(2)
   expect(rows(state)[1].meta?.sendId).toBeUndefined()
+})
+
+it('stamps a drained queue identity on an ordinary no-sendId user row', () => {
+  let state = { ...reducer(undefined, { type: '@@INIT' }), activeSlot: SLOT }
+  state = reducer(state, appendQueuedMessage({ slot: SLOT, content: 'message from a peer', ts: TS, queue_id: 'peer-q' }))
+  state = reducer(state, removeQueuedMessage({ slot: SLOT, content: 'message from a peer', queue_id: 'peer-q', drained_queue_id: 'peer-q' }))
+  expect(rows(state)).toHaveLength(1)
+  expect(rows(state)[0]).toMatchObject({
+    role: 'user',
+    meta: { drainedQueueId: 'peer-q' },
+  })
+  expect(rows(state)[0].meta?.queueId).toBeUndefined()
+})
+
+it('uses one canonical drained identity for every pop in a merged batch', () => {
+  let state = { ...reducer(undefined, { type: '@@INIT' }), activeSlot: SLOT }
+  state = reducer(state, appendQueuedMessage({ slot: SLOT, content: 'first', ts: TS, queue_id: 'q-a', meta: { sendId: 'send-a' } }))
+  state = reducer(state, appendQueuedMessage({ slot: SLOT, content: 'second', ts: TS, queue_id: 'q-b', meta: { sendId: 'send-b' } }))
+  state = reducer(state, removeQueuedMessage({ slot: SLOT, content: 'first', queue_id: 'q-a', drained_queue_id: 'q-b', meta: { sendId: 'send-a' } }))
+  state = reducer(state, removeQueuedMessage({ slot: SLOT, content: 'second', queue_id: 'q-b', drained_queue_id: 'q-b', meta: { sendId: 'send-b' } }))
+  expect(rows(state).map(row => row.meta?.drainedQueueId)).toEqual(['q-b', 'q-b'])
+})
+
+it('keeps sendId as the identity when an older server omits drained_queue_id', () => {
+  let state = initial(true)
+  state = reducer(state, appendQueuedMessage(push))
+  state = reducer(state, removeQueuedMessage(pop))
+  const live = rows(state)[0]
+  const hydrated = {
+    role: 'user',
+    content: live.content,
+    cls: 'msg msg-u',
+    ts: 'server-time',
+    meta: { sendId: 'mine', mid: 'server-mid' },
+  }
+  expect(live.meta?.drainedQueueId).toBeUndefined()
+  expect(tipTurnOpenerKey(live, 0)).toBe(tipTurnOpenerKey(hydrated, 7))
 })
 
 describe.each([true, false])('a mate send keeps its place through queue and drain (active=%s)', (active) => {

@@ -492,6 +492,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    DRAINED_QUEUE_ID_META_KEY,
     SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
@@ -912,11 +913,15 @@ _SESSION_RELOAD_NOTICE = (
 #: (``groupDisplayItems.isSupersededSteerRow``), so a caller-supplied pair would
 #: hide the only row of a prompt that ran. Clients send a steer as the top-level
 #: ``steer`` flag, never in ``meta``.
+#: ``DRAINED_QUEUE_ID_META_KEY`` is the gateway's durable identity for the
+#: queued batch that became a user turn. A caller-supplied value could make an
+#: unrelated send look like the same tip-arbitration scope as an earlier turn.
 RESERVED_ROW_META_KEYS = frozenset(
     {
         "decisions_strip",
         HUMAN_TURN_META_KEY,
         TURN_ACTOR_META_KEY,
+        DRAINED_QUEUE_ID_META_KEY,
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
         "slack_sender",

@@ -12,8 +12,10 @@ the marker can only make a restart hold.
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from test_slack_code_channel_dispatch_exemption import OWNER
@@ -350,7 +352,11 @@ def test_turn_admission_and_retirement_reach_the_observers(monkeypatch):
     chat_runner.register_turn_observer(_admitted, lambda slot: seen.append(("retired", None)))
     row = {"role": "user", "content": "hi", "ts": "t", "meta": {"mid": "m"}}
     slot = SimpleNamespace(key="chat-x", messages=[row], _turn_in_flight_generation=0)
-    state = SimpleNamespace(conversation_log=None)
+    state = SimpleNamespace(
+        conversation_log=None,
+        push_slots_update=MagicMock(),
+        suspend_slots_push=lambda: nullcontext(),
+    )
     asyncio.run(turn_marker._begin_local_turn_marker(state, slot, 3, row))
     assert seen[0][0] == "admitted" and seen[0][1]["ts"] == "t"
     assert turn_marker._retire_local_turn_marker(slot, 3) is True

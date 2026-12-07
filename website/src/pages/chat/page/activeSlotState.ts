@@ -16,6 +16,8 @@ import { useGuideRevealScope } from '../../../guide/GuideRevealScope'
 import { slotRowByKey } from '../../../store/slotIndex'
 import { crewRootOf } from '../../../lib/crewMode'
 import { useEnvironmentStartLabel } from '../../../components/sessionEnvironmentHooks'
+import { tipServerTurnKeyForSlot, tipTurnOpenerKey, useTipSurfaceArbitration } from '../tipSurfaceArbitration'
+import { opensRunTurn } from '../groupDisplayItems'
 
 // Stable identity for the "no follow-up cards" case: returning a fresh {} from
 // the selector would make it a new reference on every store update.
@@ -76,7 +78,17 @@ export function useActiveSlotState({
   embedded, embedMode, popout, navigate, searchParams, activeSlot,
 }: ActiveSlotStateOptions) {
   const messages = useAppSelector(s => s.chat.messages)
-    const probeServerTotal = useAppSelector(s => (activeSlot ? (s.chat.slotServerTotal?.[activeSlot] ?? -1) : -1))
+  const tipOpenerKey = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (opensRunTurn(messages[i])) return tipTurnOpenerKey(messages[i], i)
+    }
+    return null
+  }, [messages])
+  const tipServerTurnKey = useAppSelector(s => {
+    const row = slotRowByKey(s.dashboard.slots, s.chat.activeSlot)
+    return tipServerTurnKeyForSlot(row)
+  })
+  const probeServerTotal = useAppSelector(s => (activeSlot ? (s.chat.slotServerTotal?.[activeSlot] ?? -1) : -1))
   const probePrevMsgsRef = useRef(-1)
   useEffect(() => {
     devWatchMessages(messages.length, probeServerTotal)
@@ -253,7 +265,16 @@ export function useActiveSlotState({
   // memory-personalized tips.
   const tipTemporary = useAppSelector(s => slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.memory_mode === 'temporary')
   const tipBlocked = tipTemporary || splitMode || embedMode === 'sessions'
-  const { tip: activeTip, dismiss: dismissTip } = useTipTrigger(!!slotRunning, tipSuppressed, activeSlot, tipBlocked)
+  const tipSurfaceArbitration = useTipSurfaceArbitration(
+    !!slotRunning,
+    activeSlot,
+    tipOpenerKey,
+    !slotLoading && slotSwitchTarget !== activeSlot,
+    tipServerTurnKey,
+  )
+  const { tip: activeTip, dismiss: dismissTip } = useTipTrigger(
+    !!slotRunning, tipSuppressed, activeSlot, tipBlocked, tipSurfaceArbitration,
+  )
   const slotState = useAppSelector(s => s.chat.slotState)
   // Undefined until the slot has a reading: the meter renders that as unknown,
   // not as a measured 0%.
@@ -281,7 +302,7 @@ export function useActiveSlotState({
   return {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipSurfaceArbitration,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   }
 }

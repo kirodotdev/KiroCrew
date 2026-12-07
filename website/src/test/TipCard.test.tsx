@@ -12,6 +12,11 @@ import { i18next } from '../i18n/all'
 import zh from '../i18n/locales/zh-CN.json'
 import enManual from '../i18n/locales/en.manual.json'
 import { localizedTip } from '../utils/curatedTips'
+import {
+  __resetTipSurfaceArbitrationForTest,
+  useTipSurfaceArbitration,
+  type TipSurfaceArbitration,
+} from '../pages/chat/tipSurfaceArbitration'
 
 const mockTip = {
   id: 'test-tip',
@@ -355,6 +360,7 @@ describe('useTipTrigger', () => {
   })
 
   afterEach(() => {
+    __resetTipSurfaceArbitrationForTest()
     vi.useRealTimers()
   })
 
@@ -424,6 +430,24 @@ describe('useTipTrigger', () => {
     expect(mockApi.tipsNext).not.toHaveBeenCalled()
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
     expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+  })
+
+  it('keeps a rejected optional tip read silent', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('tip route failed'))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness isRunning={true} suppressed={false} />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
   })
 
   it('10s running gate before fetching', async () => {
@@ -516,6 +540,150 @@ describe('useTipTrigger', () => {
     const calls = (mockApi.tipsFeedback as ReturnType<typeof vi.fn>).mock.calls
     expect(calls.filter((c: unknown[]) => c[0] === 'test-tip' && c[1] === 'shown')).toHaveLength(1)
     expect(calls.filter((c: unknown[]) => c[1] === 'dismiss')).toHaveLength(0)
+  })
+
+  it('a thinking-row claim prevents display and consumes neither cadence gate', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
+    const arbitration: TipSurfaceArbitration = {
+      scopeKey: 'slot-a#1',
+      claim: vi.fn((_scope, owner) => owner === 'exploratory'),
+      consume: vi.fn(() => true),
+    }
+    function ClaimedHarness() {
+      const { tip } = useTipTrigger(true, false, 'slot-a', false, arbitration)
+      return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <ClaimedHarness />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(mockApi.tipsNext).toHaveBeenCalled()
+    expect(arbitration.claim).toHaveBeenCalledWith(
+      'slot-a#1', 'curated', expect.any(Object),
+    )
+    expect(arbitration.consume).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+    const shown = (mockApi.tipsFeedback as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c: unknown[]) => c[1] === 'shown')
+    expect(shown).toHaveLength(0)
+  })
+
+  it('a queued turn cannot reuse the previous turn\'s armed tip before its own gate', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
+    const claim = vi.fn((_scope: string, _owner: string) => true)
+    const consume = vi.fn(() => true)
+    function ScopedHarness({ scopeKey }: { scopeKey: string }) {
+      const arbitration: TipSurfaceArbitration = { scopeKey, claim, consume }
+      const { tip } = useTipTrigger(true, false, 'slot-a', false, arbitration)
+      return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <ScopedHarness scopeKey="slot-a#1" />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe(mockTip.title)
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(1)
+
+    // Let the next real turn qualify independently. Changing only its scope
+    // must synchronously invalidate the prior turn's armed state and cached tip.
+    localStorage.clear()
+    rerender(
+      <QueryClientProvider client={qc}>
+        <ScopedHarness scopeKey="slot-a#2" />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(9999)
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe(mockTip.title)
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not re-show a consumed scope after same-slot identity loading', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
+    const status = mockApi.tipsStatus as ReturnType<typeof vi.fn>
+    status.mockResolvedValue({ enabled_config: true, opted_out: false, cadence_hours: 0 })
+    onTestFinished(() => {
+      status.mockResolvedValue({ enabled_config: true, opted_out: false, cadence_hours: 6 })
+    })
+
+    function ReloadHarness({ identityReady }: { identityReady: boolean }) {
+      const arbitration = useTipSurfaceArbitration(
+        true, 'slot-a', 'user-a', identityReady,
+      )
+      const { tip } = useTipTrigger(true, false, 'slot-a', false, arbitration)
+      return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <ReloadHarness identityReady={true} />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe(mockTip.title)
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <ReloadHarness identityReady={false} />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    rerender(
+      <QueryClientProvider client={qc}>
+        <ReloadHarness identityReady={true} />
+      </QueryClientProvider>,
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(11000)
+    })
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(mockApi.tipsFeedback).toHaveBeenCalledTimes(1)
   })
 
   it('shown report failure does not block display (fire-and-forget)', async () => {

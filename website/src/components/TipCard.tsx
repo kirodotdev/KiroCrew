@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, ExternalLink, Lightbulb, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -12,6 +12,7 @@ import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
 import { COMPOSER_RADIUS } from './composerRadius'
 import { Btn, IconButton } from './ui'
+import type { TipSurfaceArbitration } from '../pages/chat/tipSurfaceArbitration'
 
 // The resolver lives in `utils/docsLink`: a pure function must not live behind a
 // component module, or importing it drags this file's router and markdown
@@ -352,11 +353,28 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
  * `suppressed` — true while a functional surface (queued-message stack,
  * question card, knowledge picker…) occupies the above-composer band.
  */
-export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: string | null = null, blocked = false) {
+export function useTipTrigger(
+  isRunning: boolean,
+  suppressed = false,
+  slotKey: string | null = null,
+  blocked = false,
+  arbitration?: TipSurfaceArbitration,
+) {
   const [visible, setVisible] = useState(false)
+  const [visibleScope, setVisibleScope] = useState<string | null>(null)
   const shownThisTurnRef = useRef(false)
-  const [enabled, setEnabled] = useState(false)
+  const [enabledScope, setEnabledScope] = useState<string | null>(null)
   const queryClient = useQueryClient()
+  const surfaceScope = arbitration?.scopeKey ?? null
+  const claimSurface = arbitration?.claim
+  const consumeSurface = arbitration?.consume
+  const tipClaimant = useMemo<object>(() => ({ slotKey }), [slotKey])
+  // Key the armed 10s gate to the turn/slot that earned it. Effects from a
+  // scope-changing render still close over the previous state, so a plain
+  // boolean can otherwise let the prior tip claim and report in the new turn
+  // before that turn's own timer has elapsed.
+  const triggerScope = claimSurface ? surfaceScope : `slot:${slotKey ?? 'unscoped'}`
+  const enabledForScope = enabledScope !== null && enabledScope === triggerScope
 
   // Reset ALL per-turn state when the active slot changes:
   // switching between two running slots keeps isRunning=true, so without this
@@ -364,18 +382,31 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   // into the newly selected slot and a tip could appear there instantly.
   useEffect(() => {
     setVisible(false)
-    setEnabled(false)
+    setVisibleScope(null)
+    setEnabledScope(null)
     shownThisTurnRef.current = false
     queryClient.removeQueries({ queryKey: ['tips-next'] })
   }, [slotKey, queryClient])
 
+  // The active slot can start its queued next turn without `isRunning`
+  // becoming false. The shared scope is the real per-turn reset in that case.
+  useEffect(() => {
+    if (!claimSurface) return
+    setVisible(false)
+    setVisibleScope(null)
+    setEnabledScope(null)
+    shownThisTurnRef.current = false
+    queryClient.removeQueries({ queryKey: ['tips-next'] })
+  }, [surfaceScope, claimSurface, queryClient])
+
   useEffect(() => {
     if (isRunning) {
       shownThisTurnRef.current = false
-      setEnabled(false)
+      setEnabledScope(null)
     } else {
       setVisible(false)
-      setEnabled(false)
+      setVisibleScope(null)
+      setEnabledScope(null)
       shownThisTurnRef.current = false
       queryClient.removeQueries({ queryKey: ['tips-next'] })
     }
@@ -391,7 +422,8 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   useEffect(() => {
     if (blocked) {
       setVisible(false)
-      setEnabled(false)
+      setVisibleScope(null)
+      setEnabledScope(null)
       queryClient.removeQueries({ queryKey: ['tips-next'] })
     }
   }, [blocked, queryClient])
@@ -412,21 +444,23 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   )
 
   useEffect(() => {
-    if (!isRunning || blocked) return
+    if (!isRunning || blocked || !triggerScope) return
     const timer = setTimeout(() => {
       if (shownThisTurnRef.current) return
       const lastShown = safeGetItem('kirocrew.tips.lastShownAt')
       if (lastShown && Date.now() - parseInt(lastShown, 10) < clientGateMs) return
-      setEnabled(true)
+      setEnabledScope(triggerScope)
     }, 10000)
     return () => clearTimeout(timer)
-  }, [isRunning, slotKey, clientGateMs, blocked])
+  }, [isRunning, clientGateMs, blocked, triggerScope])
 
+  const tipQueryEnabled = enabledForScope && isRunning && !suppressed && !blocked
+    && !shownThisTurnRef.current && (!claimSurface || !!surfaceScope)
   const { data: tipResponse } = useQuery({
     queryKey: ['tips-next'],
     // A tip waits for the curated copy's load, so it shows localized from its first frame.
     queryFn: () => Promise.all([api.tipsNext(), loadCuratedTips()]).then(([next]) => next),
-    enabled: enabled && isRunning && !suppressed && !blocked && !shownThisTurnRef.current,
+    enabled: tipQueryEnabled,
     staleTime: 20 * 60 * 1000,
     retry: false,
   })
@@ -435,8 +469,23 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   const tip = tipResponse?.tip ?? null
 
   useEffect(() => {
-    if (tip && enabled && isRunning && !suppressed && !blocked && !shownThisTurnRef.current) {
+    if (tip && enabledForScope && isRunning && !suppressed && !blocked && !shownThisTurnRef.current) {
+      // Claim only once every cadence and suppression gate has passed, and
+      // before display records any state. A losing composer tip therefore
+      // consumes neither the local nor server cadence.
+      if (claimSurface && (!surfaceScope || !claimSurface(surfaceScope, 'curated', tipClaimant))) {
+        setVisible(false)
+        setVisibleScope(null)
+        return
+      }
+      if (consumeSurface
+        && (!surfaceScope || !consumeSurface(surfaceScope, 'curated', tipClaimant))) {
+        setVisible(false)
+        setVisibleScope(null)
+        return
+      }
       setVisible(true)
+      setVisibleScope(surfaceScope)
       shownThisTurnRef.current = true
       safeSetItem('kirocrew.tips.lastShownAt', String(Date.now()))
       // Tell the backend the tip was actually displayed: starts the server-side
@@ -445,7 +494,10 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
       // turn. Fire-and-forget — display must not depend on this call.
       api.tipsFeedback(tip.id, 'shown').catch(() => {})
     }
-  }, [tip, enabled, isRunning, suppressed, blocked])
+  }, [
+    tip, enabledForScope, isRunning, suppressed, blocked,
+    claimSurface, consumeSurface, surfaceScope, tipClaimant,
+  ])
 
   // Drop any cached tip when the hook unmounts (navigating away from Chat):
   // a tip cached mid-turn must not survive to a remount where the 10s gate
@@ -464,5 +516,9 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   // effects run after render, so on the first frame after switching from a
   // running persistent slot to a running temporary slot the stale tip would
   // otherwise flash before the reset effect fires.
-  return { tip: visible && !suppressed && !blocked ? tip ?? null : null, dismiss }
+  const visibleInClaimedScope = !claimSurface || (!!surfaceScope && visibleScope === surfaceScope)
+  return {
+    tip: isRunning && visible && visibleInClaimedScope && !suppressed && !blocked ? tip ?? null : null,
+    dismiss,
+  }
 }

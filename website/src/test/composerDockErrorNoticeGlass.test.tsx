@@ -1,5 +1,5 @@
 /**
- * The two error notices in the composer dock sit on the dock's glass.
+ * Error notices in the composer dock sit on the dock's glass.
  *
  * The dock floats over the transcript. On its own the inline notice is bare
  * text and the block notice a translucent tint, so a transcript line scrolled

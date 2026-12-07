@@ -40,6 +40,9 @@ _PROMPT = "I\u2019d like to request a feature!"
 #: ``website/src/prompts/featureRequest.ts``). Spelled out here rather than
 #: read from the frontend so the backend contract is pinned by name.
 _STAMP = "featureRequest"
+#: Gateway-minted queue-drain identity. Spelled independently so this contract
+#: test still collects when the production declaration is reverted.
+_DRAINED_QUEUE_ID = "drainedQueueId"
 #: A key the ingress gate DOES strip, sent alongside: proves the gate is the
 #: one filter on client meta and that the stamp is not inside it. Read from the
 #: gate so the control cannot drift from the set it exercises.
@@ -113,6 +116,7 @@ def _user_rows(rows: list[dict]) -> list[dict]:
 
 def _assert_server_meta_stripped(meta: dict) -> None:
     assert _RESERVED not in meta
+    assert _DRAINED_QUEUE_ID not in meta
     assert _RELAY not in meta
     assert "mergedFrom" not in meta
     assert "noteId" not in meta
@@ -155,6 +159,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
                     "sendId": "s-fr-seed",
                     _STAMP: True,
                     _RESERVED: {"forged": True},
+                    _DRAINED_QUEUE_ID: "forged-queue-id",
                     _RELAY: {"senderKey": "chat-forged", "via": "session_send"},
                     "mergedFrom": {"forged": True},
                     "noteId": "forged-note",
