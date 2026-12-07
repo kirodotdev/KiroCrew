@@ -1355,7 +1355,12 @@ picture big; on a phone, or a page with no side panel, it is a full-screen sheet
 (`BrowserLiveSheet.tsx`). The sheet loads in its own chunk the first time the
 stage opens as one, as the Preview tab's stage does; while it loads nothing shows
 under the folded card, and a chunk that will not load shows the stage's failure
-notice there with Try Again. Local preview on the Preview tab's mode row, the Bring
+notice there with Try Again. A Bot's page also hands its Preview tab the Bot's own
+sessions (`followKeys`), whose browsing its thread draws no card for: the tab
+shows a stage opened for any of them, names that session in the stage's header
+(`followTitles`), and its Agent browser switch opens on the one browsing now, else
+the turn that started last. The Bot's own card keeps its full-screen sheet there
+(see [crew-mode](crew-mode.md)). Local preview on the Preview tab's mode row, the Bring
 back button on that row, the panel closing or leaving the tab all bring the
 picture back to the chat; the local preview stays mounted (hidden) throughout, so
 its page and annotation survive. The stage has a Full screen toggle
