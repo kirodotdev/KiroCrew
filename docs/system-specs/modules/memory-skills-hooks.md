@@ -6284,7 +6284,9 @@ switch, marked with the same Preview badge as other preview settings, turns it o
 (decision: [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
 A `setting.change` card can switch it too: the key is in `_EDITABLE_CONFIG`, classed
 in `_SETTING_ORDER` so a card that turns it on says it widens. The entry is marked
-`resettable`, so `unset` and the Advanced row's Reset still remove the stored value.
+`resettable`, so `unset` still removes the stored value. The key is listed in the
+settings registry (`memory.pinned-memory`), so its Advanced row links to the Memory
+page switch instead of drawing its own control.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through
