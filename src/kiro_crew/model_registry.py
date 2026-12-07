@@ -1522,8 +1522,27 @@ def supports_effort(canonical_or_id: str) -> bool | None:
     """
     key = _resolve_canonical(canonical_or_id, "claude_code")
     if key is None:
+        # An acp-only row (Ergo) still declares its own capability; the
+        # claude_code index is where the other rows are, so keep it first.
+        key = _resolve_canonical(canonical_or_id, "acp")
+    if key is None:
         return None
     val = _REGISTRY[key].get("supports_effort")
+    return bool(val) if val is not None else None
+
+
+def supports_image(canonical_or_id: str) -> bool | None:
+    """Registry-declared image-input support for a model, or None if unknown.
+
+    This is a MODEL capability, separate from the harness's
+    ``promptCapabilities.image`` handshake flag: a harness may accept image
+    blocks while the selected model cannot read them. Amazon Ergo is the
+    current case; its model card lists text as the only input modality.
+    """
+    key = canonical_key(canonical_or_id)
+    if key is None:
+        return None
+    val = _REGISTRY[key].get("supports_image")
     return bool(val) if val is not None else None
 
 

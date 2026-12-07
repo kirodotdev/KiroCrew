@@ -18,7 +18,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.acp.client import AcpClient
-from kiro_crew.acp.prompt_blocks import IMAGE_UNSUPPORTED_NOTE, build_prompt_blocks
+from kiro_crew.acp.prompt_blocks import (
+    IMAGE_MODEL_UNSUPPORTED_NOTE,
+    IMAGE_UNSUPPORTED_NOTE,
+    build_prompt_blocks,
+)
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_DEEPSEEK
 
 _FRAMES = pathlib.Path(__file__).parent / "fixtures" / "acp_frames"
@@ -58,7 +62,9 @@ def _client(tmp_path: pathlib.Path) -> AcpClient:
     return client
 
 
-async def _handshake_then_prompt(client: AcpClient, init_result: dict, message: str) -> list:
+async def _handshake_then_prompt(
+    client: AcpClient, init_result: dict, message: str, model: str = ""
+) -> list:
     """Run ``_initialize_session`` on *init_result*, then ``_send_prompt``.
 
     Returns the ``prompt`` array of the ``session/prompt`` request sent.
@@ -78,6 +84,8 @@ async def _handshake_then_prompt(client: AcpClient, init_result: dict, message: 
     client._settle_orphan_steers = AsyncMock()
 
     await client._initialize_session()
+    if model:
+        client._resolved_model_id = model
     await client._send_prompt(message)
     prompts = [params for method, params in sent if method == "session/prompt"]
     assert len(prompts) == 1
@@ -112,6 +120,20 @@ async def test_a_harness_that_advertises_image_still_gets_the_block(tmp_path) ->
     assert [b["type"] for b in prompt] == ["text", "image"]
     assert prompt[0]["text"] == "look at [image: shot.png]"
     assert base64.b64decode(prompt[1]["data"])
+
+
+@pytest.mark.asyncio
+async def test_ergo_gets_no_image_block_on_a_harness_that_accepts_images(tmp_path) -> None:
+    p = _png(tmp_path)
+    init = json.loads(json.dumps(_captured_initialize("deepseek")))
+    init["agentCapabilities"]["promptCapabilities"]["image"] = True
+
+    prompt = await _handshake_then_prompt(
+        _client(tmp_path), init, f"look at {p}", model="amazon-ergo"
+    )
+
+    assert [b["type"] for b in prompt] == ["text"]
+    assert prompt[0]["text"] == f"look at {p} {IMAGE_MODEL_UNSUPPORTED_NOTE}"
 
 
 @pytest.mark.asyncio
@@ -158,6 +180,20 @@ class TestTheBuilder:
         p.write_bytes(b"not an image at all, just text bytes padding" * 4)
         blocks = build_prompt_blocks(f"see {p}", agent_accepts_image=False)
         assert blocks == [{"type": "text", "text": f"see {p}"}]
+
+    def test_a_text_only_model_gets_no_image_even_when_the_harness_accepts_one(
+        self, tmp_path
+    ) -> None:
+        p = _png(tmp_path)
+        blocks = build_prompt_blocks(f"see {p} now", agent_accepts_image=True, model="amazon-ergo")
+        assert blocks == [{"type": "text", "text": f"see {p} {IMAGE_MODEL_UNSUPPORTED_NOTE} now"}]
+
+    def test_an_unknown_model_keeps_the_harness_answer(self, tmp_path) -> None:
+        p = _png(tmp_path)
+        blocks = build_prompt_blocks(
+            f"see {p}", agent_accepts_image=True, model="some-future-model"
+        )
+        assert [b["type"] for b in blocks] == ["text", "image"]
 
     def test_caller_text_only_still_wins_with_no_note(self, tmp_path) -> None:
         """``allow_image=False`` is text ABOUT a session: path untouched, no note."""

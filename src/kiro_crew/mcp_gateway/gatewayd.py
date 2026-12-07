@@ -1317,7 +1317,11 @@ async def _acquire_backend(
         slot: Any = None
         if admission is not None:
             permit = await admission.gate.acquire(
-                label=label, deadline=wait_deadline, on_queued=on_queued, priority=priority
+                label=label,
+                server=(pool_key.server_name, pool_key.command_args_hash),
+                deadline=wait_deadline,
+                on_queued=on_queued,
+                priority=priority,
             )
             try:
                 charge = admission.budget.reserve(label=label, kind=charge_kind)
@@ -1344,11 +1348,12 @@ async def _acquire_backend(
             if permit is not None:
                 # A fork the OS refused is what congestion looks like from
                 # here; a cancellation or any other failure teaches nothing.
-                permit.settle(
-                    OUTCOME_FAILURE
-                    if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError)
-                    else OUTCOME_NEUTRAL
-                )
+                # Refused for want of memory, processes or files, it is the
+                # host's whichever pool asked.
+                if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError):
+                    permit.settle(OUTCOME_FAILURE, host_pressure=exc.errno in _PRESSURE_ERRNOS)
+                else:
+                    permit.settle(OUTCOME_NEUTRAL)
                 permit.release()
             raise
         if admission is not None and charge is not None and permit is not None:
@@ -1367,6 +1372,7 @@ async def _acquire_backend(
                     permit,
                     init_done=backend._init_done_event,
                     init_state=lambda: backend._init_state,
+                    init_refused=lambda: backend._init_refused,
                     process_exited=backend.process.wait,
                     timeout=min(backend.initialize_timeout_secs, SPAWN_PERMIT_INIT_WINDOW_SECS),
                     deadline=backend.initialize_timeout_secs,

@@ -35,6 +35,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from kiro_crew import model_registry
 from kiro_crew.acp.sheet_digest import sheet_digests
 from kiro_crew.hooks import (
     is_unc_shape,
@@ -115,6 +116,10 @@ IMAGE_SIZE_NOTE = "[image not attached: image size limit]"
 #: ``promptCapabilities.image``, so the picture is never sent and never taken
 #: as seen.
 IMAGE_UNSUPPORTED_NOTE = "[image not attached: this agent does not accept images]"
+#: Written after a readable picture's path when the selected MODEL cannot read
+#: images even though the harness can carry them (Amazon Ergo). The harness's
+#: handshake flag alone would send a block the model rejects.
+IMAGE_MODEL_UNSUPPORTED_NOTE = "[image not attached: this model does not accept images]"
 #: Written after a picture's path when the session's conversation already holds
 #: the same bytes, so the model knows it has the picture without a second copy.
 ALREADY_SENT_NOTE = "[image not attached: already sent earlier in this conversation]"
@@ -250,6 +255,7 @@ def build_prompt_blocks(
     *,
     allow_image: bool = True,
     agent_accepts_image: bool = True,
+    model: str | None = None,
     max_image_bytes: int = MAX_IMAGE_BYTES,
     max_image_edge: int = MAX_IMAGE_EDGE_PX,
     max_image_b64_bytes: int = MAX_IMAGE_B64_BYTES,
@@ -297,10 +303,13 @@ def build_prompt_blocks(
     attachment) leaves the path in the text untouched. ``agent_accepts_image=False``
     (the agent did not advertise ``promptCapabilities.image``) sends no image
     block either, but follows each readable picture's path with
-    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached; the path
-    stays, so a tool-capable agent can still open the file. The result is always
-    at least one text block, so a caller can pass it straight to
-    ``session/prompt``.
+    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached. *model*
+    answers the separate per-model question: a harness can carry an image to a
+    model that cannot read it (Amazon Ergo), and ``model_registry.supports_image``
+    then turns ``agent_accepts_image`` off for this prompt and uses
+    ``IMAGE_MODEL_UNSUPPORTED_NOTE``. The path stays in either case, so a
+    tool-capable agent can still open the file. The result is always at least
+    one text block, so a caller can pass it straight to ``session/prompt``.
 
     Inlined images are downscaled so their longest edge is at most
     ``max_image_edge`` px -- the server-side backstop for Anthropic's many-image
@@ -322,6 +331,15 @@ def build_prompt_blocks(
     user_spans = _user_spans(message)
     # sha256 of each picture this call inlined, staged on *sent_images* below.
     inlined_digests: list[str] = []
+
+    if not agent_accepts_image:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
+    elif model_registry.supports_image(model or "") is False:
+        # The harness can carry images, the selected model cannot read them.
+        agent_accepts_image = False
+        unsupported_note = IMAGE_MODEL_UNSUPPORTED_NOTE
+    else:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
 
     if allow_image:
         seen: set[str] = set()
@@ -424,7 +442,7 @@ def build_prompt_blocks(
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.
                 if _sniffs_as_raster(path):
-                    notes[raw] = IMAGE_UNSUPPORTED_NOTE
+                    notes[raw] = unsupported_note
                 continue
             try:
                 size = path.stat().st_size

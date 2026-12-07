@@ -43,7 +43,7 @@ from typing import Any, Callable
 #: with ``_local_`` is a function in THIS file, built from Harness's ``cdp`` primitive
 #: (the mouse moves Harness has no helper for) or, for ``http_get``, from urllib.
 _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
-    "goto": ("goto_url", ("url",)),
+    "goto": ("_local_goto", ("url",)),
     "click": ("click_at_xy", ("x", "y", "button", "clicks")),
     "mouse_move": ("_local_mouse_move", ("x", "y")),
     "drag": ("_local_drag", ("x", "y", "to_x", "to_y")),
@@ -97,6 +97,23 @@ REPLY_CAP_BYTES = 4 * 1024 * 1024
 #: Most body bytes one ``http_get`` reads. JSON-escaped at its worst (six bytes a
 #: character) it still fits :data:`REPLY_CAP_BYTES`.
 HTTP_BODY_CAP_BYTES = 512 * 1024
+#: How long ``goto`` waits for the daemon's ``Page.navigate`` reply. Harness's
+#: ``goto_url`` uses its 5 s default for every CDP call, which reports a slow page
+#: that renders a moment later as a failed navigate. Only ``goto`` gets this wait;
+#: every other helper keeps Harness's default. It stays inside the supervisor's helper
+#: round trip (``supervisor.CALL_TIMEOUT_SECS``) and the navigate op's budget
+#: (``budgets.SLOW_OP_TIMEOUT_S``). A sign-in re-open bounds its whole navigate,
+#: this wait plus the commit wait, by ``budgets.SIGN_IN_NAV_S``.
+NAVIGATE_RESPONSE_TIMEOUT_S = 10.0
+
+
+def _local_goto(helpers: Any, url: str) -> Any:
+    """Harness ``goto_url``'s ``Page.navigate``, with :data:`NAVIGATE_RESPONSE_TIMEOUT_S`.
+
+    ``goto_url``'s optional domain-skills listing is left out: the gateway reads only
+    ``errorText`` from the reply.
+    """
+    return helpers.cdp("Page.navigate", url=url, _response_timeout=NAVIGATE_RESPONSE_TIMEOUT_S)
 
 
 def _local_mouse_move(helpers: Any, x: float, y: float) -> dict[str, float]:
@@ -737,6 +754,7 @@ def _split_camel(text: str) -> str:
 
 
 _LOCAL: dict[str, Callable[..., Any]] = {
+    "_local_goto": _local_goto,
     "_local_cdp": _local_cdp,
     "_local_http_get": _local_http_get,
     "_local_dialog": _local_dialog,
