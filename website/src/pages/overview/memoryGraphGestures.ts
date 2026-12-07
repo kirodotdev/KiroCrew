@@ -71,7 +71,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
       const at = local(event)
       if (!touches.size && !drag && handlers.touchBox?.()) {
         drag = { mode: 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
-        handlers.onBox(rectOf(at, at))
+        handlers.onBox(rectOf(at, at)); handlers.onBoxStart?.()
       } else if (drag?.mode === 'box' && touches.has(drag.pointerId)) {
         // A second finger drops the box: two fingers zoom and move the map.
         cancel()

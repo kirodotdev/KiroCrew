@@ -158,6 +158,8 @@ const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: num
   record: { kind: kind === 'lesson' ? 'directive' : kind, id },
 })
 const NODES = [node('aa', 'fact', -50, 0), node('bb', 'lesson', 50, 0), node('cc', 'episode', 0, 40, 0.1)]
+/** A box inside the topic's disc that holds no drawn memory: a box over no disc asks no count at all. */
+const GAP = [330, MIN_CANVAS / 2 - 30, 390, MIN_CANVAS / 2 - 12] as const
 const overview = (count = 3) => ({
   status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count, label: 'topic' }],
   // The kind totals hold the cluster's count, so a big cluster is a big store.
@@ -446,6 +448,7 @@ describe('the touch select switch', () => {
     act(() => { target.dispatchEvent(event) })
   }
   const drag = (canvas: HTMLElement) => { finger('pointerdown', canvas, 10, 10); finger('pointermove', window, 200, 150); finger('pointerup', window, 200, 150) }
+  const gap = (canvas: HTMLElement) => { finger('pointerdown', canvas, GAP[0], GAP[1]); finger('pointermove', window, GAP[2], GAP[3]); finger('pointerup', window, GAP[2], GAP[3]) }
   function touchScreen() {
     const was = window.matchMedia
     window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
@@ -523,14 +526,14 @@ describe('the touch select switch', () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     const toggle = screen.getByRole('button', { name: 'Select an area' })
     fireEvent.click(toggle)
-    drag(canvas)
+    gap(canvas)
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(screen.queryByText(/selected/)).toBeNull()
     expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 3 } as never)
-    drag(canvas)
+    gap(canvas)
     await screen.findByText('3 selected')
     // No reply writes the switch: a count the picture did not show leaves it on, with the selection standing.
     expect(screen.getByTestId('memory-graph-selection-dim').children).toHaveLength(4)
@@ -565,8 +568,8 @@ describe('the touch select switch', () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     const toggle = screen.getByRole('button', { name: 'Select an area' })
     fireEvent.click(toggle)
-    // A strip at the canvas's left edge: no memory is drawn there.
-    finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 20, MIN_CANVAS); finger('pointerup', window, 20, MIN_CANVAS)
+    // A box in the disc between its memories: none is drawn there.
+    gap(canvas)
     expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
@@ -642,8 +645,7 @@ describe('the touch select switch', () => {
     touchScreen()
     // The camera goes to a search's hits at once, with no flight to scan a box through.
     motion.reduced = true
-    // `bb` is a hit; the other hit is not among the drawn memories. The camera fits both, so
-    // `aa`, `bb` and `cc` stay on screen.
+    // `bb` is a hit; the other hit is not among the drawn memories.
     vi.mocked(api.memoryGraphSearch).mockResolvedValue({
       status: 'ready', layout: 'L1', total: 2,
       matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }, { id: 'zz', x: -50, y: 40, cluster: 0, score: 0.5 }],
@@ -655,11 +657,14 @@ describe('the touch select switch', () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     const toggle = screen.getByRole('button', { name: 'Select an area' })
     /** A full-height box from `x0` to `x1`; answers the layout box the tab asked the count for. */
+    // The count is asked per disc the box meets (`[disc, x0, y0, x1, y1]`), and not at all when it meets none.
     const box = (x0: number, x1: number) => {
+      const before = vi.mocked(api.memoryGraphSelect).mock.calls.length
       finger('pointerdown', canvas, x0, 0); finger('pointermove', window, x1, MIN_CANVAS); finger('pointerup', window, x1, MIN_CANVAS)
-      return vi.mocked(api.memoryGraphSelect).mock.calls.at(-1)![1] as number[]
+      const calls = vi.mocked(api.memoryGraphSelect).mock.calls
+      return calls.length > before ? (calls.at(-1)![1] as number[][]) : []
     }
-    const holds = (b: number[], id: string) => { const n = NODES[indexOf(id)]; return n.x >= b[0] && n.x <= b[2] && n.y >= b[1] && n.y <= b[3] }
+    const holds = (boxes: number[][], id: string) => { const n = NODES[indexOf(id)]; return boxes.some(b => n.x >= b[1] && n.x <= b[3] && n.y >= b[2] && n.y <= b[4]) }
     fireEvent.click(toggle)
     // A strip at the canvas's left edge: no memory is drawn there.
     const empty = box(0, 20)
@@ -669,6 +674,9 @@ describe('the touch select switch', () => {
 
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     expect((await screen.findByTestId('memory-graph-lit', {}, { timeout: 3000 })).textContent).toBe('2 found')
+    // Only hits the picture draws light, so the camera went to `bb` alone: fit the whole graph
+    // again (the light stays), so `aa` and `cc` are on screen unlit.
+    fireEvent.keyDown(canvas, { key: '0' })
     // Strip by strip across the canvas: only a strip that holds the hit ends the drawing.
     let unlitOnly = 0, lit = 0
     for (let x = 0; x < 800; x += 40) {
@@ -765,8 +773,8 @@ describe('what a box did not select', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    // A strip at the canvas's left edge: no memory is drawn there.
-    pointer('pointerdown', canvas, { button: 0, clientX: 0, clientY: 0 }); pointer('pointermove', window, { clientX: 20, clientY: MIN_CANVAS }); pointer('pointerup', window, { clientX: 20, clientY: MIN_CANVAS })
+    // A box in the disc between its memories: none is drawn there.
+    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
     expect(dim()).toBeNull()
@@ -814,8 +822,8 @@ describe('what a box did not select', () => {
 
   it('dims nothing while a second box over empty canvas is counted, and nothing after it counts 0', async () => {
     const { canvas, answer } = await secondBox()
-    // A strip at the canvas's left edge: no memory is drawn there.
-    pointer('pointerdown', canvas, { button: 0, clientX: 0, clientY: 0 }); pointer('pointermove', window, { clientX: 20, clientY: MIN_CANVAS }); pointer('pointerup', window, { clientX: 20, clientY: MIN_CANVAS })
+    // A box in the disc between its memories: none is drawn there.
+    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
     noActions()
     expect(dim()).toBeNull()
