@@ -545,8 +545,9 @@ start. If it keeps failing:
   verifies whatever is downloaded
 - To run a different model entirely, set `memory.embed_model_path` (see below).
   The default model is then never downloaded at all
-- Retry from the Memory card on **Settings → Overview**, or do nothing: it retries on
-  the next gateway start
+- The Embedding Model card on the **Settings** tab of **Settings → Memory** shows
+  the download error. It has no retry button: the download retries on the next
+  gateway start
 - Coming from an install that used Ollama for embeddings? The download is
   usually skipped: Kiro Crew finds the identical model in the local Ollama blob
   store and copies it (sha256-verified) instead of re-downloading
@@ -587,9 +588,10 @@ What changes when a custom model is configured:
   longer matches on its next watcher sweep. Affected entries stay
   keyword-searchable throughout, and an interrupted re-embed resumes on the next
   sweep.
-- The dashboard Memory card reports `custom` as the model source and shows the
-  path. It does not offer a retry, since retrying would fetch the bundled model,
-  which is not the one in use.
+- The Embedding Model card (the **Settings** tab of **Settings → Memory**)
+  reports `custom` as the model source and shows the path. It does not offer a
+  retry, since retrying would fetch the bundled model, which is not the one in
+  use.
 
 You can also set the path from the dashboard (Memory → Embedding Model), which
 validates it, refuses protected locations, probes the model's real width, and
