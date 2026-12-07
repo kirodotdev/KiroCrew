@@ -194,6 +194,15 @@ ARG_DRAG_PATH = "path"
 # ── Result prose ──
 END_TURN_TEXT = "Released every cached window state. Call {tool} again before acting."
 ACTION_RESULT_HEADER = "{detail}\n\nRefreshed state:"
+#: Stands in for the refreshed tree when the walk after a call that already acted
+#: fails. The call's own line, with any pointer or focus note, stays above it: an
+#: ``Error:`` reply would tell the model that an action which happened did not, and a
+#: retried ``global`` click is a second real click.
+REFRESH_UNAVAILABLE = (
+    "unavailable. The line above did happen, so call computer_get_state to see its "
+    "result before acting again; repeating it would do it twice. The refresh walk "
+    "failed: {reason}"
+)
 ERR_UNKNOWN_TOOL = "unknown computer-use tool '{tool}'."
 ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for details."
 
@@ -637,13 +646,7 @@ def _run(
         # Snapshotting here turns "it opened" into "here is what you can click".
         # Budgets come from config: this tool takes none of its own.
         launch_req = service.snapshot_request()
-        body = _render_snapshot(
-            svc.snapshot(launched, launch_req, session_key=session_key),
-            launch_req,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-        )
+        body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
         return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(text))}\n{body}"
 
     if tool_name == TOOL_LIST_APPS:
@@ -754,9 +757,9 @@ def _run(
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
-    # same turn.
-    snap = svc.snapshot(target, req, session_key=session_key)
-    body = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+    # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
+    # ``detail`` and says the tree is unavailable instead.
+    body = _refreshed(svc, target, req, session_key=session_key, agent=agent, app=app)
     # ``detail`` is redacted SEPARATELY, and it has to be. The body was already
     # redacted inside ``render_tree``, but the header was concatenated after that
     # pass — and ``detail`` is not our prose: every driver confirmation interpolates
@@ -773,6 +776,41 @@ def _run(
     # to it (documented in ``render._render_image_note``). So the header is
     # redacted on its own and the already-redacted body is left untouched.
     return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{body}"
+
+
+def _refreshed(
+    svc: service.ComputerUseService,
+    target: AppRef,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+) -> str:
+    """The rendered walk after a call that already acted, or why there is none.
+
+    The call happened, so a failed walk must not turn into a refusal: that would drop
+    the call's own line and its pointer and focus notes, and tell the model to retry
+    an action that landed (a window a ``global`` click closed has nothing left to
+    walk). The pre-call cache is dropped instead, so the next indexed call has to
+    follow a fresh ``computer_get_state``. The reason quotes the desktop, so it is
+    shaped as a refusal sentence is.
+    """
+    try:
+        snap = svc.snapshot(target, req, session_key=session_key)
+    except PlatformCompositionError:
+        raise
+    except ComputerUseError as exc:
+        reason = str(exc)
+    except Exception:
+        # No label in the log: an app name is desktop text and can carry a secret.
+        logger.exception("computer-use refresh walk failed")
+        reason = ERR_INTERNAL
+    else:
+        return _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+    svc.index.invalidate(target.window_key, session_key=session_key)
+    shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
+    return REFRESH_UNAVAILABLE.format(reason=shaped)
 
 
 def _perform(
@@ -1049,6 +1087,17 @@ def _refusal(
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
+    shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
+    return f"{ERROR_PREFIX}{shaped}"
+
+
+def _shape_desktop_sentence(detail: str, *, session_key: str, agent: str, app: str) -> str:
+    """Put one flat sentence quoting the desktop through the ceiling and redaction.
+
+    The two controls :func:`_refusal` documents, without its audit or its prefix, so a
+    sentence that is not a refusal (``REFRESH_UNAVAILABLE``'s reason) is shaped the
+    same way.
+    """
     if OBS_ELEMENT_VALUES not in gate.permitted_observation_channels(
         session_key=session_key, agent=agent, app=app
     ):
@@ -1061,7 +1110,7 @@ def _refusal(
         agent=agent,
         app=app,
     )
-    return f"{ERROR_PREFIX}{policy.redact_result(str(shaped.get(gate.PAYLOAD_TEXT) or ''))}"
+    return policy.redact_result(str(shaped.get(gate.PAYLOAD_TEXT) or ""))
 
 
 def _strip_desktop_detail(text: str) -> str:

@@ -82,7 +82,11 @@ macOS delivers a click to the target application alone, so your own pointer does
 not move and you can keep working while the agent drives another window. One
 route deliberately warps the real cursor, for a click that has to be physically
 real. The agent has to name that route explicitly, it is never chosen
-automatically, and it should warn you first.
+automatically, and it should warn you first. When the agent types into the app
+you have in front, your keyboard focus moves to the field it typed into. In both
+cases the cursor or focus stays where the action left it, and the tool result
+says so. When macOS cannot tell whether that app is the one in front, the result
+says your focus may have moved.
 
 ## Windows
 
@@ -98,8 +102,9 @@ instead: input sent that way could land in a window kept on top, Kiro Crew's own
 included.
 
 Kiro Crew's own Windows driver has no per-process input delivery: a keystroke
-takes your keyboard focus and a coordinate click **moves your real cursor**, and
-the agent is required to tell you rather than succeed silently.
+takes your keyboard focus and a coordinate click **moves your real cursor**. Both
+stay where the action left them. The tool result says so every time, and the
+audit log records each cursor move.
 
 ## Linux
 

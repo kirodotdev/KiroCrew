@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use.types import ComputerUseUnsupported
+from kiro_crew.computer_use.types import ComputerUseUnsupported, PartialPointerGesture
 from kiro_crew.computer_use.windows_ffi_com import _libraries, release
 from kiro_crew.computer_use.windows_ffi_window import quantize_point
 
@@ -88,7 +88,8 @@ from kiro_crew.computer_use.windows_ffi_window import quantize_point
 # consequences the callers must honour, both enforced in ``windows_driver``:
 #
 # * the target must be FOCUSED first (``set_element_focus``) and the result must
-#   SAY the focus moved, because the operator's caret really did move;
+#   report the focus take (``DriverResult.took_focus``), because the operator's
+#   caret really did move;
 # * a keystroke is never a fallback for a failed focus. If focus did not land where
 #   the model aimed, the keystrokes would go to whatever the application had
 #   focused — which can be the password field the secure check just refused.
@@ -303,6 +304,19 @@ def _send(records: "Sequence[INPUT]") -> int:
 _RELEASE_ATTEMPTS = 3
 
 
+class _UnreleasedInput(ComputerUseUnsupported):
+    """A release batch still holding records after every attempt :func:`_send_release` made.
+
+    ``landed`` counts the records those attempts did accept. An ``atomic`` batch
+    resends its first record on every attempt, so for a drag's ``[move(end), up]`` a
+    nonzero count means the aiming move landed and the real pointer sits at ``end``.
+    """
+
+    def __init__(self, message: str, *, landed: int) -> None:
+        super().__init__(message)
+        self.landed = landed
+
+
 def _send_release(records: "Sequence[INPUT]", *, atomic: bool = False) -> None:
     """Submit RELEASE records, retrying, and raise if any stays unreleased.
 
@@ -330,20 +344,24 @@ def _send_release(records: "Sequence[INPUT]", *, atomic: bool = False) -> None:
 
     Raises :class:`ComputerUseUnsupported` when a record is still unreleased after
     :data:`_RELEASE_ATTEMPTS`. The caller must NOT swallow that: reporting success
-    over a stuck modifier is what turns a failed keystroke into corrupted input.
+    over a stuck modifier is what turns a failed keystroke into corrupted input. The
+    raised :class:`_UnreleasedInput` also counts the records that did land.
     """
     batch = list(records)
     pending = batch
+    landed = 0
     for _ in range(_RELEASE_ATTEMPTS):
         if not pending:
             return
         accepted = _send(pending)
+        landed += accepted
         pending = batch if (atomic and accepted < len(pending)) else pending[accepted:]
     if pending:
-        raise ComputerUseUnsupported(
+        raise _UnreleasedInput(
             f"{len(pending)} release record(s) were rejected after {_RELEASE_ATTEMPTS} "
             "attempts (likely a lower-level hook or UIPI); a key or mouse button may "
-            "still be held — press it physically to clear it"
+            "still be held — press it physically to clear it",
+            landed=landed,
         )
 
 
@@ -587,7 +605,10 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     a drag, which on a file manager or a canvas moves or destroys their data. So the
     count is checked, any accepted-but-unreleased button is released, and the caller is
     told the click failed rather than being allowed to read silence as success. This is
-    the mouse twin of ``send_key_chord``'s unconditional reverse release.
+    the mouse twin of ``send_key_chord``'s unconditional reverse release. The failure is
+    a :class:`PartialPointerGesture` whose ``pointer_moved`` says whether the move
+    record landed, so the refusal can still say the pointer moved. A rejected release
+    raises it too, with the release's own message.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -609,11 +630,22 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
         # one, so an odd accepted count means the last thing delivered was a DOWN.
         # Release unconditionally rather than only then: an extra up on an already-up
         # button is a no-op, while a missed one is a stuck button.
-        _send_release([_mouse_event(up)])
-        raise ComputerUseUnsupported(
+        #
+        # ``SendInput`` accepts a prefix and the move is record 0, so any accepted
+        # record means the real pointer was moved to the point and stays there. That
+        # holds when the release is rejected too, and a hook that cut the batch is
+        # the likeliest thing to reject the release as well: its held-button message
+        # is the one raised, and it still carries the move.
+        moved = accepted >= 1
+        try:
+            _send_release([_mouse_event(up)])
+        except ComputerUseUnsupported as exc:
+            raise PartialPointerGesture(str(exc), pointer_moved=moved) from exc
+        raise PartialPointerGesture(
             f"the click was only partly delivered ({accepted} of {len(records)} input "
             "records accepted, likely a lower-level hook or UIPI); the button was "
-            "released so the pointer is not stuck"
+            "released so the pointer is not stuck",
+            pointer_moved=moved,
         )
 
 
@@ -666,7 +698,10 @@ def post_mouse_drag(
     with the button released, and a short delivery is reported rather than passed off
     as done — a drag that pressed and moved but never released is exactly the
     stuck-button state, and reporting success would leave the caller believing the drop
-    landed.
+    landed. A short delivery raises :class:`PartialPointerGesture` with ``pointer_moved``
+    True, because the aimed release that returned has put the real pointer at ``end``.
+    A travel point or a release that refuses raises it too, carrying that refusal's
+    message, with ``pointer_moved`` True once the release returned or any record landed.
 
     The release batch is built BEFORE the travel loop, so the ``finally`` cannot fail
     while constructing it: ``_move_to`` normalizes against the virtual screen and can
@@ -693,35 +728,51 @@ def post_mouse_drag(
     # them), then one call per remaining point, then the aimed release.
     submitted = 0
     accepted = 0
+    released = False
     try:
-        first = [_move_to(*path[0]), _mouse_event(down)]
-        submitted += len(first)
-        accepted += _send(first)
-        for point in path[1:]:
-            submitted += 1
-            accepted += _send([_move_to(*point)])
-    finally:
-        # Unconditional AND verified: ``_send_release`` retries the unaccepted tail
-        # and RAISES rather than letting a held button pass silently. A failed release
-        # raising from ``finally`` replaces whatever the travel raised, and that
-        # precedence is deliberate — a held button is worse than a failed drag and is
-        # the condition the operator has to act on.
-        #
-        # AIMED at ``end``, not a bare ``up``: a button-up record carries no coordinate,
-        # so it releases wherever the cursor is when the OS processes it. The path now
-        # goes out as N separate calls, so there are N yield points where a foreign
-        # mouse move can land — and a release is where a DROP lands, at a point
-        # ``hwnd_owns_point`` authorized.
-        #
-        # ``atomic`` because the two records are not independent: the move is what aims the
-        # up. A tail-only retry after a partial acceptance would resend the bare ``up`` and
-        # give back exactly the unaimed release this batch exists to prevent.
-        _send_release(release, atomic=True)
+        try:
+            first = [_move_to(*path[0]), _mouse_event(down)]
+            submitted += len(first)
+            accepted += _send(first)
+            for point in path[1:]:
+                submitted += 1
+                accepted += _send([_move_to(*point)])
+        finally:
+            # Unconditional AND verified: ``_send_release`` retries the unaccepted tail
+            # and RAISES rather than letting a held button pass silently. A failed
+            # release raising from ``finally`` replaces whatever the travel raised, and
+            # that precedence is deliberate — a held button is worse than a failed drag
+            # and is the condition the operator has to act on.
+            #
+            # AIMED at ``end``, not a bare ``up``: a button-up record carries no
+            # coordinate, so it releases wherever the cursor is when the OS processes
+            # it. The path now goes out as N separate calls, so there are N yield points
+            # where a foreign mouse move can land — and a release is where a DROP lands,
+            # at a point ``hwnd_owns_point`` authorized.
+            #
+            # ``atomic`` because the two records are not independent: the move is what
+            # aims the up. A tail-only retry after a partial acceptance would resend the
+            # bare ``up`` and give back exactly the unaimed release this batch exists to
+            # prevent.
+            _send_release(release, atomic=True)
+            released = True
+    except ComputerUseUnsupported as exc:
+        # A travel point or the release refused after part of the gesture may have
+        # landed. The refusal keeps its own message, and still says whether the real
+        # pointer moved. Every press, travel and release attempt starts with a move, so
+        # any accepted record moved it: a release that returned or whose aiming move
+        # landed left it at ``end``, and a press or travel record left it on the path.
+        aimed = isinstance(exc, _UnreleasedInput) and exc.landed > 0
+        moved = released or aimed or accepted > 0
+        raise PartialPointerGesture(str(exc), pointer_moved=moved) from exc
     if accepted < submitted:
-        raise ComputerUseUnsupported(
+        # The release returned, so its whole ``[move(end), up]`` batch was accepted:
+        # whatever the travel lost, the real pointer sits at ``end``.
+        raise PartialPointerGesture(
             f"the drag was only partly delivered ({accepted} of {submitted} input "
             "records accepted, likely a lower-level hook or UIPI); the button was "
-            "released so the pointer is not stuck"
+            "released so the pointer is not stuck",
+            pointer_moved=True,
         )
 
 

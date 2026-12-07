@@ -333,7 +333,10 @@ Contract every implementation honours: never raise (every failure becomes
 `DriverResult(ok=False, text=…)`), **never move the pointer unless the request
 says to** (only a `ClickRequest`/`DragRequest` whose `moves_pointer` is True, which
 the chokepoint only builds after both permits cleared — a driver must never
-upgrade a method on its own), set `ElementRec.secure` from BOTH role and subrole,
+upgrade a method on its own), **report a focus take or a pointer move and never
+phrase either** (`DriverResult.took_focus`, `DriverResult.moved_pointer`; see
+[Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver)),
+set `ElementRec.secure` from BOTH role and subrole,
 stamp `Snapshot.captured_at` from `time.monotonic()`, be thread-safe. `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
 cannot accidentally implement half a driver (`windows_driver.py`,
@@ -482,6 +485,9 @@ Every mutating tool returns the REFRESHED tree at the configured budgets, so the
 model always acts against indices it has just been shown. Its response is
 `"<detail>\n\nRefreshed state:\n<tree>"`, and **the two halves are redacted
 separately — deliberately, and neither is optional.**
+When the refresh walk itself fails, `<tree>` is `REFRESH_UNAVAILABLE` with the reason
+instead, and the call is not reported as failed; see
+[Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver).
 
 The tree half is redacted inside `render_tree`; the header was concatenated *after*
 that pass, and `detail` is not our prose — every driver confirmation interpolates
@@ -1269,6 +1275,94 @@ record. The generic record cannot answer "did the agent ever take control of my
 mouse?" because a pointer-moving click is indistinguishable from an `AXPress` in it,
 and that is the one question this path exists to keep answerable.
 
+### Pointer and focus after an action (every driver)
+
+Some actions leave the operator's desktop changed: the real pointer, the window in
+front, or keyboard focus. The rule is the same for every driver.
+
+- **What a driver borrows for its own route goes back in the same call.** Today that
+  is `sky_click`'s synthetic focus, released in a `finally` on a best-effort basis: a
+  failed release never fails a click that already landed. Nothing is given back
+  after the call returns.
+- **Disclosed state stays where the action put it.** That is the real pointer after a
+  model-named `global` click or drag, the window that gesture brought to the front
+  with its keyboard focus, and keyboard focus after an element-addressed
+  `type_text` or `press_key` that took it. On Windows those always take it, since
+  `SendInput` has no per-process route. On macOS they take it only when the target
+  app is frontmost: `AXFocused` in a background app moves that app's own focus and
+  not the operator's.
+
+Nothing gives disclosed state back. Putting the pointer back would close the hover UI
+that `global` exists to reach before the refresh walk can show it. Giving focus back
+after each keyboard call would close an in-page suggestion list or an inline editor
+between `type_text` and the `press_key` that picks from it, and on Windows the tail
+of the keystrokes could reach the operator's own window without an input drain.
+
+So the result says it, from one place. `service._act` adds `NOTE_POINTER_MOVED` to
+an ok result whose request `moves_pointer` and to a refusal whose driver set
+`DriverResult.moved_pointer`, and a focus note to any result whose driver set
+`DriverResult.took_focus`, a refusal included: `NOTE_FOCUS_TAKEN` for `True`,
+`NOTE_FOCUS_MAY_HAVE_MOVED` for `None`. The strings live in `types.py`, and no driver
+writes pointer or focus wording of its own (`test_computer_use_pointer_focus_notes.py`
+checks every driver module and the shipped fake). The focus notes name the app, never
+the element, because the note goes on every key that took focus and Tab, Return or
+Escape moves focus on by itself.
+
+A keyboard verb sets `took_focus` on a refusal that came after its focus write,
+because the keystrokes it did not send did not give the focus back: Windows
+`type_text` whose input queue accepted only part of the text, a Windows chord it
+cannot synthesize (one holding `fn`), or macOS text holding a character that cannot
+be typed. The Windows refusal for an element that accepted `SetFocus` but does not
+hold the focus afterwards reports `None`: the provider may have handed the focus to a
+child or a dialog of the app, and Windows keyboard focus is the operator's. A refusal
+before the request, or one whose `SetFocus` failed, reports `False`.
+
+A pointer gesture refused before it is sent moved nothing and gets no
+pointer note. One the system accepted only part of gets it when the driver can count
+that the accepted part moved the pointer: the Windows driver raises
+`PartialPointerGesture` from `windows_ffi`, whose `pointer_moved` its `_guarded` maps
+onto `moved_pointer`. A click counts it from the accepted prefix, since the move is
+record 0. A drag always has it, because the aimed release `[move(end), up]` that
+returned put the pointer at `end`. A refusal raised part way through, a rejected
+release or a travel point that cannot be normalized, is a `PartialPointerGesture` too.
+It keeps its own message, and `pointer_moved` is set once a move landed: any record
+of the click's batch, whose move is record 0, or any record of the drag, whose press,
+travel calls and aimed release attempts each start with a move. The
+downloaded driver delivers in the background only and refuses `global`, so it never
+earns either note.
+
+The notes survive a failed refresh. When the walk after an action (or after a launch)
+fails, `tools._refreshed` keeps the action's line with its notes, puts
+`REFRESH_UNAVAILABLE` with the reason where the tree would be, and drops the pre-action
+cache so the next indexed call needs a fresh `computer_get_state`. An `Error:` there
+would tell the model that an action which happened did not, and a retried `global`
+click is a second real click; a `global` click that closes a window, or reaches a
+menu-bar extra or a Dock item, leaves nothing to walk. The reason quotes the desktop,
+so `_shape_desktop_sentence` puts it through the same ceiling and redaction a refusal
+sentence gets.
+
+On macOS, "is the target frontmost" has one answer, `apps_macos.is_frontmost`: the
+app's own `AXFrontmost`, or `None` when that cannot be read (any AX error, including
+`kAXErrorCannotComplete` from a busy app past the 2 s messaging timeout, a missing or
+non-boolean value, or an exception). It never reads the window order, because the
+owner of the front layer-0 window is not always the active app. Click the desktop and
+Finder becomes active with no normal window, so the last app's window stays first in
+the list; Cmd-Tab to an app whose windows are all closed does the same. The other way
+round, an active app can show a window owned by another process, such as a sandboxed
+open panel. The operator's keystrokes and the Cmd shortcut routing both follow the
+active app. The focus flag, the Cmd shortcut caveat and `sky_click`'s synthetic-focus
+skip all ask it, and `None` never folds into either answer because each reader has
+its own safe side. `sky_click` skips the synthetic focus, since its release would take
+real focus from an app that may be the operator's; a background click it leaves
+unnoticed shows in the refreshed tree. The keyboard verbs report `took_focus=None`, a
+possible take. The Cmd caveat fires and says the app may not be frontmost. The
+keyboard verbs ask at most once, after the call that posts the keystrokes returns or
+refuses, so one reply cannot say the app is in the background and also that the key
+took the operator's focus. A plain key with no element asks nothing.
+
+The operator's record of a pointer move is `audit_pointer_move` (above). A focus take
+has no SEL record of its own yet; the tool result is where it is said.
+
 ### FFI notes (each cost a debugging cycle)
 
 - `CGEventCreateMouseEvent` takes a `CGPoint` **by value**. Two bare doubles have
@@ -1723,10 +1817,11 @@ posted to a background TextEdit left the selection unchanged, pressing Edit > Se
 All through `AXPress` did nothing either, and the same Cmd+A selected all the text
 once TextEdit was frontmost. Other apps and shortcuts were not measured, and the key
 goes to the target app's pid either way, so it is never delivered to the wrong app.
-So the macOS driver still posts the key, then reads the app's `AXFrontmost` for any
-key carrying the Cmd modifier and, when it is not `true` (an unreadable value counts
-as background), keeps `ok=True` but says macOS may have ignored it and names the
-element routes. Plain keys get no caveat.
+So the macOS driver still posts the key, then asks `apps_macos.is_frontmost` for any
+key carrying the Cmd modifier and, when the app is not frontmost, keeps `ok=True` but
+says macOS may have ignored it and names the element routes. An unreadable
+`AXFrontmost` gets the caveat too, worded as "may not be the frontmost app". Plain
+keys get no caveat.
 
 ### Threading
 
@@ -2434,7 +2529,9 @@ Every asymmetry below follows from that:
     a drag, which on a file manager moves their files. `post_mouse_click` and
     `post_mouse_drag` release regardless and then raise, because a silent partial
     delivery otherwise reads as a successful click — and for a drag, as a drop that
-    landed somewhere it never did.
+    landed somewhere it never did. What they raise is `PartialPointerGesture`, whose
+    `pointer_moved` (a click whose move record landed, and every drag, whose aimed
+    release returned) lets the refusal still say the real pointer moved.
   * **The RELEASE batch is itself verified**, via `_send_release`. Submitting a release
     in a `finally` covers an *exception* and not a *truncation*, so a rejected
     modifier key-up left Ctrl held while the call reported success — which alters every
@@ -2454,15 +2551,20 @@ Every asymmetry below follows from that:
 
   In the drag the release runs in `finally`, so a failed release raises from there and
   supersedes whatever the press raised. That precedence is deliberate: a held button is
-  worse than a failed drag and is the condition the operator has to act on.
+  worse than a failed drag and is the condition the operator has to act on. The
+  held-button message reaches the model as a `PartialPointerGesture` in both gestures,
+  so it still says the pointer moved when the click's move record or any drag record
+  landed: a hook that cut the batch is the likeliest thing to reject the release too.
 - **Every pointer gesture is confined before it is sent**, and a drag confines BOTH
   endpoints — the release is where a drop lands. A partly-confined drag sends
   nothing at all: a press that already happened is a stuck button, and any later
   motion becomes an unintended drag.
-- **The keyboard verbs take focus and say so**, and a focus failure REFUSES rather
+- **The keyboard verbs take focus and report it** (`took_focus`, which the service
+  turns into its focus note), and a focus failure REFUSES rather
   than typing anyway. The policy check cleared the element the model ADDRESSED, so
   keystrokes delivered to a focus that did not move can reach the password field
-  that check just refused.
+  that check just refused. The refusal for an `S_OK` `SetFocus` the element does not
+  hold reports `took_focus=None`, so it also says the operator's focus may have moved.
 - **`perform_action` takes a CLOSED vocabulary** (`press`, `toggle`, `select`,
   `expand`, `collapse`), each mapped to one specific pattern method. Forwarding the
   caller's string to `LegacyIAccessiblePattern` would be an un-gated write path:
@@ -3081,7 +3183,7 @@ computer use.
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch |
 | `computer_use/gate.py` | The SEL audit of every call and every real-pointer gesture, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping |
-| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend; no policy decisions |
+| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, and the one place that says the real pointer moved or keyboard focus was taken; no policy decisions |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/windows_ffi.py` | The Windows-native surface's import path and patch surface (a `_facade_mirror` facade over the three owners below), and the `SendInput` keyboard and mouse synthesis |
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UIA client |
@@ -3109,7 +3211,7 @@ computer use.
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list, `executable_path`, in-process window capture and the JPEG size check |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`). Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), and the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`). Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture + ImageIO encode + `0o700` persistence + ring trim |
 | `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST |

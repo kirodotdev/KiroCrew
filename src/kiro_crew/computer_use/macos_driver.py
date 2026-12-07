@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Callable, Iterator
 
 from kiro_crew.computer_use import (
@@ -95,8 +96,6 @@ from kiro_crew.computer_use.types import (
 # The AX attribute set so typed keystrokes land in the addressed element rather
 # than wherever the target app last had focus.
 AX_FOCUSED = "AXFocused"
-# The application attribute that says whether an app is the frontmost one.
-AX_FRONTMOST = "AXFrontmost"
 
 logger = logging.getLogger(__name__)
 
@@ -529,7 +528,10 @@ class MacOSBackend(ComputerUseBackend):
         return _action_failed(app, rec, last_action, last_err)
 
     def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+        focused = False
+
         def run() -> DriverResult:
+            nonlocal focused
             if rec is not None:
                 with _addressed(app, rec) as element:
                     if element is None:
@@ -547,6 +549,7 @@ class MacOSBackend(ComputerUseBackend):
                 # one case where "best effort" defeats the secure-field floor.
                 if focus_err != macos_ffi.AX_ERR_SUCCESS:
                     return _focus_failed(app, rec, focus_err)
+                focused = True
             # Unicode key events rather than a per-character keycode lookup: this
             # is layout-independent and can emit characters the US layout cannot
             # reach in one keystroke. Verified byte-identical round-trip.
@@ -556,10 +559,20 @@ class MacOSBackend(ComputerUseBackend):
                 ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
             )
 
-        return _guarded("type_text", run)
+        result = _guarded("type_text", run)
+        # ``AXFocused`` in a background app moves only that app's own focus. In the
+        # frontmost app it moves the operator's caret, and nothing moves it back. Read
+        # after the post, so an app that came forward meanwhile counts, and for a
+        # refusal that came after the focus write as well as for a success. An
+        # unreadable answer stays ``None``, a possible take the service says as one.
+        return replace(result, took_focus=focused and apps_macos.is_frontmost(app.pid))
 
     def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+        focused = False
+        command = False
+
         def run() -> DriverResult:
+            nonlocal focused, command
             # ``parse_key`` raises KeyParseError (a ComputerUseError) for an
             # unknown key or modifier, which ``_guarded`` turns into a refusal.
             # Refusing loudly is right: silently dropping an unrecognised modifier
@@ -577,14 +590,26 @@ class MacOSBackend(ComputerUseBackend):
                 # secure field the policy check just cleared us away from.
                 if focus_err != macos_ffi.AX_ERR_SUCCESS:
                     return _focus_failed(app, rec, focus_err)
+                focused = True
             macos_ffi.post_key(app.pid, keycode, flags)
-            # macOS hands a Cmd shortcut to the frontmost app's menu bar and key
-            # window, so one posted to a background app may do nothing. The key
-            # is still sent, since some apps do act on it, and the reply says so.
-            note = _background_shortcut_note(app) if flags & keymap.FLAG_COMMAND else ""
-            return DriverResult(ok=True, text=f"sent {key}{note}", app=app)
+            command = bool(flags & keymap.FLAG_COMMAND)
+            return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-        return _guarded("press_key", run)
+        result = _guarded("press_key", run)
+        # One probe answers both questions below, so a reply can never say the app is
+        # in the background and that the key took the user's focus. It is read after
+        # the post, as in ``type_text``, and a refusal after the focus write asks it
+        # too. A plain key with no element asks neither, so the app it just reached is
+        # not read while it may still be busy with that key.
+        frontmost = (command or focused) and apps_macos.is_frontmost(app.pid)
+        # macOS hands a Cmd shortcut to the frontmost app's menu bar and key window,
+        # so one posted to a background app may do nothing. The key is still sent,
+        # since some apps do act on it, and the reply says so, for an unreadable
+        # answer (``None``) too. ``command`` is set only once the key was posted, so a
+        # refusal never carries the caveat.
+        if command and not frontmost:
+            result = replace(result, text=result.text + _background_shortcut_note(app, frontmost))
+        return replace(result, took_focus=focused and frontmost)
 
     def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
         def run() -> DriverResult:
@@ -1124,17 +1149,17 @@ def _at_scroll_end(position: float, direction: str) -> bool:
     return position == 0.0
 
 
-def _background_shortcut_note(app: AppRef) -> str:
-    """Caveat for a Cmd shortcut posted to *app*, or ``""`` when it is frontmost.
+def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
+    """Caveat for a Cmd shortcut posted to *app* while it is not frontmost.
 
-    An app that cannot be read as frontmost gets the caveat too: without it the
-    reply would claim a key landed when it may have been ignored.
+    An app that cannot be read as frontmost (``apps_macos.is_frontmost`` answers
+    ``None``) gets the caveat too, worded as a possibility: without it the reply would
+    claim a key landed when it may have been ignored, and stating it as fact would
+    contradict the possible focus take the same reply carries.
     """
-    with macos_ffi.ax_application(app.pid) as app_elem:
-        if macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST) is True:
-            return ""
+    state = "may not be" if frontmost is None else "is not"
     return (
-        f", but '{app.name}' is not the frontmost app and macOS may ignore a Cmd "
+        f", but '{app.name}' {state} the frontmost app and macOS may ignore a Cmd "
         "shortcut sent to a background app. Check the refreshed state before "
         "relying on it; if nothing changed, use computer_click, computer_set_value "
         "or computer_perform_action on an element instead, or ask the user to "

@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi
+from kiro_crew.computer_use import apps_macos, macos_ffi
 from kiro_crew.computer_use.types import ERR_SKY_CLICK_BUTTON
 from kiro_crew.computer_use.types import MOUSE_BUTTON_LEFT as _LEFT_BUTTON
 from kiro_crew.computer_use.types import ComputerUseError
@@ -605,9 +605,12 @@ def _begin_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> bo
     """Mark the target window synthetically focused. Returns whether to undo it.
 
     Skipped when the target is ALREADY frontmost: flipping focus it already has
-    would be a no-op followed by a deactivate that takes real focus away.
+    would be a no-op followed by a deactivate that takes real focus away. Skipped too
+    when that cannot be read, for the same reason: the click may then go unnoticed by
+    a background renderer, which the refreshed tree shows, while a release of the
+    operator's own frontmost app takes their focus away and nothing reports it.
     """
-    if _is_frontmost(pid):
+    if apps_macos.is_frontmost(pid) is not False:
         return False
     psn = _process_serial_number(spi, pid)
     _post_activation(spi, psn, activation_record(window_id, focused=True))
@@ -628,24 +631,6 @@ def _end_synthetic_focus(spi: _SkyLightSPI, *, pid: int, window_id: int) -> None
         time.sleep(_DELAY_FOCUS_SETTLE)
     except Exception:
         logger.debug("sky_click: releasing synthetic focus failed", exc_info=True)
-
-
-def _is_frontmost(pid: int) -> bool:
-    """Is *pid* the owner of the frontmost normal window?
-
-    Read from the CG window list rather than ``NSWorkspace`` (which the Swift
-    reference uses) because this package deliberately links no AppKit: the front
-    entry of the on-screen layer-0 list is the same answer without a second
-    framework.
-    """
-    try:
-        for info in macos_ffi.window_list():
-            if info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL:
-                continue
-            return info.pid == int(pid)
-    except Exception:
-        logger.debug("sky_click: frontmost probe failed", exc_info=True)
-    return False
 
 
 __all__ = [

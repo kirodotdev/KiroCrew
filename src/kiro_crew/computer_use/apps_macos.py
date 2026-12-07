@@ -11,6 +11,9 @@ Two jobs, and the second is security-critical:
    automation actually drove something else. Everything here answers "what did we
    really touch", not "what were we asked for".
 
+It also owns :func:`is_frontmost`, the one question here the window list cannot
+answer: the active app is not always the owner of the front window.
+
 **Never a process-name search.** Not ``pgrep``, not ``ps``, not a name scan of
 any kind — the string does not appear in this module and a test asserts that.
 The reason is a reproduced failure, not a style preference: ``pgrep -n "Google
@@ -82,6 +85,9 @@ MAX_INFO_PLIST_BYTES = 512 * 1024
 # monotonically through a large space) while still covering a whole turn.
 IDENTITY_CACHE_TTL_SECS = 60.0
 MAX_CACHED_IDENTITIES = 64
+
+# The application attribute that says whether an app is the active one.
+AX_FRONTMOST = "AXFrontmost"
 
 
 @dataclass(frozen=True)
@@ -464,6 +470,35 @@ def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float
     return None
 
 
+def is_frontmost(pid: int) -> "bool | None":
+    """Is *pid* the active app, the one the operator's keystrokes go to?
+
+    The one frontmost probe in the package. The keyboard verbs ask it whether their
+    focus write took the operator's own focus, the Cmd shortcut caveat asks whether
+    macOS will route the shortcut, and ``sky_click`` asks whether the target already
+    has focus. One probe means the three can never disagree in one reply.
+
+    Read from the app's own ``AXFrontmost``, a public Accessibility answer that needs
+    no AppKit. Never from the window order: the owner of the front normal window is
+    not the active app when the active app shows no normal window (the desktop was
+    clicked, so Finder is active) or when its front window belongs to another process
+    (a sandboxed open panel).
+
+    ``None`` when the answer cannot be read: any AX error (a busy app past the
+    messaging timeout answers ``kAXErrorCannotComplete``), a missing or non-boolean
+    value, or an exception. It is never folded into either answer, because the safe
+    side differs per reader: ``sky_click`` must not flip the focus of an app that may
+    be in front, the keyboard verbs must not deny a focus take that may have happened,
+    and the Cmd caveat must not claim a shortcut was routed.
+    """
+    try:
+        with macos_ffi.ax_application(int(pid)) as app_elem:
+            return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
+    except Exception:
+        logger.debug("frontmost probe failed", exc_info=True)
+    return None
+
+
 def pid_owns_point(pid: int, x: float, y: float) -> bool:
     """Does *pid* own the topmost on-screen window containing ``(x, y)``?
 
@@ -567,6 +602,7 @@ __all__ = [
     "MAX_INFO_PLIST_BYTES",
     "bundle_identity_at",
     "identity_for",
+    "is_frontmost",
     "list_apps",
     "pid_owns_point",
     "read_bundle_plist",

@@ -110,6 +110,15 @@ class ComputerUseBackend(abc.ABC):
       method), which the model must have NAMED explicitly — ``auto`` never resolves
       to it. A driver MUST NOT warp the cursor for any other method, and MUST NOT
       silently upgrade a refused app-scoped click into a pointer-moving one.
+    * **Report a focus take or a pointer move, never phrase it.** Set
+      ``DriverResult.took_focus`` when a keyboard verb moved the operator's own
+      keyboard focus, on a refusal that came after the focus write too (``None``
+      when the focus write landed but whether it moved the operator's focus cannot
+      be read, a refusal that follows it included). Set
+      ``DriverResult.moved_pointer`` on a refused pointer gesture whose delivered
+      part still moved the real pointer. The service adds the one sentence for each,
+      and for a pointer-moving request that succeeded, so a driver's ``text`` says
+      neither.
     * **Set ``ElementRec.secure`` from BOTH ``AXRole`` and ``AXSubrole``** (or
       the platform equivalent). A password box reports an innocuous role with a
       secure *subrole* and a readable value; a role-only check misses every one.

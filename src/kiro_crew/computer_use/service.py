@@ -22,7 +22,8 @@ Responsibilities, and only these:
 * walk a window into a :class:`Snapshot`, persist any captured pixels, and cache
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
 * re-walk and compare fingerprints before a mutating action;
-* forward the mutating verbs to the driver.
+* forward the mutating verbs to the driver, and say in their result when the real
+  pointer moved or keyboard focus was taken (``_act``, for every driver).
 
 Deliberately NOT here: the primary-enable check, governance, the target policy and
 the response shaping. Those all live at the one dispatch chokepoint in
@@ -56,6 +57,9 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    NOTE_FOCUS_MAY_HAVE_MOVED,
+    NOTE_FOCUS_TAKEN,
+    NOTE_POINTER_MOVED,
     OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
@@ -87,6 +91,8 @@ _SHOT_DIR_MODE = 0o700
 # a second-resolution name would make the ring trim's name ordering ambiguous. The
 # name's UNIQUENESS comes from ``mkstemp``, not from this — see ``_persist_image``.
 _TIMESTAMP_SCALE = 1000
+# A driver refusal that came back with no text of its own.
+_DRIVER_REFUSED = "the computer-use driver refused the call"
 
 
 class ComputerUseService:
@@ -321,12 +327,12 @@ class ComputerUseService:
         """
         if req.point is not None:
             self._confine(app, (req.point,))
-        return self._act(self.backend.click(app, rec, req))
+        return self._act(self.backend.click(app, rec, req), moves_pointer=req.moves_pointer)
 
     def drag(self, app: AppRef, req: DragRequest) -> str:
         """Drag between *req*'s two screen points inside *app*."""
         self._confine(app, (req.start, req.end))
-        return self._act(self.backend.drag(app, req))
+        return self._act(self.backend.drag(app, req), moves_pointer=req.moves_pointer)
 
     def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> str:
         """Type *text* into *rec* (``tools`` refuses an indexless call before this)."""
@@ -373,13 +379,38 @@ class ComputerUseService:
         forget and whose omission would silently act on an empty result.
         """
         if not result.ok:
-            raise ComputerUseError(result.text or "the computer-use driver refused the call")
+            raise ComputerUseError(result.text or _DRIVER_REFUSED)
 
     @staticmethod
-    def _act(result: DriverResult) -> str:
-        """Return a mutating call's confirmation text, or raise its refusal."""
-        ComputerUseService._require_ok(result)
-        return result.text
+    def _act(result: DriverResult, *, moves_pointer: bool = False) -> str:
+        """Return a mutating call's confirmation text, or raise its refusal.
+
+        The one place, for every driver, that says the real pointer moved or keyboard
+        focus was taken. Neither is given back, so the model must pass it on.
+
+        The pointer half follows the REQUEST on an ok result: a driver serves a
+        pointer-moving method only by moving the pointer. On a refusal it follows
+        ``moved_pointer``, which a driver sets only when it can count that the part of
+        the gesture the system accepted moved the pointer (a ``SendInput`` batch cut
+        after its aiming move); a gesture refused before it was sent moved nothing.
+
+        The focus half follows ``took_focus`` on a refusal too, because a keyboard verb
+        can refuse after its focus write already moved the operator's focus (Windows
+        typing whose input queue took only part of the text), and only the driver
+        knows whether it did. ``None`` there is a focus write the driver could not
+        attribute, said as a possible take.
+        """
+        moved = result.moved_pointer or (result.ok and moves_pointer)
+        pointer = NOTE_POINTER_MOVED if moved else ""
+        focus = ""
+        if result.took_focus is None:
+            focus = NOTE_FOCUS_MAY_HAVE_MOVED
+        elif result.took_focus:
+            focus = NOTE_FOCUS_TAKEN
+        if not result.ok:
+            reason = result.text or _DRIVER_REFUSED
+            raise ComputerUseError("; ".join(part for part in (reason, pointer, focus) if part))
+        return "; ".join(part for part in (result.text, pointer, focus) if part)
 
     def _persist_image(self, snap: Snapshot) -> Snapshot:
         """Spool *snap*'s JPEG bytes to an owner-only file and record the path.

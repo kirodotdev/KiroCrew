@@ -36,7 +36,8 @@ fact produces every asymmetry below:
   ``policy.check_app`` on app A and click app B. A pid cannot serve as the key:
   ``ApplicationFrameHost.exe`` was measured fronting two unrelated applications at
   once. A drag confines BOTH endpoints, since the release is where a drop lands.
-* **The keyboard verbs take focus and SAY SO.** A model told only "typed 12
+* **The keyboard verbs take focus and REPORT it** (``DriverResult.took_focus``), and
+  the service adds the one sentence that says so. A model told only "typed 12
   characters" would not know the operator's caret moved; the operator is the one who
   finds out. And a focus failure REFUSES rather than typing anyway — the policy
   check cleared the element the model ADDRESSED, so keystrokes delivered to a focus
@@ -71,6 +72,7 @@ confinement is in :mod:`apps_windows`, and the blank-frame gate is in
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import (
@@ -114,6 +116,7 @@ from kiro_crew.computer_use.types import (
     DriverResult,
     ElementRec,
     LaunchIdentity,
+    PartialPointerGesture,
     PermissionProbe,
     SnapshotRequest,
 )
@@ -228,10 +231,6 @@ _ERR_TEXT_SHORT = (
     "field may hold a partial value"
 )
 
-#: The focus warning every keyboard verb carries. The operator's caret really did
-#: move, and a model told only "typed 5 characters" would not know that.
-_FOCUS_NOTE = " (keyboard focus moved to it — Windows has no per-process key route)"
-
 #: Named actions ``computer_perform_action`` accepts, mapped to the pattern each uses.
 #: Defined in :mod:`types` because ``snapshot_windows`` publishes the same names in
 #: ``ElementRec.actions`` and this module already imports it, so one shared spelling
@@ -255,7 +254,9 @@ def _guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     A ``ComputerUseError`` message is written for a model, so it passes through
     verbatim (WITHOUT the ``Error: `` prefix — the dispatch layer adds that exactly
     once). Anything else is logged with a traceback and reported generically: an
-    unexpected exception's ``str`` can carry internal paths.
+    unexpected exception's ``str`` can carry internal paths. A
+    :class:`PartialPointerGesture` also carries whether its delivered part moved the
+    real pointer, which becomes ``moved_pointer`` so the service can say so.
 
     A ctypes access violation is of course NOT catchable here. That is what
     :mod:`windows_ffi`'s single vtable table and its ``argtypes`` discipline exist
@@ -264,7 +265,8 @@ def _guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     try:
         return run()
     except ComputerUseError as exc:
-        return DriverResult(ok=False, text=str(exc))
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
     except Exception as exc:
         logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
         return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
@@ -608,7 +610,7 @@ class WindowsBackend(ComputerUseBackend):
                 ok=True,
                 text=(
                     f"{req.button}-clicked ({int(x)}, {int(y)}) in "
-                    f"{app.bundle_id or app.name} {req.count}x — the real cursor moved"
+                    f"{app.bundle_id or app.name} {req.count}x"
                 ),
                 app=app,
             )
@@ -666,16 +668,16 @@ class WindowsBackend(ComputerUseBackend):
                 ok=True,
                 text=(
                     f"dragged from ({int(req.start[0])}, {int(req.start[1])}) to "
-                    f"({int(req.end[0])}, {int(req.end[1])}){shape} — the real cursor "
-                    "moved"
+                    f"({int(req.end[0])}, {int(req.end[1])}){shape}"
                 ),
                 app=app,
             )
 
         return _guarded("drag", run)
 
-    def _focus(self, app: AppRef, rec: ElementRec) -> "str | None":
-        """Move keyboard focus to *rec*. Returns a refusal string, or ``None``.
+    def _focus(self, app: AppRef, rec: ElementRec) -> "tuple[str | None, bool | None]":
+        """Move keyboard focus to *rec*. Returns a refusal string or ``None``, and the
+        ``took_focus`` that outcome reports.
 
         **Refusing on a focus failure is a security requirement, not robustness.**
         ``policy.check_input_target`` cleared the element the model ADDRESSED — that
@@ -684,17 +686,25 @@ class WindowsBackend(ComputerUseBackend):
         can be the password field the check just refused to write into. Typing blind
         past a failed aim is the one case where "best effort" defeats the
         secure-field floor.
+
+        The flag is ``True`` once focus is held, ``False`` for a refusal before the
+        request or one the provider failed, and ``None`` for a request it accepted on
+        an element that does not hold focus afterwards. That focus may have gone to a
+        child or a dialog of the app, and Windows keyboard focus is the operator's, so
+        the refusal says it may have moved rather than nothing.
         """
         # for_write: focus is what makes the following keystrokes land here, so a
         # field that masks its value must refuse the focus rather than the typing.
         with self._addressed(app, rec, for_write=True) as element:
             if element is None:
-                return _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                gone = _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                return gone, False
             hr = windows_ffi.set_element_focus(element)
             if hr != windows_ffi.S_OK:
-                return _ERR_FOCUS_FAILED.format(
+                failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
+                return failed, False
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
@@ -705,28 +715,29 @@ class WindowsBackend(ComputerUseBackend):
             # focus, so an unverified aim delivers the keystrokes to a control the
             # policy check never saw — which can be the password field it just refused.
             if not windows_ffi.element_has_focus(element):
-                return _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-        return None
+                unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
+                return unheld, None
+        return None, True
 
     def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
         """Type *text* as Unicode key events, taking keyboard focus.
 
-        The result SAYS the focus moved. A model told only "typed 12 characters"
-        would not know the operator's caret is now somewhere else, and the operator
-        is the one who finds out.
+        The result REPORTS the focus take (``took_focus``). A model told only "typed
+        12 characters" would not know the operator's caret is now somewhere else,
+        and the operator is the one who finds out.
 
         Unicode events rather than a per-character VK lookup: layout-independent, and
         able to emit characters no single US keystroke reaches. A VK table would type
         the wrong character on a non-US layout, silently.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
-            note = ""
+            nonlocal focused
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
                 sent = windows_ffi.send_text(text)
             target = "the focused element" if rec is None else f"element {rec.index}"
@@ -738,10 +749,15 @@ class WindowsBackend(ComputerUseBackend):
                     ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
                 )
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}{note}", app=app
+                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
             )
 
-        return _guarded("type_text", run)
+        result = _guarded("type_text", run)
+        # Reported on a refusal too: one that came after the focus write (a short
+        # accept, a failed send) left the operator's caret there as surely as a
+        # success, and the service says so on both. A focus request accepted on an
+        # element that does not hold focus reports ``None`` (see ``_focus``).
+        return replace(result, took_focus=focused)
 
     def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
         """Send one key chord, taking keyboard focus.
@@ -751,20 +767,23 @@ class WindowsBackend(ComputerUseBackend):
         the CLI harness and from tests, and a keystroke is the one thing that must
         never be synthesized from an unvalidated string.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
+            nonlocal focused
             spec = keymap.parse_spec(key)
-            note = ""
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
                 windows_ffi.send_key_chord(spec.key, sorted(spec.modifiers))
-            return DriverResult(ok=True, text=f"sent {key}{note}", app=app)
+            return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-        return _guarded("press_key", run)
+        result = _guarded("press_key", run)
+        # On a refusal too, as in ``type_text``: a chord refused after the focus write
+        # (one holding ``fn``, which has no virtual-key code) still moved the caret.
+        return replace(result, took_focus=focused)
 
     def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
         """Write a field through ``ValuePattern`` — no focus, no pointer.

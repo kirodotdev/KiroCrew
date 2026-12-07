@@ -37,10 +37,15 @@ from kiro_crew.computer_use import (
     policy,
     snapshot_windows,
     tools,
+)
+from kiro_crew.computer_use import types as cu_types
+from kiro_crew.computer_use import (
     windows_driver,
 )
 from kiro_crew.computer_use import windows_ffi
 from kiro_crew.computer_use import windows_ffi as ffi
+from kiro_crew.computer_use.index import SnapshotIndex
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -380,12 +385,11 @@ class TestPointerConfinement:
 
     def test_a_click_inside_the_window_proceeds(self, driver: WindowsBackend, monkeypatch) -> None:
         seen = self._owns(monkeypatch, True)
-        result = driver.click(
-            _APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
-        )
-        assert result.ok is True
+        req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
+        # Through the service, which says the pointer moved for every driver.
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
         assert seen == [(50.0, 60.0)]
-        assert "real cursor moved" in result.text, "the operator's cursor moved; say so"
+        assert text.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
 
     def test_a_drag_REFUSES_the_default_method(self, driver: WindowsBackend, monkeypatch) -> None:
         """**The pointer-audit bypass this test exists for.**
@@ -471,17 +475,21 @@ class TestKeyboardTakesFocusAndSaysSo:
         assert driver.press_key(_APP, _REC, "return").ok is False
         assert sent == []
 
-    def test_the_result_says_the_focus_moved(
+    def test_the_result_reports_the_focus_take(
         self, driver: WindowsBackend, element, monkeypatch
     ) -> None:
-        """The operator's caret really did move, and they are the one who finds out."""
+        """The operator's caret really did move, and they are the one who finds out.
+
+        The driver reports it and the service says it, for every driver; see
+        ``test_computer_use_pointer_focus_notes.py``.
+        """
         monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
         monkeypatch.setattr(ffi, "element_has_focus", lambda e: True)
         monkeypatch.setattr(ffi, "send_text", lambda text: len(text))
         monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: None)
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
-        assert "focus" in driver.type_text(_APP, _REC, "hi").text.lower()
-        assert "focus" in driver.press_key(_APP, _REC, "return").text.lower()
+        assert driver.type_text(_APP, _REC, "hi").took_focus is True
+        assert driver.press_key(_APP, _REC, "return").took_focus is True
 
     def test_a_short_accept_is_a_FAILURE_not_a_success(
         self, driver: WindowsBackend, element, monkeypatch
