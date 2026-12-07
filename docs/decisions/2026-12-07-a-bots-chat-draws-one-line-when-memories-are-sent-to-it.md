@@ -15,5 +15,5 @@ A bot's chat also draws the line a `memory.send` copy writes into it, the way th
 
 ## Evidence
 
-- The maintainer's comment on this pull request (link added in the next commit)
+- https://github.com/kirodotdev/KiroCrew/pull/48458#issuecomment-7476576422 -- the maintainer's comment restating this decision.
 - https://github.com/kirodotdev/KiroCrew/pull/47132 -- the change that applies it.
