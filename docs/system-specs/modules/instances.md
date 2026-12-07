@@ -2108,7 +2108,9 @@ deliberate choice.
 A remote shell without `KIROCREW_HOME` never sees a marker under another data
 home (a second gateway on `KIROCREW_HOME=~/.kiro/crew-wrapped`), so outside a pod
 such a gateway also writes `gateway-<port>.home`, naming its data home and its
-launcher, into the default run dir when that dir already exists. A source-tree
+launcher, into the default run dir when that dir already exists. A
+`--test-mode` gateway neither writes nor removes the pointer: it is a throwaway
+on a temp data home, and its pointer would land in the real home. A source-tree
 launch has no launcher, so it writes an empty launcher line, which mint ignores.
 With no default run dir there is no pointer, which is logged (sandbox priming
 creates it; see security.md). In both cases mint behaves as it does without a
