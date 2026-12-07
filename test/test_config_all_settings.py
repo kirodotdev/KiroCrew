@@ -646,7 +646,10 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
     from kiro_crew.config.loader import KiroCrewConfig
 
     path = "memory.pinned_memory"
-    assert all_settings.descriptor(_BY_PATH[path])["resettable"] is True
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": "memory.pinned-memory",
+    }
     status, body = await _send({"path": path, "value": "enforce"})
     assert status == 200, body
     assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
@@ -658,6 +661,17 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
     # Unset together with if_unset stays refused, as for a schema-derived key.
     status, body = await _send({"path": path, "unset": True, "if_unset": True})
     assert status == 400 and "unset is not allowed" in body["error"]
+
+
+def test_a_resettable_curated_key_without_own_control_sets_descriptor_resettable(
+    monkeypatch,
+) -> None:
+    path = "memory.pinned_memory"
+    monkeypatch.setattr(all_settings, "_own_control", lambda _entry: None)
+    record = all_settings.descriptor(_BY_PATH[path])
+    assert record is not None
+    assert record["mode"] == "edit"
+    assert record["resettable"] is True
 
 
 async def test_schema_route_carries_the_descriptor() -> None:
