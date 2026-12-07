@@ -4052,11 +4052,12 @@ pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
 `link_thread`, and level 59 adds the manifest's
 [`ownerCeilings`](manifest-reference.md#owner-ceilings), a setting only the owner changes
 on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path` and
-`aws_executable`;
+`aws_executable`, and level 61 adds the backend SDK's names for the classes the
+[AWS CLI](#aws-cli-ctxaws_cli) and the host data seams raise;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55 and 60 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -4077,7 +4078,7 @@ retries and an owner-only lockdown, the trusted location of a host tool, the
 public-address check for a URL your backend fetches, a publish verdict, a verified
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
-scan, the exceptions `ctx.job` and `ctx.spawn` raise, the stdio server for your
+scan, the exceptions `ctx.job`, `ctx.spawn`, `ctx.aws_cli` and the host data seams raise, the stdio server for your
 app's own MCP tools, a read of your app's sealed record, and the venv checks a pull and
 rebuild of a Kiro Crew checkout asks. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
@@ -4249,6 +4250,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `SandboxedChildRefused` | Level 29. Raised when the grant, your app's enable or the host refuses a start; `.reason` says which. A `PermissionError`. |
 | `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
 | `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
+| `AWSError`, `AwsCliRefused`, `BucketHardeningFailed` | Level 61. The classes [`ctx.aws_cli`](#aws-cli-ctxaws_cli) raises, the same objects as `ctx.aws_cli.AWSError`, `.Refused` and `.HardeningFailed`, importable before a hook hands you a context: `AWSError` for a call the AWS CLI failed, `AwsCliRefused` (a `PermissionError`, its `reason` the code) for a call the Gateway refused having run nothing, and `BucketHardeningFailed` (an `AWSError`) for a hardening step that did not complete. |
+| `HostDataRefused`, `ArtifactNotFoundError`, `ArtifactValidationError` | Level 61. The classes the host data seams raise: `HostDataRefused` (a `PermissionError`, its `reason` the code) from `ctx.aws_profiles`, [`ctx.artifact_library`](#artifact-library-ctxartifact_library) and `ctx.host_exports` for a call refused having read or written nothing, and the artifact library's `ArtifactNotFoundError` and `ArtifactValidationError`, the same objects as `ctx.artifact_library.NotFound` and `.Invalid`. |
 | `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
 | `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
 | `gitlab_ambient_token_allowed(host)` | Level 22. `True` only when the Gateway would let the unscoped GitLab token variables (`GITLAB_TOKEN` and its siblings) reach `host`, which today means `gitlab.com`: they carry no host binding, so a self-managed host authenticates through `glab`'s own per-host config. Drop those variables from a `glab` environment whenever it is `False`. It answers from the host name alone, as a `bool`, and never reads or logs a token. |
