@@ -662,6 +662,16 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
             out.said.append((SAID_REPLACED, moved))
             out.entries.append((moved, successor))
             continue
+        if live is not None and any(
+            p.ref == ("directive", live[0])
+            and bool(p.incarnation)
+            and p.incarnation == live[1].incarnation
+            for p in pins.pins
+        ):
+            # The lesson that replaced it is pinned already, in its current life (a
+            # person taught the correction here, which pinned it): the old pin goes,
+            # and nothing is said, since the rule the person sees is still pinned.
+            continue
         out.said.append((SAID_DELETED, pin))
     return _fit(out)
 

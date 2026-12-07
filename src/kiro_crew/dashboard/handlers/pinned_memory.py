@@ -153,6 +153,27 @@ async def api_pinned_memory(request: web.Request) -> web.Response:
         return await _answer(state, session_key, op, body)
 
 
+async def pin_lesson(state: DashboardState, session_key: str, key: str) -> str:
+    """Pin the lesson *key* to *session_key*'s chat, as an attested ``op=pin`` would.
+
+    For the lessons route, which pins a lesson a person taught on its own; the caller
+    has attested *session_key*. Takes this route's lock and runs every check an
+    agent's own pin runs. Returns ``pinned``, ``already_pinned`` or the refusal reason.
+    """
+    if await asyncio.to_thread(pm.configured_mode) == pm.MODE_OFF:
+        return "off"
+    body = {"op": "pin", "kind": "directive", "id": key}
+    async with _session_locks.setdefault(session_key, asyncio.Lock()):
+        answer = await _answer(state, session_key, "pin", body)
+    try:
+        data = json.loads(answer.text or "{}")
+    except ValueError:
+        return "failed"
+    if data.get("ok") is True:
+        return str(data.get("outcome") or "pinned")
+    return str(data.get("reason") or data.get("code") or "failed")
+
+
 async def _bind(session_key: str, log: Any) -> pm.Binding | web.Response:
     """The chat's binding, or the refusal that names why pin code may not act for it."""
     try:
