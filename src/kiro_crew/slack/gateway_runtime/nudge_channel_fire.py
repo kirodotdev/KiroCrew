@@ -74,6 +74,25 @@ if TYPE_CHECKING:
 _NUDGE_TURN_TIMEOUT = 1800.0  # 30 min
 
 
+def _error_after_text_notice(stop_reason: str) -> str:
+    """The sentence a plain wake's reply owes after an ``error:`` terminal, else ``""``.
+
+    ``stream_and_collect`` returns what streamed before the engine's ``error:`` as
+    it returns a finished reply, so the posted text would read as the whole answer.
+    It is the channel driver's sentence for an error after work; a failed
+    compaction is left out, as there, because the compaction status already said so.
+    """
+    from kiro_crew.acp.types_stop import STOP_REASON_COMPACTION_FAILED
+    from kiro_crew.messaging.driver import _ERROR_STOP_PREFIX, empty_turn_notice
+
+    if not stop_reason.startswith(_ERROR_STOP_PREFIX) or stop_reason == (
+        STOP_REASON_COMPACTION_FAILED
+    ):
+        return ""
+    notice = empty_turn_notice("", completed=True, stop_reason=stop_reason, productive=True)
+    return "\n\n" + notice
+
+
 def _delivery_result(
     wake_message: str | None,
     result: MonitorDispatchResult,
@@ -283,8 +302,11 @@ async def _fire_slack_inner_nudge(
         _turn_t0 = time.monotonic()
         _turn_started = True
         if wake_message is None:
+            _plain_stop = ""
 
             def _capture_raw_completion(event: LLMEvent) -> None:
+                nonlocal _plain_stop
+                _plain_stop = str(event.stop_reason or "")
                 if is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -337,6 +359,8 @@ async def _fire_slack_inner_nudge(
                 # is the reply, not any text the provider streams around it.
                 # Keep both Slack delivery and replay quiet.
                 response = ""
+            elif response.strip():
+                response += _error_after_text_notice(_plain_stop)
         else:
 
             async def _capture_completion(completion: Any) -> None:
