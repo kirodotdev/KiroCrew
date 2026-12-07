@@ -83,13 +83,14 @@ end of that slot's turn. `settleEndedActiveTurn` in
 `website/src/store/chat/runState.ts` settles the active mirror; background rows
 apply the same `_done`-equivalent settlement to the keyed run and cached
 transcript before recording the turn as ended. That settlement, and the
-stand-ins for a `_done` that never came (`settleStopNotRunning` and the
-background idle branch of `syncSlotRunningFromServer`), also mark each tool
-call the turn left unreturned `turn_ended`, which reads finished but not
-returned, so the call keeps the output it streamed and a Stop still rejects
-it: only a user row clears the tool log, so a turn the gateway starts with an
-`inject`, `subagent` or `nudge` row would otherwise show that call running
-again. The slots row and terminal
+stand-ins for a `_done` that never came (`settleStopNotRunning`, the
+background idle branch of `syncSlotRunningFromServer`, and a `refreshSlot`
+page that idles the open chat, for the calls made before its read), also
+mark each tool call the turn left unreturned `turn_ended`, which reads
+finished but not returned, so the call keeps the output it streamed and a
+Stop still rejects it: only a user row clears the tool log, so a turn the
+gateway starts with an `inject`, `subagent` or `nudge` row would otherwise
+show that call running again. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
 with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
 flight the row also carries `run_started_ts`, the epoch second
