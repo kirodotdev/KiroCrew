@@ -40,10 +40,16 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.workflow_session_port import (
     WORKFLOW_OPENED_TAG,
+    WorkflowApprovalPort,
     WorkflowSessionError,
     WorkflowSessionPort,
 )
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import (
+    async_wait_until,
+    await_until,
+    default_timeout,
+)
 from kiro_crew.workflow_memory import WorkflowScope
 from kiro_crew.workflows import BudgetExceeded
 from kiro_crew.workflows.runner import WorkflowRunner
@@ -780,3 +786,194 @@ def test_send_to_session_keeps_the_session_control_fence(setup):
             )
         )
     assert exc.value.code == "unattended_target"
+
+
+# ── approval ──
+
+
+def test_approval_asks_the_launching_slot_and_returns_the_decision(setup, monkeypatch):
+    state, launcher, _port = setup
+    seen = {}
+
+    async def fake_request(approval_id, source, tool, **kwargs):
+        seen.update(approval_id=approval_id, source=source, tool=tool, **kwargs)
+        return True
+
+    monkeypatch.setattr(state, "request_approval", fake_request)
+    port = WorkflowApprovalPort(state)
+    approved = asyncio.run(
+        port.approve(
+            run_id="wf_1",
+            session_key=_key(launcher),
+            prompt="Deploy stack Api for 12 USD/month?",
+            approval_id="wf:wf_1:approval:1",
+            timeout_secs=default_timeout(),
+        )
+    )
+    assert approved is True
+    assert seen == {
+        "approval_id": "wf:wf_1:approval:1",
+        "source": "workflow",
+        "tool": "Workflow approval",
+        "tool_input": "Deploy stack Api for 12 USD/month?",
+        "tool_purpose": "Workflow wf_1 is waiting for your decision",
+        "slot": launcher.key,
+        "is_background": False,
+        "person_only": True,
+        "on_host_decision": seen["on_host_decision"],
+        "timeout_secs": default_timeout(),
+    }
+    assert callable(seen["on_host_decision"])
+
+
+def test_approval_is_refused_when_no_launching_slot_is_open(setup):
+    state, launcher, _port = setup
+    port = WorkflowApprovalPort(state)
+    assert (
+        asyncio.run(
+            port.approve(
+                run_id="wf_1",
+                session_key="cron:nightly",
+                prompt="deploy?",
+                approval_id="wf:wf_1:approval:1",
+            )
+        )
+        is False
+    )
+
+
+def test_approval_is_refused_for_a_cron_result_tab(setup):
+    state, launcher, _port = setup
+    tab = _slot(state, "cron-job-1")
+    tab.linked_session_key = "cron:nightly"
+    port = WorkflowApprovalPort(state)
+    assert (
+        asyncio.run(
+            port.approve(
+                run_id="wf_1",
+                session_key="cron:nightly",
+                prompt="deploy?",
+                approval_id="wf:wf_1:approval:1",
+            )
+        )
+        is False
+    )
+
+
+def _record_sel(monkeypatch) -> list[dict]:
+    """Capture every SEL tool-invocation row the approval port writes."""
+    from types import SimpleNamespace
+
+    from kiro_crew import sel as sel_module
+
+    rows: list[dict] = []
+    recorder = SimpleNamespace(log_tool_invocation=lambda **kw: rows.append(kw))
+    monkeypatch.setattr(sel_module, "sel", lambda: recorder)
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("session_key", "reason"),
+    [
+        ("", "no_launching_session"),
+        ("cron:nightly", "cron_session"),
+        ("workflow-wf_7", "unattended_session"),
+        ("cron-job-1", "unattended_session"),
+        ("chat-gone", "no_launching_slot"),
+    ],
+)
+def test_an_approval_refusal_is_audited_with_its_reason(setup, monkeypatch, session_key, reason):
+    state, _launcher, _port = setup
+    # The unattended tabs exist, so the refusal is about their kind.
+    _slot(state, "workflow-wf_7")
+    _slot(state, "cron-job-1")
+    rows = _record_sel(monkeypatch)
+
+    async def never(*_a, **_kw):  # pragma: no cover - a refusal must not ask
+        raise AssertionError("a refused approval must not post a card")
+
+    monkeypatch.setattr(state, "request_approval", never)
+    approved = asyncio.run(
+        WorkflowApprovalPort(state).approve(
+            "deploy?", run_id="wf_1", session_key=session_key, approval_id="wf:wf_1:approval:1"
+        )
+    )
+    assert approved is False
+    assert rows == [
+        {
+            "session_key": session_key or "workflow:wf_1",
+            "source": "workflow",
+            "tool_name": "workflow_approval",
+            "outcome": "denied",
+            "request_id": "wf:wf_1:approval:1",
+            "error": reason,
+        }
+    ]
+
+
+@pytest.mark.parametrize("lookup", ["closed", "raises"])
+def test_an_approval_whose_launching_slot_closed_is_audited(setup, monkeypatch, lookup):
+    """The slot resolved but is gone (or unreadable) by the time it is fetched."""
+    state, launcher, _port = setup
+    rows = _record_sel(monkeypatch)
+
+    def _get_slot(_key):
+        if lookup == "raises":
+            raise RuntimeError("slot table unavailable")
+        return None
+
+    monkeypatch.setattr(state, "get_slot", _get_slot)
+    approved = asyncio.run(
+        WorkflowApprovalPort(state).approve(
+            "deploy?", run_id="wf_1", session_key=_key(launcher), approval_id="wf:wf_1:approval:2"
+        )
+    )
+    assert approved is False
+    assert [(r["outcome"], r["request_id"], r["error"]) for r in rows] == [
+        ("denied", "wf:wf_1:approval:2", "no_launching_slot")
+    ]
+    assert rows[0]["session_key"] == _key(launcher)
+
+
+def test_an_admitted_approval_is_audited_as_invoked(setup, monkeypatch):
+    state, launcher, _port = setup
+    rows = _record_sel(monkeypatch)
+
+    async def fake_request(*_a, **_kw):
+        return False
+
+    monkeypatch.setattr(state, "request_approval", fake_request)
+    asyncio.run(
+        WorkflowApprovalPort(state).approve(
+            "deploy?", run_id="wf_1", session_key=_key(launcher), approval_id="wf:wf_1:approval:3"
+        )
+    )
+    assert [(r["outcome"], r["request_id"]) for r in rows] == [("invoked", "wf:wf_1:approval:3")]
+
+
+def test_approval_card_is_a_coordinator_request_the_person_can_resolve(setup):
+    state, launcher, _port = setup
+    port = WorkflowApprovalPort(state)
+    approval_id = "wf:wf_1:approval:1"
+
+    async def run():
+        task = asyncio.ensure_future(
+            port.approve(
+                run_id="wf_1",
+                session_key=_key(launcher),
+                prompt="Deploy the Api stack?",
+                approval_id=approval_id,
+            )
+        )
+        record = await async_wait_until(
+            lambda: state._pending_approvals.get(approval_id),
+            describe=lambda: "workflow approval card was not registered",
+        )
+        assert record["source"] == "workflow"
+        assert record["tool_input"] == "Deploy the Api stack?"
+        assert record["slot"] == launcher.key
+        assert record["person_only"] is True
+        assert state.resolve_approval(approval_id, True) is True
+        return await await_until(task, what="workflow approval after the person approves")
+
+    assert asyncio.run(run()) is True

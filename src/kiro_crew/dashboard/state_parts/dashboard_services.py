@@ -479,14 +479,15 @@ async def request_approval(
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
     aws_first_use: str = "",
+    timeout_secs: int | None = None,
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only* and
-    *aws_first_use*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*,
+    *aws_first_use* and *timeout_secs*.
     """
     return await _approvals_for(self).request(
         self,
@@ -504,6 +505,7 @@ async def request_approval(
         on_host_decision=on_host_decision,
         person_only=person_only,
         aws_first_use=aws_first_use,
+        timeout_secs=timeout_secs,
     )
 
 
