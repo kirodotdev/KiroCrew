@@ -1515,7 +1515,10 @@ configuration before it is useful). The contract, end to end:
   (`DELETE /api/crons/{id}`, including a change card's Undo, and the batch
   `DELETE /api/crons`) call `CronService.cancel` for each removed job that
   `is_running`, after the removal has persisted, because the row takes its
-  Cancel run button with it. The run ends as Cancel run ends it (the child is
+  Cancel run button with it. The chat `cron remove <id>` and `cron remove all`
+  replies (`messaging/commands.py`, used by Slack and Telegram) do the same
+  after a successful removal; every one of these surfaces goes through
+  `cron_service/removed_runs.end_removed_runs`. The run ends as Cancel run ends it (the child is
   killed or the agent sessions are reset) and delivers nothing; with the job
   gone, the cancel writes no history row. A cancel that raises is logged and
   the delete still answers `ok`. `CronService.remove_job*` itself leaves a run in
