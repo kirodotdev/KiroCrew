@@ -1845,7 +1845,9 @@ class OrphanStallMonitor(ManagerComponent):
         if self._waits_on_moving_children(agent_id, info):
             info._stall_suspect_at = 0.0
             return
-        idle = now - info.last_activity
+        # Monotonic when the run carries its stamps, like every other reaper age:
+        # a host sleep moves the wall clock, not the silence of a run.
+        idle = self._idle_since_activity(info, now, time.monotonic())
         if not info.stalled and idle > self._manager._stall_idle_secs:
             verdict, evidence = await self._manager._stall_verdict(info)
             # The wait contract bounds itself at seconds + slack and cannot land
