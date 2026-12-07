@@ -5567,8 +5567,11 @@ Windows shards alone. `test/test_snapshot_replace_db_sidecars.py` reddened main
 that way ([#48080](https://github.com/kirodotdev/KiroCrew/pull/48080)).
 
 Compare a path a fake receives, or one the code under test recorded, with
-`same_path(a, b)` from `test/path_identity.py`. It folds the `\\?\` and `\\?\UNC\`
-prefixes and the Windows case, and is plain equality on POSIX. Inside product code
+`same_path(a, b)` from `test/path_identity.py`. On Windows it folds the `\\?\` and
+`\\?\UNC\` prefixes, then compares as `Path` does (case-insensitive there); on
+POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
+place with `platform_compat.strip_extended_length_prefix(str(path))` instead, which
+the ratchet below accepts too. Inside product code
 the rule is `strip_extended_length_prefix` on both sides
 ([platform-compat](platform-compat.md)). `shutil` is one module for the whole
 process, so a fake installed for a plain `shutil.rmtree` caller is also what

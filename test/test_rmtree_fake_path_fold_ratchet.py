@@ -4,8 +4,7 @@ On Windows ``platform_compat.rmtree_force`` calls ``shutil.rmtree`` with the
 extended-length spelling of the tree (``\\?\C:\...``). A fake that tests its path
 argument with ``==``, ``in`` or ``startswith`` against a plain path never matches
 that spelling, so the fake silently does nothing and the test fails on the
-Windows shards alone: ``test_snapshot_replace_db_sidecars.py`` reddened main that
-way. ``shutil`` is one module for the whole process, so a fake installed for a
+Windows shards alone. ``shutil`` is one module for the whole process, so a fake installed for a
 plain ``shutil.rmtree`` caller is also what ``rmtree_force`` reaches, today or
 after a later change routes the caller through it.
 
@@ -91,8 +90,10 @@ def _bound_names(target: ast.AST) -> list[str]:
 
 
 def _taint(fn: _FakeFn) -> set[str]:
-    """The first parameter of *fn* and every name bound to a spelling of it."""
+    """The path parameter of *fn* and every name bound to a spelling of it."""
     positional = fn.args.posonlyargs + fn.args.args
+    if positional and positional[0].arg in ("self", "cls"):
+        positional = positional[1:]
     if not positional:
         return set()
     tainted = {positional[0].arg}
@@ -102,6 +103,9 @@ def _taint(fn: _FakeFn) -> set[str]:
             if isinstance(node, ast.Assign) and _path_like(node.value, tainted):
                 for target in node.targets:
                     tainted.update(_bound_names(target))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                if _path_like(node.value, tainted):
+                    tainted.update(_bound_names(node.target))
             elif isinstance(node, ast.NamedExpr) and _path_like(node.value, tainted):
                 tainted.update(_bound_names(node.target))
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
@@ -135,38 +139,80 @@ def _unfolded_compares(fn: _FakeFn) -> list[ast.expr]:
 def _replacement(call: ast.Call) -> ast.expr | None:
     """The fake a ``setattr`` / ``patch`` / ``patch.object`` call installs for ``rmtree``."""
     name = _call_name(call)
-    strings = [
-        a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
-    ]
-    if not strings or strings[0].rsplit(".", 1)[-1] not in _FAKED:
-        return None
+    args = call.args
     keywords = {k.arg: k.value for k in call.keywords if k.arg}
     if name == "setattr":
-        return call.args[-1] if len(call.args) >= 2 else keywords.get("value")
-    if name == "object":
-        if len(call.args) >= 3:
-            return call.args[2]
-        return keywords.get("new") or keywords.get("side_effect")
-    if name == "patch":
-        if len(call.args) >= 2:
-            return call.args[1]
-        return keywords.get("new") or keywords.get("side_effect")
-    return None
+        dotted = bool(args) and isinstance(args[0], ast.Constant)
+        target, value = (
+            (args[0] if args else None, args[1] if len(args) > 1 else keywords.get("value"))
+            if dotted
+            else (
+                args[1] if len(args) > 1 else keywords.get("name"),
+                args[2] if len(args) > 2 else keywords.get("value"),
+            )
+        )
+    elif name in ("object", "patch"):
+        at = 1 if name == "object" else 0
+        target = args[at] if len(args) > at else keywords.get("attribute" if at else "target")
+        value = args[at + 1] if len(args) > at + 1 else None
+        value = keywords.get("new", keywords.get("side_effect", value))
+    else:
+        return None
+    if not (isinstance(target, ast.Constant) and isinstance(target.value, str)):
+        return None
+    return value if target.value.rsplit(".", 1)[-1] in _FAKED else None
 
 
-def _fakes(tree: ast.Module, replacement: ast.expr) -> list[_FakeFn]:
+_SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+class _Bindings:
+    """Which ``def`` a name means where it is used, scope by scope as Python resolves it."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.parent: dict[int, ast.AST] = {}
+        self.defs: dict[int, dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]]] = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                self.parent[id(child)] = node
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope = self._scope_of(node)
+                self.defs.setdefault(id(scope), {}).setdefault(node.name, []).append(node)
+
+    def _scope_of(self, node: ast.AST) -> ast.AST:
+        current = self.parent.get(id(node))
+        while current is not None and not isinstance(current, _SCOPES):
+            current = self.parent.get(id(current))
+        assert current is not None, "every node below the module has a scope"
+        return current
+
+    def lookup(self, callee: ast.expr, at: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+        scope: ast.AST | None = self._scope_of(at)
+        if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
+            if callee.value.id not in ("self", "cls"):
+                return []
+            while scope is not None and not isinstance(scope, ast.ClassDef):
+                scope = self.parent.get(id(scope))
+            return list(self.defs.get(id(scope), {}).get(callee.attr, [])) if scope else []
+        if not isinstance(callee, ast.Name):
+            return []
+        while scope is not None:
+            if not isinstance(scope, ast.ClassDef):
+                found = self.defs.get(id(scope), {}).get(callee.id)
+                if found:
+                    return list(found)
+            scope = self.parent.get(id(scope))
+        return []
+
+
+def _fakes(bindings: _Bindings, replacement: ast.expr, at: ast.Call) -> list[_FakeFn]:
     """The function bodies *replacement* names: a lambda, a def, or a factory's inner defs."""
-    defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            defs.setdefault(node.name, []).append(node)
     if isinstance(replacement, ast.Lambda):
         return [replacement]
-    if isinstance(replacement, ast.Name):
-        return list(defs.get(replacement.id, []))
-    if isinstance(replacement, ast.Call) and isinstance(replacement.func, ast.Name):
+    if isinstance(replacement, ast.Call):
         inner: list[_FakeFn] = []
-        for factory in defs.get(replacement.func.id, []):
+        for factory in bindings.lookup(replacement.func, at):
             inner += [
                 n
                 for n in ast.walk(factory)
@@ -174,7 +220,7 @@ def _fakes(tree: ast.Module, replacement: ast.expr) -> list[_FakeFn]:
                 and n is not factory
             ]
         return inner
-    return []
+    return list(bindings.lookup(replacement, at))
 
 
 def offenders_in(source: str, label: str) -> list[str]:
@@ -182,6 +228,7 @@ def offenders_in(source: str, label: str) -> list[str]:
     if not any(literal in source for literal in _PREFILTER):
         return []
     tree = ast.parse(source)
+    bindings = _Bindings(tree)
     lines = source.splitlines()
     seen: set[int] = set()
     out: list[str] = []
@@ -191,7 +238,7 @@ def offenders_in(source: str, label: str) -> list[str]:
         replacement = _replacement(node)
         if replacement is None:
             continue
-        for fn in _fakes(tree, replacement):
+        for fn in _fakes(bindings, replacement, node):
             for compare in _unfolded_compares(fn):
                 if id(compare) in seen or _OK.search(lines[compare.lineno - 1]):
                     continue
@@ -275,6 +322,41 @@ with mock.patch.object(shutil, "rmtree", side_effect=fake):
     pass
 '''
     assert offenders_in(patched, "t.py") == ["t.py:4: f == held"]
+
+
+def test_keyword_installs_bound_methods_and_annotations_are_followed() -> None:
+    by_keyword = _BAD_DEF.replace('"rmtree", fake)', '"rmtree", value=fake)')
+    assert offenders_in(by_keyword, "t.py") == ["t.py:6: Path(path) == tmp_path"]
+    method = '''
+class TestX:
+    def fake(self, path, *a, **k):
+        here: Path = Path(path)
+        if here == self.tree:
+            raise OSError("x")
+
+    def test_x(self, monkeypatch):
+        monkeypatch.setattr(shutil, "rmtree", self.fake)
+'''
+    # A bound method's first positional parameter is ``self``; the path is the next one.
+    assert offenders_in(method, "t.py") == ["t.py:5: here == self.tree"]
+
+
+def test_a_same_named_def_in_another_test_is_not_the_fake() -> None:
+    source = '''
+def test_a(monkeypatch):
+    def fake(path, *a, **k):
+        return None
+
+    monkeypatch.setattr(shutil, "rmtree", fake)
+
+
+def test_b(monkeypatch):
+    def fake(path):
+        return Path(path) == tree
+
+    monkeypatch.setattr(os, "rename", fake)
+'''
+    assert offenders_in(source, "t.py") == []
 
 
 def test_a_compare_the_prefix_cannot_reach_passes() -> None:

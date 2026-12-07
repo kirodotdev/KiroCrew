@@ -22,7 +22,6 @@ from pathlib import Path
 import pytest
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
 from app_manager_helpers import _DATA_IS_A_FILE, _DATA_IS_A_LINK, _make_app_source
-from path_identity import same_path
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import platform_compat
@@ -640,7 +639,7 @@ class TestUninstall:
         attempts = []
 
         def held_rmtree(path, *args, **kwargs):
-            if same_path(path, app_root):
+            if platform_compat.strip_extended_length_prefix(str(path)) == str(app_root):
                 attempts.append(path)
                 if releases_after is None or len(attempts) <= releases_after:
                     raise exc_factory(Path(path) / "backend.log")
