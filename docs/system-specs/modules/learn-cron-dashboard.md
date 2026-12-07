@@ -1511,6 +1511,16 @@ configuration before it is useful). The contract, end to end:
   (a CLI app enable while the gateway runs) is recorded too. Dropping the
   record holds the same per-app lock as a record write, so a write in flight
   cannot put back the names a disable just dropped.
+- **Deleting a running job ends its run**: the Schedule REST delete routes
+  (`DELETE /api/crons/{id}`, including a change card's Undo, and the batch
+  `DELETE /api/crons`) call `CronService.cancel` for each removed job that
+  `is_running`, after the removal has persisted, because the row takes its
+  Cancel run button with it. The run ends as Cancel run ends it (the child is
+  killed or the agent sessions are reset) and delivers nothing; with the job
+  gone, the cancel writes no history row. A cancel that raises is logged and
+  the delete still answers `ok`. `CronService.remove_job*` itself leaves a run in
+  flight alone, since the goal-reminder resync relies on that, and the MCP
+  `cron_remove` door does not cancel yet.
 - **Lifecycle caveat**: `on_app_disable` removes the app's jobs; re-enabling
   the app re-registers from the manifest, so a cron the user had resumed
   returns to **paused** (manifest is the sole source of truth on
