@@ -215,6 +215,8 @@ A member DM thread (`slot.mode === 'member'`, key prefix `member-`, which `slot_
 
 `GET /api/notifications` returns `{"notifications": [...], "unread": N}`, and `unread` is counted from the notes it returns on every read (`notification_coordinator.unread_count`): a note counts while it is not `acked`, not `passive` and not `silenced`, the bell badge's rule (`shell/topbar/shellHeader.tsx`). So an ack, Mark all read and a delete each lower it, and a restarted gateway reports the persisted feed's true count rather than zero. `test_notification_unread_count.py` pins the ack, ack-all and restart cases.
 
+Mark read, Mark unread and Mark all read flip the rows before the gateway answers, and a refused or lost request flips back what that request changed (the `rejected` cases in `store/notificationsSlice.ts`). Mark all read restores only the rows it turned read, recorded per request in `ackAllFlipped`. Each rollback is held to the per-write stamp rule the confirmation uses, so a row that a newer frame or press moved since keeps that newer state. `notificationAckRollback.test.tsx` pins the Mark unread and Mark all read cases.
+
 ## Plain-text previews
 
 The native notification body, feed-row preview and transcript turn minimap share
