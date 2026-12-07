@@ -53,7 +53,11 @@ export type CopyWhat = { items: SeedItem[] } | { selection: QuerySelection; coun
 /** A graph box as the list query its hand-off produces (`MemoryList`'s box filter),
  *  so the server copies exactly the rows "Show in Memories" would list. */
 export const boxSelection = (pick: GraphBoxPick): QuerySelection => ({
-  query: { q: pick.q ?? '', kind: 'all', filters: { box: pick.bbox, box_layout: pick.layout, ...(pick.kinds ? { box_kinds: pick.kinds } : {}) } },
+  query: {
+    q: pick.q ?? '', kind: 'all', filters: { box: pick.bbox, box_layout: pick.layout, ...(pick.kinds ? { box_kinds: pick.kinds } : {}) },
+    // Over a search by meaning the copy takes the ids lit by meaning, as the count did.
+    ...(pick.q && pick.mode === 'meaning' ? { meaning: true as const } : {}),
+  },
   exclude: [],
 })
 

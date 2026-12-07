@@ -14247,6 +14247,7 @@
         "tools_count_other": "{{n}}개 도구"
       },
       "memoryGraphTab": {
+        "updated_ago": "{{ago}} 업데이트됨",
         "loading_graph_data": "그래프 데이터를 불러오는 중…",
         "memory_graph": "메모리 그래프",
         "no_memory_data_to_visualize_add_preferences_proj": "시각화할 메모리 데이터가 없습니다. 먼저 환경설정, 프로젝트 또는 학습 내용을 추가하세요.",

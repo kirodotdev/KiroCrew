@@ -14620,6 +14620,7 @@
         "tools_count_other": "{{n}} टूल"
       },
       "memoryGraphTab": {
+        "updated_ago": "{{ago}} अपडेट किया गया",
         "loading_graph_data": "ग्राफ़ डेटा लोड हो रहा है…",
         "memory_graph": "मेमोरी ग्राफ़",
         "no_memory_data_to_visualize_add_preferences_proj": "विज़ुअलाइज़ करने के लिए कोई मेमोरी डेटा नहीं। पहले प्राथमिकताएँ, प्रोजेक्ट या सीख जोड़ें।",

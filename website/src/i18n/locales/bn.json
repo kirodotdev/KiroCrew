@@ -14620,6 +14620,7 @@
         "tools_count_other": "{{n}}টি টুল"
       },
       "memoryGraphTab": {
+        "updated_ago": "{{ago}} আপডেট করা হয়েছে",
         "loading_graph_data": "গ্রাফ ডেটা লোড হচ্ছে…",
         "memory_graph": "মেমরি গ্রাফ",
         "no_memory_data_to_visualize_add_preferences_proj": "দেখানোর মতো কোনো মেমরি ডেটা নেই। প্রথমে পছন্দ, প্রজেক্ট বা শিক্ষা যোগ করুন।",
