@@ -4903,7 +4903,7 @@ The `approval_modes` policy permits `approve_for_me` only where an installed rul
 `allow` list names it (in either tier of a composed policy); allowing `trust` does
 not. Only Crew's own engine bundle at or above
 `kas_pin.KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION` counts as sending its verdict
-(`None` while no release does, so the mode is offered nowhere); kiro-cli's relay
+(0.66.127, the first release carrying the client check; below it the mode is not offered); kiro-cli's relay
 starts an engine of its own choosing and never counts. An engine seen marking a call
 `trustClassifierApproved` (one it ran on its own verdict) is marked as not checking
 for the gateway's life, an SEL row names the call, and the turn is cancelled.
