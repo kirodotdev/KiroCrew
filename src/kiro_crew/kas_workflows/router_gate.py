@@ -172,6 +172,7 @@ async def _step_refusal(
             slot_key,
             provider=self._slot_provider.get(slot_key),
             agent=self.mirror.step_agent(*owner) or "",
+            chat=_chat_identity(self, slot_key),
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
         )
@@ -299,6 +300,19 @@ def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
         return reader()[0]
     except Exception:  # noqa: BLE001
         return None
+
+
+def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str] | None:
+    """The chat's ``(agent, app)`` now; None with no reader, or one that raised or misanswered."""
+    reader = self._slot_identity.get(slot_key) if slot_key else None
+    if reader is None:
+        return None
+    try:
+        agent, app = reader()
+    except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
+        logger.warning("workflow step's chat identity could not be read", exc_info=True)
+        return None
+    return (agent, app) if isinstance(agent, str) and isinstance(app, str) else None
 
 
 def _record_step_grant(self: KasWorkflowRouter, session_id: str, grant_key: str) -> None:

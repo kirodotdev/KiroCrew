@@ -383,6 +383,10 @@ MODE_TRUST_READS = "trust_reads"
 #: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
 ModeReader = Callable[[], tuple[str, str]]
 
+#: ``() -> (agent, app)``: the owning chat's agent alias and app NOW, as its turn
+#: passes them to the tool gate (``policy.step_gate``).
+IdentityReader = Callable[[], tuple[str, str]]
+
 
 def _allow_once(options: tuple[Mapping[str, str], ...]) -> str | None:
     for option in options:

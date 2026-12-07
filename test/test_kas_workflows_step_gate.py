@@ -88,7 +88,9 @@ async def _router(mode: str, **kwargs: Any):
     router = make_router(audit=kwargs.pop("audit", lambda **kw: audits.append(kw)), **kwargs)
     name_chat_session(router)
     current = [mode]
-    router.note_chat_session("chat-1", None, mode=lambda: (current[0], current[0]))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda: (current[0], current[0]), identity=lambda: ("", "")
+    )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(
@@ -1271,7 +1273,7 @@ async def _locked_router(mode: str):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
-    router.note_chat_session("chat-1", None, mode=lambda: (mode, mode))
+    router.note_chat_session("chat-1", None, mode=lambda: (mode, mode), identity=lambda: ("", ""))
     rt = _LockedRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
@@ -1467,7 +1469,9 @@ async def test_a_redrive_finishing_after_a_newer_stop_keeps_that_stop(redrive, m
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
-    router.note_chat_session("chat-1", None, mode=lambda: ("trust", "trust"))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+    )
     rt = _HeldRuntime(method)
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
@@ -1590,7 +1594,9 @@ async def test_a_redrive_sent_while_the_stop_is_written_ends_that_stop(redrive, 
     _method, call = _REDRIVES[redrive]
     router = make_router(audit=lambda **_kw: None)
     name_chat_session(router)
-    router.note_chat_session("chat-1", None, mode=lambda: ("trust", "trust"))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+    )
     rt = _SlowCancelRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)

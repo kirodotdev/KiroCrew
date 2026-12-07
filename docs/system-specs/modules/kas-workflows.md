@@ -151,8 +151,9 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader, session binding and session provider (all
-from `note_chat_session`), the held approvals and questions, and two counters every
+to, each chat's approval-mode reader, `(agent, app)` reader, session binding and
+session provider (all from `note_chat_session`, which every caller must give the
+`(agent, app)` reader), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render) and `recipes_revision` (moved on `recipes_changed`).
 
@@ -213,7 +214,9 @@ The router answers a claimed step request in this order:
    tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
    `policy.step_input_denial` shares with the chat path), the tool gate
    (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
-   (`policy.step_gate`). The PreToolUse hooks are the ones a Kiro Agent turn of the
+   (`policy.step_gate`). The tool gate and the held rules judge the call as the
+   chat's turn would and again as the step's agent ("The step gate's inputs",
+   below). The PreToolUse hooks are the ones a Kiro Agent turn of the
    step's agent fires on the chat's session, built and fired by one function,
    `agent_sdk.turn_pre_tool_block.turn_pre_tool_block`: the Hooks page's saved
    hooks, the user's `~/.kiro/hooks` files and the step agent's own spec hooks
@@ -276,6 +279,47 @@ a second gate on the requests KAS sends. A call KAS allows by its own policy (a
 workspace read, a read-only shell command, a rule in the operator's KAS permission
 files) never becomes a request, so neither `policy.deny_reason` nor the tool gate
 sees it. A chat's own calls have the same limit.
+
+#### The step gate's inputs
+
+The chat turn judges a call with two `HookManager.on_tool_call` calls on
+`run_in_tool_gate_pool` (the first judgement, and the second one of a deny a person
+overrode) and one `mate_held_rules.held_for` call, all in
+`dashboard/chat_turn/tool_approval.py`. Each input they pass, and what
+`policy.step_gate` passes for it:
+
+| Input | Chat turn | Step gate |
+|---|---|---|
+| The gate call | on the tool-gate pool; a full queue refuses unjudged (`hook_gate_busy`) | `permission_floor.refusal_for` on its own thread, with a gate built from the same config; one that cannot be built or consulted refuses |
+| Title, `hook_gate_kwargs(event)`, `session_key` | the call's, under the turn's key | the same, under the chat's key |
+| `agent`, `app` | the chat's agent alias and app (`slot.agent`, `slot._app`) | the same, from the reader the chat's turn gave `note_chat_session`; then the step's agent with no app |
+| `resolved_agent`, `trust_reads`, `pre_tool_hooks_fire` | the agent that served the turn, the chat's Reads mode, true | none: each only lets the gate grant (the owner app of a first-party MCP grant, the read-only tier, a grant a hook held) and never refuses; a step is auto-approved only by the router's own Trust and Trust reads rungs |
+| `deny_waivers` | the keys of a deny a person overrode | none: a step is never offered that override |
+| `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
+| `held_for` | the turn's key and `agent=slot.agent` | the chat's key with the chat's agent, then with the step's agent; held when either holds |
+| `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
+
+The gate judges twice. First with the chat's agent and app, exactly as its turn
+passes them; if that allows, with the step's agent (`RunMirror.step_agent`) and no
+app. Either refusal refuses the step, so a profile bound to the chat's agent, the
+chat's app or the step's agent applies, and where the two agents differ the
+stricter wins. The second judgement is skipped when it would repeat the first. The
+first is the counted one: `refusal_for` with `security_only=False` emits the
+approval-decision counter, and on a governance deny the `governance_decision` row.
+The second runs inside `hooks.uncounted_gate()`, which writes neither. A deny-tier
+refusal comes from the first only, since that tier reads no agent or app; its
+allow-side rows (`push_allowed`, `deny_exception`) are written again by the second,
+as by the transport floor's second look at a chat turn's call. Whichever judgement
+refuses, the router writes one `auto_rejected` row with the gate's reason before it
+sends the reject (`KasWorkflowRouter._reject_unheld`).
+
+A step whose chat the router holds no `(agent, app)` reader for, or whose reader
+raises, is refused: its governance check cannot be evaluated. A request is claimed
+only while its chat has a mode reader, and the call that gives one gives the
+`(agent, app)` reader too, so this happens only when the reader was dropped at its
+bound (1,024 chats) before the request or a held one's re-check was judged.
+`test/test_kas_workflows_step_identity.py` fails when a call in this table passes a
+keyword the table has no row for.
 
 ### Questions
 

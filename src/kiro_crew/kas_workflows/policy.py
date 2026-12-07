@@ -197,14 +197,48 @@ class StepGate:
     held: bool = False
 
 
-def _gate_refusal(event: Any, session_key: str) -> str | None:
-    from kiro_crew.hooks import unattended_turn
+#: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
+#: governance profile bound to either cannot be found, and the step is unattended.
+REASON_NO_CHAT_IDENTITY = (
+    "Blocked by governance policy: it could not be evaluated without the chat's agent and app"
+)
+
+
+def _gate_refusal(
+    event: Any, session_key: str, chat: tuple[str, str], step_agent: str
+) -> str | None:
+    """The gate's refusal of *event* under the chat's ``(agent, app)``, then *step_agent*'s.
+
+    The first is the counted consultation, as the chat turn's own. The second, with
+    no app, runs only when the first allows and would not repeat it, and is not
+    counted again (``hooks.uncounted_gate``).
+    """
+    from kiro_crew.hooks import unattended_turn, uncounted_gate
     from kiro_crew.permission_floor import refusal_for
 
+    agent, app = chat
     # A step under Trust runs with nobody watching: a governance check that
     # cannot be evaluated refuses, as on a monitor wake.
     with unattended_turn(True):
-        return refusal_for(event, session_key=session_key, security_only=False)
+        reason = refusal_for(
+            event, session_key=session_key, agent=agent, app=app, security_only=False
+        )
+        if reason or (step_agent, "") == chat:
+            return reason
+        with uncounted_gate():
+            return refusal_for(
+                event, session_key=session_key, agent=step_agent, app="", security_only=False
+            )
+
+
+def _held(event: Any, session_key: str, agents: tuple[str, str]) -> bool:
+    """Whether a moved Bot's held rule covers *event* under either of *agents*."""
+    from kiro_crew import mate_held_rules
+
+    return any(
+        mate_held_rules.held_for(event, session_key=session_key, agent=agent)
+        for agent in dict.fromkeys(agents)
+    )
 
 
 async def step_gate(
@@ -213,6 +247,7 @@ async def step_gate(
     *,
     provider: Any,
     agent: str,
+    chat: tuple[str, str] | None,
     step_session: str,
     fire_hooks: bool = True,
 ) -> StepGate:
@@ -226,17 +261,22 @@ async def step_gate(
     *agent* in its ACP session *step_session* fires on the chat's session
     *provider* (:func:`kiro_crew.agent_sdk.turn_pre_tool_block.turn_pre_tool_block`),
     a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
-    which hold the call for a person. A re-judgement passes ``fire_hooks=False``:
-    the hooks fired once for the request, as the chat path fires them once and
-    re-judges an overridden call on the gate alone. Fails closed: a gate that
-    cannot be built and a hook fire that raises both refuse.
+    which hold the call for a person. The gate and the held rules judge the call
+    as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
+    as the step's *agent* with no app: either refusal refuses, either hold holds.
+    A *chat* of None (no reader, or one that raised) refuses. A re-judgement
+    passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
+    path fires them once and re-judges an overridden call on the gate alone.
+    Fails closed: a gate that cannot be built and a hook fire that raises both
+    refuse.
     """
     import asyncio
 
-    from kiro_crew import mate_held_rules
     from kiro_crew.agent_sdk.turn_pre_tool_block import turn_pre_tool_block
 
-    reason = await asyncio.to_thread(_gate_refusal, event, session_key)
+    if chat is None:
+        return StepGate(refusal=REASON_NO_CHAT_IDENTITY)
+    reason = await asyncio.to_thread(_gate_refusal, event, session_key, chat, agent)
     if reason:
         return StepGate(refusal=reason)
     if fire_hooks:
@@ -245,12 +285,12 @@ async def step_gate(
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
-    held = await asyncio.to_thread(mate_held_rules.held_for, event, session_key=session_key)
+    held = await asyncio.to_thread(_held, event, session_key, (chat[0], agent))
     # An organization's ``ask`` on a KAS web call: only a person answers it, as on
     # a chat turn (``web_ask_rule.needs_person``).
     from kiro_crew.web_ask_rule import held_phrases
 
-    return StepGate(held=bool(held) or bool(held_phrases(event)))
+    return StepGate(held=held or bool(held_phrases(event)))
 
 
 def deny_reason(command: str) -> str | None:
