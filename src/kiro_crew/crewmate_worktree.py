@@ -850,13 +850,22 @@ def _flagged_files(wt, path: str) -> str:
     found = [
         entry[2:]
         for entry in proc.stdout.split("\0")
-        if (entry[:1] == "S" or entry[:1].islower())
-        and os.path.lexists(
-            os.path.join(os.fsencode(path), entry[2:].encode("utf-8", "surrogateescape"))
-        )
+        if (entry[:1] == "S" or entry[:1].islower()) and _in_folder(path, entry[2:])
     ]
     shown = ", ".join(found[:5]).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return shown + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+def _in_folder(path: str, name: str) -> bool:
+    """Whether git's ``/``-separated *name* is in the folder *path*."""
+    if os.name == "nt":
+        # The path flavour, not IS_WINDOWS. Unprefixed, Win32 refuses a path past 260
+        # characters, which git writes under core.longpaths.
+        full = os.path.abspath(path) + "\\" + name.replace("/", "\\")
+        if not full.startswith(("\\\\?\\", "\\\\.\\")):
+            full = "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+        return os.path.lexists(full)
+    return os.path.lexists(os.path.join(os.fsencode(path), name.encode("utf-8", "surrogateescape")))
 
 
 def remove_crewmate_worktrees(workspace_dir: str, slug: str) -> tuple[list[str], list[str]]:

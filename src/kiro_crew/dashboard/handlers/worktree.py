@@ -139,6 +139,17 @@ def _git_no_repo_code() -> tuple[str, ...]:
     return ("-c", f"core.hooksPath={_HOOKS_SINK}", "-c", "core.fsmonitor=false")
 
 
+def _git_long_paths() -> tuple[str, ...]:
+    """``core.longpaths=true`` on Windows, nothing elsewhere.
+
+    Without it Git for Windows refuses a path past 260 characters ("Filename too
+    long"), so a worktree holding a deep tracked path could be neither made, read
+    nor removed, whatever the user's git config says. The key lifts a length limit,
+    nothing more.
+    """
+    return ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
+
+
 # Bound the derived directory suffix so a long branch name cannot push the
 # resulting absolute path past the filesystem's component limit (255 on ext4).
 _MAX_DIR_SLUG = 60
@@ -263,7 +274,9 @@ def _run_git(
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, spawn_env, cleanup = sandboxed_spawn_argv(
-            ["git", *_git_no_repo_code(), *hook_off, *args], mode=_SANDBOX_MODE, env=env
+            ["git", *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
+            mode=_SANDBOX_MODE,
+            env=env,
         )
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in
         raise SandboxUnavailable(str(exc)) from exc
@@ -456,14 +469,13 @@ def _not_a_repo_refusal(stderr: str) -> tuple[str, str, str]:
 def _git_error(proc: subprocess.CompletedProcess[str]) -> str:
     """Condense git's stderr into a single-line message for the UI."""
     text = (proc.stderr or proc.stdout or "").strip()
-    if not text:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
         return "git failed"
-    # Keep the first meaningful line; git prefixes most failures with "fatal:".
-    for line in text.splitlines():
-        line = line.strip()
-        if line:
-            return line[:300]
-    return "git failed"
+    # git names the cause on its first "error:" or "fatal:" line, which a progress line
+    # such as `worktree add`'s "Preparing worktree (...)" can precede.
+    causes = [line for line in lines if line.startswith(("error:", "fatal:"))]
+    return (causes or lines)[0][:300]
 
 
 def _norm_path(path: str) -> str:

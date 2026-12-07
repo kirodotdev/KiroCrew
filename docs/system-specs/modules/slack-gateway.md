@@ -2628,7 +2628,9 @@ gateway behaves as it does without it.
   collide and a restart re-derives the same name) cut from `origin/HEAD`, else
   `HEAD`; the branch claimed compare-and-create, the directory claimed by atomic
   `mkdir`, checkout-filter repos refused, everything OS-sandboxed with repo hooks
-  off. The base sha is recorded, and the bound dashboard session is pointed at the
+  off; on Windows both git runners (`git_ops.run_git` and `run_git_capped`) set
+  `core.longpaths=true`, so a tracked path past 260 characters is checked out and
+  read. The base sha is recorded, and the bound dashboard session is pointed at the
   worktree (or the same subdirectory of it) through the `set_project` directive's
   `_set_project`, SEL-recorded as `code_channel_session_project` — ONCE per
   session: by the bind that made the worktree, and once for a replacement session

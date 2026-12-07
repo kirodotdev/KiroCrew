@@ -235,6 +235,23 @@ class TestGitError:
         proc = _proc(["git"], 1, "", "\n\n   \nfatal: real reason\nnoise\n")
         assert wt._git_error(proc) == "fatal: real reason"
 
+    @pytest.mark.parametrize(
+        "after, cause",
+        [
+            pytest.param(
+                "", "fatal: cannot create directory at 'd/p': Filename too long", id="fatal_only"
+            ),
+            pytest.param(
+                "fatal: Could not reset index file to revision 'HEAD'.",
+                "error: unable to create file d/x: Filename too long",
+                id="error_then_fatal",
+            ),
+        ],
+    )
+    def test_the_cause_wins_over_a_progress_line_before_it(self, after, cause):
+        stderr = f"Preparing worktree (detached HEAD 0123abc)\n{cause}\n{after}\n"
+        assert wt._git_error(_proc(["git"], 128, "", stderr)) == cause
+
     def test_message_is_truncated(self):
         assert len(wt._git_error(_proc(["git"], 1, "", "x" * 900))) == 300
 
