@@ -353,7 +353,11 @@ def write(root: Path, name: str, content: str) -> None:
 
 
 def run_scenario(
-    root: Path, args: list[str], env_extra: dict[str, str], opt_in: bool
+    root: Path,
+    args: list[str],
+    env_extra: dict[str, str],
+    opt_in: bool,
+    paths: tuple[str, ...] = (".",),
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     for name in list(env):
@@ -377,7 +381,7 @@ def run_scenario(
         # A timeout kills the whole tree, the plugin's retry child included.
         return stdlib_run_killing_tree_on_timeout(
             [sys.executable, "-B", "-m", "pytest", *load, "-p", "no:cacheprovider"]
-            + ["-q", *args, "."],
+            + ["-q", *args, *paths],
             cwd=root,
             env=env,
             capture_output=True,
@@ -560,6 +564,33 @@ def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None
     assert "the files this pull request changed are not known; no retry" in done.stdout
     assert "retrying" not in done.stdout
     assert record == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows name cannot hold a quote")
+def test_the_list_of_changed_files_reads_a_name_git_quotes(tmp_path: Path) -> None:
+    """The workflow's list, made by git, quotes a name with a quote or a control
+    character even with core.quotepath off; the list names the real file."""
+    repo = tmp_path / "repo"
+    names = ['test/test_say"hi".py', "test/test_tab\there.py", "test/test_caf\u00e9.py"]
+    run = {"cwd": repo, "check": True, "capture_output": True, "text": True, "encoding": "utf-8"}
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], **run)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+    (repo / "test").mkdir()
+    for name in names:
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], **run)
+    subprocess.run(["git", "commit", "-q", "-m", "tests"], **run)
+    # The workflow step's own command.
+    listing = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only"]
+        + ["HEAD^1", "HEAD"],
+        **run,
+    ).stdout
+    listed = tmp_path / "changed.txt"
+    listed.write_text(RETRY.CHANGED_MARKER + "\n" + listing, encoding="utf-8")
+
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == set(names)
 
 
 def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
@@ -746,6 +777,8 @@ def test_a_retry_pass_that_fails_to_report_passes_nothing(
         invocation_params=SimpleNamespace(args=("-q",), dir=tmp_path),
         pluginmanager=manager,
         getini=lambda name: [],
+        rootpath=tmp_path,
+        inipath=None,
     )
     retry = RETRY._Retry(config)
     assert retry._run_retry(SimpleNamespace(config=config), ["t.py::test_x"]) == ({}, {}, False)
@@ -816,6 +849,26 @@ def test_a_failure_beside_the_tests_retries_nothing(runs: Runs) -> None:
     assert record == []
 
 
+def test_the_retry_pass_keeps_the_sessions_rootdir_when_an_option_names_a_folder_it_made(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # As on a Windows shard: no test path on the command line, and the progress
+    # folder outside the tree with its path as a separate token. The session makes
+    # that folder, so a pass left to pick its rootdir again reads the path as a
+    # test path and places the rootdir above the tree, where no node id matches.
+    root = tmp_path_factory.mktemp("progress_outside")
+    progress = tmp_path_factory.mktemp("runner_temp") / "pytest-progress"
+    files = {"pytest.ini": "[pytest]\n", CHANGED: changed(), "test_a.py": FLAKY + PASSING}
+    for name, content in files.items():
+        write(root, name, content)
+    args = ["-p", "scripts.ci_pytest_progress", "--ci-progress-dir", str(progress)]
+    done = run_scenario(root, args, {}, True, paths=())
+    assert progress.is_dir(), done.stdout
+    assert done.returncode == 0, done.stdout
+    record = RETRY.read_record(root / "record.jsonl")
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+
+
 # -- the helpers, in process -------------------------------------------------
 
 
@@ -853,6 +906,24 @@ def test_retry_argv_adds_its_options_before_a_terminator_and_leaves_the_rest() -
     assert RETRY.split_terminator(["--"]) == ([], ["--"])
 
 
+def test_retry_argv_names_the_sessions_config_file_or_else_its_rootdir(tmp_path: Path) -> None:
+    ini = tmp_path / "setup.cfg"
+    tail = ["--", "test/a.py"]
+    argv = RETRY.retry_argv(["-q", *tail], False, rootdir=tmp_path, inifile=ini)
+    assert argv[3:] == ["-q", "-p", RETRY.PLUGIN, f"--config-file={ini}", "-o", "addopts=", *tail]
+    argv = RETRY.retry_argv(["-q"], True, rootdir=tmp_path)
+    assert argv[3:] == [
+        "-q",
+        "-p",
+        RETRY.PLUGIN,
+        "-n",
+        "0",
+        f"--rootdir={tmp_path}",
+        "-o",
+        "addopts=",
+    ]
+
+
 def test_no_environment_text_reaches_the_retry_command_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -876,14 +947,24 @@ def test_no_environment_text_reaches_the_retry_command_line(
         invocation_params=SimpleNamespace(args=("-q", "test"), dir=tmp_path),
         pluginmanager=manager,
         getini=lambda name: ["--strict-markers"],
+        rootpath=tmp_path,
+        inipath=tmp_path / "setup.cfg",
     )
     retry = RETRY._Retry(config)
     passed, ran, ok = retry._run_retry(SimpleNamespace(config=config), ["t.py::test_x"])
     assert ok and passed == ran == {"t.py::test_x": "t.py::test_x"}
     (argv, kwargs), *more = calls
     assert not more
-    # The command line is the session's own arguments and the ini options, nothing else.
-    assert argv[3:] == ["-q", "test", "-p", RETRY.PLUGIN, "-o", "addopts=--strict-markers"]
+    # The session's own arguments, its config file and the ini options, nothing else.
+    assert argv[3:] == [
+        "-q",
+        "test",
+        "-p",
+        RETRY.PLUGIN,
+        f"--config-file={tmp_path / 'setup.cfg'}",
+        "-o",
+        "addopts=--strict-markers",
+    ]
     assert not any(marker in token for token in argv)
     # $PYTEST_ADDOPTS goes to the pass as its environment, less the report options.
     assert kwargs["env"]["PYTEST_ADDOPTS"] == f"-p {RETRY.PLUGIN} --{marker}"

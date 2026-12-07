@@ -9,7 +9,7 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_last_activity``, ``_next_id``, ``_pending_requests``,
-``_routed_requests``, ``_stdin_lock``.
+``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_harness_pin``,
 ``_launch_agent``, ``_native_skill_projection``,
@@ -41,6 +41,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     ACP_BACKENDS_SERIAL_SESSION_STARTS,
+    METHOD_PROMPT,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
     METHOD_SESSION_RESUME,
@@ -98,7 +99,7 @@ _ONE_AT_A_TIME_METHODS = frozenset({METHOD_SESSION_NEW, METHOD_SESSION_LOAD, MET
 class AcpRuntimeStdinStalled(AcpRuntimeDead):
     """The shared stdin made no progress for the response-write bound.
 
-    A subclass so the off-loop auto-answer can keep its ``send_stalled`` audit
+    A subclass so the off-loop auto-answer can keep its ``send_stalled_runtime_dead`` audit
     reason (the bound fires inside ``send_response``, ahead of that path's own
     outer timeout) while every ``except AcpRuntimeDead`` handler keeps working.
     """
@@ -148,13 +149,31 @@ async def send_request(
 
     # Register for session routing so the response goes to the right queue
     session_id = params.get("sessionId")
+    routed = False
     if session_id and session_id in self._session_queues:
         self._routed_requests[req_id] = session_id
+        routed = True
     if on_reserved is not None:
         on_reserved(req_id)
 
     req = JsonRpcRequest(method=method, params=params, id=req_id)
     data = encode_frame(req.to_dict())
+    # Whether the frame went out. Set at the write boundary below, so a cancel
+    # while the write waits for the lock can tell a frame the engine never got.
+    written = False
+
+    def at_write() -> None:
+        # Runs under the write lock with no await before ``stdin.write``: from
+        # here the engine receives the frame, so a prompt is owed its answer
+        # (``session_prompt_unanswered``). The tag set is pruned to the
+        # still-routed ids each time, so it stays bounded by them.
+        nonlocal written
+        if before_write is not None:
+            before_write()
+        written = True
+        if routed and method == METHOD_PROMPT:
+            self._prompt_request_ids.intersection_update(self._routed_requests)
+            self._prompt_request_ids.add(req_id)
 
     try:
         # Bounded on the reader's PROGRESS, not held across a raw drain: on
@@ -163,10 +182,7 @@ async def send_request(
         # other session. On a stall _write_request_bounded marks the runtime
         # dead and raises AcpRuntimeStdinStalled (an AcpRuntimeDead) -- caught
         # below so the routing registration is dropped like any other death.
-        if before_write is None:
-            await self._write_request_bounded(data, req_id, method)
-        else:
-            await self._write_request_bounded(data, req_id, method, before_write=before_write)
+        await self._write_request_bounded(data, req_id, method, before_write=at_write)
     except (BrokenPipeError, ConnectionResetError) as exc:
         self._routed_requests.pop(req_id, None)
         self._mark_dead(f"pipe broken: {exc}")
@@ -175,6 +191,13 @@ async def send_request(
         # Any failure out of the write (a death, a ``before_write`` refusal) leaves
         # nobody waiting on this id.
         self._routed_requests.pop(req_id, None)
+        raise
+    except BaseException:
+        # A cancel while the write waited for the lock: the engine never got the
+        # frame, so nothing will answer this id. After the write the engine owes
+        # the answer, and the route stays for it.
+        if not written:
+            self._routed_requests.pop(req_id, None)
         raise
 
     self._last_activity = time.monotonic()
@@ -477,24 +500,26 @@ async def send_request_for_answer(
         # AcpRuntimeDead), caught below so the pending future is retrieved or
         # cancelled rather than left unretrieved.
         await self._write_request_bounded(data, req_id, method)
-    except AcpRuntimeDead:
-        # Reached two ways, both of which have already resolved the future
-        # before the raise, so retrieve or cancel it here only to stop
-        # asyncio logging a handled error as unhandled: _refuse_write_if_dead
-        # (a sibling stall marked the runtime dead while this caller held the
-        # lock wait), or _write_request_bounded's own stall paths -- both of
-        # which call _mark_dead and fail this pending future first.
+    except BaseException as exc:
+        # Every exit from an unfinished write drops the request, and retrieves
+        # or cancels its future so asyncio never logs a handled error as
+        # unhandled. Another path may have failed the future already: an
+        # AcpRuntimeDead comes from _refuse_write_if_dead (a sibling stall
+        # marked the runtime dead while this caller held the lock wait) or from
+        # _write_request_bounded's own stall paths, which call _mark_dead, and a
+        # broken pipe can follow the reader marking the runtime dead while the
+        # frame drained. A cancellation leaves it pending: kept registered, a
+        # later _mark_dead would fail it with nobody reading it.
         self._pending_requests.pop(req_id, None)
         if future.done():
             if not future.cancelled():
                 future.exception()
         else:
             future.cancel()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            self._mark_dead(f"pipe broken: {exc}")
+            raise AcpRuntimeDead(f"pipe broken: {exc}") from exc
         raise
-    except (BrokenPipeError, ConnectionResetError) as exc:
-        self._pending_requests.pop(req_id, None)
-        self._mark_dead(f"pipe broken: {exc}")
-        raise AcpRuntimeDead(f"pipe broken: {exc}") from exc
 
     self._last_activity = time.monotonic()
     return future
@@ -645,25 +670,23 @@ async def _send_and_await(
         # a flow-control-paused kiro-cli. A stall raises AcpRuntimeStdinStalled
         # (an AcpRuntimeDead), caught below to retrieve/cancel the future.
         await self._write_request_bounded(data, req_id, method)
-    except AcpRuntimeDead:
-        # Reached through _refuse_write_if_dead (a sibling stall marked the
-        # runtime dead while this caller held the lock wait) OR through
-        # _write_request_bounded's own stall paths -- both of which call
-        # _mark_dead. They all fail this future before the raise, so retrieve
-        # its exception (or cancel a still-pending one) rather than drop the
-        # last reference unretrieved and have asyncio log a handled error as
-        # unhandled.
+    except BaseException as exc:
+        # Every exit from an unfinished write drops the request, as in
+        # send_request_for_answer: an AcpRuntimeDead (_refuse_write_if_dead or
+        # a stall path) and a broken pipe after the reader marked the runtime
+        # dead have failed the future already, so its failure is retrieved; a
+        # cancellation leaves it pending, so it is cancelled, never left
+        # registered for a later _mark_dead to fail with nobody reading it.
         self._pending_requests.pop(req_id, None)
         if future.done():
             if not future.cancelled():
                 future.exception()
         else:
             future.cancel()
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            self._mark_dead(f"pipe broken: {exc}")
+            raise AcpRuntimeDead(f"pipe broken: {exc}") from exc
         raise
-    except (BrokenPipeError, ConnectionResetError) as exc:
-        self._pending_requests.pop(req_id, None)
-        self._mark_dead(f"pipe broken: {exc}")
-        raise AcpRuntimeDead(f"pipe broken: {exc}") from exc
 
     self._last_activity = time.monotonic()
 

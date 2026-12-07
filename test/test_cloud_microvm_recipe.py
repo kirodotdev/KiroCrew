@@ -1,7 +1,7 @@
 """The recipe zip, and that it reuses the Fargate lane's recipe rather than copying it.
 
 The zip's Dockerfile IS the Fargate lane's ``Dockerfile.crew``, the bundle layout is
-that Dockerfile's own ``COPY`` list, and the cache's bundle digest IS ``packaging.build``'s
+that Dockerfile's own ``COPY`` list, and the cache's bundle digest IS the bundle builder's
 function. A second copy of any of them could ship the wrong content.
 """
 
@@ -38,13 +38,10 @@ BASE = "arn:aws:lambda:us-east-1:123456789012:microvm-image/al2023-base"
 
 
 class _FakeRuntime:
-    """A ``crew_runtime`` seam provider serving *runtime_dir*, with no bundle builder."""
+    """A ``crew_runtime`` seam provider serving *runtime_dir*."""
 
     def __init__(self, runtime_dir: Path) -> None:
         self.runtime_dir = runtime_dir
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        raise AssertionError("this fixture runtime has no bundle builder")
 
 
 def _provide_runtime(monkeypatch, runtime_dir: Path) -> None:
@@ -173,7 +170,7 @@ class TestItReusesThePackagingDigest:
     def test_the_digest_is_packagings_own_function(self, bundle, wheel, monkeypatch):
         """Delegated, not reimplemented. Proven by patching the owner and seeing
         this module's answer change with it."""
-        import kiro_crew.apps.builtins.aws_control.crew.packaging.build as pkg
+        import kiro_crew.crew_packaging.build as pkg
 
         monkeypatch.setattr(pkg, "bundle_digest", lambda root, also_skip=frozenset(): "sentinel")
         assert bundle_digest_of(bundle) == "sentinel"
@@ -709,7 +706,7 @@ class TestARedirectingEntryIsRefused:
     """A link in the bundle would travel the bytes it points at into the zip.
 
     ``zipfile.write`` FOLLOWS a link, so ``agent.json -> ~/.aws/credentials`` would bake
-    those bytes into an image. ``packaging.build``'s digest refuses redirects too.
+    those bytes into an image. The bundle builder's digest refuses redirects too.
     """
 
     def test_a_symlinked_bundle_file_is_refused(self, bundle, wheel, tmp_path):
@@ -1254,8 +1251,15 @@ class TestTheRuntimeComesFromTheCrewRuntimeSeam:
         for name in ("RUNTIME_DIR", "CREW_DOCKERFILE", "CONTAINER_DIR"):
             with pytest.raises(RecipeRefused, match="no crew runtime is installed"):
                 runtime_path(name)
-        with pytest.raises(RecipeRefused, match="no crew runtime is installed"):
-            bundle_digest_of(bundle)
+
+    def test_the_bundle_digest_needs_no_runtime(self, monkeypatch, bundle):
+        """The digest is core's builder's, so it answers with no app providing the seam."""
+        import kiro_crew.crew_packaging.build as pkg
+        from kiro_crew.apps import seams
+
+        seams.crew_runtime()
+        monkeypatch.delitem(seams._providers, seams.SEAM_CREW_RUNTIME)
+        assert bundle_digest_of(bundle) == pkg.bundle_digest(bundle)
 
     def test_the_layout_check_needs_no_runtime(self, monkeypatch, bundle):
         """Checking a bundle reads only the bundle, so it answers without the app."""

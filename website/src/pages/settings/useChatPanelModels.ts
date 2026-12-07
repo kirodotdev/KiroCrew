@@ -5,11 +5,14 @@
  * rows. `ChatPanel` calls `useChatPanelFallbackModels` and `useChatPanelModelDefaults`
  * once per render, on either side of `useChatPanelTypedFields`.
  */
+import { useEffect } from 'react'
 import { useQuery, useMutation, type QueryClient } from '@tanstack/react-query'
 import type { DashboardConfig } from '../chat/ChatSettings'
 import { api } from '../../api/client'
+import type { AgentResolvedModel } from '../../api/client/agents'
 import { apiErrorCode } from '../../api/apiError'
 import { setConfigPathValue, type useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { sameAsBackgroundEffortLabels, sameAsBackgroundModelLabels } from './backgroundFollowerLabels'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { EFFORT_LEVELS, effortLabel, modelSupportsEffort } from '../../lib/effort'
 import { normalizeModelKey } from '../../lib/model'
@@ -17,9 +20,7 @@ import { fmtNumber } from '../../i18n/format'
 import { hiddenIdsFor, hiddenModelMatcher, normalizeHiddenModels } from '../../hooks/useInteractiveModels'
 import { i18nT } from '../../i18n/t'
 import type { KiroCrewAgent } from '../../components/AgentSelector'
-import type {
-  KirocrewConfigShape,
-} from './chatPanelOptions'
+import { OPTIMIZER_AGENT, type KirocrewConfigShape } from './chatPanelOptions'
 
 type OptimisticOverlay = ReturnType<typeof useOptimisticConfigPaths>
 
@@ -342,6 +343,11 @@ export function useChatPanelModelDefaults({
     // No onError banner: the failure renders inline beside the button that
     // caused it (`clearAgentPinMut.error` below), not at the top of the panel.
   })
+  // A refused clear belongs to the notice it was shown in: once that notice is gone
+  // (the setting now matches the pin, or the pin changed), its line must not come
+  // back with the notice before the button is pressed again.
+  const resetClearPin = clearAgentPinMut.reset
+  useEffect(() => { if (!memberPinOverrides) resetClearPin() }, [memberPinOverrides, resetClearPin])
   const clearAgentPinError = clearAgentPinMut.isError
     ? (clearAgentPinMut.error instanceof Error && clearAgentPinMut.error.message
       ? i18nT('pages.settings.chatPanel.failed_to_clear_agent_model_pin', { error: clearAgentPinMut.error.message })
@@ -415,6 +421,8 @@ export function useChatPanelModelDefaults({
     },
     // Rendered inline beside the button, like the model clear above.
   })
+  const resetClearEffortPin = clearAgentEffortPinMut.reset
+  useEffect(() => { if (!memberEffortPinOverrides) resetClearEffortPin() }, [memberEffortPinOverrides, resetClearEffortPin])
   const clearAgentEffortPinError = clearAgentEffortPinMut.isError
     ? (clearAgentEffortPinMut.error instanceof Error && clearAgentEffortPinMut.error.message
       ? i18nT('pages.settings.chatPanel.failed_to_clear_agent_effort_pin', { error: clearAgentEffortPinMut.error.message })
@@ -501,19 +509,26 @@ export function useChatPanelModelDefaults({
     optimisticConfigOpts('agent.role_efforts.subagent', () => i18nT('pages.settings.chatPanel.failed_to_save_role_effort'))
   )
 
-  // Optimize prompt's own pair. Unset, it runs on what background work runs on,
-  // so the unset value of each row reads "Same as Background" rather than Auto
-  // or Model default, and the effort gate follows the Background row when no
-  // model is picked here.
+  // Optimize prompt's own pair. Unset, each runs on what a new session of the
+  // optimizer's agent resolves to, which the backend's resolved-model readout
+  // answers (the template pin, the Background pin, the Default Model, each scoped
+  // to the active harness, and the background role effort). The labels read that
+  // answer under the recorded "Same as Background" wording; a failed read shows
+  // in the page's load-error banner. The effort gate follows the Background row
+  // when no model is picked here.
+  const optimizerResolvedQ = useQuery<AgentResolvedModel>({
+    queryKey: ['resolved-model', OPTIMIZER_AGENT],
+    queryFn: () => api.agentResolvedModel(OPTIMIZER_AGENT),
+  })
   const optimizerModel = mcCfg?.agent?.role_models?.optimizer || 'auto'
   const shownOptimizerModel = overlay.shown('agent.role_models.optimizer', optimizerModel)
   const optimizerModelOpts = roleModelOptions(shownOptimizerModel, optimizerModel)
-  const optimizerModelLabels = optimizerModelOpts.map(m => (m === 'auto' ? i18nT('pages.settings.chatPanel.same_as_background') : m))
+  const optimizerModelLabels = sameAsBackgroundModelLabels(optimizerModelOpts, optimizerResolvedQ.data?.model)
   const optimizerModelMut = useMutation(
     optimisticConfigOpts('agent.role_models.optimizer', () => i18nT('pages.settings.chatPanel.failed_to_save_role_model'))
   )
   const shownOptimizerEffort = overlay.shown('agent.role_efforts.optimizer', mcCfg?.agent?.role_efforts?.optimizer ?? '')
-  const optimizerEffortLabels = EFFORT_LEVELS.map(l => (l === '' ? i18nT('pages.settings.chatPanel.same_as_background') : effortLabel(l)))
+  const optimizerEffortLabels = sameAsBackgroundEffortLabels(EFFORT_LEVELS, optimizerResolvedQ.data?.reasoning_effort)
   const optimizerEffortSupported = shownOptimizerModel !== 'auto' ? modelSupportsEffort(shownOptimizerModel) : bgEffortSupported
   const optimizerEffortMut = useMutation(
     optimisticConfigOpts('agent.role_efforts.optimizer', () => i18nT('pages.settings.chatPanel.failed_to_save_role_effort'))
@@ -530,6 +545,6 @@ export function useChatPanelModelDefaults({
     memberEffortPinOverrides, showEffortPinNotice, resolvedEffortLabel, clearAgentEffortPinMut,
     clearAgentEffortPinError, shownOptimizerModel, optimizerModelOpts, optimizerModelLabels,
     optimizerModelMut, shownOptimizerEffort, optimizerEffortLabels, optimizerEffortSupported,
-    optimizerEffortMut,
+    optimizerEffortMut, optimizerResolvedQ,
   }
 }

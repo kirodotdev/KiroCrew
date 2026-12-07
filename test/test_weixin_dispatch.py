@@ -588,7 +588,7 @@ def test_the_turn_route_names_the_attachments_ingestion_consumed(tmp_path, monke
 
     async def fake_ingest(inbound, _user_id, text):
         inbound.attachments = []
-        return f"{text}\n/tmp/kc-att/a.pdf", []
+        return f"{text}\n/tmp/kc-att/a.pdf", [], []
 
     monkeypatch.setattr(td, "drive_turn", fake_drive_turn)
     d, _client, _sessions = _make(tmp_path)
@@ -743,7 +743,7 @@ def test_a_mid_turn_caption_still_reaches_the_running_turn(tmp_path, monkeypatch
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -796,7 +796,7 @@ def test_a_turn_starting_during_the_download_still_refuses_the_attachment(tmp_pa
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -901,7 +901,7 @@ def test_delivery_failure_is_not_recorded_as_success(tmp_path):
             raise RuntimeError("ilink send timeout")
 
     class Log:
-        def append(self, key, role, text, agent=None, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             rows.append((role, text))
 
         def set_title(self, key, title):
@@ -925,7 +925,7 @@ def test_persist_turn_writes_user_and_assistant_rows(tmp_path):
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, agent=None, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):

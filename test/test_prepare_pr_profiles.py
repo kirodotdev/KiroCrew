@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -23,6 +24,8 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = (
@@ -83,9 +86,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -468,6 +469,13 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # gate; its inputs (a run's token and the published bundle) exist only
         # in Actions.
         "scripts/ci_test_selection_step.py",
+        # Runs only while the repository variable TEST_SELECTION is `enforce`:
+        # `decide` turns the run's event, labels and uploaded verdict into the
+        # `changes` job's selection outputs and exits 0 whatever it reads, and
+        # `list` prints which tests a shard runs. It chooses a scope and judges
+        # no code; its inputs (the variable and the verdict artifact) exist only
+        # in Actions.
+        "scripts/ci_test_selection_enforce.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
@@ -503,6 +511,11 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # lives under .github/scripts). It judges no code and its input exists
         # only once the review workflows have run on a pushed head.
         "scripts/ai-block-hold.sh",
+        # Decides whether ci.yml's Backend Lint needs to run, from the event name
+        # and the merge commit GitHub checks out for a pull request (it lives
+        # under .github/scripts). It judges no code, and its input, that merge
+        # commit, exists only once the pull_request event fires.
+        "scripts/backend_lint_scope.py",
         # Computes which test_*.py files a non-leaf PR added or modified (via git
         # diff against base.sha from the pull_request event payload). The scope
         # depends on the PR base commit, which only exists once the PR event
@@ -824,6 +837,160 @@ def test_profile_runs_website_tools_from_the_locked_install():
         ), f"the profile runs {package!r}, which website/package-lock.json does not lock"
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None,
+    reason="the gate is a POSIX shell command, run with bash",
+)
+def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_path):
+    """The bundle-size gate never builds from the stamp manifest an earlier build left.
+
+    In the floor, `npm --prefix website run build` runs first and leaves its auto
+    stamp manifest in `node_modules/.cache/kc-ui-auto/`. An analyze build that reads
+    that copy stamps a bundle CI's Bundle Size Gate never builds, and fails outright
+    once a stamped file changes after the earlier build. So the gate has to keep the
+    manifest away from its own build, or write a fresh one first.
+
+    The gate must also leave what the earlier build made in working order: a
+    source-tree gateway serves `website/dist` live. An analyze build published there
+    replaces the whole tree: an unstamped one refuses every auto guide, and a stamped
+    one still drops the files only `npm run build` writes, such as
+    `vendor/kirocrew-app-sdk.d.ts`. So after the gate, passing or failing, the
+    manifest is still there and `website/dist` is unchanged.
+
+    The fake `node` fails the analyze build on the manifest planted here, writes its
+    build (a stamp marker and a report) into the `--outDir` it is given, and writes a
+    fresh manifest where the generator is asked to (`gen-ui-index.mjs --sites-out`).
+    Its checks fail unless they read the report this analyze build wrote. The fake
+    `npm` runs the `website/package.json` script it is asked for, because a real
+    `npm` would itself run under the fake `node`.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gates = [gate for gate in data["gates"] if "vite.js build --mode analyze" in gate]
+    assert gates, "the profile has no analyze-build gate"
+
+    def exercise_gate(gate, gate_number):
+        gate_name = f"analyze gate {gate_number}: {gate}"
+        gate_root = tmp_path / f"gate-{gate_number}"
+        gate_root.mkdir()
+        npm_scripts = gate_root / "npm-scripts"
+        npm_scripts.mkdir()
+        package = json.loads((REPO_ROOT / "website" / "package.json").read_text(encoding="utf-8"))
+        for name, command in package["scripts"].items():
+            (npm_scripts / name).write_text(command, encoding="utf-8")
+        calls = gate_root / "node-calls.txt"
+        bin_dir = gate_root / "bin"
+        bin_dir.mkdir()
+        manifest_rel = "node_modules/.cache/kc-ui-auto/sites.json"
+        fakes = {
+            "node": (
+                f'printf "%s\\n" "$*" >> "{calls}"\n'
+                'case "$*" in\n'
+                '  *"vite.js build"*)\n'
+                f"    if grep -qs left-by-an-earlier-build {manifest_rel}; then\n"
+                '      echo "the build read the stamp manifest an earlier build left" >&2\n'
+                "      exit 1\n"
+                "    fi\n"
+                '    [ -z "$FAKE_BUILD_FAILS" ] || { echo "the analyze build failed" >&2; exit 1; }\n'
+                "    out=dist\n"
+                '    while [ "$#" -gt 0 ]; do\n'
+                '      [ "$1" = --outDir ] && out="$2"\n'
+                "      shift\n"
+                "    done\n"
+                '    mkdir -p "$out"\n'
+                f'    if [ -f {manifest_rel} ]; then echo stamped > "$out/stamp"; else echo unstamped > "$out/stamp"; fi\n'
+                '    echo this-analyze-build > "$out/bundle-report.json" ;;\n'
+                "  *gen-ui-index.mjs*)\n"
+                '    while [ "$#" -gt 0 ]; do\n'
+                '      [ "$1" = --sites-out ] && mkdir -p "$(dirname "$2")" && echo "{}" > "$2"\n'
+                "      shift\n"
+                "    done ;;\n"
+                "  *check-bundle-size.mjs*|*check-chunk-cycles.mjs*)\n"
+                '    report="${2:-dist/bundle-report.json}"\n'
+                '    grep -qs this-analyze-build "$report" || { echo "read $report, not this build\'s report" >&2; exit 1; } ;;\n'
+                "esac\n"
+            ),
+            "npm": (
+                f'[ "$1" = run ] && [ -f "{npm_scripts}/$2" ] || {{ echo "unexpected npm $*" >&2; exit 2; }}\n'
+                f'exec sh -c "$(cat "{npm_scripts}/$2")"\n'
+            ),
+        }
+        for name, body in fakes.items():
+            (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            (bin_dir / name).chmod(0o755)
+
+        def plant(root):
+            website = root / "website"
+            manifest = website / manifest_rel
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"build_digest": "left-by-an-earlier-build"}', encoding="utf-8")
+            served = website / "dist"
+            served.mkdir()
+            (served / "stamp").write_text("stamped\n", encoding="utf-8")
+            (served / "bundle-report.json").write_text("an-earlier-build\n", encoding="utf-8")
+            return website, manifest, served
+
+        def run(args, cwd, **env):
+            return subprocess.run(
+                args,
+                cwd=cwd,
+                env={
+                    **os.environ,
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                    **env,
+                },
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        def served_files(served):
+            return {
+                path.name: path.read_text(encoding="utf-8") for path in sorted(served.iterdir())
+            }
+
+        passing = gate_root / "passing"
+        website, manifest, served = plant(passing)
+        analyze = ["./node_modules/vite/bin/vite.js", "build", "--mode", "analyze"]
+        control = run([str(bin_dir / "node"), *analyze], website)
+        assert (
+            control.returncode == 1
+        ), f"{gate_name}: the fake build must fail on the planted manifest"
+        calls.unlink()
+        before = served_files(served)
+
+        result = run(["bash", "-c", gate], passing)
+
+        assert result.returncode == 0, f"{gate_name}: {result.stderr}"
+        called = calls.read_text(encoding="utf-8").splitlines()
+        assert "vite.js build --mode analyze" in called[-3], f"{gate_name}: calls were {called!r}"
+        assert [call.split()[0] for call in called[-2:]] == [
+            "scripts/check-bundle-size.mjs",
+            "scripts/check-chunk-cycles.mjs",
+        ], f"{gate_name}: calls were {called!r}"
+        assert (
+            manifest.is_file()
+        ), f"{gate_name}: the gate lost the stamp manifest the earlier build left"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: the gate wrote its analyze build into the served dist"
+
+        failing = gate_root / "failing"
+        website, manifest, served = plant(failing)
+        before = served_files(served)
+
+        result = run(["bash", "-c", gate], failing, FAKE_BUILD_FAILS="1")
+
+        assert result.returncode != 0, f"{gate_name}: a failed analyze build must fail the gate"
+        assert manifest.is_file(), f"{gate_name}: a failed analyze build lost the stamp manifest"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: a failed analyze build changed the served dist"
+
+    for gate_number, gate in enumerate(gates, start=1):
+        exercise_gate(gate, gate_number)
+
+
 def test_typecheck_script_actually_type_checks():
     """`npm run typecheck` must name the app project, or it checks nothing at all.
 
@@ -1072,9 +1239,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1132,9 +1297,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"

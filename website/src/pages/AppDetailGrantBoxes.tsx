@@ -6,13 +6,16 @@ import { Toggle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { desktopCapabilityLine, knownDesktopCapabilities, type DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { browserVerbLine, knownBrowserVerbs, type BrowserVerb } from '../components/appstore/browserVerbs'
+import { hostDataLine, isExportEntry, knownHostData, type HostDataEntry } from '../components/appstore/hostData'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../utils/previewFlags'
 import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../components/appstore/chatLaunch'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
+import type { AgentToolGrant } from '../components/appstore/agentTools'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
+export { default as AppDetailAgentTools } from './AppDetailAgentTools'
 
 // The declared-grant boxes of the detail page's permissions card, and the
 // reach lines of its "approve new permissions" notice. They live here because
@@ -156,6 +159,21 @@ export function WorkerAutoApproveStaged() {
   return <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_worker_auto_approve')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.members`. */
+export function MembersStaged() {
+  return <div className="text-[13px]" data-testid="members-staged">{i18nT('pages.appDetailPage.grants_reconsent_members')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.unattended`. */
+export function UnattendedStaged() {
+  return <div className="text-[13px]" data-testid="unattended-staged">{i18nT('pages.appDetailPage.grants_reconsent_unattended')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.slack`. */
+export function SlackStaged() {
+  return <div className="text-[13px]" data-testid="slack-staged">{i18nT('pages.appDetailPage.grants_reconsent_slack')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.
@@ -193,6 +211,34 @@ export function DesktopCapabilitiesStaged({ staged }: { staged: DesktopCapabilit
   )
 }
 
+function HostDataGroup({ label, entries, testId }: { label: string; entries: HostDataEntry[]; testId: string }) {
+  if (entries.length === 0) return null
+  return (
+    <div>
+      <div className="text-[13px]">{label}</div>
+      <ul className="list-disc pl-5 mt-1 text-[13px]" data-testid={testId}>
+        {entries.map(entry => <li key={entry}>{hostDataLine(entry)}</li>)}
+      </ul>
+    </div>
+  )
+}
+
+/** `permissions.hostData` entries an update holds back, each in the trust prompt's words. */
+export function HostDataStaged({ staged }: { staged: string[] }) {
+  const entries = knownHostData(staged)
+  return (
+    <>
+      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_data')} entries={entries.filter(e => !isExportEntry(e))} testId="staged-host-data" />
+      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_exports')} entries={entries.filter(isExportEntry)} testId="staged-host-exports" />
+    </>
+  )
+}
+
+/** The held `permissions.hostData` entries' words, for the approval sentence. */
+export function hostDataLabels(staged: string[]): string[] {
+  return knownHostData(staged).map(hostDataLine)
+}
+
 /**
  * What `permissions.browser` lets the app do on its own slots' browser tabs
  * (rfc-app-sdk-browser.md). Each verb not approved yet carries its own tag; with the
@@ -225,12 +271,12 @@ export function BrowserVerbsBox({ declared, staged, preview }: { declared: Brows
   )
 }
 
-/** The browser verbs waiting for the owner, one line each, for the approval notice. */
-export function BrowserVerbsStaged({ staged }: { staged: BrowserVerb[] }) {
+/** The browser verbs waiting for the owner, one line each, for the approval notice; *first* names the first-approval button. */
+export function BrowserVerbsStaged({ staged, first = false }: { staged: BrowserVerb[]; first?: boolean }) {
   if (staged.length === 0) return null
   return (
     <>
-      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT('pages.appDetailPage.grants_reconsent_browser')}</div>
+      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT(first ? 'pages.appDetailPage.grants_first_browser' : 'pages.appDetailPage.grants_reconsent_browser')}</div>
       {staged.map(verb => (
         <div key={verb} className="text-[13px]" data-testid="staged-browser-verb">{browserVerbLine(verb)}</div>
       ))}
@@ -305,6 +351,24 @@ export function StagedBrowserRecipes({ label, entries }: { label: string; entrie
   )
 }
 
+/** `agentTools` an install or update holds back (not the ones the owner turned off): each tool by name and description, never by its entry. */
+export function AgentToolsStaged({ staged }: { staged: AgentToolGrant[] }) {
+  if (staged.length === 0) return null
+  return (
+    <div>
+      <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_agent_tools')}</div>
+      <ul className="mt-1 flex flex-col gap-1 text-[13px]" data-testid="staged-agent-tools">
+        {staged.map(tool => (
+          <li key={tool.entry}>
+            <code className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{tool.name}</code>
+            {tool.description && <span className="text-muted"> {tool.description}</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /**
  * `permissions.browserRecipes`: every declared recipe as it runs, the held-back ones
  * marked. An approved watch recipe runs only when the page asks until the owner gives
@@ -372,5 +436,16 @@ export function BrowserRecipesBox({ grant, appName, enabled, onChanged }: {
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>browserRecipes</code>
       </div>
     </div>
+  )
+}
+
+/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. */
+export function GrantsReconsentUndo({ agentTools, name }: { agentTools: boolean; name: string }) {
+  return (
+    <span className="text-[13px] text-muted" data-testid="grants-reconsent-undo">
+      {agentTools
+        ? i18nT('pages.appDetailPage.grants_reconsent_undo_agent_tools')
+        : i18nT('pages.appDetailPage.grants_reconsent_undo', { name })}
+    </span>
   )
 }

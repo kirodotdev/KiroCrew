@@ -1,15 +1,23 @@
 """The public backend SDK: the host controls an app's own Python may call.
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
-check, the file path gate, a no-follow read, outbound and local-path redaction, a
+check, the file path gate, a no-follow read of a whole file or its first bytes, outbound
+and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
-a lock-file open, the trusted location of a host tool, the argv for a Python child, the
+a lock-file open, a long-lived sandboxed child it can read and stop, the trusted
+location of a host tool, the provenance check of an executable it found, where to look
+for a provider CLI and the session-bus pin its environment takes, the argv for
+a Python child, the
 public-address check for a URL it fetches, a verified download of a pinned file, a
 media-type sniff, a descriptor-pinned path walk, copy, open and no-replace rename, a
 fenced-code scan, the sandbox tier, a publish verdict, the exceptions its context
-raises, the dashboard's UI language, the model picker's id shape) otherwise looks
+raises (its Slack seam's included), the dashboard's UI language, the model picker's id
+shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
+server, the app's own sealed record, the venv checks and edition answer a pull-and-build
+asks, the write-side sensitive-path gate, the ``aws`` CLI's location and the classes its
+AWS CLI and artifact library seams raise) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -26,12 +34,17 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup only stops a ``PATH``-planted binary,
+text the caller already holds, a tool lookup or the executable check only stops a
+``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
+one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
 no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
-born, a tier, policy or settings read only answers, and an audit row is attributed to
-the app the gateway named.
+born, a tier, policy or settings read only answers, an MCP server serves only the
+app's own handlers, the sealed record read answers only for the app the gateway named, a
+venv check only answers about the venv the caller names, an exception class only names
+what a context seam already raises, and an audit row is attributed to the app the gateway
+named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -53,6 +66,12 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
+    from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
+    from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
+        SandboxedChild,
+        SandboxedChildRefused,
+        start_sandboxed_child,
+    )
     from kiro_crew.apps.backend_sdk.config_view import (  # noqa: F401
         is_model_picker_id,
         normalize_ui_language_tag,
@@ -70,6 +89,10 @@ if TYPE_CHECKING:
         verified_download,
     )
     from kiro_crew.apps.backend_sdk.errors import (  # noqa: F401
+        AppSlackRefused,
+        AppSlackUnavailable,
+        AppSlackUnrecorded,
+        CronStoreUnreadable,
         JobError,
         SpawnError,
         UnknownJobKind,
@@ -81,10 +104,12 @@ if TYPE_CHECKING:
         ensure_owner_only_dir,
         mkdirs_owner_only,
         owner_only_opener_for,
+        pinned_parent_replace_supported,
         prepare_owner_only_sqlite,
         read_bytes_nofollow,
         read_bytes_with_retry,
         read_json_or,
+        read_prefix_nofollow,
         rename_with_retry,
         replace_with_retry,
         restrict_to_owner,
@@ -99,18 +124,28 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
     )
+    from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
+        ArtifactNotFoundError,
+        ArtifactValidationError,
+    )
     from kiro_crew.apps.backend_sdk.host_policy import (  # noqa: F401
         gitlab_ambient_token_allowed,
         gitlab_hosts,
         publish_denied_reason,
     )
+    from kiro_crew.apps.backend_sdk.liveness import (  # noqa: F401
+        current_process_identity,
+        pid_identity_alive,
+    )
     from kiro_crew.apps.backend_sdk.markdown import iter_fence_spans  # noqa: F401
+    from kiro_crew.apps.backend_sdk.mcp_server import serve_mcp_tools  # noqa: F401
     from kiro_crew.apps.backend_sdk.media import RASTER_SNIFF_BYTES, sniff_raster_mime  # noqa: F401
     from kiro_crew.apps.backend_sdk.paths import (  # noqa: F401
         DENIED_ROOT_PARTS,
         WINDOWS_DEVICE_STEMS,
         contains_sensitive_path,
         is_sensitive_path,
+        is_sensitive_write_path,
     )
     from kiro_crew.apps.backend_sdk.pinned import (  # noqa: F401
         PinnedPathRefusal,
@@ -146,6 +181,10 @@ if TYPE_CHECKING:
         redact_local_paths,
         scrub_outbound,
     )
+    from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
+        SealedRecordUnreadable,
+        read_sealed_record,
+    )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
         OutputLimitExceeded,
         SandboxUnavailableError,
@@ -156,21 +195,33 @@ if TYPE_CHECKING:
         run_sandboxed_async,
         sandboxed_argv,
         sandboxed_argv_async,
+        stricter_sandbox_mode,
     )
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
+        apply_session_bus_address,
+        aws_executable,
         find_node_tool,
         isolated_python_argv,
         node_bin_dirs,
         nvm_version_bin_dirs,
+        provider_executable_candidates,
         trusted_git_bin,
         trusted_system_bin,
         uv_executable,
+        vetted_executable,
     )
     from kiro_crew.apps.backend_sdk.urls import (  # noqa: F401
         UrlRejectedError,
         address_is_not_public,
         vet_public_url,
+    )
+    from kiro_crew.apps.backend_sdk.venv_sync import (  # noqa: F401
+        dep_sync_module_path,
+        edition_configured,
+        installed_package_origin,
+        locked_console_scripts,
+        venv_not_mapped_to,
     )
 
 #: The App Kit seam level this gateway provides; the package exists from level 7.
@@ -182,9 +233,13 @@ BACKEND_SDK_LEVEL = 7
 #: Public name -> the submodule that binds it.
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
+    "AWSError": "aws_errors",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
+    "SandboxedChild": "children",
+    "SandboxedChildRefused": "children",
+    "start_sandboxed_child": "children",
     "CREDENTIAL_PLACEHOLDER": "content",
     "contains_credential_finding": "content",
     "contains_exfiltration_url": "content",
@@ -192,6 +247,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sanitize_json_values": "content",
     "VerifiedDownloadError": "download",
     "verified_download": "download",
+    "AppSlackRefused": "errors",
+    "AppSlackUnavailable": "errors",
+    "AppSlackUnrecorded": "errors",
+    "CronStoreUnreadable": "errors",
     "JobError": "errors",
     "SpawnError": "errors",
     "UnknownJobKind": "errors",
@@ -201,10 +260,12 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ensure_owner_only_dir": "files",
     "mkdirs_owner_only": "files",
     "owner_only_opener_for": "files",
+    "pinned_parent_replace_supported": "files",
     "prepare_owner_only_sqlite": "files",
     "read_bytes_nofollow": "files",
     "read_bytes_with_retry": "files",
     "read_json_or": "files",
+    "read_prefix_nofollow": "files",
     "rename_with_retry": "files",
     "replace_with_retry": "files",
     "restrict_to_owner": "files",
@@ -214,16 +275,22 @@ _LAZY_EXPORTS: dict[str, str] = {
     "git_hook_disable_args_async": "git_hooks",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "ArtifactNotFoundError": "host_data_errors",
+    "ArtifactValidationError": "host_data_errors",
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
+    "current_process_identity": "liveness",
+    "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
+    "serve_mcp_tools": "mcp_server",
     "RASTER_SNIFF_BYTES": "media",
     "sniff_raster_mime": "media",
     "DENIED_ROOT_PARTS": "paths",
     "WINDOWS_DEVICE_STEMS": "paths",
     "contains_sensitive_path": "paths",
     "is_sensitive_path": "paths",
+    "is_sensitive_write_path": "paths",
     "PinnedPathRefusal": "pinned",
     "copy_file_pinned": "pinned",
     "fd_real_path": "pinned",
@@ -259,17 +326,29 @@ _LAZY_EXPORTS: dict[str, str] = {
     "run_sandboxed_async": "spawn",
     "sandboxed_argv": "spawn",
     "sandboxed_argv_async": "spawn",
+    "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
+    "apply_session_bus_address": "tools",
+    "aws_executable": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
     "node_bin_dirs": "tools",
     "nvm_version_bin_dirs": "tools",
+    "provider_executable_candidates": "tools",
     "trusted_git_bin": "tools",
     "trusted_system_bin": "tools",
     "uv_executable": "tools",
+    "vetted_executable": "tools",
     "UrlRejectedError": "urls",
     "address_is_not_public": "urls",
     "vet_public_url": "urls",
+    "SealedRecordUnreadable": "sealed_record",
+    "read_sealed_record": "sealed_record",
+    "dep_sync_module_path": "venv_sync",
+    "edition_configured": "venv_sync",
+    "installed_package_origin": "venv_sync",
+    "locked_console_scripts": "venv_sync",
+    "venv_not_mapped_to": "venv_sync",
 }
 
 #: Public name -> the App Kit seam level that publishes it, for each name added after
@@ -343,17 +422,47 @@ _EXPORT_LEVELS: dict[str, int] = {
     "is_model_picker_id": 26,
     "normalize_ui_language_tag": 26,
     "ui_language": 26,
+    "CronStoreUnreadable": 27,
+    "current_process_identity": 27,
+    "pid_identity_alive": 27,
+    "pinned_parent_replace_supported": 27,
+    "serve_mcp_tools": 28,
+    "SandboxedChild": 29,
+    "SandboxedChildRefused": 29,
+    "start_sandboxed_child": 29,
+    "read_prefix_nofollow": 46,
+    "vetted_executable": 46,
+    "stricter_sandbox_mode": 48,
+    "AppSlackRefused": 50,
+    "AppSlackUnavailable": 50,
+    "AppSlackUnrecorded": 50,
+    "apply_session_bus_address": 52,
+    "provider_executable_candidates": 52,
+    "SealedRecordUnreadable": 54,
+    "read_sealed_record": 54,
+    "dep_sync_module_path": 55,
+    "edition_configured": 55,
+    "installed_package_origin": 55,
+    "locked_console_scripts": 55,
+    "venv_not_mapped_to": 55,
+    "aws_executable": 60,
+    "is_sensitive_write_path": 60,
+    "AWSError": 61,
+    "ArtifactNotFoundError": 61,
+    "ArtifactValidationError": 61,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
-#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``, and
-#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names. A
+#: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
+#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names, and
+#: ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
 #: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
     "hide_data_home_secrets": 21,
+    "parent_dir_fd": 27,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

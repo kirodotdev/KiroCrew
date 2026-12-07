@@ -176,6 +176,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
         )
         apply = self._register(state)["agent.model"].callback()
         rebuilds: list[int] = []
@@ -208,6 +209,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             sessions=sessions,
         )
         apply = self._register(state)["agent.model"].callback()
@@ -362,6 +364,7 @@ class TestServerAppliers:
             channel_manager=None,
             push_refresh=MagicMock(),
             notify=MagicMock(),
+            _agent_folder_signatures={},
         )
         apply = self._register(state)[key].callback()
 
@@ -410,6 +413,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             notify=MagicMock(),
         )
         apply = self._register(state)["agent.model"].callback()
@@ -554,6 +558,26 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.command_bar_enabled"})))
         state.push_refresh.assert_called_once_with("config")
 
+    @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
+    def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """A saved sandbox setting reaches the Security page's Process Sandbox row.
+
+        The row reads the posture answer from a query no config save invalidates, so
+        only a refresh frame makes an open dashboard re-read it. An unrelated agent
+        write pushes nothing.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["agent.sandbox.posture"]
+        assert sub.prefixes == ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
+        state.push_refresh.assert_called_once_with("config")
+
     def test_a_channels_switch_change_tells_every_dashboard_to_refresh(self) -> None:
         """`kirocrew app enable channels` reaches open dashboards.
 
@@ -570,6 +594,25 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.channels_enabled"})))
+        state.push_refresh.assert_called_once_with("config")
+
+    def test_a_language_change_tells_every_dashboard_to_refresh(self) -> None:
+        """A new ``dashboard.language`` reaches the title-prompt preview in every tab.
+
+        The gateway words the preview in that language and the preview's query never
+        goes stale on its own, so only a refresh frame, pushed once the value is in
+        force, makes an open dashboard re-read it, the one that saved it included.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["dashboard.language"]
+        assert sub.prefixes == ("dashboard.language",)
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.language"})))
         state.push_refresh.assert_called_once_with("config")
 
     @pytest.mark.asyncio

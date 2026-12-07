@@ -15,7 +15,7 @@ List grants (with usage).
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-revoked grants are not listed by default. Served for grants made through local authorization (amendment, 2026-11-24), oldest first. Such a grant is active or gone, so any other `status` lists nothing. A grant that has expired, or whose refresh token has run out unused and so can mint no token again, is gone too. Last use and usage are not kept for such a grant, so despite this operation's summary a row carries neither. `created_at` is when the app redeemed its code and the grant began. Each row carries `kind`, `namespace`, `client_id`, `app`, `scopes`, `bots`, `status`, `created_at` and `expires_at`.
+revoked grants are not listed by default. Served for grants made through local authorization (amendment, 2026-11-24), oldest first. Such a grant is active, paused or gone. Without `status` the list holds the active and the paused ones; `status` active or paused holds those alone, and throttled or revoked holds nothing (proposed in the pause amendments, 2026-12-04). A paused row carries `pause` with `by` and `at`; any other row carries a null `pause`. A grant that has expired, or whose refresh token has run out unused and so can mint no token again, is gone too. Last use and usage are not kept for such a grant, so despite this operation's summary a row carries neither. `created_at` is when the app redeemed its code and the grant began. Each row carries `kind`, `namespace`, `client_id`, `app`, `scopes`, `bots`, `status`, `created_at` and `expires_at`.
 
 Query parameters:
 
@@ -68,12 +68,16 @@ Tighten a grant: lower quota, remove Bots, change sensitivity and notification l
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part.
+Not served yet:
+
+- Request body fields: `quota`, `wake_limits`, `monitor`, `notify_per_hour`.
+
+Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part. Pause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces "a turn in flight finishes its reserved part" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.
 
 Path parameters:
 
@@ -93,10 +97,10 @@ Request body fields (`application/json`), [UpdateGrantRequest](schemas.md#update
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `status` | `paused` | no | The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped. |
-| `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no |  |
-| `quota` | object | no |  |
-| `monitor` | object | no |  |
-| `notify_per_hour` | integer (at least 0) | no |  |
+| `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no | **Not served yet.**  |
+| `quota` | object | no | **Not served yet.**  |
+| `monitor` | object | no | **Not served yet.**  |
+| `notify_per_hour` | integer (at least 0) | no | **Not served yet.**  |
 | `bots` | object | no | Bots can be removed only with mode selected; changing the mode needs a new consent. |
 
 Response `200`: Success.
@@ -119,6 +123,7 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `grant_type` | `backend`, `embed` | no |  |
 | `scopes` | array of string | yes |  |
 | `bots` | [GrantBots](schemas.md#grantbots) | no |  |
+| `memory` | `read`, `read_write`, `none`, `null` | no | The memory setting of this grant's conversations with a Bot: read (the Bot reads its memory and the conversation changes none of it), read_write (the conversation can also become part of the Bot's memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat (amendment, accepted by a maintainer on 2026-12-03). |
 | `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no |  |
 | `memory_global` | boolean | no | The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. |
 | `notify_per_hour` | integer (at least 0, default `10`) | no |  |
@@ -144,6 +149,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
@@ -159,7 +165,7 @@ Revoke a grant.
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, proposed), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell.
+Takes effect locally first (status=revoked), then the issuer of the grant is told over the control channel. Open streams receive grant.revoked and are closed. For a grant made through local authorization (amendment, accepted by a maintainer on 2026-12-02), the host owner's credential is required and Shared Crew teammates and app tokens receive 403 owner_only; every access and refresh token under the grant is refused from the next request; a second call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside issuer to tell. For such a grant, grant.revoked is sent on the owner's instance stream once the revocation is stored, and no app reads an instance stream yet (proposed in the instance stream amendments of `GET /v1/crew/events`, 2026-12-04).
 
 Path parameters:
 
@@ -208,12 +214,12 @@ Resume a paused or throttled grant.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | stable |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-paused or throttled goes back to active. A grant with pause.by=reconsent gets 409 and recovers only through a new consent; one with pause.by=entitlement gets 409 and recovers by itself when the app's entitlement is back.
+paused or throttled goes back to active. A grant with pause.by=reconsent gets 409 and recovers only through a new consent; one with pause.by=entitlement gets 409 and recovers by itself when the app's entitlement is back. For a grant made through local authorization (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04), the same credential is required as for that operation. A paused grant goes back to active and `pause` is cleared, from the next request; an active grant is answered unchanged; a grant that is revoked or past its expiry is 404. Such a grant is never throttled, nor paused by reconsent or entitlement, so it never gets 409.
 
 Path parameters:
 
@@ -248,6 +254,7 @@ Response body fields (`application/json`), [Grant](schemas.md#grant):
 | `grant_type` | `backend`, `embed` | no |  |
 | `scopes` | array of string | yes |  |
 | `bots` | [GrantBots](schemas.md#grantbots) | no |  |
+| `memory` | `read`, `read_write`, `none`, `null` | no | The memory setting of this grant's conversations with a Bot: read (the Bot reads its memory and the conversation changes none of it), read_write (the conversation can also become part of the Bot's memory) or none (the Bot neither reads nor writes it). Null for a grant without bots:chat (amendment, accepted by a maintainer on 2026-12-03). |
 | `wake_limits` | [WakeLimits](schemas.md#wakelimits) | no |  |
 | `memory_global` | boolean | no | The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. |
 | `notify_per_hour` | integer (at least 0, default `10`) | no |  |

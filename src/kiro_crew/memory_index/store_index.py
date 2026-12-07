@@ -15,10 +15,10 @@ This is the part every backend shares, and where the guarantees live:
 - **One embedding space.** A build records the store's embedding signature; a
   store whose signature changed rebuilds.
 
-``memory.index.mode`` decides whether any of it runs: ``off`` (default) never
-builds and keeps no change log, ``shadow`` builds and compares the index's
-candidates with the scan's answer without changing it, ``on`` answers from the
-index whenever it is ready.
+``memory.index.mode`` decides whether any of it runs: ``on`` (the config default)
+answers from the index whenever it is ready, ``off`` never builds and keeps no
+change log, ``shadow`` builds and compares the index's candidates with the scan's
+answer without changing it. A store opened without settings reads ``off``.
 """
 
 from __future__ import annotations
@@ -39,9 +39,10 @@ from kiro_crew.memory_index.contract import (
     IndexDoc,
     IndexQuery,
     MemoryIndex,
+    MemoryIndexError,
     StoreRef,
 )
-from kiro_crew.memory_index.registry import create_index_backend
+from kiro_crew.memory_index.registry import create_index_backend, missing_dependency
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -65,6 +66,9 @@ TERMS_K: Final = 4096
 #: candidate from the store's float32 vector.
 FLOOR_MARGIN: Final = 0.02
 _EMBED_SIG_KEY: Final = "embedding_space_sig"
+#: The store connection's own busy timeout (``vector_memory_lifecycle._BUSY_TIMEOUT_MS``),
+#: put back after the change-log install's no-wait attempt.
+_STORE_BUSY_TIMEOUT_MS: Final = 5000
 _INDEX_DIR_SUFFIX: Final = ".index"
 
 # One background build at a time per process, across stores: a build is CPU-heavy
@@ -187,6 +191,8 @@ class StoreIndex:
         self._building = False
         self._failed = ""
         self._open_failed = False
+        #: :data:`_backend_installs` when the open failed: a later install retries it.
+        self._open_failed_at = 0
         self._owner_fd: int | None = None
         self._log_reinstalled = False
         self._closed = False
@@ -236,13 +242,17 @@ class StoreIndex:
                 return True
             if store.db.in_transaction:
                 return False  # never install inside, or roll back, someone else's write
+            # This runs on a recall's path, so it never waits for another
+            # connection's write lock: a busy store scans now and installs the log on a
+            # later recall.
+            store.db.execute("PRAGMA busy_timeout=0")
             try:
                 store.db.execute("BEGIN IMMEDIATE")
             except Exception:
-                logger.warning(
-                    "memory index: change log install skipped (store busy)", exc_info=True
-                )
+                logger.debug("memory index: change log install skipped (store busy)", exc_info=True)
                 return False
+            finally:
+                store.db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
             try:
                 changelog.install(store.db, store._lineage)
                 store.db.execute("COMMIT")
@@ -258,6 +268,46 @@ class StoreIndex:
             self._space = self._current_space()
             self._drop_backend()
         return True
+
+    def _dependency_missing(self) -> bool:
+        """Whether the backend cannot open here; marks the open failed when so.
+
+        Checked before the change log is installed, so a host without the backend's
+        package never writes to the store for an index it cannot open. Logged once
+        per store, as a failed open is, and retried after an install
+        (:func:`note_backend_installed`).
+        """
+        # Read before the probe: an install that finishes during it must still
+        # read as newer than this failure, so the next recall retries the open.
+        installs = _backend_installs
+        missing = missing_dependency(self.settings.backend)
+        if not missing:
+            return False
+        self._failed = missing
+        self._open_failed = True
+        self._open_failed_at = installs
+        logger.info("memory index: %s; recall scans this store", missing)
+        return True
+
+    def _strip_log_now(self) -> None:
+        """Strip a change log an earlier run installed, never waiting for the write lock.
+
+        For the owner of a store whose backend cannot open: nothing would trim the log,
+        and every write would grow it. Creates nothing.
+        shortcut: a busy store keeps its log until the next start or install retries
+        the open; retry on later recalls if a log left that way is seen to grow.
+        """
+        # Every statement on the store's shared connection runs under its lock; the
+        # caller (``_usable``) holds it already, and the lock is reentrant.
+        with self._store._db_lock:
+            db = self._store.db
+            if not changelog.is_present(db):
+                return
+            db.execute("PRAGMA busy_timeout=0")
+            try:
+                changelog.strip_now(db)
+            finally:
+                db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
 
     def _drop_backend(self) -> None:
         """Forget the open backend and close it, best effort: a derived index that
@@ -300,6 +350,8 @@ class StoreIndex:
             return None
         if not self._own_index_dir():
             return None
+        # Read before the open, for the reason _dependency_missing gives.
+        installs = _backend_installs
         try:
             backend = create_index_backend(self.settings.backend)
             backend.open(
@@ -312,8 +364,12 @@ class StoreIndex:
         except Exception as exc:
             self._failed = f"{type(exc).__name__}: {exc}"
             self._open_failed = True
+            self._open_failed_at = installs
             logger.warning(
-                "memory index: backend %r did not open", self.settings.backend, exc_info=True
+                "memory index: backend %r did not open",
+                self.settings.backend,
+                # A missing dependency is one line, not a traceback per store.
+                exc_info=not isinstance(exc, MemoryIndexError),
             )
             # This process owns the index, so nothing else reads the log: drop it
             # rather than let every write grow it with no index to trim it.
@@ -481,12 +537,19 @@ class StoreIndex:
                 self._ready = False
             if self._building:
                 return None
+            if self._open_failed and self._open_failed_at != _backend_installs:
+                # A dependency was installed since the open failed: try it once more.
+                self._open_failed = False
+                self._failed = ""
             if self._open_failed:
                 return None  # no log either: an index that cannot open must not grow one
             try:
                 # Only the owner reads and trims the log, so only the owner installs
                 # it: a second process on the store scans and leaves the file alone.
                 if not self._own_index_dir():
+                    return None
+                if self._backend is None and self._dependency_missing():
+                    self._strip_log_now()
                     return None
                 if not self._ensure_log():
                     return None
@@ -641,6 +704,17 @@ def _vector_candidates(
         if k >= VECTOR_K_MAX:
             return None
         k *= 4
+
+
+#: How many times this process installed a backend dependency. A store whose
+#: index failed to open before the latest install opens it again.
+_backend_installs = 0
+
+
+def note_backend_installed() -> None:
+    """A backend dependency was just installed (``memory_index_install``)."""
+    global _backend_installs
+    _backend_installs += 1
 
 
 def index_log_unwanted(store: VectorMemoryStore) -> bool:

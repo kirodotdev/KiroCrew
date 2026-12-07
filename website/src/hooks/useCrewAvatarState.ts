@@ -26,6 +26,7 @@ import { packSoundUrl } from '../lib/appearancePacks/library'
 import type { AvatarFaceState, AvatarSounds, AvatarState } from '../lib/crewAvatarState'
 import { isSoundMuted, loadSoundSettings, playPreset, playSoundFile } from './useNotificationSound'
 import { slotRowByKey } from '../store/slotIndex'
+import { turnRunning } from '../pages/chat/sessionLane'
 
 /** How long `done` / `error` shows before the face returns to rest. */
 export const AVATAR_FLASH_MS = 4000
@@ -123,7 +124,7 @@ export function useCrewAvatarState({
     return ''
   })
   const liveRunning = useAppSelector((s) =>
-    resolvedKey ? !!slotRowByKey(s.dashboard.slots, resolvedKey)?.running : false,
+    resolvedKey ? turnRunning(slotRowByKey(s.dashboard.slots, resolvedKey)) : false,
   )
   // `interrupted` is the backend's own reading of the transcript and is always
   // false while running, so it is only ever consulted on the stopping edge.

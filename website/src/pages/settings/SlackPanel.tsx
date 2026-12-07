@@ -1,9 +1,9 @@
-import { useState, useEffect, useCallback, useRef, type ComponentProps } from 'react'
+import { useState, useEffect, useCallback, useRef, type ComponentProps, type ReactNode } from 'react'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Check, AlertTriangle, Plus, X, Lock, RefreshCw, Info } from 'lucide-react'
 import { SlackIcon } from '../../components/SlackIcon'
-import { SettingsSection, SettingsCard, SettingsInput, SettingsToggle } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsInput, SettingsToggle, SettingsButtonGroup } from '../../components/settings'
 import { SecretField } from '../../components/SecretField'
 import { Input, Btn } from '../../components/ui'
 import { api, type SlackConfigData, type SlackConfigSave } from '../../api/client'
@@ -15,7 +15,9 @@ import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
-import { SlackCodeSection, slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft } from './SlackCodePanel'
+import { SlackCodeSection, slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft, type SlackCodeFlip } from './SlackCodePanel'
+import { conductorModeFromEarlierKey } from './slackCodeDraft'
+import { SlackSwitchSaved, SlackUnsavedMark } from './SlackUnsavedMark'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { SLACK_CODE_SWITCHES } from './slackCodeSwitches'
 import { forgetSlackInstallReading } from './SlackManifestUpdate'
@@ -36,6 +38,11 @@ const SlackOwnerClaim = lazyRetry<SlackOwnerClaimProps>(
   },
 )
 import type { SlackSetupWizard as SlackSetupWizardType } from './SlackSetupWizard'
+// The three-way form of "Always use conductor mode", drawn in the switch's place
+// while that setting is half on. Held under its own name so settings search keeps
+// the one entry the switch gives this setting: scripts/settingsExtract.ts indexes
+// each tag spelled SettingsButtonGroup as a row of its own.
+const ConductorModeChoices = SettingsButtonGroup
 // Its own chunk: only the Slack panel draws this section, and inside the Settings
 // page chunk it put that chunk over its size budget. A failed load shows a notice
 // with Try again in its place and leaves the rest of the form mounted. `inline`:
@@ -103,6 +110,85 @@ function draftFrom(c: SlackConfigData): Draft {
     // Only a real `true` reads as on: absent is off, the gateway's own default.
     show_in_session_list: c.show_in_session_list === true,
     code: slackCodeDraftFrom(c),
+  }
+}
+
+/** What flipping a switch changes in the draft: the fields it sets. */
+type Flip = Partial<Omit<Draft, 'code'>> & { code?: SlackCodeFlip }
+
+/** The page's form: what the controls show, and what is saved (as last read
+ *  from the gateway, or as the last save stored it). A field that differs
+ *  between the two is an edit that is not saved yet. */
+type Form = { draft: Draft; base: Draft }
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Field by field, at any depth: a field the person has not changed (*draft*
+ *  equals *base*) takes *next* in both; a changed one keeps its edit and what
+ *  it was edited from. Returns `[draft, base]`. */
+function follow<T>(draft: T, base: T, next: T): [T, T] {
+  if (isRecord(draft) && isRecord(base) && isRecord(next)) {
+    const d: Record<string, unknown> = {}
+    const b: Record<string, unknown> = {}
+    for (const k of Object.keys(next)) [d[k], b[k]] = follow(draft[k], base[k], next[k])
+    return [d as T, b as T]
+  }
+  return same(draft, base) ? [next, next] : [draft, base]
+}
+
+/** *target* with the fields *patch* names written over it, at any depth. */
+function withPatch<T>(target: T, patch: unknown): T {
+  if (!isRecord(target) || !isRecord(patch)) return patch as T
+  const out: Record<string, unknown> = { ...target }
+  for (const k of Object.keys(patch)) out[k] = withPatch(target[k], patch[k])
+  return out as T
+}
+
+/** *source*'s values at the fields *shape* names, at any depth. */
+function pick(source: unknown, shape: unknown): unknown {
+  if (!isRecord(source) || !isRecord(shape)) return source
+  return Object.fromEntries(Object.keys(shape).map(k => [k, pick(source[k], shape[k])]))
+}
+
+/** The form once a save of *sent* has settled. A stored one is saved from now
+ *  on. A switch (*flip*) then shows, in its own fields, what is saved with the
+ *  flips still on their way (*inFlight*, in click order) on top: a flip that
+ *  failed goes back, and a later flip of the same switch still decides it. A
+ *  failed Save keeps its fields as typed. */
+function formAfterSave(form: Form, sent: Flip, stored: boolean, flip: boolean, inFlight: Flip[]): Form {
+  const base = stored ? withPatch(form.base, sent) : form.base
+  if (!flip) return { draft: form.draft, base }
+  const shown = inFlight.reduce<Draft>((d, p) => withPatch(d, p), base)
+  return { draft: withPatch(form.draft, pick(shown, sent)), base }
+}
+
+/** The form after the gateway's config was read again: every field without an
+ *  edit shows what the gateway uses now. */
+function formFrom(c: SlackConfigData, form: Form | null): Form {
+  const next = draftFrom(c)
+  if (!form) return { draft: next, base: next }
+  // An off folder switch has no name on the gateway: the page keeps the one it
+  // shows, so turning the switch back on restores it.
+  if (!next.session_folder_on) next.session_folder = form.draft.session_folder
+  const [draft, base] = follow(form.draft, form.base, next)
+  return { draft, base }
+}
+
+/** The controls whose change waits for the Save button, each true while it
+ *  differs from what is saved. The switches are not here: each saves when it
+ *  is flipped. */
+function unsavedFields({ draft, base }: Form) {
+  return {
+    owner_id: draft.owner_id.trim() !== base.owner_id.trim(),
+    command: draft.command.trim() !== base.command.trim(),
+    allowed_enterprise_ids: !same(draft.allowed_enterprise_ids, base.allowed_enterprise_ids),
+    tracking_channels: !same(draft.tracking_channels, base.tracking_channels),
+    // The name is stored only while its switch is on.
+    session_folder: draft.session_folder_on && draft.session_folder.trim() !== base.session_folder.trim(),
+    // The defaults card is drawn only while Code channels is on: a pick it no
+    // longer shows is neither marked nor stored.
+    code_defaults: draft.code.switches.code_channels && Object.keys(slackCodePayload(draft.code, base.code)).length > 0,
   }
 }
 
@@ -191,9 +277,12 @@ function reconnectRefusal(e: unknown): string {
 type ReconnectOutcome = { connected: true } | { connected: false; message: string }
 
 /** Editor for a list of plain string IDs (channels, enterprise orgs, user IDs, emails). */
-export function TagListEditor({ label, description, hint, values, placeholder, onChange, validate, readOnly, onPendingChange }: {
+export function TagListEditor({ label, description, hint, values, placeholder, onChange, validate, readOnly, onPendingChange, after }: {
   label: string
   description?: string
+  /** Rendered under the editor inside the row, as `SettingsInput`'s `after` is:
+   *  the mark for a list changed but not saved yet. */
+  after?: ReactNode
   /** An info tip beside the label, for prose that explains what the list IS;
    *  the same split as the Settings row primitives' `hint`. */
   hint?: string
@@ -272,6 +361,7 @@ export function TagListEditor({ label, description, hint, values, placeholder, o
       {/* Client-side validation only ("X is not a valid ID") — there is nothing
           for the agent to diagnose, so no hand-off. */}
       <ErrorNotice message={err} variant="inline" />
+      {after}
     </div>
   )
 }
@@ -279,19 +369,20 @@ export function TagListEditor({ label, description, hint, values, placeholder, o
 /** Slack channel-integration settings. */
 export function SlackPanel() {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<SlackConfigData>({
+  const { data, isLoading, isError, dataUpdatedAt } = useQuery<SlackConfigData>({
     queryKey: ['slack-config'],
     queryFn: api.getSlackConfig,
     retry: false,
-    // An ambient focus refetch mid-edit would hand back a fresh `data`
-    // object and clobber unsaved edits via the sync effect below.
-    refetchOnWindowFocus: false,
+    // Read again each time the page opens and each time its window gets the
+    // focus back, so a change made elsewhere (another tab, the CLI, Slack) is
+    // shown. The sync effect below keeps the fields being edited.
+    staleTime: 0,
   })
   // The Slack card under Settings → Connections exists only while that gallery is on.
   const connectionsUi = useConnectionsUiEnabled()
   const conductorModeOffered = useCrewMode()
 
-  const [draft, setDraft] = useState<Draft | null>(null)
+  const [form, setForm] = useState<Form | null>(null)
   const [botToken, setBotToken] = useState('')
   const [appToken, setAppToken] = useState('')
   const [botClear, setBotClear] = useState(false)
@@ -304,6 +395,9 @@ export function SlackPanel() {
   const secretsRef = useRef({ botToken, appToken })
   useEffect(() => { secretsRef.current = { botToken, appToken } }, [botToken, appToken])
   const [saved, setSaved] = useState(false)
+  // The PUT key of the switch whose flip was stored last (`show_thinking`,
+  // `conductor_mode`, …): that switch shows "Saved." beside its label.
+  const [savedSwitch, setSavedSwitch] = useState<string | null>(null)
   const [restartHint, setRestartHint] = useState(false)
   // Sticky until a reconnect succeeds: a later config-only save must not hide
   // that earlier saved credentials are still not live.
@@ -332,8 +426,12 @@ export function SlackPanel() {
   // starts, not after that refetch failed (React Query keeps the old data),
   // and not when the switches it was rendered for differ from the saved ones.
   const savedSwitches = SLACK_CODE_SWITCHES.filter(k => !!data?.[k]).sort().join(',')
+  // Nor while a switch flipped here is still on its way to the gateway: the
+  // YAML on hand was rendered for the switches as they were before the flip.
+  const shownSwitches = form ? SLACK_CODE_SWITCHES.filter(k => form.draft.code.switches[k]).sort().join(',') : savedSwitches
   const manifestFeatures = manifestQ.data?.features
   const manifestMatchesSaved = manifestQ.isSuccess && !manifestQ.isFetching && !manifestQ.isError
+    && shownSwitches === savedSwitches
     && (manifestFeatures === undefined || [...manifestFeatures].sort().join(',') === savedSwitches)
   // Every way out of this page (Copy, Create, the update panel) exports only this.
   const currentManifest = manifestMatchesSaved ? manifestQ.data : undefined
@@ -365,40 +463,42 @@ export function SlackPanel() {
   // through the last step (which comes after the connection) until Close.
   const [wizardOpen, setWizardOpen] = useState(false)
 
-  // Sync the local draft when server config first arrives. Only the initial
-  // load seeds it: a background refetch or a save's invalidation must not
-  // discard in-progress edits (including a just-pasted token).
-  const syncArmed = useRef(true)
-  // What the Slack Code draft was seeded from on load, then what each save
-  // sent. The save sends only the fields that differ from THIS snapshot, not
-  // from the latest refetch: a background refetch that picks up a CLI edit
-  // leaves the draft as it was, so comparing against the refreshed data would
-  // send the stale draft value and undo it.
-  const codeBaseline = useRef<SlackCodeDraft | null>(null)
-  // The owner ID the draft was seeded from (then the one a save sent), for the
-  // same reason: the save sends the owner only when the field was edited, so a
-  // save that lands while "Claim in Slack" confirms cannot write the old value back.
-  const ownerBaseline = useRef('')
-  // The tracked channels the draft was seeded from, then the list each save
-  // sent: the save sends only what was added and removed here, so a channel
-  // added in Slack (/kirocrew channels) since this page loaded is not removed
-  // by a save of the older list.
-  const trackingBaseline = useRef<string[]>([])
+  // Each read of the gateway's config goes into the form: a field without an
+  // edit shows what the gateway uses now, and a field being edited keeps the
+  // edit and the value it was edited from. A save sends only what differs from
+  // that value, so a refetch that picks up a change made elsewhere (the CLI, a
+  // channel added in Slack with /kirocrew channels, "Claim in Slack") is shown,
+  // and a later save of another field cannot write the older value back.
+  // `dataUpdatedAt` too: a read that answers the same content keeps `data` as
+  // it was, and still has to take back a switch whose save changed nothing in
+  // force (a key config.local.json decides).
   useEffect(() => {
-    if (data && syncArmed.current) {
-      syncArmed.current = false
-      const seeded = draftFrom(data)
-      codeBaseline.current = seeded.code
-      ownerBaseline.current = seeded.owner_id.trim()
-      trackingBaseline.current = seeded.tracking_channels
-      setDraft(seeded)
-      setBotToken(''); setAppToken(''); setBotClear(false); setAppClear(false)
-    }
-  }, [data])
+    if (data) setForm(f => formFrom(data, f))
+  }, [data, dataUpdatedAt])
 
+  // One save at a time, in click order: a switch flipped twice ends on the
+  // second value, whichever request the gateway answers first.
+  const saveChain = useRef<Promise<unknown>>(Promise.resolve())
+  // The switch flips still on their way to the gateway, in click order.
+  const flipsInFlight = useRef<Flip[]>([])
+  const settle = (sent: Flip, stored: boolean, flip: boolean) => {
+    flipsInFlight.current = flipsInFlight.current.filter(p => p !== sent)
+    const inFlight = flipsInFlight.current
+    setForm(f => f && formAfterSave(f, sent, stored, flip, inFlight))
+  }
   const saveMut = useMutation({
-    mutationFn: ({ body }: { body: Partial<SlackConfigSave>; code: SlackCodeDraft; tracking: string[] }) => api.saveSlackConfig(body),
-    onError: (e: unknown) => {
+    // `sent`: the draft fields this save stores. `flip`: a switch saving itself,
+    // whose change is taken back when the save fails.
+    mutationFn: ({ body }: { body: Partial<SlackConfigSave>; sent: Flip; flip: boolean }) => {
+      const run = saveChain.current.then(() => api.saveSlackConfig(body))
+      saveChain.current = run.catch(() => undefined)
+      return run
+    },
+    onError: (e: unknown, { sent, flip }) => {
+      // A switch that did not save goes back: it must not read as applied. A
+      // failed Save keeps its fields as typed, marked "Not saved yet", to
+      // correct and retry.
+      settle(sent, false, flip)
       // The API client throws with the raw response body; extract the
       // server's error field (e.g. "bot_token rejected by Slack
       // (invalid_auth)") for clean display.
@@ -414,10 +514,24 @@ export function SlackPanel() {
       // still in the form, and a notice that erases itself after a few seconds
       // leaves a quiet form that reads as saved.
       setError(msg)
+      // A request can fail after the gateway stored it (the answer was lost):
+      // only a fresh read says which value is in force.
+      qc.invalidateQueries({ queryKey: ['slack-config'] })
     },
-    onSuccess: (res, { body: vars, code, tracking }) => {
-      setSaved(true)
-      setRestartHint(!!res.restart_required)
+    onSuccess: (res, { body: vars, sent, flip }) => {
+      if (flip) {
+        // A flip's body names its own switch first. Its "Saved." sits at that
+        // switch; the save bar's pill and hints describe a Save-button save.
+        const key = Object.keys(vars)[0] ?? null
+        setSavedSwitch(key)
+        setTimeout(() => setSavedSwitch(k => (k === key ? null : k)), 6000)
+      } else {
+        setSaved(true)
+        setRestartHint(!!res.restart_required)
+        setVerifyWarning(res.verify_warning || '')
+        setTokensVerified(!!(vars.bot_token || vars.app_token) && !res.verify_warning)
+        setTimeout(() => setSaved(false), 6000)
+      }
       if (res.reconnect_required) {
         credSaves.current += 1
         setReconnectHint(true)
@@ -428,15 +542,11 @@ export function SlackPanel() {
         // Reconnect refuse: an earlier save's Reconnect offer is retired.
         setReconnectHint(false)
       }
-      setVerifyWarning(res.verify_warning || '')
-      setTokensVerified(!!(vars.bot_token || vars.app_token) && !res.verify_warning)
-      codeBaseline.current = code
-      trackingBaseline.current = tracking
-      if (vars.owner_id !== undefined) ownerBaseline.current = vars.owner_id
-      // Not re-arming the draft sync: the server took the values we sent, and
-      // a reseed would overwrite any field edited while the save was in
-      // flight. Only the tokens just sent are cleared, and only while the
-      // field still holds what was sent.
+      // What was sent is saved now. A field edited while the save was in flight
+      // still differs from it, so it stays an edit; the refetch below then
+      // brings every other field to what the gateway stored. Only the tokens
+      // just sent are cleared, and only while the field still holds what was sent.
+      settle(sent, true, flip)
       const s = secretsRef.current
       const nextBot = vars.bot_token && s.botToken.trim() === vars.bot_token ? '' : s.botToken
       const nextApp = vars.app_token && s.appToken.trim() === vars.app_token ? '' : s.appToken
@@ -448,12 +558,6 @@ export function SlackPanel() {
       // typed since; a pending removal survives (`cleared` is held here).
       if (!nextBot) setBotKey(k => k + 1)
       if (!nextApp) setAppKey(k => k + 1)
-      // A blank folder name was saved as the channel's own name: show that,
-      // unless the field was cleared after a named folder was sent.
-      setDraft(d => (d && d.session_folder_on && !d.session_folder.trim() && vars.session_folder === CHANNEL_NAME
-        ? { ...d, session_folder: vars.session_folder }
-        : d))
-      setTimeout(() => setSaved(false), 6000)
       qc.invalidateQueries({ queryKey: ['slack-config'] })
       // The manifest renders for the saved Slack Code switches, so a save can
       // change it and what the installed app is compared against.
@@ -495,51 +599,85 @@ export function SlackPanel() {
     onError: (e: unknown) => setReconnectOutcome({ connected: false, message: reconnectRefusal(e) }),
   })
 
+  // The Save button stores the fields a person types or picks, and only the ones
+  // that differ from what is saved: a field nobody touched is never written.
   const handleSave = useCallback(() => {
-    if (!draft) return
+    if (!form) return
+    const { draft, base } = form
+    const changed = unsavedFields(form)
     setError('')
-    const owner = draft.owner_id.trim()
-    const trackAdd = draft.tracking_channels.filter(c => !trackingBaseline.current.includes(c))
-    const trackRemove = trackingBaseline.current.filter(c => !draft.tracking_channels.includes(c))
-    const base = codeBaseline.current ?? draft.code
-    // config.local.json sets "Always use conductor mode", or may: never send it.
-    const conductorLocked = (data?.conductor_mode_overlay_state ?? 'absent') !== 'absent'
-    // The same for helper agents, read from the latest config like the card's lock.
-    const dispatchLocked = data?.code_channel_dispatch_overlay === true
+    const trackAdd = draft.tracking_channels.filter(c => !base.tracking_channels.includes(c))
+    const trackRemove = base.tracking_channels.filter(c => !draft.tracking_channels.includes(c))
     const payload: Partial<SlackConfigSave> = {
-      ...(owner !== ownerBaseline.current ? { owner_id: owner } : {}),
-      command: draft.command.trim(),
-      allowed_enterprise_ids: draft.allowed_enterprise_ids,
+      ...(changed.owner_id ? { owner_id: draft.owner_id.trim() } : {}),
+      ...(changed.command ? { command: draft.command.trim() } : {}),
+      ...(changed.allowed_enterprise_ids ? { allowed_enterprise_ids: draft.allowed_enterprise_ids } : {}),
       ...(trackAdd.length ? { tracking_channels_add: trackAdd } : {}),
       ...(trackRemove.length ? { tracking_channels_remove: trackRemove } : {}),
-      reactions_enabled: draft.reactions_enabled,
-      show_thinking: draft.show_thinking,
-      // Off sends "" (the field's off-state); on with a blank name falls back
-      // to "Slack", which is what the toggle's description promises.
-      session_folder: draft.session_folder_on ? (draft.session_folder.trim() || CHANNEL_NAME) : '',
-      auto_link_sessions: draft.auto_link_sessions,
-      show_in_session_list: draft.show_in_session_list,
-      ...slackCodePayload(draft.code, base, conductorLocked, dispatchLocked),
+      // A blank name falls back to "Slack", which is what the toggle's description promises.
+      ...(changed.session_folder ? { session_folder: draft.session_folder.trim() || CHANNEL_NAME } : {}),
+      ...(changed.code_defaults ? slackCodePayload(draft.code, base.code) : {}),
     }
     if (botClear) payload.bot_token_clear = true
     else if (botToken.trim()) payload.bot_token = botToken.trim()
     if (appClear) payload.app_token_clear = true
     else if (appToken.trim()) payload.app_token = appToken.trim()
-    // What the save stores: a locked switch the payload leaves out keeps its saved value.
-    const code = {
-      ...draft.code,
-      conductorMode: conductorLocked ? base.conductorMode : draft.code.conductorMode,
-      conductorCodeOnly: conductorLocked ? base.conductorCodeOnly : draft.code.conductorCodeOnly,
-      dispatch: dispatchLocked ? base.dispatch : draft.code.dispatch,
-    }
-    saveMut.mutate({ body: payload, code, tracking: draft.tracking_channels })
-  }, [draft, botToken, appToken, botClear, appClear, saveMut, data?.conductor_mode_overlay_state, data?.code_channel_dispatch_overlay])
+    const { folder, agent, model, effort, approval } = draft.code
+    const defaults = payload.code_channel_defaults ?? {}
+    saveMut.mutate({
+      body: payload,
+      // Only the fields this save stores: one it leaves out keeps the saved
+      // value a re-read or a claim gave it while the save was on its way.
+      sent: {
+        ...(changed.owner_id ? { owner_id: draft.owner_id } : {}),
+        ...(changed.command ? { command: draft.command } : {}),
+        ...(changed.allowed_enterprise_ids ? { allowed_enterprise_ids: draft.allowed_enterprise_ids } : {}),
+        ...(trackAdd.length || trackRemove.length ? { tracking_channels: draft.tracking_channels } : {}),
+        ...(changed.session_folder ? { session_folder: draft.session_folder } : {}),
+        ...(changed.code_defaults ? { code: {
+          ...('folder' in defaults ? { folder } : {}),
+          ...('agent' in defaults ? { agent } : {}),
+          ...('model' in defaults ? { model } : {}),
+          ...('reasoning_effort' in defaults ? { effort } : {}),
+          ...('approval_mode' in defaults ? { approval } : {}),
+        } } : {}),
+      },
+      flip: false,
+    })
+  }, [form, botToken, appToken, botClear, appClear, saveMut])
 
   if (isLoading) return <p className="text-[13px] text-muted p-4">{i18nT('pages.settings.slackPanel.loading_slack_config')}</p>
-  // Nothing to lose here: the form is not mounted in this branch.
-  if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running')} askAgent />
+  // Only while there is nothing to show: a later read that fails keeps the form
+  // (it holds typed fields) and says so in the header. Nothing to lose here:
+  // the form is not mounted in this branch.
+  if (!data || !form) return <ErrorNotice className="m-4" message={i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running')} askAgent />
 
-  const upd = (patch: Partial<Draft>) => setDraft(d => (d ? { ...d, ...patch } : d))
+  const { draft, base } = form
+  const upd = (patch: Partial<Draft>) => setForm(f => f && { ...f, draft: { ...f.draft, ...patch } })
+  // An on/off switch saves the moment it is flipped: *patch* is its change to
+  // the draft, *body* what the gateway stores for it. Only its own keys are
+  // sent, so a field typed but not saved stays as it is.
+  const flip = (patch: Flip, body: Partial<SlackConfigSave>) => {
+    setError('')
+    flipsInFlight.current = [...flipsInFlight.current, patch]
+    setForm(f => f && { ...f, draft: withPatch(f.draft, patch) })
+    saveMut.mutate({ body, sent: patch, flip: true })
+  }
+  // The folder switch: off stores "" (the field's off-state); on stores the name
+  // as saved, or "Slack" for a blank one, which is what its description
+  // promises. A name typed but not saved stays for the Save button.
+  const setFolderOn = (on: boolean) => flip(
+    { session_folder_on: on },
+    { session_folder: on ? (base.session_folder.trim() || CHANNEL_NAME) : '' },
+  )
+  // A field the wizard or "Claim in Slack" stored itself: shown and saved at once.
+  const stored = (patch: Partial<Draft>) => setForm(f => f && { draft: { ...f.draft, ...patch }, base: { ...f.base, ...patch } })
+  // "Saved." beside the switch named by its PUT key, while its flip just landed.
+  const savedAt = (key: string) => savedSwitch === key && <SlackSwitchSaved />
+  const unsaved = unsavedFields(form)
+  const botTokenUnsaved = botClear || !!botToken.trim()
+  const appTokenUnsaved = appClear || !!appToken.trim()
+  const anyUnsaved = botTokenUnsaved || appTokenUnsaved || Object.values(unsaved).some(Boolean)
   // `config.local.json` sets "Always use conductor mode", or may: a save here could
   // not change it. Pinned: the server's (overlay-applied) value, never a draft kept
   // from before the pin; unreadable: off, as every reader of the switch takes it.
@@ -547,8 +685,11 @@ export function SlackPanel() {
   const conductorValue = conductorOverlay === 'pinned'
     ? data.conductor_mode === true
     : conductorOverlay === 'unreadable' ? false : draft.code.conductorMode
-  // On through the earlier code-channel key only: covers new code channels, not threads.
-  const conductorCodeOnly = conductorOverlay === 'absent' && draft.code.conductorMode && draft.code.conductorCodeOnly
+  // The switch was never chosen and the earlier code-channel key is on: new code
+  // channels run in conductor mode, new threads do not. The row draws three
+  // choices (off, code channels only, threads and code channels) in place of the
+  // switch, with code channels only selected, until a choice is stored.
+  const conductorCodeOnly = conductorOverlay === 'absent' && !draft.code.conductorMode && conductorModeFromEarlierKey(data)
   // Where config.local.json lives, as the server names it (home shown as ~).
   const overlayPath = data.code_channel_dispatch_overlay_path || '~/.kiro/crew/config.local.json'
   const showWizard = wizardOpen
@@ -615,6 +756,9 @@ export function SlackPanel() {
               command, session folder) live in this panel's local state —
               navigating to the chat would discard them. */}
           <ErrorNotice message={startupError} className="mt-2" />
+          {/* The last read of the config failed: what is shown is the read before
+              it. No hand-off, for the same unsaved fields. */}
+          <ErrorNotice message={isError ? i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running') : ''} className="mt-2" />
           {reconnectOutcome?.connected && (
             <p className="text-[12px] text-ok mt-1 flex items-center gap-1.5">
               <Check size={12} className="flex-none" />
@@ -651,14 +795,10 @@ export function SlackPanel() {
           // The wizard stores tokens itself and reports the plain fields it
           // saved: the form takes only those, so a later form save cannot send
           // a stale owner or command back, and unsaved edits elsewhere stay.
-          onSaved={saved => {
-            if (saved.owner_id !== undefined) ownerBaseline.current = saved.owner_id
-            setDraft(d => (d ? { ...d, ...saved } : d))
-          }}
+          onSaved={stored}
           renderOwnerClaim={onClaimed => (
             <SlackOwnerClaim config={data} onOwnerChange={id => {
-              ownerBaseline.current = id
-              upd({ owner_id: id })
+              stored({ owner_id: id })
               onClaimed(id)
             }} />
           )}
@@ -730,6 +870,7 @@ export function SlackPanel() {
             onClearedChange={setBotClear}
             setupLink={{ href: SETUP_GUIDE, label: i18nT('pages.settings.slackPanel.where_to_find_the_bot_token') }}
           />
+          {botTokenUnsaved && <SlackUnsavedMark />}
           <SecretField
             key={`app-${appKey}`}
             label={i18nT('pages.settings.slackPanel.slack_app_token')}
@@ -747,27 +888,29 @@ export function SlackPanel() {
             onClearedChange={setAppClear}
             setupLink={{ href: SETUP_GUIDE, label: i18nT('pages.settings.slackPanel.where_to_find_the_app_token') }}
           />
+          {appTokenUnsaved && <SlackUnsavedMark />}
         </SettingsCard>
       </SettingsSection>
 
       {/* ── Slack Code: switches, code-channel defaults, manifest update ──
           Right below the tokens, above the rest of the configuration: turning
           a switch on is followed by updating the Slack app, and both happen
-          in this one card, with the page's own save inside it. */}
+          in this one card. */}
       <SlackCodeSection
         data={data}
         draft={draft.code}
-        onChange={patch => setDraft(d => (d ? { ...d, code: { ...d.code, ...patch } } : d))}
+        saved={base.code}
+        onChange={patch => setForm(f => f && { ...f, draft: { ...f.draft, code: { ...f.draft.code, ...patch } } })}
+        onFlip={(patch, body) => flip({ code: patch }, body)}
+        savedSwitch={savedSwitch}
         readOnly={ro}
         manifestText={currentManifest?.manifest}
-        onSave={handleSave}
-        saving={saveMut.isPending}
       />
 
       {/* ── Identity & access ── */}
       <SettingsSection title={i18nT('pages.settings.slackPanel.identity_access')}>
         <SettingsCard index={3}>
-          <SlackOwnerClaim config={data} onOwnerChange={id => { ownerBaseline.current = id; upd({ owner_id: id }) }} />
+          <SlackOwnerClaim config={data} onOwnerChange={id => stored({ owner_id: id })} />
           <SettingsInput
             label={i18nT('pages.settings.slackPanel.owner_slack_member_id')}
             description={i18nT('pages.settings.slackPanel.the_one_member_who_can_always_interact_with_the')}
@@ -775,6 +918,7 @@ export function SlackPanel() {
             onChange={v => upd({ owner_id: v })}
             placeholder={i18nT('pages.settings.slackPanel.u0123abc456')}
             disabled={ro}
+            after={unsaved.owner_id && <SlackUnsavedMark />}
           />
           <TagListEditor
             label={i18nT('pages.settings.slackPanel.allowed_enterprise_orgs')}
@@ -784,6 +928,7 @@ export function SlackPanel() {
             onChange={v => upd({ allowed_enterprise_ids: v })}
             validate={v => /^[ET][A-Z0-9]+$/.test(v)}
             readOnly={ro}
+            after={unsaved.allowed_enterprise_ids && <SlackUnsavedMark />}
           />
           {/* Where the agent may post, react, pin and read. The refusal for an
               untracked channel names this row (slack/tracked_channels.py), so
@@ -797,6 +942,7 @@ export function SlackPanel() {
             onChange={v => upd({ tracking_channels: v })}
             validate={v => /^[CG][A-Z0-9]{2,}$/.test(v)}
             readOnly={ro}
+            after={unsaved.tracking_channels && <SlackUnsavedMark />}
           />
           {/* Off by default: lets the people listed here drive this Crew as the
               owner. Applies on its own, outside the Save below. Its own row of the
@@ -816,6 +962,7 @@ export function SlackPanel() {
             onChange={v => upd({ command: v })}
             placeholder={i18nT('pages.settings.slackPanel.kirocrew')}
             disabled={ro}
+            after={unsaved.command && <SlackUnsavedMark />}
           />
           {/* The one slack.* field that cannot hot-apply: the slash command is
               registered in the Slack app manifest. The badge answers from the
@@ -823,36 +970,59 @@ export function SlackPanel() {
           <div className="-mt-1 pb-1"><SchemaRestartBadge configKey="slack.command" /></div>
           <SettingsToggle
             label={i18nT('pages.settings.slackPanel.phase_reactions')}
+            labelBadge={savedAt('reactions_enabled')}
             hint={i18nT('pages.settings.slackPanel.show_phase_aware_emoji_reactions_queued_thinking')}
             checked={draft.reactions_enabled}
-            onChange={v => upd({ reactions_enabled: v })}
+            onChange={v => flip({ reactions_enabled: v }, { reactions_enabled: v })}
             disabled={ro}
           />
           <SettingsToggle
             label={i18nT('pages.settings.slackPanel.show_thinking')}
+            labelBadge={savedAt('show_thinking')}
             hint={i18nT('pages.settings.slackPanel.post_the_model_s_reasoning_as_a_thread_reply_dis')}
             checked={draft.show_thinking}
-            onChange={v => upd({ show_thinking: v })}
+            onChange={v => flip({ show_thinking: v }, { show_thinking: v })}
             disabled={ro}
           />
           {/* "Always use conductor mode": a new thread opens as a Conductor thread
               and a new code channel runs in conductor mode. Drawn only where
               conductor mode is offered (every build but LTS; the server reads the
-              same edition lock). */}
+              same edition lock). While the switch was never chosen and the
+              earlier code-channel key is on, the setting is half on (code
+              channels only), so the row offers its three states instead; picking
+              off or threads and code channels stores false or true, and the row
+              draws the switch from then on. */}
           {conductorModeOffered && (
-            <div className="border-t border-border mt-3 pt-3" data-testid="slack-conductor-mode">
-              <SettingsToggle
-                label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
-                description={conductorCodeOnly
-                  ? i18nT('pages.settings.slackPanel.slackCode.conductor_mode_code_only')
-                  : i18nT('pages.settings.slackPanel.slackCode.conductor_mode_desc', { agent: data.code_channel_conductor_agent ?? '' })}
-                hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
-                checked={conductorValue}
-                // Off is one step; on always covers threads too.
-                onChange={v => setDraft(d => (d ? { ...d, code: { ...d.code, conductorMode: v, conductorCodeOnly: false } } : d))}
-                disabled={ro || conductorOverlay !== 'absent'}
-                configKey="slack.conductor_mode"
-              />
+            <div className="border-t border-border mt-3 pt-3" data-testid="slack-conductor-mode" data-state={conductorCodeOnly ? 'code-only' : undefined}>
+              {conductorCodeOnly ? (
+                <ConductorModeChoices
+                  label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
+                  description={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_choices_desc', { agent: data.code_channel_conductor_agent ?? '' })}
+                  hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
+                  value="code"
+                  options={[
+                    { value: 'off', label: i18nT('pages.settings.slackPanel.slackCode.conductor_mode_off') },
+                    { value: 'code', label: i18nT('pages.settings.slackPanel.slackCode.conductor_mode_code_only') },
+                    { value: 'all', label: i18nT('pages.settings.slackPanel.slackCode.conductor_mode_everywhere') },
+                  ]}
+                  // "code" is the state already; "all" stores true and "off" stores false.
+                  onChange={v => { if (v !== 'code') flip({ code: { conductorMode: v === 'all' } }, { conductor_mode: v === 'all' }) }}
+                  disabled={ro}
+                  configKey="slack.conductor_mode"
+                />
+              ) : (
+                <SettingsToggle
+                  label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
+                  labelBadge={savedAt('conductor_mode')}
+                  description={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_desc', { agent: data.code_channel_conductor_agent ?? '' })}
+                  hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
+                  checked={conductorValue}
+                  // An off is stored as false, which wins over the earlier code-channel key too.
+                  onChange={v => flip({ code: { conductorMode: v } }, { conductor_mode: v })}
+                  disabled={ro || conductorOverlay !== 'absent'}
+                  configKey="slack.conductor_mode"
+                />
+              )}
               {/* No hand-off: the switch sits beside the unsaved Slack draft. */}
               {conductorOverlay === 'unreadable' && (
                 <div className="mt-1" data-testid="slack-conductor-mode-overlay" data-state="unreadable">
@@ -867,21 +1037,6 @@ export function SlackPanel() {
                     : i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_off', { path: overlayPath })}</span>
                 </div>
               )}
-              {/* On through the earlier code-channel key alone: new code channels
-                  run in conductor mode and new threads do not. One click widens
-                  it to threads; the switch turns it off. */}
-              {conductorCodeOnly && (
-                <div className="mt-1" data-testid="slack-conductor-mode-earlier-key">
-                  <button
-                    type="button"
-                    className="text-[12px] text-accent hover:underline bg-transparent border-none p-0 cursor-pointer text-left disabled:opacity-50 disabled:cursor-default disabled:no-underline"
-                    disabled={ro}
-                    onClick={() => setDraft(d => (d ? { ...d, code: { ...d.code, conductorCodeOnly: false } } : d))}
-                  >
-                    {i18nT('pages.settings.slackPanel.slackCode.conductor_mode_cover_threads')}
-                  </button>
-                </div>
-              )}
             </div>
           )}
           {/* Optional auto-connect of every new dashboard session, always into
@@ -890,10 +1045,11 @@ export function SlackPanel() {
           <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.auto_link_sessions')}
+              labelBadge={savedAt('auto_link_sessions')}
               description={i18nT('pages.settings.slackPanel.auto_link_sessions_desc_summary')}
               hint={i18nT('pages.settings.slackPanel.auto_link_sessions_desc')}
               checked={draft.auto_link_sessions}
-              onChange={v => upd({ auto_link_sessions: v })}
+              onChange={v => flip({ auto_link_sessions: v }, { auto_link_sessions: v })}
               disabled={ro}
               configKey="slack.auto_link_sessions"
             />
@@ -904,10 +1060,11 @@ export function SlackPanel() {
           <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.show_in_session_list')}
+              labelBadge={savedAt('show_in_session_list')}
               description={i18nT('pages.settings.slackPanel.show_in_session_list_desc_summary')}
               hint={i18nT('pages.settings.slackPanel.show_in_session_list_desc')}
               checked={draft.show_in_session_list}
-              onChange={v => upd({ show_in_session_list: v })}
+              onChange={v => flip({ show_in_session_list: v }, { show_in_session_list: v })}
               disabled={ro}
               configKey="slack.show_in_session_list"
             />
@@ -918,9 +1075,10 @@ export function SlackPanel() {
           <div className="border-t border-border mt-3 pt-3">
             <SettingsToggle
               label={i18nT('pages.settings.slackPanel.session_folder_custom')}
+              labelBadge={savedAt('session_folder')}
               hint={i18nT('pages.settings.slackPanel.session_folder_custom_desc')}
               checked={draft.session_folder_on}
-              onChange={v => upd({ session_folder_on: v })}
+              onChange={setFolderOn}
               disabled={ro}
             />
             {draft.session_folder_on && (
@@ -932,6 +1090,7 @@ export function SlackPanel() {
                   onChange={v => upd({ session_folder: v })}
                   placeholder={CHANNEL_NAME}
                   disabled={ro}
+                  after={unsaved.session_folder && <SlackUnsavedMark />}
                 />
               </div>
             )}
@@ -947,15 +1106,22 @@ export function SlackPanel() {
         </SettingsCard>
       </SettingsSection>
 
-      {/* ── Save (hidden on read-only remote sessions) ── */}
-      {!ro && <div className="flex flex-row-reverse flex-wrap items-center gap-3 mt-3 mb-4 max-w-[720px]">
-        <Btn primary onClick={handleSave} disabled={saveMut.isPending}>
+      {/* ── Save (hidden on read-only remote sessions) ──
+          Stuck to the bottom of the pane while it has something to say (a field
+          not saved yet, a save that just landed, a save that failed), so the
+          button and the outcome of a switch flipped far above stay in view. */}
+      {!ro && <div data-testid="slack-save-bar" className={`flex flex-row-reverse flex-wrap items-center gap-3 mt-3 mb-4 py-2 max-w-[720px] ${anyUnsaved || saved || error ? 'sticky bottom-0 z-10 border-t border-border bg-bg' : ''}`}>
+        {/* Lit and enabled only while a field waits for it: the switches save
+            themselves. Disabled too, so the state is not told by colour alone. */}
+        <Btn primary={anyUnsaved} onClick={handleSave} disabled={!anyUnsaved || saveMut.isPending}>
           {saveMut.isPending ? i18nT('pages.settings.slackPanel.saving') : i18nT('pages.settings.slackPanel.save_slack_settings')}
         </Btn>
+        {anyUnsaved && <SlackUnsavedMark />}
         {/* Beside the confirmation too: the header button may be scrolled off
             above the long form. */}
         {reconnectHint && reconnectBtn('slack-reconnect-save-row')}
-        {saved && (
+        {/* Never beside "Not saved yet": a field typed since waits for Save. */}
+        {saved && !anyUnsaved && (
           <span className="inline-flex items-center gap-1.5 text-[12px] text-ok">
             <Check size={14} /> {tokensVerified
               ? (reconnectHint ? i18nT('pages.settings.slackPanel.verified_saved_click_reconnect')
@@ -977,6 +1143,9 @@ export function SlackPanel() {
             the unsaved `draft` are exactly what a failed save did not store; the
             hand-off unmounts this panel and would lose them. */}
         <ErrorNotice message={error} variant="inline" />
+        {/* Last child, so the reversed row puts it furthest from the button:
+            tells which changes wait for Save and which store on a flip. */}
+        <span className="min-w-0 text-[12px] text-muted" data-testid="slack-save-how">{i18nT('pages.settings.slackPanel.switches_save_note')}</span>
       </div>}
     </div>
   )

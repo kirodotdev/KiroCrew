@@ -14,7 +14,7 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import memory_recall_filters as recall_filters
-from kiro_crew import memory_v2
+from kiro_crew import memory_usage, memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
@@ -195,6 +195,7 @@ def recall_once(
     from kiro_crew import memory_recall
     from kiro_crew.memory_recall import (
         bound_recall_payload,
+        context_line_head,
         recall_evidence,
         v2_operating_point,
     )
@@ -289,17 +290,17 @@ def recall_once(
         remaining = budget
         for row in rows:
             truncated = False
-            display_id = row["id"]
+            head = context_line_head(row, episodic=episodic)
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            line = f"[memory:{display_id}] {body}\n"
+            line = f"{head}{body}\n"
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
                 # locatable snippet when its full text alone exceeds this
                 # section's share rather than silently dropping the row.
-                framing = len(f"[memory:{display_id}] \n")
+                framing = len(f"{head}\n")
                 available = remaining - framing
                 marker = "… [truncated]"
                 if available < 32 or available <= len(marker):
@@ -309,7 +310,7 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                line = f"[memory:{display_id}] {body}\n"
+                line = f"{head}{body}\n"
                 truncated = True
             evidence = recall_evidence(row, body, episodic=episodic)
             if truncated:
@@ -323,13 +324,16 @@ def recall_once(
     # Recall is the only way a private store's or a non-default workspace's
     # lessons reach the model, so they stay in the payload.
     lessons_share = cap // 3
-    lessons = (
-        ""
-        if filters is not None and not filters.wants("lesson")
-        else store.get_lessons_context(
-            query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+    # The lesson block notes its rows when it renders; they count only if the
+    # bounded payload below still carries the block.
+    with memory_usage.collect() as lesson_uses:
+        lessons = (
+            ""
+            if filters is not None and not filters.wants("lesson")
+            else store.get_lessons_context(
+                query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+            )
         )
-    )
     # Over the share means the one top-ranked lesson alone did not fit, so it
     # is shortened behind an in-text marker rather than dropped: an empty block
     # reads the same as "no lesson matched", exactly when the best match is the
@@ -365,10 +369,19 @@ def recall_once(
             "policy_revision": store.policy_revision,
             "lessons_context": lessons,
             "retrieval": retrieval(facts, episodes),
-            "lessons_count": store.count_lessons(),
+            # The total the lesson block's counts line uses, not every stored row.
+            "lessons_count": _lessons.count_session_lessons(store, project_dir),
         },
         context_cap=cap,
     )
     with store._db_lock:
         store._check_recall_query(query)
+    if store.algorithm_version == "v2":
+        # Noted only now: a space change above discards this answer for a retry,
+        # and only the rows the bounded payload returns were used.
+        evidence = result.get("retrieval") or {}
+        rows = [*(evidence.get("facts") or ()), *(evidence.get("episodes") or ())]
+        store._touch_last_accessed([row["id"] for row in rows if row.get("id")])
+        if result.get("lessons_context"):
+            memory_usage.replay(lesson_uses)
     return result

@@ -286,7 +286,7 @@ export default function MemoryFailuresCard({ refreshTrigger, onLessonSaved, onDi
             onChange={e => setDraft({ ...draft, text: e.target.value })}
           />
           <Btn primary disabled={!draft.text.trim() || draft.saving} onClick={() => { void save() }}>{i18nT('pages.overview.memoryFailuresCard.save_lesson')}</Btn>
-          <Btn disabled={draft.saving} onClick={() => { setDraft(null); setSaveError(null) }}>{i18nT('pages.overview.memoryTab.cancel')}</Btn>
+          <Btn disabled={draft.saving} onClick={() => { setDraft(null); setSaveError(null); setNote(null) }}>{i18nT('pages.overview.memoryTab.cancel')}</Btn>
         </div>
       )}
       </div>

@@ -266,8 +266,8 @@ describe('server-computed trust fields (issue #580)', () => {
 
 describe('gradientFor', () => {
   it('is deterministic per name and returns a css gradient', () => {
-    expect(gradientFor('code-review-sage')).toBe(gradientFor('code-review-sage'))
-    expect(gradientFor('code-review-sage')).toMatch(/^linear-gradient\(135deg, #[0-9a-f]{6}, #[0-9a-f]{6}\)$/)
+    expect(gradientFor('issue-radar')).toBe(gradientFor('issue-radar'))
+    expect(gradientFor('issue-radar')).toMatch(/^linear-gradient\(135deg, #[0-9a-f]{6}, #[0-9a-f]{6}\)$/)
   })
 })
 

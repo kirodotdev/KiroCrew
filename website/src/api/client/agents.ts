@@ -7,7 +7,7 @@
 
 import type { KiroCrewAgent } from '../../components/AgentSelector'
 import type { ProjectionsBlock } from '../../state/memberProjectionTypes'
-import type { PublicPrincipal } from '../../types'
+import type { ChatSlot, PublicPrincipal } from '../../types'
 import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
@@ -92,6 +92,9 @@ export interface MemberRosterRow {
    *  the newest event is not a stop, and absent again once a newer
    *  conversational row lands. */
   last_message_stopped?: boolean
+  /** The Bot is paused from its Profile card: its thread is a paused root
+   *  (the conductor mode pause record). Omitted (not `false`) otherwise. */
+  paused?: boolean
   /** The agent file this bot runs on is gone (its package was uninstalled, or
    *  the file was deleted), so its chats and schedules fail until the file is
    *  back. The row is kept, because the bot still holds its memory and chats;
@@ -146,6 +149,11 @@ export interface MemberRosterRow {
    *  Sessions list while `dashboard.show_bot_sessions_in_list` is off (which lists
    *  every Bot's). Off by default; absent reads as off. */
   show_sessions_in_list?: boolean
+  /** Whether the config saves a member id for this row; a legacy built-in binding has none. */
+  has_member_id?: boolean
+  /** The prompts the Bot's empty chat offers as buttons: up to four lines of at most
+   *  120 characters, already checked by the gateway. Absent on an older gateway. */
+  starters?: string[]
   /** The person created this crewmate (the Crewmates page's create, or an
    *  approved `crewmate.create` / `crewmate.import` card): `source` is
    *  `kirocrew` AND the record carries a member id. Never true for the reserved
@@ -196,6 +204,8 @@ export interface AgentResolvedModel {
   agent: string
   kiro_agent: string
   pinned: boolean
+  /** `model` is the agent's own: its crew pin, its template setting or its template file's `model`. */
+  agent_model?: boolean
   reasoning_effort: string
   effort_pinned: boolean
   /** The stored pin in the config spelling (`kiro`, `kas`, ...); `''` inherits. */
@@ -327,6 +337,37 @@ export interface MemberGoals {
   }
 }
 
+/** The periods the Usage card offers, in days (1 is today). */
+export type UsagePeriod = 1 | 7 | 30
+
+/** What the Bot's chat and the sessions doing its tasks used over a period. A
+ *  `null` figure was not reported by any harness that ran; `partial` means some
+ *  worker sessions may be missing, so each figure is a lower bound. `last_used`
+ *  is the newest counted row's time (UTC ISO), `null` when none counts. */
+export type MemberUsage =
+  | {
+    status: 'reported'
+    partial: boolean
+    credits: number | null
+    cost: number | null
+    model_calls: number | null
+    input_tokens: number | null
+    output_tokens: number | null
+    last_used: string | null
+    /** What each model the counted rows name used, credit models first; `''` is a
+     *  blank model, and a `null` figure is Not reported, as in the totals. */
+    models: { model: string; credits: number | null; cost: number | null }[]
+  }
+  | { status: 'pending' }
+
+/** GET /api/members/{slug}/usage: `usage` is `null` when there is nothing to show. */
+export interface MemberUsageAnswer {
+  slug: string
+  member: string
+  days: UsagePeriod
+  usage: MemberUsage | null
+}
+
 export interface CrewTeam {
   id: string
   name: string
@@ -436,10 +477,13 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       }).then(j),
     /** The model a new session on this Kiro Crew agent would run on. Empty
      *  `agent` resolves the configured default agent; `app` adds the owning
-     *  app's own model setting. */
-    agentResolvedModel: (agent: string, app?: string) =>
+     *  app's own model setting. `kind` is the namespace a chat was stamped in
+     *  (its `agent_kind`), so a template chat named like a Bot is answered for
+     *  the template; omitted, a Bot's name resolves to the Bot. */
+    agentResolvedModel: (agent: string, app?: string, kind?: ChatSlot['agent_kind']) =>
       fetch('/api/agents/resolved-model?agent=' + encodeURIComponent(agent)
-        + (app ? '&app=' + encodeURIComponent(app) : '')).then(j) as Promise<AgentResolvedModel>,
+        + (app ? '&app=' + encodeURIComponent(app) : '')
+        + (kind ? '&kind=' + encodeURIComponent(kind) : '')).then(j) as Promise<AgentResolvedModel>,
     /** Execution choices for a chat: configured members AND installed shared
      *  templates, each row tagged with its `selection_kind`. Read-only -- unlike
      *  the sync route it enrols nothing and allocates no member memory, so
@@ -643,6 +687,14 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         } | null
         truncated: boolean
       }>,
+    // A Bot's own Soul (the editor's Soul section). Owner-only read and write;
+    // `member` is the exact Bot name (slugs are lossy). An empty `soul` clears it.
+    memberSoul: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/soul?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
+    saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     memberGoals: (() => {
@@ -665,6 +717,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           post(base(slug) + '/key-results/' + encodeURIComponent(id) + '/restore', { member }).then(j) as Promise<MemberGoals>,
         setSchedules: (slug: string, member: string, changes: Partial<GoalSchedules>) =>
           put(base(slug) + '/schedules', { member, ...changes }).then(j) as Promise<MemberGoals>,
+        /** The Usage section's period sums (a read beside the goals GET, not under it). */
+        usage: (slug: string, member: string, days: UsagePeriod) =>
+          fetch('/api/members/' + encodeURIComponent(slug) + '/usage' + q(member) + '&days=' + days).then(j) as Promise<MemberUsageAnswer>,
       }
     })(),
     // Crewmate teams: a name plus an ordered member list, stored by the gateway

@@ -395,8 +395,10 @@ async def test_a_word_only_the_rotated_archive_holds_finds_its_message(tmp_path,
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "tamarind is the word only the first message holds")
     for i in range(20):
-        log.append("alpha", "user", f"filler message number {i:02d} with enough text to rotate")
-    log.append("alpha", "user", "jackfruit sits in the newest message")
+        await asyncio.to_thread(
+            log.append, "alpha", "user", f"filler message number {i:02d} with enough text to rotate"
+        )
+    await asyncio.to_thread(log.append, "alpha", "user", "jackfruit sits in the newest message")
     assert list((tmp_path / "archive").glob("alpha__*.jsonl")), "fixture must rotate"
     assert all("tamarind" not in m.get("content", "") for m in log.read_messages("alpha"))
 

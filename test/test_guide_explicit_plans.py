@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from ui_index_planted_app import PLANTED_APP, plant_packaged_app
 
 from kiro_crew.guide_catalog import ui_show_plans
 from kiro_crew.mcp_guide import _find_ui_next
@@ -54,13 +55,20 @@ def test_pairing_a_phone_points_at_the_rail_button_and_names_its_blocker() -> No
             None,
         ),
         ("怎么扫码连接设备？", "shell.connect-phone", None),
-        ("怎么卸载 Mochi 这个应用？", "apps.library.tile-uninstall", "Mochi"),
-        ("How do I uninstall the Mochi app?", "apps.library.tile-uninstall", "Mochi"),
+        ("怎么卸载 {app} 这个应用？", "apps.library.tile-uninstall", PLANTED_APP),
+        ("How do I uninstall the {app} app?", "apps.library.tile-uninstall", PLANTED_APP),
     ],
 )
 def test_the_question_gets_the_planned_guide(
-    question: str, location_id: str, named: str | None
+    question: str,
+    location_id: str,
+    named: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
+    if named is not None:
+        # The app is planted, so the case does not depend on which built-ins ship.
+        question = question.format(app=plant_packaged_app(monkeypatch, tmp_path))
     d = find_ui(question)
     assert d.get("status") == "ok", d
     top = d["results"][0]

@@ -248,7 +248,9 @@ async def _apply_model(
     per-backend canonical translation can mangle it.
 
     The preference is stored so the NEXT session gets it even with nothing live
-    (common right after ``/new``). A live session switches in place via
+    (common right after ``/new``). A resumed conversation stores none, because
+    its next start passes no model, so a pick that cannot switch it live is
+    answered as not applied. A live session switches in place via
     ``session/set_model``, under the semaphore so the JSON-RPC cannot interleave
     with a turn on the same stdio channel.
 
@@ -271,6 +273,10 @@ async def _apply_model(
         f"✅ Model set to {label} — this conversation keeps its current "
         f"model; the switch applies to your next one (/new)."
     )
+    not_changed = (
+        f"⚠️ Couldn't switch this conversation to {label} — the resumed "
+        f"session was not changed."
+    )
     # Auto has no ACP id meaning "let the backend choose", so it can only be
     # recorded; the next session start resolves it from config. Claiming a
     # live switch here would be a lie.
@@ -282,7 +288,7 @@ async def _apply_model(
             )
         return next_new if live else deferred
     if not live:
-        return deferred
+        return deferred if store_route_preference else not_changed
     if not await self.sessions.try_acquire(target_key):
         # The acquire's Kiro account check retires a session that holds another
         # account, and then nothing is live: the next message starts a fresh one,
@@ -292,11 +298,11 @@ async def _apply_model(
         # retires it. A resumed session stores none and restarts on its own
         # model, so for it the pick changes nothing.
         if not self.sessions.has_session(target_key) or self.sessions.is_retiring(target_key):
-            if store_route_preference:
-                return deferred
+            return deferred if store_route_preference else not_changed
+        if not store_route_preference:
             return (
-                f"⚠️ Couldn't switch this conversation to {label} — the resumed "
-                f"session was not changed."
+                f"⚠️ Couldn't switch this conversation to {label} while a reply is "
+                f"still running — the resumed session was not changed."
             )
         return (
             f"✅ Model set to {label}, but a reply is still running — this "
@@ -307,7 +313,7 @@ async def _apply_model(
         provider = self.sessions.get_provider(target_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
         if set_model is None:
-            return next_new
+            return next_new if store_route_preference else not_changed
         await set_model(model_id)
     except Exception as exc:
         logger.warning(

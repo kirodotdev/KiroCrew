@@ -190,6 +190,103 @@ def _read_audio_bytes(audio_path: str) -> bytes:
         return bounded_read(audio_file, _TRANSCRIBE_MAX_BYTES + 1)
 
 
+# ---------------------------------------------------------------------------
+# The forward proxy (both streaming paths)
+# ---------------------------------------------------------------------------
+
+
+def _streaming_endpoint(region: str) -> str:
+    """The URL the SDK's default endpoint resolver dials for *region*."""
+    suffix = "amazonaws.com.cn" if region.startswith("cn") else "amazonaws.com"
+    return f"https://transcribestreaming.{region}.{suffix}"
+
+
+def _proxy_target(proxy: str | None) -> Any:
+    """*proxy* as a ``urlsplit`` result the streaming client can tunnel through, or None.
+
+    A bare ``host:port`` reads as ``http://host:port``, as httpx reads it. Only an
+    ``http`` or ``https`` proxy can carry the HTTP/2 stream; any other scheme (a
+    SOCKS proxy) or an unparsable value leaves the client dialing directly.
+    """
+    from urllib.parse import urlsplit
+
+    if not proxy:
+        return None
+    if "://" not in proxy:
+        proxy = f"http://{proxy}"
+    try:
+        target = urlsplit(proxy)
+        target.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return None
+    if target.scheme not in ("http", "https") or not target.hostname:
+        return None
+    return target
+
+
+class _ProxiedConnection:
+    """Stands in for awscrt's ``HttpClientConnection`` on one SDK session manager.
+
+    The SDK opens every connection with ``HTTP_CONNECTION_CLS.new(...)`` and has no
+    proxy setting of its own, so this ``new`` makes the same call with the proxy
+    added: a CONNECT tunnel, Basic auth from the proxy URL's userinfo, and TLS to an
+    ``https://`` proxy verified with the session manager's own trust.
+    """
+
+    def __init__(self, target: Any, session_manager: Any) -> None:
+        self._target = target
+        self._session_manager = session_manager
+
+    def new(self, **kwargs: Any) -> Any:
+        from awscrt import http
+
+        return http.HttpClientConnection.new(**kwargs, proxy_options=self._options(http))
+
+    def _options(self, http: Any) -> Any:
+        from urllib.parse import unquote
+
+        target = self._target
+        tls = None
+        if target.scheme == "https":
+            tls = self._session_manager._tls_ctx.new_connection_options()
+            tls.set_server_name(target.hostname)
+        auth: dict[str, Any] = {}
+        if target.username is not None:
+            auth = {
+                "auth_type": http.HttpProxyAuthenticationType.Basic,
+                "auth_username": unquote(target.username),
+                "auth_password": unquote(target.password or ""),
+            }
+        return http.HttpProxyOptions(
+            target.hostname,
+            target.port or (443 if target.scheme == "https" else 80),
+            tls_connection_options=tls,
+            connection_type=http.HttpProxyConnectionType.Tunneling,
+            **auth,
+        )
+
+
+async def _use_configured_proxy(client: Any, region: str) -> None:
+    """Open *client*'s connections through the configured forward proxy, if any.
+
+    The SDK's awscrt connection reads no proxy variable, so on a host that reaches
+    the internet only through ``HTTPS_PROXY`` every stream failed to connect. The
+    proxy is the one :func:`kiro_crew.http_proxy.resolve_proxy` picks for the
+    endpoint, so a host in ``NO_PROXY`` and an unset proxy still dial directly.
+    """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.http_proxy import resolve_proxy
+
+    target = _proxy_target(await asyncio.to_thread(resolve_proxy, _streaming_endpoint(region)))
+    if target is None:
+        return
+    session_manager = getattr(client, "_session_manager", None)
+    if session_manager is None:
+        logger.warning("This amazon-transcribe client cannot use the configured proxy")
+        return
+    session_manager.HTTP_CONNECTION_CLS = _ProxiedConnection(target, session_manager)
+
+
 async def _transcribe_aws(audio_path: str, stt_config) -> str | None:  # type: ignore[no-untyped-def]
     """Transcribe using AWS Transcribe Streaming API (ogg-opus)."""
     ext = _input_suffix(audio_path)
@@ -362,6 +459,7 @@ async def _transcribe_aws(audio_path: str, stt_config) -> str | None:  # type: i
             region=region,
             credential_resolver=credential_resolver,
         )
+        await _use_configured_proxy(client, region)
         stream = await client.start_stream_transcription(
             language_code=stt_config.effective_language_code,
             media_sample_rate_hz=_TRANSCRIBE_SAMPLE_RATE_HZ,

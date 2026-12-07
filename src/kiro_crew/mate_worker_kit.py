@@ -518,7 +518,7 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
         raise WorkerKitError("template_restrictions_uncarried", detail=", ".join(refused))
     if tkit["alias_folds"]:
         source = {**source, "toolsSettings": folded}
-    source, tkit["held_grants"] = _without_held_grants(source, spec, path.stem)
+    source, tkit["held_grants"] = _without_held_grants(source, spec, member)
     lost = uncarried_restrictions(source)
     if lost and body.get(WITHOUT_WRITE_FALLBACK) is True:
         # The owner chose to add the agent without the value its bot can't keep.
@@ -887,9 +887,9 @@ def preview(member: str, body: Any) -> dict[str, Any]:
     """
     from kiro_crew.mate_spec_policy import conditional_denies, unjudged_denies
 
-    path, spec, new_spec, template, tkit = _plan(member, body)
+    _path, spec, new_spec, template, tkit = _plan(member, body)
     base = _worker_base_or_none()
-    current = slot_directions(spec, base, path.stem)
+    current = slot_directions(spec, base, member)
     return {
         "member": member,
         "template": template,
@@ -968,7 +968,7 @@ def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool, dict[
                 regrants = sorted(_listed_refs(new_spec) - _listed_refs(spec))
             else:
                 regrants = [row["id"] for row in _approval_changes(spec, new_spec, base)]
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             policy_changed = _digest(policy_of(new_spec)) != _digest(policy_of(spec))
     try:
         from kiro_crew.sel import sel

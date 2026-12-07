@@ -157,6 +157,28 @@ class TestRegistryRefreshEndpoint:
         resp = await routes.handle_registry(_FakeRequest())  # type: ignore[arg-type]
         assert _body(resp)["catalogUnavailable"] is False
 
+    async def test_the_listing_says_when_the_operator_held_the_catalog_off(
+        self, _stubbed_lists, monkeypatch
+    ):
+        # A store held off the network chose its offline listing, so the page must
+        # not read it as a failed update check; an unreachable catalog still does.
+        monkeypatch.setattr(oc, "store_fetch_skipped", lambda: False)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (True, False)
+
+        monkeypatch.setattr(oc, "store_fetch_skipped", lambda: True)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (True, True)
+
+        async def _catalog():
+            return [{"name": "from-catalog"}]
+
+        # A fresh saved catalog still renders with the switch on: nothing was skipped.
+        monkeypatch.setattr(routes, "list_catalog_apps", _catalog)
+        monkeypatch.setattr(routes, "_announce_app_updates", _noop_announce)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (False, False)
+
     async def test_the_listing_get_never_drops_a_cache(self, _stubbed_lists, _forget_counter):
         # The read path must stay read-only: a state-changing GET would be
         # reachable by cross-site navigation, behind the CSRF middleware's back.

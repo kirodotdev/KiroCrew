@@ -3,8 +3,7 @@
 Some core features need something only an app ships. The MicroVM remote-crew lane
 builds its image from the crew container runtime the aws-control app carries. The
 paid-service consent cards and the composer's project pill resolve an AWS profile
-through that app's account policy. The MicroVM control calls stage a secret under
-the app's sandbox-masked transfer root. A stop of a legacy autonudge loop asks whether
+through that app's account policy. A stop of a legacy autonudge loop asks whether
 an app reads the stopped row back. The chat create paths accept the slot mode an app's
 throwaway worker slots are born with. Core names each such need as a SEAM here and asks
 for its provider when it runs. The app registers the provider, and core never imports
@@ -32,6 +31,13 @@ How a provider gets here:
 * A pin row whose builtin's wheel copy a release deleted carries the worker slot mode
   that copy registered, and the same one-time load registers it from the row. No
   provider is carried that way: a provider is code, and the row holds only data.
+* The provider code of such a deleted copy comes from its ADOPTED tree instead. For
+  each pin row with no wheel copy whose record is adopted under pin trust
+  (``builtin_adoption_gate.adopted_under_pin_trust``), the same one-time load imports
+  the tree's :data:`ADOPTED_SEAMS_HOOK` under a namespace of its own and calls it with
+  a registry that accepts the record's own id alone (:mod:`kiro_crew.apps.adopted_seams`).
+  A third-party record is never loaded this way, and neither is a record that fails
+  pin trust. Its providers are then the ones :func:`release_app` hands a seam back to.
 
 A provider answers whether or not its app is ENABLED. Every core feature above
 worked with its app switched off, which is the default, and a seam must not change
@@ -48,8 +54,8 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import sys
 import threading
-from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -61,8 +67,9 @@ SEAM_CREW_RUNTIME = "crew_runtime"
 #: Which AWS profile an account-level paid service runs under, and what kind of
 #: sign-in a profile uses. Provider: :class:`AwsAccountPolicy`.
 SEAM_AWS_ACCOUNT_POLICY = "aws_account_policy"
-#: A private directory under a root every agent sandbox masks, for a file the AWS
-#: CLI must read by name. Provider: :class:`TransferStaging`.
+#: A private directory for a file the AWS CLI must read by name. No core caller asks it:
+#: core cuts its own (:mod:`kiro_crew.deploy.transfer_staging`). The name stays so a
+#: provider module that still registers it is not refused.
 SEAM_TRANSFER_STAGING = "transfer_staging"
 
 #: Whether a stopped legacy autonudge loop is kept as a tombstone row instead of being
@@ -71,18 +78,21 @@ SEAM_STOPPED_LOOP_TOMBSTONE = "stopped_loop_tombstone"
 
 #: The module a builtin app ships at its package root to register its providers.
 BUILTIN_SEAMS_MODULE = "seams"
+#: The ``module:function`` in an adopted former built-in's tree that registers its
+#: providers, called with a registry that takes the record's own id alone.
+ADOPTED_SEAMS_HOOK = "backend.seams:register"
 
 
 class CrewRuntime(Protocol):
-    """The crew container runtime: its directory on disk, and its bundle digest."""
+    """The crew container runtime: its directory on disk.
+
+    The bundle digest the image cache keys on is not asked here: core's own bundle
+    builder (:mod:`kiro_crew.crew_packaging.build`) computes it.
+    """
 
     @property
     def runtime_dir(self) -> Path:
         """The directory that holds ``Dockerfile``, ``Dockerfile.crew`` and ``container/``."""
-        ...
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        """The digest the image cache keys a crew bundle on. Refusals propagate."""
         ...
 
 
@@ -99,14 +109,6 @@ class AwsAccountPolicy(Protocol):
 
     async def is_sso_profile(self, profile: str) -> bool:
         """Whether *profile* signs in through IAM Identity Center."""
-        ...
-
-
-class TransferStaging(Protocol):
-    """A sandbox-masked staging directory for one AWS CLI call."""
-
-    def pinned_staging(self, prefix: str) -> AbstractContextManager[tuple[Path, int]]:
-        """A private directory and its pinned descriptor, removed on exit."""
         ...
 
 
@@ -205,11 +207,6 @@ def aws_account_policy() -> AwsAccountPolicy | None:
     return cast("AwsAccountPolicy | None", provider(SEAM_AWS_ACCOUNT_POLICY))
 
 
-def transfer_staging() -> TransferStaging | None:
-    """The :data:`SEAM_TRANSFER_STAGING` provider, or ``None``."""
-    return cast("TransferStaging | None", provider(SEAM_TRANSFER_STAGING))
-
-
 def stopped_loop_tombstone() -> StoppedLoopTombstone | None:
     """The :data:`SEAM_STOPPED_LOOP_TOMBSTONE` provider, or ``None``."""
     return cast("StoppedLoopTombstone | None", provider(SEAM_STOPPED_LOOP_TOMBSTONE))
@@ -253,7 +250,9 @@ def _load_builtin_seams() -> None:
     A lookup on another thread waits on :data:`_load_lock` until the import ends, so
     it never sees a half-loaded registry. A lookup from a seams module mid-import, on
     the loading thread itself, returns at once with what is registered so far. The
-    worker slot modes pin rows froze for deleted copies are registered last.
+    adopted trees of deleted copies load after the wheel copies
+    (:func:`_load_adopted_seams`), and the worker slot modes pin rows froze for
+    deleted copies are registered last.
     """
     global _builtins_loaded, _loading_thread
     if _builtins_loaded or _loading_thread == threading.get_ident():
@@ -274,10 +273,40 @@ def _load_builtin_seams() -> None:
                     importlib.import_module(module)
                 except Exception:
                     logger.warning("could not load the seam providers in %s", module, exc_info=True)
+            _load_adopted_seams(root)
             _register_frozen_worker_slot_modes(root)
         finally:
             _loading_thread = None
             _builtins_loaded = True
+
+
+def _load_adopted_seams(root: Path) -> None:
+    """Register the providers of each deleted copy's tree adopted under pin trust.
+
+    app-kit-platform.md § 33 row 5: a copy whose ``seams.py`` registered providers
+    takes them away with it, so its adopted tree registers them here, in every
+    process and whether or not the app is enabled, as the wheel copy's did. Only a
+    pin row whose package is absent from *root* is asked (a shipped copy
+    registers its own), and :mod:`kiro_crew.apps.adopted_seams` loads only the
+    pinned record's own hook, from its own tree, after the trust check. Never
+    raises: a failure is logged and registers nothing, so the core callers answer as
+    with no provider.
+    """
+    try:
+        from kiro_crew.apps.adopted_seams import register_adopted_seams
+        from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
+
+        names = sorted(load_adoption_pins())
+    except Exception:
+        logger.warning("could not read the adoption pins for seam providers", exc_info=True)
+        return
+    for name in names:
+        if os.path.lexists(root / name.replace("-", "_") / "app.json"):
+            continue
+        try:
+            register_adopted_seams(name, sys.modules[__name__])
+        except Exception:
+            logger.warning("could not load the seam providers of %s", name, exc_info=True)
 
 
 def _register_frozen_worker_slot_modes(root: Path) -> None:

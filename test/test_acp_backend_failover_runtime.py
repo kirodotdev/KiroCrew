@@ -197,9 +197,36 @@ async def test_a_refused_first_request_restarts_on_the_next_member(block, monkey
     mgr._sessions.forget_conversation_if_sid.assert_called_once_with(
         f"subagent:{info.id}", "refused-sid"
     )
-    mgr._write_state_off_loop.assert_any_await(info, "failover backend", backend="claude")
+    mgr._write_state_off_loop.assert_any_await(
+        info, "failover backend", backend="claude", resolved_model=""
+    )
     assert info.error in (None, "")
     assert info.result == "done on the next backend"
+
+
+@pytest.mark.asyncio
+async def test_a_hop_does_not_keep_the_refused_backends_model(block, monkeypatch):
+    # The refused attempt's session named its model at spawn. That model belongs to the
+    # refused backend, so after the hop the record and the done frame read unknown ("")
+    # until the next member names its own.
+    monkeypatch.setattr(acp_failover_chain, "_available_backends", lambda: ["codex", "claude"])
+    mgr = _manager(_mock_sessions(lambda _msg: None))
+    done_models: list[object] = []
+
+    async def on_event(etype: str, _info, extra: dict) -> None:
+        if etype == "subagent_done":
+            done_models.append((extra or {}).get("model"))
+
+    mgr._on_event = on_event
+
+    info, _attempts = await _run_refused_first(
+        mgr, refusal=_refusal("usage_limit"), before={"resolved_model": "gpt-5.1-codex"}
+    )
+
+    assert info.backend == "claude"
+    assert info.result == "done on the next backend"
+    assert info.resolved_model == ""
+    assert done_models == [""]
 
 
 @pytest.mark.asyncio
@@ -325,11 +352,15 @@ async def test_a_hop_the_run_record_did_not_take_never_runs(block, monkeypatch):
     mgr = _manager(_mock_sessions(lambda _msg: None))
 
     info, attempts = await _run_refused_first(
-        mgr, refusal=_refusal("usage_limit"), state_written=False
+        mgr,
+        refusal=_refusal("usage_limit"),
+        before={"resolved_model": "gpt-5.1-codex"},
+        state_written=False,
     )
 
     assert attempts == [("codex", None)]
     assert (info.backend, info.failover_from) == ("codex", None)
+    assert info.resolved_model == "gpt-5.1-codex"
     assert info.done is True
     assert "agent.acp_failover could not start the run on another backend" in (info.error or "")
 

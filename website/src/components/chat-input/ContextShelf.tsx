@@ -455,12 +455,13 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
 /** The model chip. It names the level in force beside the model; the level is
  *  CHANGED inside the model picker the chip opens (model and effort are one
  *  control, docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md). */
-export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
+export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
   modelName: string
   harnessBackend?: string
   modelIsJevRouted?: boolean
   modelIsInheritedDefault?: boolean
   modelIsAutoChosen?: boolean
+  modelIsAgentSet?: boolean
   reasoningEffort?: string
   effortIsDefault: boolean
   /** The slot's level when the model does not offer it; `reasoningEffort` is then what runs. */
@@ -498,11 +499,13 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
     : ''
   const modelChipName = modelIsJevRouted
     ? i18nT('pages.chatPage.model_auto_jev_description')
-    : modelIsInheritedDefault
-      ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
-      : modelIsAutoChosen
-        ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
-        : i18nT('components.chatInput.model_2', { name: modelName })
+    : modelIsAgentSet
+      ? i18nT('components.chatInput.model_set_by_agent', { name: modelName })
+      : modelIsInheritedDefault
+        ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
+        : modelIsAutoChosen
+          ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
+          : i18nT('components.chatInput.model_2', { name: modelName })
   // While a response runs the name is followed by the one line that matters
   // then: a pick applies from the next message, as the project chip says.
   // A session on another harness than this install's carries that harness's
@@ -577,12 +580,19 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
         A model the user picked for themselves -- a pin, or the default
         they set -- takes no marker either: the id already names the
         model they chose, and the hover / accessible name above still
-        says it is the inherited default. Only `auto` is marked, because
-        there the id is one the user never chose. */}
+        says it is the inherited default. Only `auto` and `agent` are
+        marked, because there the id is one the user never chose: a router
+        picked it, or the agent set it over the Default Model. */}
     {!modelIsJevRouted && !modelIsInheritedDefault && modelIsAutoChosen && (
       <>
         <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
         <span className="opacity-60 shrink-0">{i18nT('components.jobForm.auto')}</span>
+      </>
+    )}
+    {!modelIsJevRouted && modelIsAgentSet && (
+      <>
+        <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+        <span className="opacity-60 shrink-0" data-testid="composer-model-chip-agent">{i18nT('components.chatInput.model_set_by_agent_mark')}</span>
       </>
     )}
     {/* The chip shows the concrete level in force and never the word

@@ -1,9 +1,9 @@
 """The Slack OPTIONS card: one-click buttons, a "Choose several..." modal, answered once.
 
 Each choice is a plain button whose click sends that choice, more than five wrap into
-further rows, and the last row's ⋯ menu opens a modal for picking several. After any
-answer the card is edited in place to "✅ <who> chose <choice> · <time>"; a second or
-stale click gets a private "Already answered" and sends nothing.
+further rows, and the last row's "Choose several..." button opens a modal for picking
+several. After any answer the card is edited in place to "✅ <who> chose <choice> ·
+<time>"; a second or stale click gets a private "Already answered" and sends nothing.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ class TestTheCard:
     def test_every_choice_is_a_plain_button_with_no_checkboxes(self):
         blocks = build_options_blocks(["Yes", "No"])
         elements = [el for b in blocks for el in b["elements"]]
-        assert [el["type"] for el in elements] == ["button", "button", "overflow"]
+        assert [el["type"] for el in elements] == ["button", "button", "button"]
         assert all("style" not in el for el in elements if el["type"] == "button")
         assert not any(el["type"] == "checkboxes" for el in elements)
 
@@ -147,7 +147,7 @@ class TestTheCard:
         assert len(button["text"]["text"]) == 75 and button["text"]["text"].endswith("…")
         assert button["value"] == _LONG
 
-    def test_a_single_choice_has_no_choose_several_menu(self):
+    def test_a_single_choice_has_no_choose_several_button(self):
         blocks = build_options_blocks(["Only"])
         assert [el["type"] for el in blocks[0]["elements"]] == ["button"]
 
@@ -324,8 +324,7 @@ class TestReviewEdges:
 def _open(choices: list[str], **kw) -> dict:
     payload = _card_payload(choices, **kw)
     rows = [b for b in payload["message"]["blocks"] if b["type"] == "actions"]
-    menu = rows[-1]["elements"][-1]
-    payload["actions"] = [{**menu, "selected_option": menu["options"][0]}]
+    payload["actions"] = [dict(rows[-1]["elements"][-1])]
     return payload
 
 
@@ -351,7 +350,7 @@ def _submission(view: dict, picks: list[int], *, user: str = "U1") -> dict:
 
 class TestChooseSeveral:
     @pytest.mark.asyncio
-    async def test_the_menu_opens_a_checkbox_modal(self, world):
+    async def test_choose_several_opens_a_checkbox_modal(self, world):
         orch, sent = world
         await interactions.dispatch(_open(["A", "B", "C"]))
         orch.slack.views_open.assert_called_once()
@@ -359,6 +358,27 @@ class TestChooseSeveral:
         assert view["callback_id"] == OPTIONS_SEVERAL_CALLBACK
         element = view["blocks"][0]["element"]
         assert element["type"] == "checkboxes" and len(element["options"]) == 3
+        sent.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_card_posted_with_the_old_menu_still_opens_the_modal(self, world):
+        orch, sent = world
+        payload = _card_payload(["A", "B", "C"])
+        menu = {
+            "type": "overflow",
+            "action_id": OPTIONS_SEVERAL_ACTION,
+            "options": [
+                {
+                    "text": {"type": "plain_text", "text": "Choose several…"},
+                    "value": "choose_several",
+                }
+            ],
+        }
+        payload["message"]["blocks"][-1]["elements"][-1] = menu
+        payload["actions"] = [{**menu, "selected_option": menu["options"][0]}]
+        await interactions.dispatch(payload)
+        element = orch.slack.views_open.call_args.args[1]["blocks"][0]["element"]
+        assert len(element["options"]) == 3
         sent.assert_not_called()
 
     @pytest.mark.asyncio

@@ -315,6 +315,15 @@ EOF
 chmod 600 ~/.kiro/crew/.env
 ```
 
+### Changing a Setting in the Dashboard
+
+On Settings → Messaging Channels → Slack, each control shows the value Kiro Crew is using. An
+on/off switch is saved as you flip it, and **Saved** appears beside that switch. A field you
+type in, a list, or a menu shows **Not saved yet** until you select **Save Slack settings**,
+which can be selected only while something waits for it and then stays at the bottom of the
+page. A switch that
+could not be saved goes back, with the reason beside the button.
+
 ### Who Can Use It
 
 By default only the owner (`KIROCREW_OWNER_ID`) can use Kiro Crew in Slack. To let
@@ -442,7 +451,7 @@ enabled** in the panel, and Slack keeps working as before.
 
 To update an existing app:
 
-1. Turn the switch on in Settings and **Save**.
+1. Turn the switch on in Settings. It is saved as you flip it.
 2. In the **Update your Slack app** panel, select **Copy manifest**, then **Open App
    Manifest** (or **App Config → App Manifest** on <https://api.slack.com/apps>).
 3. Replace the YAML with the copied manifest and select **Save Changes**. The copied
@@ -470,7 +479,7 @@ choose **New folder…** in the folder list to create one there.
 
 A conductor only plans and hands off work, so in a code channel it needs **Let code channels
 start helper agents** (`slack.code_channel_dispatch`), the sub-toggle under **Code channels**. It
-turns on when you first turn Code channels on, and you can turn it off there or in the same save.
+turns on when you first turn Code channels on, and you can turn it off there right after.
 If a value is already saved, including an off, turning Code channels on keeps it, so an existing
 setup does not change on upgrade. A missing, unreadable or malformed value reads as off. Helpers work in the code
 channel's folder and ask you before changing files, unless that channel is set to approve
@@ -521,9 +530,10 @@ that already has a chat, the thread starts or stays a normal chat.
 
 If you turned on the earlier switch in the code-channel defaults
 (`slack.code_channel_defaults.conductor_mode`), new code channels keep conductor mode until
-you choose here, and no thread becomes a Conductor thread before you choose it. The switch is
-drawn on and says only new code channels follow it so far: **Cover new Slack threads too**
-covers both, and turning the switch off stops it for code channels.
+you choose here, and no thread becomes a Conductor thread before you choose it. In that state
+the setting shows three choices: **Off**, **Code channels only** (selected) and **Threads and
+code channels**. Picking another one is stored at once, and from then on the setting is an
+ordinary switch.
 
 A first message that carries a file other than a picture starts a normal chat, where the file
 is read.

@@ -68,11 +68,11 @@ has a "not measured" value and an unmeasured field never fires.
 | `fds` | `/proc/self/fd` or `/dev/fd` count vs `RLIMIT_NOFILE` soft | both tracks | `>= 80 %` of the limit |
 | `procs` | daemon `stats.admission.host_budget` (`procs` / `max_procs`) | both tracks | `>= 90 %` of the budget |
 | `start_latency` | `record_start(duration_ms, ...)` hook (session/new, backend initialize) | both tracks | p95 over the window `>= 30 s` |
-| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) |
+| `timeouts` | attributable start timeouts + attributable run failures / finished in window | both tracks | rate `>= DEFAULT_TIMEOUT_RATE` (0.2) from at least `timeout_min_events` (2) distinct attributable timeouts in the window, so one timed-out start is a single signal; a subagent run whose session start (shared, replacement shared, fallback or dedicated) failed with its own timed-out `session/new` keeps that start's sample id (`AcpSessionStartTimeout.start_sample`, read off the error's chain in `acquire_session`) and counts once with it while the start is in the window |
 | `completion_rate` | successful runs / successful plus attributable runs finished in window (needs >= 5; `non_congestion` runs are left out) | both tracks | `< 0.5` |
 | `slow_keys` | distinct PoolKeys with a slow or failing start in the window | both tracks | `>= 2` |
-| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate) | both tracks; **sufficient alone for the gate** | `>= 2` in window |
-| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), so one slow but healthy server does not cut it |
+| `gate_failures` | `SpawnGate` `failure` outcomes (daemon snapshot, or `note_gate_outcome` for an in-process gate); a backend that answered `initialize` with an error settles `refused`, which is not one | both tracks; **sufficient alone for the gate** | `>= 2` in window, from `>= slow_keys` (2) servers (below) |
+| `gate_slow_inits` | `SpawnGate` snapshot `slow_inits`: successful inits in the daemon's last `SLOW_INIT_WINDOW_SECS` (60) that took `>= SLOW_INIT_FRACTION` (80 %) of their own `initialize_timeout_secs` | both tracks; **sufficient alone for the gate** | `>= gate_slow_inits` (2), from `>= slow_keys` (2) servers (below), so one slow but healthy server does not cut it |
 | provider 429 | `record_provider_throttle(scope)` | **per provider** | reported on `Decision.throttled_providers`; **never** a host signal |
 
 `PressureReport.exec_signals` is the set minus `HOST_ONLY_SIGNALS`, and
@@ -84,6 +84,27 @@ distinct gate signals, `gate_severe` is memory at the critical line, and
 `gate_clear_for_increase` is no gate signal with memory at or above the pressure
 line. `corroborated` (which `SUFFICIENT_ALONE` still feeds) only retires slow
 start.
+
+**One server failing is that server, not the host.** The daemon's snapshot also
+reports `failing_servers` and `slow_init_servers`: how many distinct servers
+(server name plus command hash, the permit's `server`) the failures and the slow
+inits of its last `SLOW_INIT_WINDOW_SECS` (60) came from. It still reports
+`failing_pools` and `slow_init_pools`, the same counts by PoolKey label, which
+split one server started from chats with different env or work dirs into
+several. `gate_failures` and `gate_slow_inits` fire only when the server count
+(the pool count from a daemon that reports no servers) reaches `slow_keys` (2),
+on both tracks, so a server whose own starts keep failing or keep running slow,
+in however many chats, neither cuts the gate every other server starts through
+nor keeps a cut gate from climbing back. A fork the OS refused with a pressure
+errno (`ENOMEM`, `EAGAIN`, `EMFILE`, `ENFILE`, `ENOSPC`) is the host's whichever
+pool asked, so each counts as a server of its own. A daemon or an in-process gate
+that reports neither count (`-1` in `SpawnGateStats`) is judged on the counts
+alone. Two servers failing in the same window still cut the gate, whatever the
+reason they fail, with one exception: a backend that started and ANSWERED
+`initialize` with a JSON-RPC error or a malformed result (`Backend._init_refused`,
+for example an app server whose upstream sign-in expired) settles `refused`. It
+is counted in `outcomes.refused`, never in `outcomes.failure`, so it is not gate
+evidence at all; a crash, an exit or a timeout during `initialize` still is.
 
 Attributable means a congestion failure: a start or turn that timed out, a
 stall, a backend that never initialised (`controller.ATTRIBUTABLE_MARKERS`).
@@ -459,8 +480,14 @@ is on record: a gate cut or pause lowers no exec cap.
 (below) returns, beside the snapshot, a `throttle` reading
 (`dashboard/handlers/spawn_resume.py::throttle_view`): whether a cut is in force,
 the execution cap and the spawn gate each as `{cap, configured, cut}` (the gate
-also carries `paused`), and `queued`, the work the last sample saw waiting for an
-execution slot. A cut is a cap below the value a fresh process starts it at --
+also carries `paused`), `queued`, the work the last sample saw waiting for an
+execution slot, `running`, the work it saw holding one, and `recent_cut`, true
+while the spawn gate is cut or while the last pressure cut (`last_cut.age_secs`),
+or the last exec pressure (`exec_pressure_age_secs`, which pressure at the floor
+or inside the cooldown still moves though it cuts nothing), is within
+`RECENT_CUT_SECS` (10 minutes, a
+display window, not a policy interval; a cut age the snapshot does not carry
+counts as recent). A cut is a cap below the value a fresh process starts it at --
 the execution cap below the policy's `exec_start` (the user's ceiling), the gate
 paused or below `gate_start` (`spawn_concurrency_initial`). A gate below its
 ceiling is not a cut, because the gate starts at its initial capacity and grows
@@ -470,18 +497,33 @@ value: `/api/tasks/summary` publishes it as the gate lane's `start`
 gate between its start value and its ceiling is cut on neither surface. A disabled controller and
 `fixed` mode answer `{"cut": false}`. The
 dashboard's chat header (`components/ConcurrencyCutChip.tsx`) polls it every
-15 s and, while `cut` holds, shows one chip naming the reduced cap and the queue,
-linked to the Tasks & capacity card, with a polite live region that announces
-the cut and not each move of the queued count. Next to it the open session gets a
+15 s and, while `cut` holds, shows one chip naming the reduced cap as a limit
+("up to 2 agents at once per lane, down from 8") beside the running count and
+the queue, so the cap never reads as occupancy; the subagent manager and the
+runner lane each hold to the cap on their own while `running` is their sum, so
+the count reads "in all", linked to the Tasks & capacity card, with a
+polite live region that announces the cut and not each move of the running or
+queued count. The cap regrows only on demand at the cap or on idle, so steady
+work below it keeps it lowered with no pressure left: once `recent_cut` is false
+an execution-cap sentence leads with "Lowered limit" instead of "Under load",
+and its hover title and screen-reader description (`hint_lowered`) name the
+earlier load and how the limit regrows, not current load (the cap and the cut
+verdict are unchanged). Next to it the open session gets a
 marker when its own subagent starts wait for a slot under a cut execution cap; a
 memory wait keeps the sidebar's memory wording instead. Both read the title row
 as a container (`@container/chathead`), so they step down with the pane, not the
-window: as the row narrows the chip's sentence gives way to "Under load: 2/8",
-then to "2/8", and the marker folds away (the subagent progress bar and the
-sidebar row still count the queue); a row that also holds the two-way
-channel-link chip steps down sooner and, narrowest, shows the gauge alone. The
-sentence stays the link's accessible name at every width, and its numbers are
-formatted in the active locale's numerals, as the narrow "2/8" is. On a phone the title
+window: as the row narrows the chip's sentence gives way to the limit ("up to 2
+at once", or "starting 1 at a time" for a spawn-gate cut), led by "Under load:"
+or "Lowered limit:" where the row has room, then to the gauge alone, and the
+marker folds away (the subagent progress bar and the sidebar row still count
+the queue). The narrow form never shows a bare cap/configured pair, which reads
+as occupancy, and carries no running count, since the cap is per lane and the
+count is in all; it keeps its width, so the session title truncates instead of
+the limit. A row that also holds the two-way channel-link chip shows the
+sentence from a wider row and the limit only where it shows the lead. The
+sentence stays the
+link's accessible name at every width, and its numbers are formatted in the
+active locale's numerals, as the narrow form's are. On a phone the title
 row is not rendered, so the top bar's overflow menu carries the cut as a row
 linking to the card, with the chip's hover reassurance (waiting work keeps its
 place) as a visible second line, since a touch screen shows no hover title; its

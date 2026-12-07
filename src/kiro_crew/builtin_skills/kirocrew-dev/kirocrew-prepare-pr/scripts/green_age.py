@@ -15,14 +15,21 @@ the verdict: **did the base move in files this PR also touches?**
 * ``moved``  - ``git diff --name-only --no-renames <merge-base> origin/<base>``, the
   files the base gained or changed since the commit this head was tested on top of.
   kirocrew-prepare-pr rebases before every push, and keeps a clean re-check's
-  rebase local, so the merge base of HEAD and ``origin/<base>`` IS the base tip
-  the latest green (CI or local re-check) was measured on.
+  rebase local, so the merge base of the measured head and ``origin/<base>`` IS
+  the base tip the latest green (CI or local re-check) was measured on.
 * ``mine``   - the PR's own changed files, from GitHub's REST list
   (``gh api --paginate repos/{owner}/{repo}/pulls/<N>/files``) with ``--pr``,
   otherwise ``git diff --name-only --no-renames origin/<base>...HEAD``. Either way
-  what a file of the PR says, and whether it still exists, are read from the head
-  commit in this checkout (``HEAD`` for the CLI), which with ``--pr`` must be the
-  PR's head.
+  what a file of the PR says, and whether it still exists, are read from the
+  measured head.
+
+The CLI measures ``HEAD``. With ``--pr N`` it measures ``HEAD`` only while that is
+PR N's published head, or a clean rebase of it onto a base no older than the
+published head's: the loop's re-check, kept local. From any other checkout (main's
+tip, another branch, a stale copy of the PR) it measures PR N's published head,
+fetched from ``refs/pull/N/head`` when this clone lacks it. PR N's head is read
+again after its file list, so the list always belongs to the head measured. A head
+that cannot be resolved, or that moved between the two reads, is exit 2.
 
 Both lists name a renamed file under its old and its new path (``--no-renames``,
 and the REST list's ``previous_filename``): a file that still names the old path,
@@ -837,10 +844,15 @@ def _fetch_base(base, runner=None):
         )
 
 
-def _pr_files(pr, runner=None):
-    if not re.match(r"^[0-9]+$", str(pr)):
+def _pr_endpoint(pr):
+    # The number also names a git ref (`refs/pull/<N>/head`), so nothing else may pass.
+    if not re.fullmatch(r"[0-9]+", str(pr)):
         raise EnvError("--pr takes a PR number, got: {!r}".format(pr))
-    endpoint = "repos/{owner}/{repo}/pulls/" + str(pr) + "/files"
+    return "repos/{owner}/{repo}/pulls/" + str(pr)
+
+
+def _pr_files(pr, runner=None):
+    endpoint = _pr_endpoint(pr) + "/files"
     # The jq holds no cmd.exe metacharacter (no `|`), so a gh.cmd launcher runs it.
     jq = ".[].filename, .[].previous_filename // empty"
     rc, out, _ = (runner or run)(["gh", "api", "--paginate", endpoint, "--jq", jq])
@@ -849,8 +861,127 @@ def _pr_files(pr, runner=None):
     return list(dict.fromkeys(_lines(out)))
 
 
+def _pr_head(pr, runner):
+    """PR ``pr``'s head commit as GitHub reports it at this moment."""
+    endpoint = _pr_endpoint(pr)
+    rc, out, _ = runner(["gh", "api", endpoint, "--jq", ".head.sha"])
+    if rc != 0:
+        raise EnvError("gh api {} failed (is gh authenticated?)".format(endpoint))
+    sha = (out or "").strip()
+    # Only an object id reaches git: a name would resolve to a ref of this clone.
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        raise EnvError("gh api {} named no head commit".format(endpoint))
+    return sha
+
+
+def _require_unmoved(pr, pr_head, runner):
+    """Raise unless PR ``pr`` is still at ``pr_head``, read after its file list.
+
+    The head and the file list are two reads of a PR that a push can move between
+    them, and a head measured against another head's files can read FRESH for a
+    stale PR. Reading the head again after the list pairs a measured head only with
+    a list read while ``pr_head`` was the PR's head.
+
+    shortcut: a push and a push back between the two reads go unseen; read the list
+    at a pinned head if that ever matters (GitHub's compare API caps it at 300 files).
+    """
+    now = _pr_head(pr, runner)
+    if now != pr_head:
+        raise EnvError(
+            "PR #{} is at {} now, not at the measured {}, so its file list may belong "
+            "to the newer head (run again)".format(pr, now[:12], pr_head[:12])
+        )
+
+
+def _published_head(pr, runner=None):
+    """PR ``pr``'s published head commit, fetched from ``refs/pull/<N>/head`` when this
+    clone does not hold it.
+
+    A head that still does not resolve (``origin`` is not the PR's repository, or the
+    PR moved after the read) is an environment error, never a reason to measure
+    another commit.
+    """
+    _run = runner or run
+    sha = _pr_head(pr, _run)
+    if not _is_commit(sha, _run):
+        _run(["git", "fetch", "--quiet", "origin", "refs/pull/{}/head".format(pr)])
+        if not _is_commit(sha, _run):
+            raise EnvError(
+                "PR #{} head {} is not in this checkout, and fetching refs/pull/{}/head "
+                "from origin did not bring it".format(pr, sha[:12], pr)
+            )
+    return sha
+
+
+def _is_commit(sha, runner):
+    rc, kind, _ = runner(["git", "cat-file", "-t", sha])
+    return rc == 0 and kind == "commit"
+
+
+def _is_clean_rebase_of(local, published, base_ref, runner):
+    """True when ``local`` holds ``published``'s change and nothing else, on a base no
+    older than ``published``'s: the loop's clean re-check of the PR, kept local
+    (``docs/request-for-change/rfc-green-age-local-recheck.md`` section 5).
+
+    ``local``'s base must contain ``published``'s, and ``local``'s tree must equal
+    ``published`` merged into ``local``'s base. Once the base check holds,
+    ``published``'s base is a merge base of those two, so the merge replays the PR's
+    change onto ``local``'s base. The base check also turns away a copy of the PR from
+    before its author rebased it, whose tree equals that merge when the copy already
+    held the change main gained.
+
+    ``git merge-tree --write-tree`` merges without a worktree, leaving the merged
+    tree's objects in the clone for ``git gc``. It needs git 2.38: an older git, a
+    conflict or any other failure answers False, so the published head is measured
+    and a clean re-check repeats on every cycle there.
+
+    shortcut: the merge replays the PR's whole change at once, so a re-check whose
+    commit-by-commit rebase built another tree is not recognised and repeats; record
+    the re-checked head if that repeat ever costs more than it saves.
+    """
+    bases = []
+    for commit in (published, local):
+        rc, out, _ = runner(["git", "merge-base", commit, base_ref])
+        if rc != 0 or not out:
+            return False
+        bases.append(out.split()[0])
+    published_base, local_base = bases
+    if runner(["git", "merge-base", "--is-ancestor", published_base, local_base])[0] != 0:
+        return False
+    rc, out, _ = runner(["git", "merge-tree", "--write-tree", local_base, published])
+    if rc != 0 or not out:
+        return False
+    rc, tree, _ = runner(["git", "rev-parse", "--verify", "--quiet", local + ":"])
+    return rc == 0 and out.split()[0] == tree
+
+
+def _measured_head(head, pr, base_ref, runner):
+    """The commit ``summarize`` measures, and the PR head it stands for ("" without
+    ``pr``).
+
+    With ``pr`` and the CLI's ``HEAD``, this checkout stands for the PR only while its
+    HEAD is the PR's published head or a clean rebase of it (``_is_clean_rebase_of``).
+    Any other checkout (main's tip, another branch, a stale copy of the PR) is
+    measured at the PR's published head. A head the caller names stands for itself:
+    ``pr_status.py`` names the published head it read.
+    """
+    local = _rev_parse(head, runner)
+    if not pr:
+        return local, ""
+    if head != "HEAD":
+        return local, local
+    published = _published_head(pr, runner)
+    if local == published or _is_clean_rebase_of(local, published, base_ref, runner):
+        return local, published
+    return published, published
+
+
 def summarize(base="main", pr="", head="HEAD", runner=None):
     """Measure this head's green against today's ``origin/<base>``.
+
+    With ``pr``, the head measured is the PR's (see ``_measured_head``), and the PR's
+    file list is used only when the PR still has that head after the list is read
+    (``_require_unmoved``).
 
     Returns a dict that is always safe to read: ``ok`` False with a ``reason``
     when freshness could not be determined, never a bare "fresh".
@@ -876,13 +1007,15 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
         # local branch, tag or other ref of that name first.
         base_ref = "refs/remotes/origin/{}".format(base)
         base_head = _rev_parse(base_ref, _run)
-        head_sha = _rev_parse(head, _run)
+        head_sha, pr_head = _measured_head(head, pr, base_ref, _run)
         # The base this head was tested on top of. kirocrew-prepare-pr rebases before
         # every push and keeps a clean re-check local, so the merge base IS the base
         # tip the latest green was measured on.
         rc, out, _ = _run(["git", "merge-base", head_sha, base_ref])
         if rc != 0 or not out:
-            raise EnvError("cannot compute the merge base of {} and {}".format(head, base_ref))
+            raise EnvError(
+                "cannot compute the merge base of {} and {}".format(head_sha[:12], base_ref)
+            )
         tested_base = out.split()[0]
 
         rc, out, _ = _run(["git", "rev-list", "--count", "{}..{}".format(tested_base, base_head)])
@@ -899,6 +1032,7 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
 
         if pr:
             mine = _pr_files(pr, _run)
+            _require_unmoved(pr, pr_head, _run)
         else:
             rc, out, _ = _run(
                 [
@@ -921,7 +1055,7 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
         facts = tree_facts([*base_files, *moved, *mine])
         rc, out, _ = _run(["git", "ls-tree", "-r", "-z", "--name-only", head_sha])
         if rc != 0:
-            raise EnvError("cannot list the files of " + head)
+            raise EnvError("cannot list the files of " + head_sha[:12])
         on_base, on_head = set(base_files), set(_nul_paths(out))
         gone = {p for p in moved if p not in on_base} | {p for p in mine if p not in on_head}
 
@@ -991,7 +1125,10 @@ def main(argv=None):
     parser.add_argument(
         "--pr",
         default="",
-        help="Take the changed files from this PR instead of the local branch.",
+        help=(
+            "Measure this PR: its changed files from GitHub, and its published head "
+            "unless HEAD is that head or a clean rebase of it."
+        ),
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     # Loaded here, not at import: the readiness sweep imports this module through

@@ -73,7 +73,7 @@
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && I18N_BASE_REF=\"$BASE\" SCOPED_TESTS_BASE_REF=\"$BASE\" python3 scripts/run_scoped_tests.py --surface frontend",
     "npm --prefix website run jscpd",
     "npm --prefix website run test:electron",
-    "(cd website && node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode analyze && node scripts/check-bundle-size.mjs && node scripts/check-chunk-cycles.mjs)",
+    "(cd website && npm run gen:ui:auto && OUT=node_modules/.cache/kc-bundle-gate && node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode analyze --outDir \"$OUT\" && node scripts/check-bundle-size.mjs \"$OUT/bundle-report.json\" && node scripts/check-chunk-cycles.mjs \"$OUT/bundle-report.json\")",
     "python3 scripts/check_memory_store_seam.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && MEMSTORE_BASE_REF=\"$BASE\" python3 scripts/check_memory_store_seam.py"
   ],

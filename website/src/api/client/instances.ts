@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -378,14 +378,24 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // A remote instance's OLDER sessions are deliberately absent: they live under the
     // peer's /api/sessions, and the prefix row that would admit them would also admit
     // clear-all, session-restart, a memory read and a token-spending summarize.
+    // Only the sidebar poll calls it, so it skips the journal for the same two
+    // routine answers as the folder poll below (`jInstanceChatSlots`).
     instanceChatSlots: (id: string) =>
-      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(j),
+      fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(jInstanceChatSlots),
     // The crew chat window's wire: a call on a CONNECTED peer's own chat API,
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
     // query included); the hub refuses anything outside `api/chat` and
     // `api/stream`, and redacts every reply before it reaches the browser.
     crewPeerGet: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(j),
+    // The sidebar's folder poll: a connected crew's folder tree, over the same
+    // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` or
+    // `proxy_peer_restarting` is shown offline in its own group, not journaled as
+    // a dashboard-wide error (`jCrewPeerFolders`); every other refusal journals as
+    // `crewPeerGet`'s do.
+    // `unknown` on purpose: the hook validates the tree it renders.
+    crewPeerFolders: (instanceId: string): Promise<unknown> =>
+      get(crewPeerUrl(instanceId, 'api/chat/folders')).then(jCrewPeerFolders),
     crewPeerPost: (instanceId: string, path: string, body: object = {}) =>
       post(crewPeerUrl(instanceId, path), body).then(j),
   }

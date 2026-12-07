@@ -22,8 +22,9 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import official_catalog
+from kiro_crew.apps import official_catalog, permissions_waiting_note
 from kiro_crew.apps.manager import app_lifecycle_lock, get_app, list_apps
+from kiro_crew.apps.manifest_agent_tools import MAX_AGENT_TOOLS_PER_APP
 from kiro_crew.apps.official_category_order import forget_cache as forget_category_order_cache
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
@@ -136,6 +137,10 @@ async def handle_registry(request: web.Request) -> web.Response:
     # other: without it, the store's refresh cannot tell the user that the list
     # they now see is the offline one, nor why most apps left it.
     catalog_unavailable = not apps
+    # Told apart from a failed read: an operator who holds the store off the
+    # network (`official_catalog.SKIP_FETCH_ENV`) chose the offline listing, so
+    # the store does not report it as a failed update check.
+    catalog_fetch_skipped = catalog_unavailable and official_catalog.store_fetch_skipped()
     if apps:
         await _announce_app_updates(request, apps)
     else:
@@ -175,6 +180,7 @@ async def handle_registry(request: web.Request) -> web.Response:
         {
             "apps": apps,
             "catalogUnavailable": catalog_unavailable,
+            "catalogFetchSkipped": catalog_fetch_skipped,
             "registryStatus": registry_status,
             "serverPlatform": get_server_platform(),
             "categoryOrder": category_order,
@@ -382,6 +388,18 @@ async def _reach_bot_chats(request: web.Request) -> None:
     await bot_chat_app_tools.after_app_change(request.app.get("state"))
 
 
+def agent_tools_consent(body: dict[str, Any]) -> list[str]:
+    """The ``agentToolsConsent`` entries a request names: the tools its trust card listed.
+
+    Anything that is not a list of strings names none. The install keeps only the
+    entries the manifest declares (``install_app``), so this caps the list only.
+    """
+    raw = body.get("agentToolsConsent")
+    if not isinstance(raw, list):
+        return []
+    return [e for e in raw if isinstance(e, str) and e][:MAX_AGENT_TOOLS_PER_APP]
+
+
 async def handle_registry_install(request: web.Request) -> web.Response:
     """POST /api/apps/registry/install — install an app from the registry.
 
@@ -420,10 +438,13 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # whose rewritten crons must reach the scheduler.
         prior = await asyncio.to_thread(get_app, name)
         was_installed = prior is not None
+        before = await permissions_waiting_note.snapshot(name)
         if was_installed:
             result = await _reinstall_from_registry(name, name)
         else:
-            result = await install_from_registry(name)
+            result = await install_from_registry(
+                name, agent_tools_consent=agent_tools_consent(body)
+            )
 
         # Redact install log and error before returning to client — build output
         # may contain internal hostnames, package URLs, or credential fragments.
@@ -466,7 +487,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # update: carry its rewritten crons into the running scheduler
                 # (see handle_update_app). A fresh install is disabled, and
                 # enabling it registers the crons.
-                await _resync_app_crons_after_update(request, result["name"])
+                state = request.app.get("state")
+                await _resync_app_crons_after_update(
+                    getattr(state, "crons", None) if state else None, result["name"], "dashboard"
+                )
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -486,6 +510,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
         await _reach_open_chats(request, name)
     await _reach_bot_chats(request)
+    if was_installed:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard", operation="app_registry_install", outcome="completed", resources=name
     )
@@ -604,17 +632,22 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     # lock (install_from_registry is lock-free internally).
     reach_open_chats = False
     app_updated = False
+    was_update = False
+    before: dict[str, list[str]] | None = None
 
     async def _locked_install() -> dict[str, Any]:
-        nonlocal reach_open_chats, app_updated
+        nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
             # Read before the install, as in handle_registry_install.
             prior = await asyncio.to_thread(get_app, name)
             was_installed = prior is not None
+            before = await permissions_waiting_note.snapshot(name)
             if was_installed:
                 r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
             else:
-                r = await install_from_registry(name, log_lines=streaming_log)
+                r = await install_from_registry(
+                    name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
+                )
             if r.get("ok") and not r.get("needsClientInstall"):
                 may_run = await _app_may_run_after_install(r["name"])
                 if not may_run:
@@ -626,7 +659,12 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     reg = await _register_app_off_loop(r["name"])
                     if was_installed:
                         # An update, as in handle_registry_install.
-                        await _resync_app_crons_after_update(request, r["name"])
+                        state = request.app.get("state")
+                        await _resync_app_crons_after_update(
+                            getattr(state, "crons", None) if state else None,
+                            r["name"],
+                            "dashboard",
+                        )
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.
@@ -641,6 +679,7 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     reg.mcp_servers or _held_mcp_servers(prior)
                 )
                 app_updated = True
+                was_update = was_installed
             return r
 
     install_task = asyncio.create_task(_locked_install())
@@ -696,6 +735,10 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
         await _reach_open_chats(request, name)
     if app_updated:
         await _reach_bot_chats(request)
+    if was_update:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard",
         operation="app_registry_install_stream",

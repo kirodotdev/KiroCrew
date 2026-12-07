@@ -89,17 +89,10 @@ const ROUTES = [
   // an error boundary or a "could not reach the backend" notice.
   { path: '/channels', name: 'app-channels', ready: 'No channels yet' },
   { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
-  { path: '/auto-research', name: 'app-auto-research', ready: 'Run autonomous research' },
   { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
-  { path: '/file-explorer', name: 'app-file-explorer', ready: 'README.md' },
-  { path: '/code-review-sage', name: 'app-code-review-sage', ready: 'Pick a repo to see its pull requests' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
-  { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },
-  { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
-  { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
-  { path: '/mochi', name: 'app-mochi', ready: 'Write the release notes' },
 ]
 
 /**
@@ -139,15 +132,6 @@ const detail = {
  */
 const ACC = '111122223333'
 const nullSummary = { storage: null, sites: null, tasks: null, costMonthToDate: null }
-const INCIDENT = {
-  incident_id: 'inc-1', status: 'investigating', operating_mode: 'observe', claimed_at: '2026-01-01T00:00:00Z',
-  updated_at: '2026-01-01T00:00:00Z', slot_key: '', slack_thread_ts: '', ledger_matches: [], diagnosis: '',
-  proposed_action: null, resolution: '',
-  signal: {
-    id: 'sig-1', source: 'cloudwatch', title: 'Checkout latency above budget', severity: 'warning', state: 'firing',
-    fired_at: '2026-01-01T00:00:00Z', resource: 'checkout-api', url: '', labels: {}, fingerprint: 'fp-1', provider_key: 'cloudwatch',
-  },
-}
 const APP_FIXTURES = new Map([
   ['/api/apps/aws-control/accounts', {
     accounts: [{
@@ -170,32 +154,6 @@ const APP_FIXTURES = new Map([
     usage: { bytes: 0, objects: 0, sections: { drive: { objects: 0, bytes: 0 }, library: { objects: 0, bytes: 0 }, backup: { objects: 0, bytes: 0 } } },
   }],
   ['/api/apps/aws-control/shares', { checked: true, shares: [] }],
-  ['/apps/file-explorer/api/health', { allowedRoots: [PROJECT], home: '/home/user' }],
-  ['/apps/file-explorer/api/tree', { entries: [
-    { name: 'src', path: `${PROJECT}/src`, type: 'dir' },
-    { name: 'README.md', path: `${PROJECT}/README.md`, type: 'file', size: 2048, mtime: 1767225600 },
-  ] }],
-  ['/apps/file-explorer/api/git-status', null],
-  ['/api/apps/ops-mission-control/state', {
-    incidents: [INCIDENT], counts: { investigating: 1 }, providers: [], webhook_queue: 0,
-    rotation: { on_shift: false, who: '', until: '', unknown: false, roster: null },
-    ledger: { total: 0, verified: 0, high_confidence: 0, total_uses: 0, proven: 0, demoted: 0 },
-  }],
-  ['/api/apps/ops-mission-control/incidents', { incidents: [INCIDENT] }],
-  ['/api/apps/ops-mission-control/ledger', { entries: [], stats: { total: 0, verified: 0, high_confidence: 0, total_uses: 0, proven: 0, demoted: 0 } }],
-  ['/api/apps/mochi/pet-state', { state: 'idle', mood: 'calm' }],
-  ['/api/apps/mochi/stats', {
-    firstLaunch: '2026-01-01T00:00:00Z', streak: 3, lastActiveDate: '2026-01-03', companionSeconds: 3600,
-    messages: { sent: 12, received: 14 }, walkSteps: 0, screenshots: 0, peeks: 0, drags: 0, thinkingSeconds: 60,
-    latestActiveTime: '18:00', earliestActiveTime: '09:00', moods: {}, longestChat: 6,
-    busiestDay: { date: '2026-01-02', messages: 9 }, lastMemoryHour: 0, celebratedMilestones: [],
-  }],
-  ['/api/apps/mochi/settings', { petInstance: 'self', mode: 'quiet', catPreset: null, allowMcpServers: false, name: '' }],
-  ['/api/apps/mochi/watchlist', { items: [] }],
-  ['/api/apps/mochi/pinned', { pins: [] }],
-  ['/api/apps/mochi/plan', { tasks: [{ id: 't1', type: 'remind', action: 'Write the release notes', done: false }], narrative: 'Write the release notes', mood: 'calm' }],
-  ['/api/apps/mochi/activity', { entries: [] }],
-  ['/api/apps/mochi/manifest', { version: '1.0.0' }],
 ])
 
 /** Runs in the page: returns every element that is a card in a reference theme and nothing in kiro-light. */

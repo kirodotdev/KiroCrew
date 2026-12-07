@@ -1006,6 +1006,9 @@ class TestHandlers:
             def last_error(self, instance_id):
                 return None
 
+            def get_token(self, instance_id):
+                return "TOK"
+
             def token_ttl_remaining(self, instance_id):
                 return None
 

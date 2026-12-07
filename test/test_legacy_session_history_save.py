@@ -84,13 +84,13 @@ def _legacy_identity_is_the_members(legacy_store: str) -> None:
 
 @pytest.mark.asyncio
 async def test_legacy_v2_record_saves_its_transcript(tmp_path, legacy_store):
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store)
 
     assert await handlers.save_slot_off_loop(state, slot, best_effort=False)
 
     contents = [m.get("content") for m in state.conversation_log.read_messages(KEY)]
     assert contents == ["written on the old code", "before execution_context existed"]
-    _legacy_identity_is_the_members(legacy_store)
+    await asyncio.to_thread(_legacy_identity_is_the_members, legacy_store)
 
 
 @pytest.mark.asyncio
@@ -99,7 +99,7 @@ async def test_legacy_v2_record_without_an_owning_agent_saves_its_transcript(
 ):
     """No ``agent`` on the record: nothing can be derived, the refusal stands,
     and the transcript still saves on the slot's own retention."""
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store, agent="")
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store, agent="")
     _legacy_identity_is_still_refused()
 
     assert await handlers.save_slot_off_loop(state, slot, best_effort=False)
@@ -112,21 +112,21 @@ async def test_legacy_v2_record_without_an_owning_agent_saves_its_transcript(
 
 @pytest.mark.asyncio
 async def test_legacy_v2_record_close_archives_and_does_not_restore(tmp_path, legacy_store):
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store)
 
     await handlers._close_slot(state, slot, NAME)
 
     assert NAME not in state._slots, "a failed archive restored the slot to the list"
     meta = state.conversation_log.get_metadata(KEY)
     assert meta.get("closed") is True
-    _legacy_identity_is_the_members(legacy_store)
+    await asyncio.to_thread(_legacy_identity_is_the_members, legacy_store)
 
 
 @pytest.mark.asyncio
 async def test_legacy_v2_record_without_an_owning_agent_closes_and_does_not_restore(
     tmp_path, legacy_store
 ):
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store, agent="")
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store, agent="")
 
     await handlers._close_slot(state, slot, NAME)
 
@@ -144,7 +144,9 @@ async def test_legacy_v2_record_in_a_restricted_slot_saves_under_its_mode(tmp_pa
     the stricter mode, and it names no memory store: a restricted line carries
     no owner claim for the restart to refuse.
     """
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store, memory_mode="temporary")
+    state, slot = await asyncio.to_thread(
+        _state_with_legacy_slot, tmp_path, legacy_store, memory_mode="temporary"
+    )
 
     assert await handlers.save_slot_off_loop(state, slot, best_effort=False)
 
@@ -162,7 +164,7 @@ async def test_malformed_carrier_is_not_the_legacy_case(tmp_path, legacy_store):
     The fallback is for a field that never existed, not for one that is broken:
     a malformed carrier's retention is unknown, so the save must not guess.
     """
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store)
     await asyncio.to_thread(
         state.conversation_log.update_metadata, KEY, {"execution_context": {"store": "garbage"}}
     )
@@ -176,7 +178,7 @@ async def test_malformed_carrier_is_not_the_legacy_case(tmp_path, legacy_store):
 @pytest.mark.asyncio
 async def test_undeclared_store_is_not_the_legacy_case(tmp_path, legacy_store):
     """No carrier AND a store nobody declares: retention is unknown, refusal stands."""
-    state, slot = _state_with_legacy_slot(tmp_path, legacy_store)
+    state, slot = await asyncio.to_thread(_state_with_legacy_slot, tmp_path, legacy_store)
     await asyncio.to_thread(
         state.conversation_log.update_metadata, KEY, {"memory_store": "member-nobody-0123"}
     )

@@ -38,7 +38,10 @@ FACADE = "kiro_crew.apps.manifest"
 LAYERS: dict[str, frozenset[str]] = {
     "kiro_crew.apps.manifest_names": frozenset(),
     "kiro_crew.apps.manifest_containment": frozenset(),
-    "kiro_crew.apps.manifest_sections": frozenset({"kiro_crew.apps.manifest_names"}),
+    "kiro_crew.apps.manifest_l10n": frozenset(),
+    "kiro_crew.apps.manifest_sections": frozenset(
+        {"kiro_crew.apps.manifest_names", "kiro_crew.apps.manifest_l10n"}
+    ),
     "kiro_crew.apps.manifest_contributes": frozenset(
         {"kiro_crew.apps.manifest_memory_providers", "kiro_crew.apps.manifest_session_create"}
     ),
@@ -50,6 +53,7 @@ LAYERS: dict[str, frozenset[str]] = {
 OWNERS = (
     "kiro_crew.apps.manifest_names",
     "kiro_crew.apps.manifest_containment",
+    "kiro_crew.apps.manifest_l10n",
     "kiro_crew.apps.manifest_sections",
     "kiro_crew.apps.manifest_contributes",
     "kiro_crew.apps.manifest_agent_tools",
@@ -183,9 +187,9 @@ def test_manifest_sys_is_the_sys_platform_config_reads() -> None:
 
 
 def test_the_owners_are_every_manifest_sibling_and_import_only_their_layer() -> None:
-    """``OWNERS`` is every ``manifest_*.py`` beside the facade; ``manifest_sections`` imports
-    ``manifest_names`` and no other owner imports a family member, the facade included,
-    not even for type checking."""
+    """``OWNERS`` is every ``manifest_*.py`` beside the facade; each imports only the family
+    members its ``LAYERS`` row names (``manifest_sections`` reads ``manifest_names`` and
+    serves ``manifest_l10n``'s names), the facade never, not even for type checking."""
     siblings = {f"kiro_crew.apps.{path.stem}" for path in APPS_DIR.glob("manifest_*.py")}
     assert sorted(siblings) == sorted(OWNERS) == sorted(LAYERS)
     family = {FACADE, *OWNERS}

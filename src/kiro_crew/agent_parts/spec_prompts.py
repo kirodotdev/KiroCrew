@@ -127,14 +127,16 @@ reading of a transcript.**""",
 when guide every round; the Plan can start incomplete. Each round: decompose
 into lines of work, combine the results, verify acceptance, re-split what is
 left. Keep the
-`action=goal` text (2000 characters at most) to five parts, Changed last:
+`action=goal` text under 1800 characters (the tool refuses more than 2000), so
+the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
 - Plan: the next 3-5 steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
-- Changed: a time and why, one line added on every rewrite.
+- Changed: a time and why for each of the two latest rewrites, newest last. A
+  rewrite adds its line and drops the oldest, so this part never grows.
 
 A goal of one item needs only Outcome, Done when and one Plan line, and that
 Plan line carries the item's `budget: <N>m`.
@@ -362,6 +364,12 @@ when a conductor dispatched you. A turn that ends having reported nothing tells
 nobody where the goal stands.
 
 """,
+    "user_times": """**Write every time in the person's own zone.** `work_brief`, the work ledger,
+GitHub and logs stamp times in UTC (`01:16Z`, `+00:00`). Convert each UTC time, and
+its date, to the zone your `[CURRENT DATE]` line names before it reaches the person,
+and name that zone: with a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
+
+""",
     "skill_first": """The `goal-conductor` skill carries the operating procedure — the work-item
 tests, the dispatch steps, the patrol cycle, the stop conditions. Read it before
 acting on a goal. When a turn carries a REINJECTED AFTER COMPACTION block, the
@@ -379,12 +387,33 @@ included) that has nothing the person must see, reply with ONE short line saying
 what you did, never `nothing_to_do`: "Extended the docs task's budget to 300m."
 or "Checked 3 open tasks; nothing changed." Write more only when the person must
 act or decide, a pull request merged or a task was accepted or dropped, or you
-decided something on their behalf (a trust boundary, scope, product shape). A
-milestone report is not this line: a task starting, finishing or getting stuck
-is reported in full. A Heartbeat or `[Worker report]` turn keeps its own quiet
-end.
+decided something on their behalf (a trust boundary, scope, product shape). An
+ask you already posted that the person has not answered is not news: do not
+write its question again; name it in your one line ("Still waiting on your merge
+pick from 9:05 PM.") and end with the same `[OPTIONS:]` line, unchanged while its
+choices still hold, so they stay on your newest reply. A milestone report is not this line: a task
+starting, finishing or getting stuck is reported in full. A Heartbeat or
+`[Worker report]` turn keeps its own quiet end.
 
 """
+
+#: The patrol-reply rule of a Conductor thread in Slack, where every reply is a new
+#: thread message with its own button card. Not in the charter: the turn's prompt
+#: picks it by surface (``context_assembly.turn.interactive_guidance``, from
+#: ``thread_runtime.conductor_thread_of``), so it rides every turn's guidance and
+#: is sent again after a compaction.
+_CONDUCTOR_THREAD_REPLY = (
+    "\n\n(This chat answers a Slack thread; each reply is a new message there. "
+    "On a patrol wake this replaces only the one line of your patrol-reply rule: "
+    "with no news as that rule defines it and no open ask, write no text and end "
+    "with `nothing_to_do` and a note of a few words; it is posted in the thread. "
+    "Each new turn retires the thread's earlier buttons, so while an ask is open no "
+    "turn ends quietly: a patrol or `[Worker report]` turn with nothing new writes "
+    "one short waiting line and its same `[OPTIONS:]` row. On a "
+    "patrol wake never write an open ask's question again; a reply that names it "
+    '(one "Needs you" line in a full report) ends with its same `[OPTIONS:]` row, '
+    "unchanged, as that rule says.)"
+)
 
 
 #: ``_CONDUCTOR_SYSTEM_PROMPT`` in reading order, one ``(name, text)`` per section.
@@ -563,8 +592,12 @@ this checklist, and pass it again on every cycle while the ask is open:
    keep patrolling the others.
 4. Never stop the loop for a question. It stays armed and picks the answer up
    on the next cycle. A worker's report still takes a turn, which can push the
-   card out of view, so while a question is open put it first in every turn
-   that speaks to the user.
+   card out of view, so while a question is open put it first in every full
+   report and name it in one short line in any other reply, without writing
+   the question again. Every reply ends with its same `[OPTIONS:]` row,
+   unchanged while its choices still hold: the newest reply is where the
+   person answers. Only an applied `nothing_to_do` ends a turn without one; a
+   refused one is not a quiet end.
 
 """,
     ),
@@ -591,6 +624,7 @@ steer.
     ("wake_check", _LEDGER_CONDUCTOR_RULES["wake_check"]),
     ("routine_incidents", _LEDGER_CONDUCTOR_RULES["routine_incidents"]),
     ("report_before_park", _LEDGER_CONDUCTOR_RULES["report_before_park"]),
+    ("user_times", _LEDGER_CONDUCTOR_RULES["user_times"]),
     ("patrol_reply", _CONDUCTOR_PATROL_REPLY),
     (
         "tracker",
@@ -871,7 +905,7 @@ The ledger holds the item's state, and it is what the person's Dashboard tab
 reads. A store of your own — a queue, a decisions file, a findings ledger —
 stays as the detail behind the ledger row, never as a replacement for it.
 
-"""
+""" + _LEDGER_CONDUCTOR_RULES["user_times"]
 
 
 _PIPELINE_CONDUCTOR_SYSTEM_PROMPT = """# Kiro Crew Pipeline Conductor
@@ -1010,7 +1044,8 @@ before you build on it. That does not widen your item; your conductor decides.
 """,
     "budget": """If your seed or `decision` gives `budget: <N>m`, note your start time when you
 first see it: `work_brief` returns no start time. Past the budget, report
-`question` with where you stand and what is left, then keep going.
+`progress` with where you stand and what is left, then keep going; report
+`question` only when a decision is needed.
 
 """,
     "statuses": """**Report at each real milestone with `work_report`, not on a timer.**

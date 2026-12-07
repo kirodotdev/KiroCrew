@@ -11,6 +11,7 @@ import { createTestStore } from '../../test/helpers'
 import { SidePanelDockContext } from '../../components/SidePanelLayout'
 import { __setFeaturePreviewLockKnownForTests } from '../../utils/editionLocks'
 import SettingsSearch from './SettingsSearch'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The in-page settings search: typing filters SETTINGS_REGISTRY, activation
@@ -85,7 +86,7 @@ describe('SettingsSearch', () => {
   it('activation writes a fresh path URL: tab segment + highlight, dropping stale params', () => {
     setup('/settings?tab=chat&channel=slack')
     fireEvent.change(input(), { target: { value: 'zoom' } })
-    fireEvent.mouseDown(screen.getByText('Zoom Level'))
+    pressMouse(screen.getByText('Zoom Level'))
     expect(screen.getByTestId('pathname').textContent).toBe('/settings/display/zoom')
     const params = new URLSearchParams(screen.getByTestId('params').textContent ?? '')
     expect(params.get('highlight')).toBe('display.zoom-level')
@@ -100,7 +101,7 @@ describe('SettingsSearch', () => {
   it('carries an entry\u2019s own params into the deep link — as the second path segment', () => {
     setup()
     fireEvent.change(input(), { target: { value: 'auto-approve stays on' } })
-    fireEvent.mouseDown(screen.getByText('How long auto-approve stays on'))
+    pressMouse(screen.getByText('How long auto-approve stays on'))
     // The registry entry carries the legacy `section` key; settingsRoute
     // mints it as the second PATH segment, so the navigation shell's level
     // test sees the drill-in (one back bar, not two).

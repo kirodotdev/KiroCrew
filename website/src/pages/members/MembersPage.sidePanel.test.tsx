@@ -7,7 +7,7 @@
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { sseConnected, sseSlots } from '../../store/dashboardSlice'
@@ -183,10 +183,11 @@ vi.mock('../chat/FolderPanel', () => ({ default: () => null }))
 // (CrewDynamicDashboard.test.tsx); here the stub reports the identity the tab
 // passes it, which is all a page case can claim.
 vi.mock('./CrewDynamicDashboard', () => ({
-  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
+  default: ({ target, displayName, preview, running, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
     target: { slug?: string; member?: string }
     displayName: string
     preview?: boolean
+    running?: boolean
     onPreviewGone?: (gone: boolean) => void
     onAct?: (text: string) => void
     onSend?: (text: string) => Promise<unknown>
@@ -199,6 +200,7 @@ vi.mock('./CrewDynamicDashboard', () => ({
       data-member={target.member}
       data-display-name={displayName}
       data-preview={preview ? 'true' : 'false'}
+      data-running={String(running)}
     >
       {onPreviewGone && (
         <button type="button" data-testid="crew-dashboard-stub-gone" onClick={() => onPreviewGone(true)}>gone</button>
@@ -329,6 +331,7 @@ import { CREW_SESSIONS_TAB_ID } from './membersPageModel'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs, VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 import {
   PANEL_OPEN_KEY,
   WIDE_WINDOW,
@@ -811,6 +814,20 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     }
   })
 
+  it("the Dashboard's running flag is the Bot thread's own, not its sub-agents'", async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
+    const frame = (running: boolean, subagents: boolean) => act(() => {
+      store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running, subagents_running: subagents, messages: 0 }] as never))
+    })
+    frame(false, true)
+    await waitFor(() => expect(screen.getByTestId('crew-dashboard-stub')).toHaveAttribute('data-running', 'false'))
+    frame(true, false)
+    await waitFor(() => expect(screen.getByTestId('crew-dashboard-stub')).toHaveAttribute('data-running', 'true'))
+  })
+
   describe('a card reply on the Dashboard tab', () => {
     const clickCardSend = async () => {
       // The thread must be confirmed first: before that no send is offered either
@@ -1192,6 +1209,19 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Delivered: the modal closes, and so does the card floating over the thread.
     await waitFor(() => expect(screen.queryByTestId('crew-profile-modal')).toBeNull(), { timeout: 3000 })
     expect(screen.queryByRole('dialog', { name: 'New goal' })).toBeNull()
+  })
+
+  it("Goals' New goal modal speaks its message in the mate's thread, as a composer send is", async () => {
+    const sendMock = api.sendChat as ReturnType<typeof vi.fn>
+    sendMock.mockClear()
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'member-oncall', undefined, 0, { speaker: 'You', own: true }, true))
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    fireEvent.click(await screen.findByTestId('member-identity-pill'))
+    await screen.findByTestId('crew-profile-modal')
+    await sendNewGoal()
+    await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(1))
+    expect(thread.result.current.announcement).toBe(`You: ${NEW_GOAL_MESSAGE}`)
   })
 
   it("Goals' New goal modal leaves the docked card open", async () => {

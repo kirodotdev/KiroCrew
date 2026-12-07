@@ -123,6 +123,7 @@ from kiro_crew.vector_memory_member import (  # noqa: F401
     read_member_database_identity,
 )
 from kiro_crew.vector_memory_runtime import bulk_ingest as _bulk_ingest
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache  # noqa: F401
 from kiro_crew.vector_memory_runtime import derived_state as _derived_state
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import embedding_repair as _embedding_repair
@@ -136,6 +137,7 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime import recall as _recall
 from kiro_crew.vector_memory_runtime import retirement as _retirement
 from kiro_crew.vector_memory_runtime import semantic as _semantic
+from kiro_crew.vector_memory_runtime import semantic_insert as _semantic_insert
 from kiro_crew.vector_memory_runtime import (  # noqa: F401
     semantic_scoring_patch as _semantic_scoring_patch,
 )
@@ -338,7 +340,9 @@ def _semantic_scoring_max_bytes() -> int:
     floor = _SEMANTIC_SCORING_MAX_BYTES
     ceiling = _SEMANTIC_SCORING_CEILING_MULTIPLE * floor
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        # The standalone reader answers from the owner without loading the sub-agent
+        # manager (about 1,000 modules), and follows a patch of the facade.
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         available_gb = _available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
@@ -709,6 +713,12 @@ class VectorMemoryStore:
         # episodic row. Backs the debounce in _touch_last_accessed; swept when it
         # grows past _LAST_ACCESSED_CACHE_MAX.
         self._last_accessed_touch: dict[str, float] = {}
+        # Row counts with the change token they were counted under, the rows the
+        # access stamp changed, which the token leaves out, and the number of
+        # connection swaps, which keeps two connections' tokens apart (see count_cache).
+        self._count_cache: dict[str, tuple[object, object]] = {}
+        self._count_cache_ignored = 0
+        self._connection_generation = 0
         # Retrieval tunables above are copies of the memory.* config, so a write to
         # config.json reaches them only through reconfigure(). Registered here (the
         # store is long-lived and read on the retrieval hot path, so point-of-use
@@ -763,6 +773,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic
@@ -1081,9 +1092,24 @@ class VectorMemoryStore:
         source: str,
         *,
         facets: "memory_schema.MemoryFacets | None" = None,
+        metadata: dict | None = None,
+        before_commit: "Callable[[str], None] | None" = None,
+        revive_forgotten: bool = False,
+        after_commit: "list[Callable[[], None]] | None" = None,
     ) -> str:
         """Insert a semantic value without replacing a concurrent native write."""
-        return _semantic.insert_if_absent(self, key, value, confidence, source, facets=facets)
+        return _semantic_insert.insert_if_absent(
+            self,
+            key,
+            value,
+            confidence,
+            source,
+            facets=facets,
+            metadata=metadata,
+            before_commit=before_commit,
+            revive_forgotten=revive_forgotten,
+            after_commit=after_commit,
+        )
 
     def propose_semantic_delete(self, key: str, source: str) -> bool:
         """An inferred deletion is a review proposal, never owner authorization."""
@@ -1095,6 +1121,7 @@ class VectorMemoryStore:
         source: str,
         *,
         expect_value_json: str | None = None,
+        refuse_source: str | None = None,
         superseded_by: str | None = None,
         supersede_reason: str | None = None,
     ) -> bool:
@@ -1104,6 +1131,7 @@ class VectorMemoryStore:
             key,
             source,
             expect_value_json=expect_value_json,
+            refuse_source=refuse_source,
             superseded_by=superseded_by,
             supersede_reason=supersede_reason,
         )
@@ -1408,7 +1436,16 @@ class VectorMemoryStore:
     _memory_version: int
 
     def _touch_last_accessed(self, mem_ids: list[str]) -> None:
-        """Record an access timestamp for episodic rows, debounced per row."""
+        """Record that recall returned *mem_ids*.
+
+        V1: an access timestamp on episodic rows, debounced per row. V2: any
+        ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        """
+        if self.algorithm_version == "v2":
+            from kiro_crew import memory_usage
+
+            memory_usage.note(self, mem_ids)
+            return None
         return _episodic_search.touch_last_accessed(self, mem_ids)
 
     # ── Lessons ──
@@ -1475,6 +1512,7 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1494,6 +1532,7 @@ class VectorMemoryStore:
                 lesson_fold,
                 relevance_rule,
                 lesson_topic_index,
+                exclude_keys,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1512,6 +1551,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(

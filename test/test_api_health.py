@@ -933,7 +933,7 @@ async def test_the_record_names_the_authenticated_caller_not_the_static_label(
         raise web.HTTPForbidden(text="WebSocket origin not allowed")
 
     for identity, expected in (
-        ({"app": "code-review-sage", "user": "u-1"}, "code-review-sage"),
+        ({"app": "issue-radar", "user": "u-1"}, "issue-radar"),
         ({"app": "", "user": "alice"}, "alice"),
         ({}, "dashboard_user"),
     ):

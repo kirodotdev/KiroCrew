@@ -6,7 +6,6 @@ disclose where pods cannot run, the CLI entry point the pods use, and pod-down.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
 import uuid
@@ -28,6 +27,7 @@ from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.pod import windows as pod_windows
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 # Per-worktree context: issue/ticket links + purpose one-liner
@@ -434,12 +434,9 @@ def test_pod_gate_admits_windows_when_task_scheduler_resolves(monkeypatch, schta
     import, so the test loads a private copy of the module."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(pod_windows, "schtasks_bin", lambda: schtasks)
-    name = f"_dev_fleet_runtime_gate_{uuid.uuid4().hex}"
-    spec = importlib.util.spec_from_file_location(name, runtime_mod.__file__)
-    assert spec is not None and spec.loader is not None
-    probe = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, probe)
-    spec.loader.exec_module(probe)
+    probe = load_private_copy(
+        runtime_mod.__name__, f"_dev_fleet_runtime_gate_{uuid.uuid4().hex}", monkeypatch
+    )
 
     if schtasks:
         assert (probe._POD_AVAILABLE, probe._POD_ERROR) == (True, "")
@@ -509,7 +506,7 @@ async def test_fleet_payload_live_verified_says_whether_the_live_row_is_confirme
     assert fleet["worktrees"][0]["is_live"] is (live_path is not None)
 
 
-# staged_cancel_available: the payload must mirror the _make_live cancel
+# staged_cancel_available: the payload must mirror the cutover's cancel
 # branch's own precondition (not can_restart), NOT _gateway_service_active
 # (which also goes true for the foreground last resort, where the pointer-only
 # cancel still works). Otherwise the dashboard offers a cancel that /make-live
@@ -519,7 +516,7 @@ async def test_staged_cancel_available_truth_table():
     # No service backend at all: nothing to drive, cancel accepted.
     with patch.object(live_mod, "_gateway_backend", return_value=None):
         assert await mod._staged_cancel_available() is True
-    # Drivable manager (unit status ok): _make_live refuses the pointer-only
+    # Drivable manager (unit status ok): the cutover refuses the pointer-only
     # cancel, so the payload must say unavailable.
     with (
         patch.object(live_mod, "_gateway_backend", return_value=object()),

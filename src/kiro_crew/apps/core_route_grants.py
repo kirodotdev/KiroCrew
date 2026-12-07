@@ -125,6 +125,35 @@ def _app_answer(name: str, path: str, namespace: str) -> str:
     return _HOLDS if recorded else _UNRECORDED
 
 
+def app_holds_exact_entry(name: str, path: str) -> bool:
+    """Whether app *name* holds the approved exact entry ``=<path>``, its enable recorded.
+
+    For a route an app token reaches only through its exact entry. The token check
+    admits a token through any approved entry that matches the path, a broad one
+    (``/api``, ``/api/*``) included, so such a route asks this as well. The reads are
+    :func:`_app_answer`'s, fresh and in its order: the manifest, ``enabled``, the
+    owner-enable marker, then the approved set, so an entry an update added and the
+    owner has not approved holds nothing. Every failure holds nothing. Blocking disk
+    I/O: callers on the event loop offload it.
+    """
+    if not name or not path.startswith("/"):
+        return False
+    wanted = EXACT_API_ENTRY_MARK + path
+    try:
+        manifest = get_app_manifest(name)
+        if manifest is None:
+            return False
+        declared = [
+            e for e in manifest.permissions.api if isinstance(e, str) and e.strip() == wanted
+        ]
+        if not declared or not is_app_enabled(name) or not host_exec_granted(name):
+            return False
+        return bool(staged_app_grants(name, GRANT_FAMILY, lambda: declared))
+    except Exception:  # noqa: BLE001 - an unreadable app holds nothing
+        logger.warning("App %s: could not read its exact entry for %s", name, path, exc_info=True)
+        return False
+
+
 def core_route_grant(path: str, namespace: str) -> RouteGrant:
     """Who turns on the core route at *path*, inside its own *namespace*.
 

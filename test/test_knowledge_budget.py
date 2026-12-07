@@ -1008,29 +1008,6 @@ class TestBackgroundDeferralStaysRetryable:
         finally:
             store.close()
 
-    def test_research_findings_deferral_says_why(self, tmp_path):
-        from types import SimpleNamespace
-
-        from kiro_crew.apps.builtins.auto_research.campaign import publication
-        from kiro_crew.knowledge.ingestion import ImportChunkBudgetError
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        findings = str(tmp_path / "findings.md")
-        store = KnowledgeStore(str(tmp_path / "k.db"))
-        try:
-            sid = publication._add_source_marked_syncing(store, "Research: q", findings)
-            pipeline = SimpleNamespace(ingest_file=AsyncMock(
-                side_effect=ImportChunkBudgetError(budget=50, window_secs=60.0, spent=60)))
-
-            asyncio.run(publication._ingest_findings(pipeline, store, findings, sid, "c1"))
-
-            row = store.db.execute(
-                "SELECT sync_status, properties FROM sources WHERE id = ?", (sid,)).fetchone()
-            reason = json.loads(row["properties"] or "{}").get("pending_reason")
-            assert (row["sync_status"], reason) == ("pending", "import_budget")
-        finally:
-            store.close()
-
     def test_a_bundle_import_does_not_carry_the_reason(self, tmp_path):
         from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -1079,36 +1056,6 @@ class TestBackgroundDeferralStaysRetryable:
         assert self._states(store) == ["error"], store.db.statements
         errors = [r for r in caplog.records if r.name == kh.logger.name]
         assert bool(errors) is logs_error
-
-    @pytest.mark.parametrize("exc, logs_error", [
-        (RuntimeError("disk gone"), True),
-        # The pipeline already warned about an oversized file: no second ERROR.
-        (FileTooLargeError("raise knowledge.max_ingest_file_mb in config to ingest it"), False),
-    ], ids=["read_error", "oversized"])
-    def test_research_findings_ingest_failure_ends_in_error(
-            self, tmp_path, caplog, exc, logs_error):
-        from types import SimpleNamespace
-
-        from kiro_crew.apps.builtins.auto_research.campaign import publication
-        from kiro_crew.knowledge.store import KnowledgeStore
-
-        findings = str(tmp_path / "findings.md")
-        store = KnowledgeStore(str(tmp_path / "k.db"))
-        try:
-            sid = store.add_source(name="Research: q", source_type="local_file", uri=findings)
-            pipeline = SimpleNamespace(ingest_file=AsyncMock(side_effect=exc))
-
-            with caplog.at_level(logging.ERROR, logger=publication.logger.name):
-                asyncio.run(publication._ingest_findings(pipeline, store, findings, sid, "c1"))
-
-            row = store.db.execute(
-                "SELECT sync_status FROM sources WHERE id = ?", (sid,)).fetchone()
-            assert row["sync_status"] == "error"
-            errors = [r for r in caplog.records if r.name == publication.logger.name]
-            assert bool(errors) is logs_error
-        finally:
-            # The status write ran on a worker thread, which holds its own connection.
-            store._close_all_for_tests()
 
 
 class TestUploadRefusesBeforeAccepting:

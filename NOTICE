@@ -59,7 +59,12 @@ Libraries" in THIRD-PARTY-NOTICES.
 Desktop releases also bundle a Python runtime and the Python packages the
 backend installs into it. THIRD-PARTY-NOTICES.txt at the root of each bundled
 backend lists every one of them with the license files that ship with it, or
-with its license text when its package ships none.
+with its license text when its package ships none, and the native libraries
+the runtime links into its own modules (such as OpenSSL and SQLite) with
+their license texts, unless the runtime's own LICENSE.txt carries them. It
+also carries the texts of the code from other projects that Python's license
+documentation and software bill of materials list as part of the runtime,
+and of the code from other projects its Tcl/Tk libraries compile in.
 
 Desktop releases and the per-platform Python wheels also carry the KAS
 engine with the Node.js runtime it runs on and the npm packages it uses.

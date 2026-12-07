@@ -197,7 +197,12 @@ second time.
 **Stop.** A stop raises `SideState.is_stopping`, which the busy gate treats as a
 turn in flight, cancels the provider turn and waits for it for at most 5 s
 (`_STOP_CLEANUP_TIMEOUT`), then appends a terminal `(side response stopped)` error
-row. The queue is held, not drained, until the next submit. The panel's Stop
+row. What streamed before the stop is stored first and broadcast as its own final
+frame, with the interrupted turn's credential pass, by the turn as it unwinds or
+by the stop itself when the wait runs out (`SideState.keep_streamed`), so a
+restored panel draws the stopped turn as the live one did; a cancel the stop did
+not make (a shutdown) stores nothing. The queue is held, not drained, until the
+next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
 pins it.
 
@@ -630,10 +635,10 @@ value or entry that is neither an object nor `null`,
 `credential_paths_unresolved`). The code is logged and SEL-audited (`chat.side_turn`, `denied`); the
 panel shows a generic message without it. The turn never runs under the base agent.
 
-**Orphaned derived specs are reaped.** kiro-cli lists every file in the
-registry as a selectable agent, so a derived spec whose base was deleted, or
-whose checkout was removed or does not declare the agent, would otherwise
-stay selectable for good. `side_readonly_spec.reap_orphaned_readonly_specs`
+**Orphaned derived specs are reaped; stale ones are doctor's.** kiro-cli lists
+every file in the registry as a selectable agent, so a derived spec whose base
+was deleted, or whose checkout was removed or does not declare the agent, would
+otherwise stay selectable for good. `side_readonly_spec.reap_orphaned_readonly_specs`
 runs in the gateway's boot agents-dir janitor task and on the hourly sweep
 wake, off the event loop and skipped in test mode. It removes a file only when
 all of these hold: it is a regular `.json` file directly in the registry
@@ -641,7 +646,30 @@ all of these hold: it is a regular `.json` file directly in the registry
 hardened reader refuses a hardlink); its declared `name` equals its stem and is
 the derived name of the base its owner-marked `description` names; no provider
 in the session registry was spawned under it; and the base does not resolve
-where publication looks. A user-scope base resolves while any
+where publication looks. A derived spec whose base is live but whose
+`mcpServers` still name a previous install's commands (publication rewrites the
+file only on a side turn) is NOT the reaper's: judging it means stat-ing paths
+the spec text names, which the gateway never does unprompted on a shared,
+user-writable registry. `kirocrew doctor` removes it instead, through
+`side_readonly_spec.remove_stale_readonly_spec` (`cli.md` § doctor item 29),
+after doctor's own managed rebuild, so a path the rebuild just cleared from the
+base counts as stale in the copy. That removal re-reads the file under the
+publication lock and judges the owner shape and the staleness again before
+unlinking the inode it judged: the copy's dead paths
+(`doctor_deadpath.spec_dead_paths`, the walk doctor runs) must not be named by
+the current base, compared by text (`doctor_deadpath.server_path_rows`, no path
+of the base is probed), because a dead path the base itself carries (the user's
+MCP file sets it) would be derived straight back on the next side turn, so the
+copy is kept and the base's own doctor row is the finding; a base that cannot
+be read keeps the copy too. On Windows a copy holding a UNC spelling outside
+the shares `hooks.unc_probe_allowed` admits is kept with no path probed
+(`os.path.exists` on a UNC path opens an SMB connection to the host it names),
+and a project variant's base is read only through the checkout and
+`.kiro/agents` that `hooks.validate_file_path` and `_project_scope_denied`
+admit, the same two screens the orphan check applies (`_screened_checkout`).
+Doctor recognises the derived spec by the owner marker, never by the
+`--readonly` name, so a user's own agent called that stays a foreign spec it
+never touches. A user-scope base resolves while any
 `<agent>.json`/`.md` entry exists, `agent.agent_spec_path` finds a spec
 declaring it (two declaring it still resolves), or
 `member_essential_context.linked_global_template_spec` finds a linked entry
@@ -655,7 +683,9 @@ it), and one whose `.kiro/agents` holds a spec-named link (never followed) are
 kept. The base is judged
 again under the lock publication holds from its base read to its write, with
 an `lstat` identity check, just before the unlink, so a racing publication
-either keeps its file or writes it again. A removal calls
+either keeps its file or writes it again; against a publication from another
+process (the gateway, while doctor runs) the lock holds nothing and the inode
+check is the guard, and a copy a side turn rewrote healthy meanwhile is kept. A removal calls
 `clear_list_agents_cache` (moving the spec generation every agents-dir memo
 revision carries) and refreshes the materialized-agent snapshot. Nothing
 removed could serve a turn: a side turn whose base does not resolve is refused
@@ -694,7 +724,7 @@ refused (`test_side_readonly_kas.py`). deepseek joins without the derived
 spec doing any work: every deepseek session runs Crew's verified gate plugin,
 which turns each harness `allow` into `ask` and keeps only the harness's own
 denies, so every call raises `session/request_permission` (captured on dsh
-0.2.0-rc.2, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
+0.2.2-rc.5, `acp_frames/deepseek/side-read-only-live.jsonl`). Its tool_call
 frame names the dispatched tool in `title` with `kind: other`, and on a
 `READ_ONLY` turn alone `read`, `grep` and `glob` are read under `fs_read`,
 `grep` and `glob` (`acp/_dispatch.build_permission_event`,
@@ -762,7 +792,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
   `web_search` therefore binds), and set `disableAllHooks`, so settings and plugin hooks —
   shell commands claude runs unprompted, some fed the model's tool input — do
   not run. That matches the hooks the kiro-cli derived spec removes, and has
-  the same cost: a user's own `PreToolUse` hook that denies a read does not run
+  the same cost as on kiro-cli: a user's own `PreToolUse` hook that denies a read does not run
   either, so it does not cover a native read in a side turn.
 - Inline `permissions.deny` rules fence the host's sensitive paths from the read
   tools: `Read(//<target>)` and `Read(//<target>/**)` for every entry of
@@ -781,7 +811,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.107.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.113.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -824,7 +854,7 @@ with what works: "Read-only" when lookups run, "No lookups" when they do not.
 agent spec either, and its pre-approval store is `permission.yaml` in its
 config directory: in the `approve` mode Crew seeds, goose runs a tool listed
 under `user.always_allow` without a permission request, so the gate never sees
-it (measured on goose 1.50.1: with `shell` listed, a `touch` ran unasked).
+it (measured on goose 1.61.1: with `shell` listed, a `touch` ran unasked).
 `_run_side_turn` (and `_run_thread_turn`) request the base agent's session with
 `side_read_only`, and the goose launch (`acp/harness/goose.GooseLaunch`) then:
 
@@ -945,6 +975,20 @@ Governance identity: the gate is called with the side session's own key,
 surface. A profile bound to `surface: dashboard` therefore governs side turns
 exactly as it governs the parent slot, while the key itself keeps the side
 session's SEL rows and ACP session apart from the parent's.
+
+Spec PreToolUse hooks: on a backend where Kiro Crew fires the agent spec's own
+`hooks` (`crew_fires_spec_hooks`: KAS, goose, opencode, strands), the turn passes
+`stream_and_collect(spec_hooks=channel_spec_hooks.SessionSpecGate(provider, side_key))`,
+so each permission request first asks the PreToolUse hooks of the spec the session
+runs, under the side key, before this gate's deny floor, governance and classifier
+(`_resolve_permission`'s `spec_floor`; a `REJECT_ALL` turn is rejected before it is
+asked). The derived `<agent>--readonly` spec carries no hooks of its own, so on KAS
+these are the user's `~/.kiro/hooks/*.json` files (`spec_hooks.merge_user_hook_files`);
+goose and strands run the base agent, so they are its hooks. A hook's exit 2, a policy
+refusal to run it (as where a profile or an LTS build leaves `capabilities.script_hooks`
+off, the same as on the main chat) or a spec that cannot be read refuses the call
+(`mechanism=spec_hook` or `spec_hook_refused`); exit 0 leaves the call to this gate,
+which alone approves. Elsewhere no spec hook is asked.
 
 **Residual: a concurrent same-UID writer into `<project>/.kiro/agents`.**
 `publish_readonly_spec` refuses every STATIC shadow spec — a project-scope file
@@ -1202,6 +1246,7 @@ Backend invariants are covered by `test/test_side.py`:
 | An inherited allow rule cannot open a sensitive path to a claude side read | `test_an_inherited_read_allow_does_not_open_a_sensitive_path`, `test_a_side_session_without_its_deny_rules_never_starts`, `test_a_target_is_written_as_a_root_anchored_rule` (`test/test_acp_session_mcp_client_seam.py`) |
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
+| A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:
 

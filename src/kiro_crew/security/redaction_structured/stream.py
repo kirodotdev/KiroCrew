@@ -10,11 +10,12 @@ is committed up to the commit point, the earliest of:
 - ``len - TAIL``, so a proper prefix of any anchor literal is never committed;
 - the start of any resolved hit crossing that point.
 
-Every hold is bounded by its unit's maximum length, so pending text is bounded. A
-unit that is decided while still running (an unterminated private-key block past
-``max_block``; a session-token run, or an encoded run with a text head, past 4 KiB) is
-replaced and the stream discards input to that unit's own end: the end of the text, or
-the end of the run.
+Every hold is bounded by its unit's maximum length, so pending text is bounded. Two
+tokens written with nothing between them are one unit, held up to both tokens'
+maximum lengths (two JWTs: about 32,000 characters). A unit that is decided while
+still running (an unterminated private-key block past ``max_block``; a session-token
+run, or an encoded run with a text head, past 4 KiB) is replaced and the stream
+discards input to that unit's own end: the end of the text, or the end of the run.
 The private-key scan of each window starts where the last committed block's END
 line ended, as whole text resumes it, so a BEGIN inside a block whose own BEGIN
 has left the look-behind is not read as a new header.

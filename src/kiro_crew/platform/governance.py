@@ -415,7 +415,7 @@ def _declared_auto_approve(emitted: Mapping[str, object]) -> Mapping[str, tuple[
 def _auto_approve_is_honoured() -> bool:
     """Whether the operator opted in to keeping an undeclared ``autoApprove``.
 
-    Fail-closed: unreadable config withholds it; the value decides whether a gate runs.
+    A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
         from kiro_crew.config import live
@@ -1449,6 +1449,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         compose_profiles,
         deny_all_profile,
         registry_local_control_plane_permitted,
+        registry_mode_set_by_policy,
         telemetry_otlp_endpoint,
     )
     from kiro_crew.platform.governance_parts.catalog import (  # noqa: F401
@@ -1468,6 +1469,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PERMIT_NOT_GOVERNED,
         _anchored_read_target,
         _every_operation_names_a_path,
+        _mcp_title_restates_ref,
         _policy_level,
         _query_level,
         command_chain_refusal,
@@ -1525,7 +1527,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ipv6_or_none,
         _parse_control,
         _parse_controls,
-        _parse_registry_local_control_plane,
+        _parse_policy_flag,
         _parse_yolo_max_seconds,
         _read_json_file,
         _refuse_inexact_origin_entries,

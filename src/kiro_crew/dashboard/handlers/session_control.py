@@ -486,6 +486,13 @@ async def _create(request: web.Request) -> web.Response:
         dry_run = body.get("dry_run", False)
         if not isinstance(dry_run, bool):
             raise sc.SessionControlError("dry_run must be a boolean", code="invalid_field_type")
+        # Set by the MCP resolver when `folder_id` is the caller's own folder,
+        # inherited because the create named none: it files the child only.
+        folder_inherited = body.get("folder_inherited", False)
+        if not isinstance(folder_inherited, bool):
+            raise sc.SessionControlError(
+                "folder_inherited must be a boolean", code="invalid_field_type"
+            )
         # The selection namespace for `agent`: "template", or absent for
         # name-first resolution. Typed strictly here so a non-string never reaches
         # the closed-set check in `create_session` as something that compares
@@ -493,6 +500,14 @@ async def _create(request: web.Request) -> web.Response:
         agent_kind = body.get("agent_kind", "")
         if not isinstance(agent_kind, str):
             raise sc.SessionControlError("agent_kind must be a string", code="invalid_field_type")
+        # The groups `include_memory` / `include_lessons` leave out of the new
+        # session; only a literal false leaves one out, and a non-boolean is refused.
+        from kiro_crew import session_context_scope
+
+        try:
+            context_withheld = session_context_scope.withheld_from(body)
+        except session_context_scope.ContextScopeRefused as exc:
+            raise sc.SessionControlError(str(exc), code="invalid_field_type") from None
         # Absent means "inherit the dispatching crewmate's"; present must be a
         # string, and the verb judges its value against the five levels.
         effort = body.get("reasoning_effort")
@@ -526,6 +541,7 @@ async def _create(request: web.Request) -> web.Response:
             agent=str(body.get("agent") or ""),
             agent_kind=agent_kind,
             folder_id=str(body.get("folder_id") or ""),
+            folder_inherited=folder_inherited,
             model=str(body.get("model") or ""),
             reasoning_effort=effort,
             # Typed by `create_session`, which refuses a non-number (a bool
@@ -542,6 +558,7 @@ async def _create(request: web.Request) -> web.Response:
             backend=backend,
             # Typed and checked against the child's scope by `create_session`.
             trigger_skills=body.get("skills"),
+            context_withheld=context_withheld,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

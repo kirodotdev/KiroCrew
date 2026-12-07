@@ -513,7 +513,9 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "client_name": listed[1]["client_name"],
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "memory": None,
         "status": "active",
+        "pause": None,
         "created_at": listed[0]["created_at"],
         "expires_at": listed[0]["created_at"] + la.REFRESH_MAX_SECS,
     }

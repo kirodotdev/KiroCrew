@@ -598,6 +598,10 @@ class WeComClient:
                 raise WeComUploadError("upload command was not acknowledged in time") from exc
         finally:
             self._pending_responses.pop(req_id, None)
+            if waiter.done() and not waiter.cancelled():
+                # close() fails every waiter, even one whose frame is still being sent;
+                # read that failure, or asyncio logs it as never retrieved.
+                waiter.exception()
         errcode = data.get("errcode")
         if errcode not in (0, None):
             # errcode/errmsg are externally-derived; log the classification only,

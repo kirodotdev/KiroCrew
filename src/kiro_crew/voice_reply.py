@@ -883,7 +883,11 @@ def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: 
 # like `0_0_0_`, and the resulting backtracking is exponential in its length.
 _SAY_VOICE_RE = re.compile(r"^(?P<name>\S.*?)\s{2,}(?P<locale>[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*)\s")
 
+# Windows PowerShell 5.1 writes piped stdout in the console's OEM code page, so
+# a voice name outside ASCII would not survive the UTF-8 decode below and its
+# id would not select the voice again. Pin UTF-8 (no BOM) before any output.
 _SAPI_LIST_VOICES = (
+    "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
     "$ErrorActionPreference='Stop';"
     "Add-Type -AssemblyName System.Speech;"
     "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
@@ -941,6 +945,10 @@ async def list_system_voices() -> list[dict[str, str]]:
             env=probe_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # A console of its own: the SAPI script's encoding pin switches the
+            # code page of the console it runs in, which must not be the
+            # gateway's or the terminal it was started from. 0 on POSIX.
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
         )
     except Exception as exc:
         logger.exception("system voice enumeration failed to spawn")

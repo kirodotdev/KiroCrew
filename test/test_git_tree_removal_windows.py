@@ -9,19 +9,23 @@ locally.
 Rule 1: removing a tree git produced clears the read-only bit and retries.
 Rule 2: a restore into a path whose replacement could not be removed still lands.
 Rule 3: every site that removes a git-produced tree routes through the one helper.
+Rule 4: the settled removal waits out a file another process still holds open.
+Rule 5: an entry past 260 characters, which git writes under ``core.longpaths``, goes too.
 
 Rule 1 runs against ``windows_sim.readonly_unlink_refused`` on every OS and, for the
-``real`` parameter, against the real file attribute on a Windows runner. Rule 2 holds a
-file back with ``windows_sim.unlink_sharing_violation``. Rule 3 reads the source.
+``real`` parameter, against the real file attribute on a Windows runner. Rules 2 and 4
+hold a file back with ``windows_sim.unlink_sharing_violation``. Rule 3 reads the source.
+Rule 5 runs on a Windows runner only: the 260-character limit is Win32's.
 """
 
 from __future__ import annotations
 
 import ast
 import errno
+import logging
 import os
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 from snapshot_helpers import unpinnable_argv
@@ -29,6 +33,7 @@ from windows_sim import readonly_unlink_refused, unlink_sharing_violation
 
 import kiro_crew
 from kiro_crew import platform_compat
+from kiro_crew import platform_compat_files as pcf
 from kiro_crew import snapshot as snap
 from kiro_crew.apps import registry
 from kiro_crew.apps.builtins.auto_improvement.backend import pr_watchers as W
@@ -221,6 +226,80 @@ class TestRule2TheRestoreLandsWhenTheReplacementSurvives:
         assert any("Restored the previous checkout" in line for line in log)
 
 
+class TestRule4TheSettledRemovalWaitsOutAHeldFile:
+    """Windows refuses to delete a file another process holds open until it lets go, so a
+    clone removed right after its git was killed can stay. While an entry that
+    stayed is held open, ``_rmtree_force_settled`` tries again, ``_RMTREE_MAX_ATTEMPTS``
+    times; any other refusal gets one more try. The last try logs what stays and why."""
+
+    @staticmethod
+    def _scratch(tmp_path: Path) -> Path:
+        tree = tmp_path / "kirocrew-store-art-x"
+        _plant_checkout(tree / "branch")
+        (tree / "branch" / ".git" / "objects" / "pack" / "tmp_pack_x").write_bytes(b"")
+        return tree
+
+    @pytest.mark.asyncio
+    async def test_the_tree_goes_once_the_holder_lets_go(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        tree = self._scratch(tmp_path)
+        monkeypatch.setattr(pcf, "_RMTREE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(
+            platform_compat, "file_held_open_elsewhere", lambda p: Path(p).name == "tmp_pack_x"
+        )
+
+        # The first removal is refused twice (rmtree, then the hook's own retry).
+        with (
+            caplog.at_level(logging.WARNING, logger=pcf.logger.name),
+            unlink_sharing_violation(match="tmp_pack_x", times=2),
+        ):
+            await registry._rmtree_force_settled(tree)
+
+        assert not tree.exists()
+        assert not [r for r in caplog.records if "Cannot remove" in r.getMessage()]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("held", "tries"),
+        [
+            pytest.param(True, pcf._RMTREE_MAX_ATTEMPTS, id="held-open"),
+            pytest.param(False, 2, id="other-refusal"),
+        ],
+    )
+    async def test_a_refusal_that_stays_stops_at_its_budget_and_says_why(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        held: bool,
+        tries: int,
+    ) -> None:
+        tree = self._scratch(tmp_path)
+        monkeypatch.setattr(pcf, "_RMTREE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda _p: held)
+        real = pcf.rmtree_force
+        calls: list[object] = []
+
+        def _counted(path: str | os.PathLike[str], **kwargs: Any) -> bool:
+            calls.append(path)
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "rmtree_force", _counted)
+
+        with (
+            caplog.at_level(logging.WARNING, logger=pcf.logger.name),
+            unlink_sharing_violation(match="tmp_pack_x", times=10**6),
+        ):
+            await registry._rmtree_force_settled(tree)
+
+        assert len(calls) == tries
+        assert (tree / "branch" / ".git" / "objects" / "pack" / "tmp_pack_x").exists()
+        warnings = [r.getMessage() for r in caplog.records if "Cannot remove" in r.getMessage()]
+        assert len(warnings) == 1, warnings
+        assert "(PermissionError: [WinError 32] simulated sharing violation" in warnings[0]
+
+
 #: (file under src/kiro_crew, function, the tree it removes as written at the call, where
 #: ``str(x)`` is written ``x``).
 #: Each tree is one git produced: a clone, a ``--local`` clone, or a ``.git`` directory.
@@ -335,3 +414,16 @@ class TestRule3EverySiteUsesTheOneHelper:
         )
 
         assert _removed_trees(scope) == (["a", "b", "e"], ["c", "d"])
+
+
+class TestRule5AnEntryPastTheWindowsPathLimitIsRemoved:
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="the 260-character limit is Win32's")
+    def test_a_checkout_with_a_deep_path_is_removed(self, tmp_path: Path) -> None:
+        clone = tmp_path / "clone"
+        deep = os.path.join(os.path.abspath(clone), *["level-of-a-deeply-nested-tree"] * 10)
+        os.makedirs("\\\\?\\" + deep)
+        with open("\\\\?\\" + os.path.join(deep, "f.txt"), "w", encoding="utf-8") as fh:
+            fh.write("deep")
+
+        assert platform_compat.rmtree_force(clone) is True
+        assert not clone.exists()

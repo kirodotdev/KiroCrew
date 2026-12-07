@@ -156,11 +156,70 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security`` import reads for its static rows loads the same loader
 #: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
 #: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
+#: Raised by 1 for each server: the manifest's ``l10n`` block lives in its own
+#: ``kiro_crew.apps.manifest_l10n``, which ``manifest_sections`` imports back (that file
+#: stood at the 1,600-line split threshold); that one file is the whole rise.
+#: Raised by 1 more for ``mcp-core`` (510 to 511): its list asks the gateway for the
+#: third-party agent tools the owner approved (``GET /api/app-tools/list``), through
+#: ``kiro_crew.mcp_core_parts.gateway``, the client the small servers use; every module
+#: that client imports was loaded already, so the count rose by that one file.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_ssh`` moved
+#: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 1 for each server: ``security.shell_normalizer`` moved its
+#: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
+#: to stay under the 2,000-line cap, and imports them back; the module count rose by that
+#: one file and nothing new loads.
+#: Raised by 1 for each server: ``mcp_gateway.claim`` reads a claim's start token on its
+#: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
+#: claim), which it imports at its top; every module that pool imports was loaded
+#: already, so that one file is the whole rise.
+#: Raised by 2 for each server: the line-cap split of ``security.argv_floor_ssh`` moved its
+#: word helpers into the owner ``security.argv_floor_ssh_words`` and its option grammar
+#: into the owner ``security.argv_floor_ssh_options``, which the facade imports with the
+#: rest of its owners; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_git_tar`` moved
+#: its reads of a carried command into the owner ``security.argv_floor_git_tar_carried``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 2 for each server: the line-cap split of ``security.shell_normalizer`` moved
+#: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
+#: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
+#: them back; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (519 to 520): ``session_ledger``, which core's list already
+#: loads, imports ``kiro_crew.resolved_pass`` (a stdlib-only module that lets one ledger
+#: call resolve each of its paths once); that one file is the whole rise.
+#: Raised by 1 for each server: the git/tar floor asks the new owner
+#: ``security.argv_floor_git_tar_local_forms`` whether a typed line is made wholly of a few
+#: fixed local forms, and the facade imports it with the rest of its owners; the module
+#: count rose by that one file, which imports only ``re``.
+#: Raised by 1 for each server: the line-cap split of ``security.deny_gate`` moved its
+#: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
+#: when the security package loads; the module count rose by that one file and nothing new
+#: loads.
+#: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
+#: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
+#: longer pays the handler import (and, with a relay, not the boot either) before its list.
+#: ``mcp-panel`` joined at 456 (455 loaded): it declares itself in
+#: ``kiro_crew.mcp_panel_tool_list`` and lists before ``kiro_crew.mcp_panel`` loads. Its
+#: ``dashboard_save`` text reads ``dashboard_agentic.AGENTIC_RETRY_BUDGET``, so the crew log
+#: entry types and the template manifest load with the list; with a relay none of it does.
+#: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
+#: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
+#: rows to them by name after the list is out.
+#: Raised by 1 for each server: the service-manager self floor lives in the new owner
+#: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
+#: cap), which the facade imports with the rest of its owners; the module count rose by
+#: that one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 509,
-    "mcp-cron": 374,
-    "mcp-guide": 368,
-    "mcp-mate": 371,
+    "mcp-core": 523,
+    "mcp-cron": 386,
+    "mcp-guide": 380,
+    "mcp-mate": 383,
+    "mcp-work": 382,
+    "mcp-panel": 457,
+    "mcp-dashboard": 384,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -219,7 +278,8 @@ _REQUESTS = "".join(
 
 
 class _Policy(http.server.BaseHTTPRequestHandler):
-    """The one gateway read a listing makes: this session's tool policy."""
+    """The gateway reads a listing makes: this session's tool policy, and core's approved
+    third-party agent tools, which an answer with no ``tools`` lists none of."""
 
     def do_GET(self) -> None:  # noqa: N802 - the handler protocol's name
         body = b'{"exclude": []}'
@@ -456,8 +516,9 @@ def loaded_snapshots(
 ) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
+    # "keep" carries a starter, so the load cleans one (kiro_crew.control_chars).
     (tmp_path / "home" / "config.json").write_text(
-        json.dumps({"agents": {"../x": {}, "keep": {}}}), encoding="utf-8"
+        json.dumps({"agents": {"../x": {}, "keep": {"starters": ["Hi"]}}}), encoding="utf-8"
     )
     handler_module, _ = mcp_entry.SLIM_SERVERS["mcp-core"]
     done = subprocess.run(

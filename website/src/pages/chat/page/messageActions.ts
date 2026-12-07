@@ -1,7 +1,7 @@
 import type { NavigateFunction } from 'react-router-dom'
 import { useCallback, useState, useRef, useEffect, type RefObject, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
-import { useAppSelector, type AppDispatch } from '../../../store'
+import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { useWindowWidth } from '../../../hooks/useWindowWidth'
 import { useRailWidth } from '../../../hooks/useRailWidth'
@@ -22,6 +22,7 @@ import { rewindWithRollback } from '../../../lib/rewindCall'
 import type { RefusedPressAction } from './turnActions'
 import { i18nT } from '../../../i18n/t'
 import { speakReply } from '../speakReply'
+import { restoreToComposer } from '../../../utils/composerRestore'
 
 interface PageSelectionActionsOptions {
   dispatch: AppDispatch
@@ -109,6 +110,7 @@ export function useMessageActions({
   dispatch, navigate, filteredSlotsRef, connected, activeSlot, messages, messagesRef, slotRunning, activityOpen, activeSlotRef, activeSlotRemoteBound, showActionError, showRefusedPress, handleFileOpen, handleFolderOpen, handleArtifactOpen,
   tabsCtl, sessionTitles, selectSessionTab, linkPreviewsOn, planTaskId, setSidebarPinned, sidebarAutoHidden, sidebarWidth, embedChatFrame, setRegenerating, announceSent,
 }: MessageActionsOptions) {
+  const store = useAppStore()
   // Reads `messagesRef`, not `messages`: the array is new on every streamed
   // frame, and this callback feeds the transcript renderers memo, so a
   // `messages` dep re-rendered every mounted row on every frame.
@@ -127,13 +129,21 @@ export function useMessageActions({
     // slot identity so the UI stays in place (no new tab, no title change).
     const slot = activeSlot
     rewindWithRollback(slot, ts, newContent, (e) => {
-      dispatch(replaceMessages(snapshot))
+      // The store, not the page's render-time ref: the chat can change while the page is unmounted.
+      const showing = store.getState().chat.activeSlot === slot
+      // The editor is already closed, so the edit goes back to this chat's composer,
+      // its stored draft, or (when the browser will not store it) is held until a
+      // composer shows this chat.
+      restoreToComposer(slot, newContent)
+      // A refusal landing after a slot switch finds another session on screen:
+      // its rows, its notice and its pending press are not this edit's to touch.
+      if (!showing) return
       setRegenerating(false)
+      dispatch(replaceMessages(snapshot))
       // Name the server's reason, or the restored edit reads as a lost click.
-      // A refusal landing after a slot switch would describe another session.
-      if (activeSlotRef.current === slot) showRefusedPress('edit_resend', e)
+      showRefusedPress('edit_resend', e)
     })
-  }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, activeSlotRef, dispatch, setRegenerating, showRefusedPress, announceSent])
+  }, [activeSlot, slotRunning, activeSlotRemoteBound, messagesRef, store, dispatch, setRegenerating, showRefusedPress, announceSent])
 
   // ⌘↑ / Ctrl+Up: open the LAST user message in the existing
   // Edit & resend editor. The chord itself is claimed by the composer

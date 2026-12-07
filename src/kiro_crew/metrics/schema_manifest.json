@@ -1311,6 +1311,40 @@
       }
     },
     {
+      "name": "kirocrew.onboarding.step",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "done",
+            "kiro_cli",
+            "other",
+            "own_harness",
+            "sign_in",
+            "skip"
+          ]
+        },
+        "Entity": {
+          "values": [
+            "first_message",
+            "import",
+            "other",
+            "start",
+            "tour"
+          ]
+        },
+        "Feature": {
+          "values": [
+            "onboarding"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.session.idle_expired",
       "kind": "counter",
       "unit": "1",

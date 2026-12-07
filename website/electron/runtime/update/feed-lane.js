@@ -226,8 +226,8 @@ function createFeedLane({
     feedChannel = channel;
     // A package install reads its channel file from a per-format subdirectory,
     // so the two Linux formats never overwrite each other's metadata; a
-    // single-arch mac build reads its own per-arch subdirectory for the same
-    // reason (the universal build's variant is "", i.e. the channel root).
+    // mac install reads its own per-arch subdirectory for the same reason
+    // (the variant is "" only when the arch cannot be resolved).
     const variant = osPlatform === "darwin" ? macDistArch : linux.format;
     const url = buildFeedBase({ base: feedBase, channel, variant });
     autoUpdater.setFeedURL({ provider: "generic", url });

@@ -662,6 +662,17 @@ def _read_pid_record(cfg: PodConfig, name: str) -> tuple[int, str] | None:
     return pid, (raw[1].strip() if len(raw) > 1 else "")
 
 
+def pid_record_present(cfg: PodConfig, name: str) -> bool:
+    """Whether pod *name* has a pid record file, whether or not it reads.
+
+    :func:`supervised_pid` reads a record it cannot open, an empty one and a stale
+    one alike as "no process", and must. :func:`start` refuses while any record
+    exists, so ``pod up`` asks this before it chooses a port: a running pod whose
+    record another program holds without read sharing keeps the port it serves.
+    """
+    return _evidence_present(pid_record_path(cfg, name))
+
+
 def supervised_pid(cfg: PodConfig, name: str) -> int | None:
     """Pod *name*'s live gateway pid, PROVEN to still be that process, or ``None``.
 
@@ -985,7 +996,7 @@ def stop(
         handoff_marker_path(cfg, name).unlink(missing_ok=True)
         pid_record_path(cfg, name).unlink(missing_ok=True)
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, WindowsTaskError) as exc:
         return subprocess.CompletedProcess(
             args=[],
             returncode=1,

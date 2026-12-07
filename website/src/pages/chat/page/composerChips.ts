@@ -4,6 +4,7 @@ import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
+import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
 import { i18nT } from '../../../i18n/t'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../../../lib/effort'
@@ -61,11 +62,14 @@ export function useComposerChips({
 }: ComposerChipsOptions) {
   // Resolve model for existing slots that don't have one stored. A slot an app
   // owns also asks for that app's own model setting, which its session starts on.
+  // The name is resolved in the namespace the slot was stamped in, as its turn
+  // does, so a template chat named like a Bot shows the template's model.
   const _slotAgentName = (currentSlot && !currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
   const _slotApp = (_slotAgentName && currentSlot?.app) || ''
+  const _slotKind = (_slotAgentName && currentSlot?.agent_kind) || ''
   const { data: _slotResolvedModel } = useQuery({
-    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp],
-    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined),
+    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp, _slotKind],
+    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined, _slotKind || undefined),
     enabled: !!_slotAgentName,
   })
   // The agent the composer's "set as default" row acts on: the active slot's
@@ -173,13 +177,14 @@ export function useComposerChips({
   )
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.
-  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels)
+  const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels, _slotKind)
   const modelMarker = modelChipMarker(
     currentSlot?.model || '',
     shownModel,
     _pinShownModel,
     chipDefault.settingsDefault,
     chipDefault.agentPinned,
+    chipDefault.agentModel,
   )
   // True when the pin row would be a no-op: the agent already stores the
   // selected base model. 'auto' is the inherit spelling, never a stored pin.
@@ -208,28 +213,9 @@ export function useComposerChips({
     effortCaps,
     !!ownEffort,
   )
-  // Branch label for the active project chip. The user can check out a
-  // different branch outside the dashboard at any time, so this refetches on a
-  // slow interval and on window focus rather than being read once. A failure
-  // (no git, path gone, not a repo) leaves the chip showing the folder name
-  // alone, which is the pre-existing behaviour.
+  // Branch label for the active project chip.
   const _slotProject = currentSlot?.project || ''
-  const { data: projectGit, isError: projectGitError } = useQuery({
-    queryKey: ['project-git', _slotProject],
-    queryFn: () => api.projectGit(_slotProject),
-    enabled: !!_slotProject,
-    staleTime: 15_000,
-    refetchInterval: 60_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  })
-  // React Query keeps the last successful data after a failed refetch, so a
-  // project that was deleted or revoked would keep showing its old branch
-  // indefinitely. Treat an errored query as "no branch" and fall back to the
-  // folder name, which is the same degradation as a non-repo project.
-  const projectBranch = projectGitError
-    ? ''
-    : projectGit?.branch || (projectGit?.detached ? projectGit.head || '' : '')
+  const { projectGit, projectGitError, projectBranch } = useProjectGit(_slotProject)
   return {
     shownModel, _pinShownModel, chipDefault, modelMarker, effortSupported, effortLevelsOverride, effortAutoNote,
     _modelPinAgent, _modelPinActive, _modelPinPinned, pinModelToAgentMut,

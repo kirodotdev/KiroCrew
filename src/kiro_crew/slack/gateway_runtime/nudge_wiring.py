@@ -787,15 +787,21 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
         state = self.dashboard_state
 
-        def _emit(title: str, body: str, *, merged: bool) -> None:
-            if not merged:
+        def _emit(title: str, body: str, *, merged: bool, no_sound: bool = False) -> None:
+            if not merged and not no_sound:
                 state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
                 return
-            # A merge needs nothing from the user, so it lands in the feed without a
-            # banner, sound or unread count. Every other stop keeps the channel's
-            # priority: each one either asks for a decision or reports a goal unmet.
             payload = payload_from_legacy("agent", title, body, meta, channel=MONITOR_CHANNEL)
-            payload.priority = "passive"
+            if merged:
+                # A merge needs nothing from the user, so it lands in the feed without
+                # a banner, sound or unread count. Every other stop keeps the
+                # channel's priority: each one either asks for a decision or reports
+                # a goal unmet, except a goal that reported done.
+                payload.priority = "passive"
+            else:
+                # A goal that reported done keeps its priority, badge and banner but
+                # plays no sound: the user need not hear about it now.
+                payload.no_sound = True
             state.notification_bus.push(payload)
 
         if is_structured_monitor_loop(loop):
@@ -845,6 +851,22 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     f"minutes. Last seen: {last_seen}. It stopped because nothing was "
                     "moving, not because of a new problem -- act on that verdict yourself, "
                     "or start a new watch if you expect it to change."
+                )
+            elif reason == "provider_setup" and (
+                cli := {
+                    "github_pull_request": ("gh", "gh auth login"),
+                    "gitlab_merge_request": ("glab", "glab auth login"),
+                }.get(monitor.kind)
+            ):
+                # These kinds read their provider only through this CLI, so a setup
+                # stop names it and the step before Restart. Same words as the
+                # panel's `provider_setup_hint`.
+                title = "Pull request monitor stopped on a terminal blocker"
+                body = (
+                    f"Kiro Crew could not find or run the {cli[0]} command-line tool on "
+                    "this computer, or does not trust the copy it found. Install it or "
+                    f"check where it is installed, sign in with `{cli[1]}`, then restart "
+                    "the monitor."
                 )
             else:
                 title = "Pull request monitor stopped on a terminal blocker"
@@ -924,7 +946,7 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                 or ""
             )
         terminal = loop.stopped_reason == MONITOR_TERMINAL_REASON or bool(owed)
-        merged = False
+        merged = no_sound = False
         if not terminal and not capped_out and runtime_budget_exceeded(loop):
             title = "Monitoring loop spent its time budget"
             body = (
@@ -1018,6 +1040,7 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     f"The loop stopped after {loop.cycle_count} cycles because its "
                     "goal reported completion. Open the session for the final details."
                 )
+                no_sound = True
         else:
             title = "Monitoring loop hit its cycle cap"
             body = (
@@ -1035,7 +1058,7 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             body = f"{body}\n\n{watched}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
-        _emit(title, body, merged=merged)
+        _emit(title, body, merged=merged, no_sound=no_sound)
         return True
     except Exception:
         logger.debug("AutoNudge expiry notification failed", exc_info=True)

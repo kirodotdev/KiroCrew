@@ -16,6 +16,7 @@ from kiro_crew.log_redaction import (
     install_log_redaction,
     uninstall_log_redaction,
 )
+from kiro_crew.testing.module_table import load_private_copy
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 #: A signed JWT. With the security package loaded the filter runs the credential plan,
@@ -227,17 +228,12 @@ class TestInstallLogRedaction:
         """
         import kiro_crew.log_redaction as shared
 
-        name = "_kirocrew_test_log_redaction_reload_copy"
-        spec = importlib.util.spec_from_file_location(name, shared.__file__)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, name, mod)
-        spec.loader.exec_module(mod)
+        mod = load_private_copy(shared.__name__, "_log_redaction_reload_copy", monkeypatch)
 
         mod.install_log_redaction(["sk-secret-key-12345"])
         installed = logging.getLogRecordFactory()
         try:
-            spec.loader.exec_module(mod)  # the reload: same module object, same namespace
+            mod.__spec__.loader.exec_module(mod)  # the reload: same module object, same namespace
             assert logging.getLogRecordFactory() is installed
             assert "sk-secret-key-12345" not in _make_record("k=sk-secret-key-12345").msg
 

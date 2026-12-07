@@ -147,8 +147,8 @@ def _append_footer_actions(
     if thread_ts and not linked_session_key and dashboard_state:
         from kiro_crew.slack.format import build_link_dashboard_button, is_options_actions_block
 
-        # Its own row after an OPTIONS card: the card's last row ends in its ⋯ menu,
-        # and answering the card replaces its rows -- which must not take the link.
+        # Its own row after an OPTIONS card: answering the card replaces its rows --
+        # which must not take the link.
         if (
             footer_blocks
             and footer_blocks[-1].get("type") == "actions"

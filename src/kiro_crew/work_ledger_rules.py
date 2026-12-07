@@ -177,11 +177,9 @@ def _require_pr(value: Any) -> int | None:
 
 
 def _require_wake_at(value: Any, status: str) -> str | None:
-    """A report's ``wake_at``: an instant with a zone, at most a day ahead, on ``progress``.
+    """A report's ``wake_at``: a wake time (:func:`_require_wake_time`), on ``progress``.
 
-    Returned as a UTC stamp at seconds precision, so every reader parses one shape and
-    its width is that of the store's other stamps. ``None`` when the report names no
-    wait. Each rule refuses with its own code.
+    ``None`` when the report names no wait.
     """
     if value is None:
         return None
@@ -191,23 +189,34 @@ def _require_wake_at(value: Any, status: str) -> str | None:
             code=CODE_WAKE_AT_REQUIRES_PROGRESS,
             field="wake_at",
         )
+    return _require_wake_time(value, "wake_at", too_far="a longer wait is a 'blocked' report")
+
+
+def _require_wake_time(value: Any, name: str, *, too_far: str = "") -> str:
+    """*value* as an instant with a zone, in the future and at most a day ahead.
+
+    The time rules a worker's ``wake_at`` and a conductor's ``pending_wake_at`` share,
+    each refusing with its own code and *name* as the field. Returned as a UTC stamp at
+    seconds precision, so every reader parses one shape and its width is that of the
+    store's other stamps. *too_far* is the hint a too-far refusal adds.
+    """
     parsed = _parse_iso(value) if isinstance(value, str) else None
     if parsed is None or parsed.tzinfo is None:
         raise WorkLedgerError(
-            f"wake_at must be an ISO-8601 time with a zone; got {value!r}",
+            f"{name} must be an ISO-8601 time with a zone; got {value!r}",
             code=CODE_WAKE_AT_INVALID,
-            field="wake_at",
+            field=name,
         )
     ahead = (parsed - datetime.now(timezone.utc)).total_seconds()
     if ahead <= 0:
         raise WorkLedgerError(
-            f"wake_at {value!r} is not in the future", code=CODE_WAKE_AT_IN_PAST, field="wake_at"
+            f"{name} {value!r} is not in the future", code=CODE_WAKE_AT_IN_PAST, field=name
         )
     if ahead > MAX_WAKE_AT_SECS:
         raise WorkLedgerError(
-            f"wake_at {value!r} is more than a day ahead; a longer wait is a 'blocked' report",
+            f"{name} {value!r} is more than a day ahead" + (f"; {too_far}" if too_far else ""),
             code=CODE_WAKE_AT_TOO_FAR,
-            field="wake_at",
+            field=name,
         )
     return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
 
@@ -523,6 +532,21 @@ def is_pending_overdue(item: WorkItem, *, now: datetime | None = None) -> bool:
         return True
     moment = now or datetime.now().astimezone()
     return moment - started > timedelta(seconds=PENDING_BUDGET_SECS)
+
+
+def is_recheck_due(item: WorkItem, *, now: datetime | None = None) -> bool:
+    """Whether *item*'s ``pending`` acceptance asked for a recheck that is now due.
+
+    True for an open item whose worker reported ``done``, whose verdict reads
+    ``pending`` and whose ``pending_wake_at`` is at or before *now*. An unreadable
+    stamp is never due: the patrol's floor turn still rechecks the item.
+    """
+    if item.is_terminal or item.status != "done" or item.verdict != "pending":
+        return False
+    due = parse_stamp(item.pending_wake_at) if item.pending_wake_at else None
+    if due is None:
+        return False
+    return (now or datetime.now().astimezone()) >= due
 
 
 def is_acceptance_concrete(acceptance: Any) -> bool:

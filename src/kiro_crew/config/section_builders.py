@@ -84,6 +84,7 @@ from kiro_crew.config.memory_sections import (
     lesson_tier_policy_mode_from,
     lesson_topic_index_mode_from,
     member_lesson_dedup_mode_from,
+    pinned_memory_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -236,6 +237,8 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     section = SectionReader(MonitoringConfig, data)
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
+        # Only a JSON ``true`` turns it on.
+        require_system_cli=section.get("require_system_cli") is True,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
         budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )
@@ -419,10 +422,12 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        pinned_memory=pinned_memory_mode_from(section.get("pinned_memory")),
         lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
@@ -481,6 +486,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
         ),
+        extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
             "extraction_pool_size",

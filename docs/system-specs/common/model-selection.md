@@ -24,18 +24,31 @@ characters. It also accepts a provider-qualified id, the spelling a backend that
 resolves its model from its advertised list uses (OpenCode, Pi): two or more
 such segments joined by `/` (`provider/model`, `provider/org/model`), with an
 optional `:tag` on the last segment (`ollama/qwen3:8b`), at most 256
-characters, the bound `model_registry` keeps on an advertised id. Every
+characters, the bound `model_registry` keeps on an advertised id. It also
+accepts the Bedrock model ARN Claude Code on Bedrock advertises
+(`arn:aws:bedrock:<region>:<account>:inference-profile/<id>[1m]`), under the
+same 256-character bound, as `BEDROCK_MODEL_ARN_PATTERN` spells it: anchored
+piece by piece, never `arn:.*`. The `aws` partition (`aws-cn`, `aws-us-gov`,
+`aws-eusc` and the like), the `bedrock` service, a lowercase region, a
+12-digit ASCII account (empty only for a `foundation-model`, which has none),
+one of `inference-profile`, `application-inference-profile` and
+`foundation-model`, and one resource id in the model-segment charset with up to
+two `:version` parts (`-v2:0`, `-v2:1:200k`) and the `[1m]` window suffix. Every
 segment starts with an alphanumeric, so an id is never an option flag, an
-absolute path or a `.`/`..` hop. Empty segments, a colon anywhere but a
-trailing tag, whitespace, control characters (a trailing newline included) and
+absolute path or a `.`/`..` hop. Empty segments (the foundation model's empty
+account aside), a colon anywhere but a trailing tag or an ARN's own fields,
+whitespace, control characters (a trailing newline included) and
 shell metacharacters are rejected, and so are empty, unbalanced, nested,
-repeated or non-trailing bracket qualifiers. The existing field length limit
+repeated or non-trailing bracket qualifiers, another service or resource type,
+an uppercase region and a Unicode digit. The existing field length limit
 still applies. This format check does not establish entitlement or alter the
 separate `MODEL_ID_RE` grammar (the check `AcpRuntime` applies to a `model=`
 argument) or ACP
 runtime validation. The Settings model pins (`_MODEL_PIN_PATTERN`) build their
-qualified branch from the same `QUALIFIED_MODEL_PATTERN`, so a picker cannot
-offer an id one boundary refuses and a sibling accepts.
+qualified and ARN branches from the same `QUALIFIED_MODEL_PATTERN` and
+`BEDROCK_MODEL_ARN_PATTERN`, so a picker cannot offer an id one boundary
+refuses and a sibling accepts, and a saved `agent.role_models.subagent_light`
+pin passes the re-check a light spawn runs on it.
 
 `POST /api/spawn` also checks a qualified id against the backend the request
 names (each `spawn_run` batch entry is its own request). A backend that does not
@@ -532,6 +545,13 @@ an out-of-scope pin reads exactly like an unset one:
   model chip and by every new session a caller starts without naming a model
   (`session._session_model`, run inside `get_or_create`). It scopes against the
   configured backend, or against the per-session backend the session layer passes.
+  The chip resolves the slot's agent in the namespace the slot was stamped in: it
+  sends the slot's `agent_kind` as `kind` on `GET /api/agents/resolved-model`,
+  which passes `member` or `template` on as `selection_kind` and ignores any other
+  value, so a template chat whose name a Bot also uses names the template's model,
+  as its turns run it. A reader that names a Bot on purpose (the Bot editor, Settings >
+  Chat) and an unstamped slot send no `kind`, and a Bot's name then resolves to the
+  Bot.
 
 The two MUST agree on whether a pin survives, or the chip names a model no turn
 runs. `test_model_scope_wire_paths.py` pins that agreement.
@@ -749,9 +769,19 @@ its own once the cache refreshes with a list that carries it.
   grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
-  `ollama/qwen3:8b` saves too). It refuses empty
-  segments and shell metacharacters; `_validate_role_model` then judges
-  entitlement as above. The chat default `agent.model` uses the same grammar
+  `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock
+  advertises, built from the same `BEDROCK_MODEL_ARN_PATTERN` (its shape is
+  above, with the model-name validator). The bare and qualified branches keep
+  their 64-character bound inside the pattern; only an ARN may use the pin's
+  256-character field (`_MODEL_PIN_MAX_LEN`, `model_registry.ADVERTISED_MODEL_ID_MAX_CHARS`, the model-name validator's bound),
+  so nothing else the pins refused before is admitted: no leading `-`, no
+  whitespace, no shell metacharacter, no second `/` in the resource id, no
+  other service or resource type. A saved ARN reaches the claude backend
+  unchanged: `apply_configured_model` finds it in the session's advertised list
+  and sends it as the `model` option verbatim, and `_validate_role_model` judges
+  it against that list like any other id (an ARN the session does not advertise
+  is refused). Every branch refuses shell metacharacters; `_validate_role_model`
+  then judges entitlement as above. The chat default `agent.model` uses the same grammar
   (its picker lists the same names) without the entitlement check, and so does
   `knowledge.extraction_model`: its picker lists the default harness's models,
   while the knowledge pool's zero-tool workers may run on another backend
@@ -900,12 +930,36 @@ its own once the cache refreshes with a list that carries it.
   session on the install's harness, or one whose read has not loaded, shows no
   mark.
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
+  reads `agent` when a slot with no model of its own shows the model its agent
+  sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
+  2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
+  its `model`, and the chip's hover and accessible name say the agent set it, not
+  the Default Model. It asks with the slot's `agent_kind` too, so on a template
+  chat the agent is the template: `agent_model` comes from
+  `templates.<name>.model` or the template file's `model`, and `pinned` is false.
+  That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
-  takes it from there, and `auto` when the session was served a different model
-  for a slot that picked Auto or holds a withheld pin. A pin, an agent's own
-  model, or a default the surface cannot read carries no marker. When the config
+  takes it from there through an agent that sets none, and `auto` when the session
+  was served a different model for a slot that picked Auto or holds a withheld pin.
+  A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
+- The Bots list (Customize ▸ Bots, card and list view) shows the model a Bot
+  sets itself: each `GET /api/agents` row carries `own_model`, the
+  handler-added `resolve_agent_tier_model` answer (the crew pin,
+  `templates.<name>.model` or the template file's `model`; `""` for a project
+  row), judged on the harness the Bot's chats start on, as the editor's
+  resolved-model readout judges it (its harness pin or the KAS its worker spec
+  needs, else `agent.member_acp_backend` for a Bot with a member id, else the
+  Settings harness), and masked like `model` because a template file is agent-
+  and package-writable. It reads Inherited only when `own_model` is
+  empty. The row's `model` stays the crew pin alone, which the editor writes
+  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  (the editor's model field) carries the "switch a bot over to auto" term, so
+  "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
+  Default Model. find_ui needs the content words both sides share to be 60% of
+  all the content words either side has, so the third content word ("over")
+  keeps "bot auto reply" from matching it.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
   own login is missing or expired; `markModelsAuthRequired` in
   `providers/adapters/acp.ts`), both composer pickers and the Settings ▸ Chat
@@ -1027,19 +1081,21 @@ its own once the cache refreshes with a list that carries it.
   rule is in [session-control](../modules/session-control.md).
 - **A Bot's own chat follows the person's latest choice.** Its `slot.model` and
   `slot.reasoning_effort` outrank the Bot's profile on every turn, and that chat
-  shows no model or effort control, so a save of the Bot's `model` clears the
-  chat's own model (with `jev_route` and a deferred switch) and a save of its
+  shows no model or effort control, so a change of the Bot's `model` clears the
+  chat's own model (with `jev_route` and a deferred switch) and a change of its
   `reasoning_effort` clears the chat's own effort (`dashboard/bot_chat_follow.py`).
   A queued `session_set_model` pick stays queued: each save moves only its own
   field's pick generation, so `apply_pending_model_pick` drops that half and keeps
-  the other. `PUT /api/agents/{name}` clears on every save
-  whose body carries the field, an unchanged value included, after it has
+  the other. `PUT /api/agents/{name}` clears a field only when the save changes
+  its stored value, so a rename, or a body that repeats the stored model or
+  effort, keeps the chat's picks. It clears after it has
   rebuilt the session defaults for a changed effort or a changed model, so a turn
   that consumes the queued reset restarts on the saved values (a Bot that
   inherits a model reaches its session through the session manager's own
   config, which that rebuild replaces); the Bot editor sends
-  both fields on every save, renaming included, and the Bot's `set_model` card
-  goes through the same route. A change of `agents.<name>.model` or
+  `model` and `reasoning_effort` only when the person changed them, and the
+  Profile card's rows and the Bot's `set_model` card
+  go through the same route. A change of `agents.<name>.model` or
   `agents.<name>.reasoning_effort` from any other writer (`kirocrew agent update
   --model`, `kirocrew config set`, a hand edit of `config.json`) clears it through
   the config watcher's `bot_chat.follow` applier, which runs after the session

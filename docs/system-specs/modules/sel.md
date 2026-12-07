@@ -37,7 +37,7 @@ responsibility goes to its owner:
 | Module | Owns |
 |---|---|
 | `src/kiro_crew/sel_trust_root.py` | the HMAC key that signs the chain (where it lives, creation, validation, legacy migration) and the per-record MAC (`_compute_hash`, `_record_signature_matches`) |
-| `src/kiro_crew/sel_reader.py` | reading the log back: `verify_integrity`, `recent`, segment admission, the backward line reader, and the read-side segment pins (`_open_segment`, `_open_segment_dir`) |
+| `src/kiro_crew/sel_reader.py` | reading the log back: `verify_integrity`, `recent` and the window walk behind it (`_iter_window_rows`), segment admission, the backward line reader, and the read-side segment pins (`_open_segment`, `_open_segment_dir`) |
 | `src/kiro_crew/sel_chain_lock.py` | the cross-process chain lock: the per-process hold registry, the loop-side single-shot acquire, the sidecar and its pinned directory (`_pin_lock_dir`) |
 | `src/kiro_crew/sel_append.py` | chaining a batch onto the live log: the descriptor-checked append, re-anchoring after another process rotates or appends, `SelChainContention`, and chain-tip recovery (`_read_last_hash`) |
 | `src/kiro_crew/sel_rotation.py` | keeping the log bounded: size rotation into `security_events.d`, segment naming and enumeration, count retention, and the age `prune` |
@@ -149,8 +149,10 @@ with the weak key, with its one warning naming the key file and the repair
 (restore it from backup, or remove it to start a new chain). Its `recent` still
 reads the live log, unverified, and leaves rotated segments out, since admitting
 one needs the key. `sel_key_problem()` returns that repair line, so
-`kirocrew security events` prints it as a warning above the events it lists and
-`kirocrew security verify` prints it and exits 1. Any other construction error
+`kirocrew security events` prints it as a warning above the events it lists,
+`kirocrew security verify` prints it and exits 1, and the SEL audit logging row
+of Settings → Security shows it in place of its claim that the chain is
+verifiable. Any other construction error
 that is not an `OSError` still raises from `sel()`.
 
 Private-member authorization denials keep their typed 403 responses even when
@@ -220,7 +222,8 @@ Every process that writes the log can rotate and trim it, each at its own moment
 | Chat persist seams | `output_anomaly` / `options_footer_glued_text` (`outcome=labelled`, `source` from the turn's session key, `metadata` `{count, chars, preview (redacted, 200 chars), directive_shaped}`) when a persisted turn carried text glued to its own `[OPTIONS:]` footer; skipped while SEL is cold so the first open never runs on the event loop | `dashboard/chat_turn/segment_flush.py` (`_log_glued_footer_text`) |
 | TaskRunner | `tool_invocation` rows for permission decisions during decomposition and step execution | `task_planner.py`, `tool_permission.py` (`TaskrunnerRows`, through `task_executor.py`'s `sel`) |
 | Subagent | Permission requests during subagent execution | `tool_permission.py` (`SubagentRows`, through `subagent.py`'s `sel`) |
-| Background tasks | Permission requests via `_resolve_permission()` | `llm_helpers_parts/tool_approval.py` |
+| Background tasks | Permission requests via `_resolve_permission()`; a pooled task's own floor (`turn_floor`, `apps/agent_turn_limits.py`) refuses as `denied` with `metadata.mechanism` `turn_allowlist`, `turn_budget`, `unattended_grant`, `unattended_work_dir` or `unattended_audit` | `llm_helpers_parts/tool_approval.py` |
+| App unattended tasks | A critical `approval_pending` `tool_invocation` row (`source=app_agent_turn`, `metadata.app`, `metadata.unattended`, the task's session key) written before an unattended pooled task's call goes to the hook gate; an unwritable one refuses the call. The gate's verdict then writes the `auto_approved` or `denied` row above; a grant that ended before the approval was sent writes a `denied` row (`metadata.mechanism` `unattended_grant`) from `_resolve_permission`'s `turn_withdrawal` instead. A task grant, or a worker slot's, refused because a stop of its app began writes an `api_access` row (`source=worker_auto_approve`, `operation=worker_auto_approve:mint`, `outcome=refused_app_stopping`). A task refused before its session opens writes the `agent_turn` denial row of `spawn_sdk._audit_spawn_denied` | `apps/agent_turn_unattended.py`, `llm_helpers_parts/tool_approval.py` |
 | MCP tool calls | the `tool_invocation` rows the shared audit wrapper writes for MCP tool calls (`source=mcp`, `operation` = tool name, `outcome` completed / failed, `error` `validation_failed` / `execution_failed`); an `execution_failed` answer that ends in ` [code]` or ` [code, field=...]`, where the code is a lowercase letter then up to 63 lowercase letters, digits or `_` (the work-ledger tools' documented codes, e.g. `crew_log_off`), records that token as `metadata.code`. Only the answer's tail is read, so any answer text that ends this way (a caller-chosen field value included) records its token; no other part of the answer is logged | `mcp_shared_calls.py` (`call_tool_with_logging`) |
 | Tool gate refusals | every `tool_invocation` row a surface writes for a `HookManager` deny verdict (`error=hook_deny` on dashboard chat, Slack, the task runner and its decomposition, subagents, the webhook and `kirocrew chat`; `metadata.mechanism` `always_deny_hook` / `policy_deny` on a `HOOK_BASED` or `READ_ONLY` background turn) records the gate row that refused as `metadata.rule_id`, the key `failure_recurrence`'s signature reads: the verdict's `ToolHookResult.tier`, a `GATE_TIERS` row or per-target rule name (`sensitive-bash`, `deny-rules`, `governance`, ...), never the rule's pattern, the path or the command. A deny no row decided (a gate crash, a busy gate) records none, as do a dashboard deny-override card's refusal (it keeps its own `metadata.reason`) and a row built from a gate answer that is only a reason string (`permission_floor.refusal_for`: agent channels, the eval runner, an `AUTO_APPROVE` background turn, the transport floor's own refusal rows); a background turn's own deny scans, which run before the gate is asked (`mechanism` `always_deny` / `always_deny_input`, or `policy_deny` for a pinned rule), record none either | `tool_permission.py` (`HookGate`, `SubagentRows`, `TaskrunnerRows`), `dashboard/chat_turn/tool_approval.py`, `slack/handler_runtime/permission_ladder.py`, `task_planner.py`, `dashboard/handlers/hooks.py`, `cli_chat.py`, `llm_helpers_parts/tool_approval.py` |
 | MCP core tools | `spawn_run`, `learn_add`, `task_run` calls and outcomes | `mcp_core.py` |
@@ -228,13 +231,13 @@ Every process that writes the log can rotate and trim it, each at its own moment
 | Session directives | Structured monitor create/update/stop application outcomes; every refusal records `denied` rather than `success` | `dashboard/session_directive_apply.py` |
 | Connected-computer local permissions | One event per committed share, local revoke, Off or reset, after the vault transaction outside its retry callback. Caller is the entry point's HTTP subject, `cli` or `desktop-host` when known, otherwise `connected_computers`. Resources are ids/counts only, never credentials or fingerprints. Local HTTP success wrappers do not duplicate it. Remote CLI enrollment/revoke/remove/scoped forget emit once at the CLI entry point with caller `cli`; the remote registry emits none | `connected_computers/permission_audit.py`, called by shared local grant operations and remote CLI entry points |
 | Dashboard API | All POST/PUT/DELETE operations via middleware, plus allowed and denied project-skill trust, app-slot, saved-workflow, strict session-monitor read authorization, and in-app update authorization decisions (`update.arm` / `update.approve` / `update.one_click`, the last for a same-channel update the dashboard owner installs with one click; denial audits are best-effort, while a granted approval or one-click install fails closed when its audit is unwritable) | `dashboard/server_runtime/middleware_chain.py`, `dashboard/server_runtime/security_middleware.py`, `dashboard/handlers/prompts_caller_gates.py`, `dashboard/handlers/prompts_skill_catalog.py`, `dashboard/handlers/workflows.py`, `dashboard/handlers/autonudge.py`, `dashboard/handlers/updates_step_up.py` |
-| ACP worker-pool audit | Per-`tool_call` `auto_approved` `tool_invocation` (`source=subagent`), bounded by `_SEL_AUDIT_TIMEOUT_SECONDS` (5.0s) and offloaded off the event loop so a wedged SEL backend never gates dispatch. Two emitters: the knowledge LLMPool via `AcpClient._maybe_audit_tool_call` (gated on the `audit_source` ctor param, offloaded to `subprocess_executor()`); and **code-review-sage's ReviewPool**, which runs on the shared `AcpRuntime` or a per-task provider (neither has an `audit_source`) and emits the same per-tool record itself, plus its `rejected_*` permission rows (`rejected_hook_deny`, `rejected_transport_floor`) | `acp/client_tool_events.py`, `acp/client_timeouts.py`, `apps/builtins/code_review_sage/sage_lib/review_pool.py` |
+| ACP worker-pool audit | Per-`tool_call` `auto_approved` `tool_invocation` (`source=subagent`), bounded by `_SEL_AUDIT_TIMEOUT_SECONDS` (5.0s) and offloaded off the event loop so a wedged SEL backend never gates dispatch. One emitter: the knowledge LLMPool via `AcpClient._maybe_audit_tool_call` (gated on the `audit_source` ctor param, offloaded to `subprocess_executor()`) | `acp/client_tool_events.py`, `acp/client_timeouts.py` |
 | Structured monitor mutation audit | Critical `monitor_update` / `monitor_stop` invocation records are audit-before-mutation. Both singleton resolution and the synchronous write run in a worker thread, so SEL initialization or disk latency cannot block the gateway event loop | `autonudge_authz.py` |
-| Structured provider probes | Credential-free invocation and completion/failure events; protected-binary resolution failures (the `gh` resolver included), refused owner credentials, revoked GitLab hosts, and incomplete Bitbucket credentials also record `denied`. On `monitor.glab_probe`, `monitor.az_probe`, `monitor.gh_probe` and `monitor.bitbucket_probe` each `denied` or `failed` row's `error` is one fixed word (`executable_not_found`, `executable_untrusted`, `unsupported_provider`, `authorization_refused`, `host_not_allowlisted`, `credentials_incomplete`, `exit_nonzero`, `timeout`, `output_too_large`, `output_not_utf8`, `provider_error`), never a target, argv, credential or output. Denial audit failure never allows the rejected request | `monitoring/provider_cli.py`, `monitoring/azure_devops_pull_request.py`, `monitoring/gitlab_merge_request.py`, `monitoring/github_pull_request.py`, `monitoring/bitbucket_pull_request.py` |
+| Structured provider probes | Credential-free invocation and completion/failure events; protected-binary resolution failures (the `gh` resolver included), refused owner credentials, revoked GitLab hosts, and incomplete Bitbucket credentials also record `denied`. On `monitor.<cli>_probe` (`glab` or `az`), `monitor.gh_probe` and `monitor.bitbucket_probe` each `denied` or `failed` row's `error` is one fixed word (`executable_not_found`, `executable_untrusted`, `unsupported_provider`, `authorization_refused`, `host_not_allowlisted`, `credentials_incomplete`, `exit_nonzero`, `timeout`, `output_too_large`, `output_not_utf8`, `provider_error`), never a target, argv, credential or output. Denial audit failure never allows the rejected request | `monitoring/provider_cli.py`, `monitoring/azure_devops_pull_request.py`, `monitoring/gitlab_merge_request.py`, `monitoring/github_pull_request.py`, `monitoring/bitbucket_pull_request.py` |
 | Token auth | `internal_auth`, `app_scope_check`, `dashboard_sessions_revoked`, `refresh_token_initial_mint`, `nonce_evicted` (`source=token_auth`) | `dashboard/token_auth.py`, `dashboard/token_auth_tokens.py`, `dashboard/token_auth_app_scope.py` |
 | Refresh tokens | `refresh_token_use`, `refresh_token_logout`, `access_cookie_revoked` (`source=refresh_tokens`) | `dashboard/handlers/auth_refresh.py` |
 | Connected computers (preview) | `connected_computer_connect` for every connector admission and refusal (`caller` = the device id, or `connector` before one is known); `connected_computer_revoke` / `connected_computer_remove` (`outcome=ok`, `resources` = the device id) after Disconnect or Remove has withdrawn the credential. All `source=connected_computers`; a failed write never decides the connection or undoes the withdrawal | `connected_computers/ws_route.py`, `connected_computers/remote_routes.py` |
-| ACP transport | `tool_invocation` row (`operation=kiro_cli_security_filter`, `tool_kind=client_built_in`, `outcome=denied`, `metadata.reason=tool_interrupted_marker`, `source=acp`) when kiro-cli cancels tool uses in a turn | `acp/client_turn.py`, `acp/client_tool_events.py` |
+| ACP transport | `tool_invocation` row (`operation=kiro_cli_security_filter`, `tool_kind=client_built_in`, `outcome=denied`, `metadata.reason=tool_interrupted_marker`, `source=acp`) when kiro-cli cancels tool uses in a turn, plus one `tool_invocation` row for each requested-`auto` Claude call that never asked: its terminal status (`auto_approved` when completed), or `interrupted_by_policy` when an installed-ceiling or unexpected-approving-report stop ends the call before any row has settled. The interruption path settles every id the turn in flight observed and builds their rows before the stop, then writes them after it, bounded and off-loop on the client loop, so a racing terminal update cannot duplicate one. Every interrupted row is `claude_unattributed` with reason `claude_unasked_call` because its following permission request may still be unread; `permission_mode` retains the confirmed mode. A frame still unread in the pipe is outside that snapshot: an already observed call may be recorded as `interrupted_by_policy`, while a call not yet observed gets no row. Requested-mode `mode_change:claude_auto` rows reached from the ACP loop use `asyncio.to_thread`, so first-use singleton initialization stays off the loop; the installed-ceiling deny hook already runs on its policy-install thread and writes directly. | `acp/client_turn.py`, `acp/client_tool_events.py`, `acp/client_claude_mode.py` |
 | Browser sign-in from the vault | One `api_access` row per vault fill (`browser_ask_vault_fill`, `outcome` = the fill's outcome word, or `unusable` when the picked login no longer fits) and per save (`browser_ask_vault_save`, `ok` / `failed`), `source=browser`, `resources` = the ask's origin and the item NAME. Never a username, password or page text | `dashboard/handlers/browser_ask.py` (`_vault_audit`; operation names from `browser_harness/vault_fill.py`) |
 | Browser file upload | One `api_access` row per file of each `upload` attempt that reaches the path check (per entry as given when it is refused before a folder or glob is expanded), `operation=browser.upload`, `caller=browser`, `source=browser`, `resources` = `path=<the path asked for> size=<bytes>` (no size when the path was refused), `outcome` = `ok` or the refusal code. Never the file's content | `browser_harness/upload.py` |
 | MCP server lock refusals | One `api_access` row per refused MCP Servers removal, `outcome=denied`, `caller=dashboard`, `resources` = the server name: `operation=mcp_builtin_disable_refused` when a route is asked to switch off or remove one of Kiro Crew's own servers, and `operation=mcp_app_owned_remove_refused` when a route is asked to uninstall a server an installed app declares (the row's `app`; the route answers `409 mcp_server_app_owned`). Written before any file is touched, so a denied row never pairs with a partial write | `dashboard/handlers/mcp_agent_sync.py` |
@@ -255,7 +258,7 @@ Every process that writes the log can rotate and trim it, each at its own moment
 ```text
 kirocrew security events [-n LIMIT] [--since AGE_OR_TIME] [--until AGE_OR_TIME]
                          [--operation V] [--outcome V] [--source V] [--caller V]
-                         [--format text|jsonl|csv] [--out FILE]
+                         [--format text|jsonl|csv] [--out FILE] [--by-type]
 kirocrew security verify
 ```
 
@@ -274,6 +277,21 @@ log's own `recent` answers as before.
 stdout, or with `--out FILE` to a new owner-only file; an existing `FILE` or
 `FILE.manifest.json` is an error and nothing is written. The manifest holds the filters,
 window, row count, first and last timestamp and `entry_hash`, `scan_capped`, `sha256`. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a CR get a leading `'`.
+
+`--by-type` prints, instead of the events, one line per `event_type` (as text, through
+`safe_terminal_line`) with its count and stored bytes, most bytes first, then the total
+for the counted rows (not the size of the log files) and the timestamps of the oldest
+and newest row counted, with the window when one was given. It honours the window and
+the field filters and reads every row in that window from the live log and the admitted
+closed segments through the same window walk `recent` uses
+(`sel_reader._iter_window_rows`, counted by `sel_filter.count_by_type`): no rows are
+held, so `CLI_SCAN_LIMIT` does not apply and memory grows only with the number of types.
+Bytes are each counted row's stored line length, its line ending included (CRLF, two
+bytes, on Windows). `-n`, a `--format` other than `text` and `--out` do not apply to
+it: each one typed prints a `warning:` line on stderr and is ignored. It writes
+nothing. A rotation that lands during the walk can
+count the segment it just closed twice (at most one segment); the oldest and newest
+timestamps show the span that was counted.
 
 ## Thread Safety
 
@@ -362,13 +380,27 @@ a cross-process wait stall the event loop indirectly: a writer thread holding th
 thread lock while it waits leaves a loop-side critical audit blocking on that
 lock, which has no bound of its own.
 
+The threads and instances of one process share ONE hold per sidecar path
+(`_CHAIN_HOLDS`), and a same-process caller joins it instead of contending,
+because `flock` reads a second descriptor of the same process as a foreign
+holder. Every acquire takes the flock and publishes its hold in one step under
+`_CHAIN_HOLDS_MUTEX` (`_take_or_join_chain_hold`), the mutex every registry
+reader takes. So a loop-side caller that finds the flock held and the registry
+empty is facing another process, never a thread of its own. Off the loop that
+step is retried with POSIX `file_lock`'s backoff, ceiling and refusal text, and
+the sleep happens outside the mutex, never across it (`_wait_for_chain_hold`).
+The last caller out unlocks, closes the hold's descriptor and deletes its record,
+and the delete runs in a `finally` (`_chain_hold_release`): a record that outlived
+its descriptor would be joined by the next writer, whose release would close the
+same number again under whatever file now owns it.
+
 On the event-loop thread neither potentially-slow step may wait:
 
 - **Acquire** — a SINGLE nonblocking `try_acquire_lock` attempt, then a
   fail-closed refusal. No retry and no sleep: a poll spin would sleep the
   gateway's event loop, stalling every session it serves, so contention is
   refused here and absorbed off-loop (the background writer and `prune` in an
-  executor take the blocking lock).
+  executor wait for the lock).
 - **Chain-tip read** — capped at a single tail chunk. A healthy log yields the
   tip from one read; only an already-corrupt multi-kilobyte tail would walk
   further, and exhausting the cap raises rather than returning a genesis tip.

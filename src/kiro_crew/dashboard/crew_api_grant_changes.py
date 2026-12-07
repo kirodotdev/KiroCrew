@@ -1,0 +1,136 @@
+"""The owner pauses, narrows and resumes a grant made through local authorization.
+
+Handlers for ``PATCH /v1/crew/owner/grants/{grant_id}`` and
+``POST /v1/crew/owner/grants/{grant_id}/resume``. They are served only through
+:func:`kiro_crew.dashboard.crew_api_owner.owner_route`, and each first requires the
+host owner as the other grant routes do (``crew_api_grant_requests``): a Shared Crew
+teammate and an app credential cannot pause, narrow or resume any grant, the app's
+own included.
+
+The update takes ``status: paused`` and ``bots``. The other fields of the contract's
+``UpdateGrantRequest`` are not served, and a body with any of them is 422 with nothing
+changed. A pause is written and synced first, then the grant's running turns are
+stopped as a revoke stops them, with no lock of the grant record held; while it lasts
+``crew_api_auth`` refuses the grant's credential ``grant_paused``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Final
+
+from aiohttp import web
+
+from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_grant_requests import (
+    _BODY_MAX,
+    _UNAVAILABLE,
+    _error,
+    _grant,
+    _host_owner_refusal,
+)
+from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+logger = logging.getLogger(__name__)
+
+UPDATE_OPERATION: Final = "crew_api.grants.update"
+RESUME_OPERATION: Final = "crew_api.grants.resume"
+#: The ``UpdateGrantRequest`` fields this gateway serves.
+SERVED_FIELDS: Final = frozenset({"status", "bots"})
+#: The ones the contract defines that are not served yet: each answers 422.
+NOT_SERVED_FIELDS: Final = frozenset({"quota", "wake_limits", "monitor", "notify_per_hour"})
+
+_NOT_FOUND = (404, "not_found", "no such grant, or it has been revoked or has expired")
+
+
+def _read_update(body: Any) -> tuple[bool, list[str] | None] | web.Response:
+    """``(pause, bots)`` from an update's body, or the 400 or 422 that refuses it."""
+    if not isinstance(body, dict) or not body:
+        return _error(400, "invalid_request", "the body must be an object with a field")
+    unknown = set(body) - SERVED_FIELDS - NOT_SERVED_FIELDS
+    if unknown:
+        return _error(400, "invalid_request", f"unknown field: {sorted(unknown)[0]}")
+    unserved = set(body) & NOT_SERVED_FIELDS
+    if unserved:
+        return _error(
+            422,
+            "capability_unavailable",
+            f"{sorted(unserved)[0]} is not served yet; the grant was not changed",
+        )
+    if "status" in body and body["status"] != la.PAUSED:
+        return _error(
+            400, "invalid_request", "status can only be paused; resume with POST .../resume"
+        )
+    bots: list[str] | None = None
+    if "bots" in body:
+        given = body["bots"]
+        ids = given.get("ids") if isinstance(given, dict) and set(given) == {"ids"} else None
+        if not (isinstance(ids, list) and all(isinstance(b, str) for b in ids)):
+            return _error(400, "invalid_request", "bots must be an object with a list of ids")
+        try:
+            la.validate_bots(ids)
+        except la.AuthError as exc:
+            return _error(400, exc.error, exc.description)
+        bots = ids
+    return "status" in body, bots
+
+
+async def update_grant(request: web.Request) -> web.Response:
+    """Pause a grant, drop some of its Bots, or both. Raising anything is refused."""
+    if (denied := await _host_owner_refusal(request, UPDATE_OPERATION)) is not None:
+        return denied
+    if request.content_length is None or request.content_length > _BODY_MAX:
+        return _error(400, "invalid_request", "the body is missing its length or too large")
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    read = _read_update(body)
+    if isinstance(read, web.Response):
+        return read
+    pause, bots = read
+    grant_id = request.match_info["grant_id"]
+    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
+    subject = str(request["user"])
+    try:
+        changed = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().update(
+                grant_id, pause=pause, bots=bots, caller=subject
+            )
+        )
+    except la.BotsNotHeld:
+        return _error(
+            403, "insufficient_scope", "bots can only be removed; adding one needs a new consent"
+        )
+    except Exception:
+        # The record cannot be read or written, or the audit row failed.
+        return _error(*_UNAVAILABLE)
+    if changed is None:
+        return _error(*_NOT_FOUND)
+    view, newly_paused = changed
+    if newly_paused:
+        # The pause is written and the record's lock let go; a turn the grant starts
+        # from here finds no Bot it may run (``bots_a_turn_may_run``).
+        try:
+            await stop_turns_of_grant(request, grant_id)
+        except Exception:  # noqa: BLE001 - the pause itself has been written and audited
+            logger.warning("could not stop the turns of a paused local grant", exc_info=True)
+    return web.json_response(_grant(view))
+
+
+async def resume_grant(request: web.Request) -> web.Response:
+    """A paused grant goes back to active; an active one is answered as it is."""
+    if (denied := await _host_owner_refusal(request, RESUME_OPERATION)) is not None:
+        return denied
+    grant_id = request.match_info["grant_id"]
+    subject = str(request["user"])
+    try:
+        view = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().resume(grant_id, caller=subject)
+        )
+    except Exception:
+        return _error(*_UNAVAILABLE)
+    if view is None:
+        return _error(*_NOT_FOUND)
+    return web.json_response(_grant(view))

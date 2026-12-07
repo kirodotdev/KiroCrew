@@ -288,7 +288,8 @@ def test_main_applies_leading_flags_before_it_forks_and_reaps_only_where_it_can(
     first = [c[0] for c in host.mock_calls][: len(specs) + 3]
     assert first == ["_bias_oom_score", *["_apply_rlimits"] * len(specs), "signal", "fork"]
     assert host._apply_rlimits.call_args_list == [mock.call(s) for s in specs]
-    assert host._terminate_survivors.call_args_list == ([mock.call(900, 900)] if reaps else [])
+    reaped = [mock.call(900, 900, supervisor._REAP_GRACE_SECONDS)]
+    assert host._terminate_survivors.call_args_list == (reaped if reaps else [])
 
 
 @pytest.mark.parametrize(

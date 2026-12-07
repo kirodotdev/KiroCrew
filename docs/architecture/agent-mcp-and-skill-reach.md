@@ -27,10 +27,10 @@ to custom agents, needs an explicit owner decision.
   so a server installed on the MCP page does not reach it. The one way to add
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
-  `_merge_template_additions` in the same installer. On claude, codex and pi a
-  chat on one of these conductors (`INSTALLER_MERGED_TEMPLATES`: the pipeline and
-  security conductors too) also starts none of the servers in that harness's own
-  user or project config, as a Bot's own chat does (below).
+  `_merge_template_additions` in the same installer. On claude, codex, pi and
+  opencode a chat on one of these conductors (`INSTALLER_MERGED_TEMPLATES`: the
+  pipeline and security conductors too) also starts none of the servers in that
+  harness's own user or project config, as a Bot's own chat does (below).
 - **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
   block naming the worker's MCP servers with one short description each
   (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
@@ -64,12 +64,15 @@ to custom agents, needs an explicit owner decision.
   servers `mate_worker.conductor_mcp_servers` names (the gateway's own
   `agent._MANAGED_MCP_SERVERS`, in `src/kiro_crew/mate_worker.py`), turns
   `includeMcpJson` off and never reads the mate's own file. A user server
-  reaches the mate's worker only. On claude, codex and pi a Bot's own chat also
-  starts none of the servers in that harness's own user or project config, as its
-  worker does: claude runs it with `strictMcpConfig`
+  reaches the mate's worker only. On claude, codex, pi and opencode a Bot's own
+  chat also starts none of the servers in that harness's own user or project
+  config, as its worker does: claude runs it with `strictMcpConfig`
   (`acp/client_claude_session.py`), codex turns the `config.toml` servers off for
-  it from codex-acp 2.8.0 (`acp/harness/codex.py`), and pi leaves its built-in MCP
-  support out (`acp/harness/pi.py`).
+  it from codex-acp 2.8.0 (`acp/harness/codex.py`), pi leaves its built-in MCP
+  support out (`acp/harness/pi.py`), and opencode's inline config switches off each
+  server its own config mounts, read back like the rest of its seed; a release that
+  does not load that switch-off keeps them and the log says so
+  (`acp/harness/opencode.py`; no Bot worker runs there).
 - **Which servers, by name.** `agent._MANAGED_MCP_SERVERS`
   (`src/kiro_crew/agent.py`) lists `kirocrew-core`, `kirocrew-cron`,
   `kirocrew-computer`, `kirocrew-dashboard`, `kirocrew-work`,
@@ -160,6 +163,19 @@ to custom agents, needs an explicit owner decision.
   - when neither tree exists, or on any other harness, the scope is empty and
     `kirocrew-mate-worker` is a whole-catalog template, so it sees the whole
     catalog.
+- **How a conductor learns what its worker reaches.** A conductor's own skill
+  scope does not hold its worker's, so a skill only the worker reaches is one
+  the conductor cannot see. It asks `worker_capabilities` with a `query`: the
+  answer names the matching skill keys in the worker's scope and the installed
+  ones outside it, with who adds one
+  (`src/kiro_crew/dashboard/handlers/worker_capabilities.py`,
+  `_worker_skill_keys`). Keys only; no skill is loaded into the conductor.
+  For a skill the user names that the conductor cannot load itself, it asks
+  first. When the answer shows the worker can load the skill, it writes the
+  name in the brief with what the user said about using it, never the skill's
+  content or a substitute. When the skills could not be read it asks again
+  once; otherwise it tells the user what the answer says
+  (`conductor.operating_mode`, goal-conductor's `references/dispatch.md`).
 
 ## New chats and open chats
 

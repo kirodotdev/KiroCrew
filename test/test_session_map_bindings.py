@@ -1,7 +1,8 @@
 """``SessionMap`` keeps every member it had, and each is bound from the module that owns it.
 
-The map's lock-and-file members live in ``kiro_crew.session_map_store`` and its channel-link
-members in ``kiro_crew.session_map_links``: each body there is a module-level function, and the
+The map's lock-and-file members live in ``kiro_crew.session_map_store``, its channel-link
+members in ``kiro_crew.session_map_links`` and its owning-app and per-thread override members in
+``kiro_crew.session_map_selection``: each body there is a module-level function, and the
 class binds it by name -- ``m = _owner.m`` for one whose first parameter is ``self``,
 ``staticmethod(_owner.f)`` for the three static helpers. The state stays on the instance, so the live map, a throwaway
 reader and every patch of a member see the same object they always did. Every member that
@@ -71,6 +72,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_new_binding_nonce": ("staticmethod", False, "ce7757ffdacc", "session_map_links"),
     "_note_bind": ("function", False, "958babeb61c8", "session_map"),
     "_note_inbound_unbind": ("function", False, "0ca375d2aa08", "session_map"),
+    "_persisted_entries": ("function", False, "e150d423fc41", "session_map_links"),
     "_rebuild_thread_index": ("function", False, "b60c5fea256e", "session_map_links"),
     "_remove_entry": ("function", False, "27b949e9015d", "session_map"),
     "_repair_or_remove_stale": ("function", False, "958babeb61c8", "session_map"),
@@ -79,14 +81,17 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_restore_dirty": ("function", False, "b60c5fea256e", "session_map_store"),
     "_save": ("function", False, "b60c5fea256e", "session_map_store"),
     "_serialize": ("function", False, "0b041d09502d", "session_map_store"),
+    "_slack_thread_taken": ("function", False, "46638057a262", "session_map_links"),
     "_take_pending_snapshot": ("function", False, "81eec0f2b49e", "session_map_store"),
     "_touch": ("function", False, "b60c5fea256e", "session_map"),
     "_write": ("function", False, "b60c5fea256e", "session_map_store"),
     "_write_payload": ("function", False, "5f650127c38f", "session_map_store"),
     "aclose": ("function", True, "b60c5fea256e", "session_map_store"),
     "aflush": ("function", True, "b60c5fea256e", "session_map_store"),
+    "app_owner": ("function", False, "4b576121a346", "session_map_selection"),
     "batched_save": ("function", False, "c323b5c58041", "session_map_store"),
     "channel_key_for_stem": ("function", False, "99b8e84a3315", "session_map"),
+    "claim_app_owner": ("function", True, "6c66d4561e00", "session_map_selection"),
     "clear_mirror_link": ("function", False, "e17394b73cfb", "session_map_links"),
     "clear_mirror_link_if": ("function", False, "1dd34978d404", "session_map_links"),
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "session_map_links"),
@@ -96,20 +101,22 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "clear_sid_unlanded": ("function", False, "1eda252b53bd", "session_map"),
     "clear_slack_link": ("function", False, "1eda252b53bd", "session_map_links"),
     "clear_slack_link_if": ("function", False, "c9d53f91d7af", "session_map_links"),
+    "commit_slack_link": ("function", False, "ca77d7635e5c", "session_map_links"),
     "delete": ("function", False, "c52498e8a791", "session_map"),
     "delete_if_sid": ("function", False, "70e3d61c5764", "session_map"),
+    "drop_slack_link_claim": ("function", False, "4f445823e35f", "session_map_links"),
     "find_key_by_sid": ("function", False, "08155f86f770", "session_map"),
     "find_mirror_sessions": ("function", False, "7b7ff4cef714", "session_map_links"),
     "flush": ("function", False, "b60c5fea256e", "session_map_store"),
     "get": ("function", False, "4b576121a346", "session_map"),
-    "get_agent_override": ("function", False, "4b576121a346", "session_map"),
+    "get_agent_override": ("function", False, "4b576121a346", "session_map_selection"),
     "get_cwd": ("function", False, "f1d40e624ae4", "session_map"),
     "get_discarded_sid": ("function", False, "f1d40e624ae4", "session_map"),
     "get_flag": ("function", False, "903f7cc40737", "session_map"),
     "get_link": ("function", False, "cdc6a6d31d8b", "session_map_links"),
     "get_mirror_link": ("function", False, "cdc6a6d31d8b", "session_map_links"),
     "get_native_fork": ("function", False, "6d695f7e4ad4", "session_map"),
-    "get_project_override": ("function", False, "4b576121a346", "session_map"),
+    "get_project_override": ("function", False, "4b576121a346", "session_map_selection"),
     "get_kas_memory": ("function", False, "f1d40e624ae4", "session_map"),
     "get_provider": ("function", False, "f1d40e624ae4", "session_map"),
     "get_session_for_thread": ("function", False, "d1420626ba0f", "session_map_links"),
@@ -135,19 +142,21 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "replace_mirror_link_if": ("function", False, "7cf643151494", "session_map_links"),
     "reserve_generation": ("function", False, "57eca86d38c3", "session_map"),
     "set": ("function", False, "dff5acdd12f4", "session_map"),
-    "set_agent_override": ("function", False, "f98e4973c29b", "session_map"),
+    "set_agent_override": ("function", False, "f98e4973c29b", "session_map_selection"),
     "set_flag": ("function", False, "d2eaf01aaf84", "session_map"),
     "set_link": ("function", False, "97790037e57a", "session_map_links"),
     "set_mirror_link": ("function", False, "e65f668f550c", "session_map_links"),
     "set_mirror_paused": ("function", False, "1293ad7be097", "session_map_links"),
     "set_native_fork": ("function", False, "5266421a6a05", "session_map"),
-    "set_project_override": ("function", False, "b5eb8905539f", "session_map"),
+    "set_project_override": ("function", False, "b5eb8905539f", "session_map_selection"),
     "set_slack_link": ("function", False, "3d8214a87052", "session_map_links"),
     "set_slack_paused": ("function", False, "f83180910a99", "session_map_links"),
     "sid_head_pending": ("function", False, "1eda252b53bd", "session_map"),
     "sid_unlanded_pending": ("function", False, "1eda252b53bd", "session_map"),
     "slack_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
     "slack_thread_owners": ("function", False, "97707b44cd84", "session_map_links"),
+    "stage_slack_link": ("function", False, "1ce9b3adc1bd", "session_map_links"),
+    "stamp_app_owner": ("function", False, "6c66d4561e00", "session_map_selection"),
     "stamp_privacy_headers": ("function", True, "fa6cfecd5574", "session_map"),
     "writes_refused": ("function", False, "a6632a57e602", "session_map_store"),
 }
@@ -507,9 +516,7 @@ def test_the_ownership_conflict_resolves_by_its_facade_path() -> None:
     assert _resolve(cls.__module__, cls.__qualname__) is cls
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps its module surface, and its moved names are the owners' objects.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_binds_every_name_it_bound_before_the_split() -> None:
@@ -531,9 +538,7 @@ def test_the_links_owner_takes_the_lock_through_the_stores_decorator() -> None:
     assert session_map_store._guarded.__globals__["_MAP_LOCK"] is facade._MAP_LOCK
 
 
-# --------------------------------------------------------------------------- #
 # Every name patched through the facade reaches the code that reads it.
-# --------------------------------------------------------------------------- #
 
 #: The test tree the patch scan reads; a test edit there can change what this file checks.
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"

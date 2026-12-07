@@ -224,7 +224,12 @@ async def test_an_app_s_refused_bot_home_row_names_the_app(state, monkeypatch) -
     sink = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
     monkeypatch.setattr(cron, "_sel", lambda: sink)
 
-    result = await _tool(state, "cron_add", {**_JOB, "chat_folder_id": BOT_HOME}, app_claim="shop")
+    result = await _tool(
+        state,
+        "cron_add",
+        {**_JOB, "agent": "shop-agent", "chat_folder_id": BOT_HOME},
+        app_claim="shop",
+    )
 
     assert result == (
         "Error: That chat folder belongs to a Bot, so this schedule's runs cannot be "

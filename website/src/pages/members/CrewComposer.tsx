@@ -7,7 +7,7 @@ import type { ChatInputProps } from '../../components/chat-input/props'
  *  profile card instead, so none of these reach the Crewmates page's composer. */
 export const SESSION_CHROME_PROPS = [
   'onAgentClick', 'agentLabel', 'agentIsInheritedDefault', 'agentSource', 'onProjectClick',
-  'onModelClick', 'modelName', 'modelIsInheritedDefault', 'modelIsAutoChosen', 'modelIsJevRouted',
+  'onModelClick', 'modelName', 'modelIsInheritedDefault', 'modelIsAutoChosen', 'modelIsAgentSet', 'modelIsJevRouted',
   'reasoningEffort', 'effortIsDefault', 'hasEffort',
   'contextPct', 'contextUsedTokens', 'contextWindowTokens',
   'approvalMode',

@@ -989,28 +989,6 @@ def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
-    """Start each test with no cached start identity and no in-flight service read.
-
-    ``dev_fleet.live_service`` keeps the health route's start-id cache and the two
-    in-flight tasks (start id, service probe) as process globals. A value one test
-    cached would answer the next test's ``/api/health`` inside the TTL, and a task
-    left in flight belongs to that test's closed event loop. ``runtime._TRUSTED_BIN_CACHE``
-    keeps each resolved tool, ``None`` included, so a git resolved under one test's
-    patched ``IS_WINDOWS`` would refuse every later bare ``git``. Patched only when the
-    module is already imported, so a test that never loads Dev Fleet pays nothing.
-    """
-    live_service = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.live_service")
-    if live_service is not None:
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_CACHE", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_INFLIGHT", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_SERVICE_INFLIGHT", None)
-    runtime = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.runtime")
-    if runtime is not None:
-        _floor_monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-
-
-@per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
     """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
 
@@ -1142,6 +1120,7 @@ def _isolate_context_store_caches(_floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(context, "_memory_stores", dict(context._memory_stores))
     _floor_monkeypatch.setattr(context, "_lesson_stores", dict(context._lesson_stores))
+    _floor_monkeypatch.setattr(context, "_workspace_config_sub", None, raising=False)
 
 
 @per_test_guard
@@ -1157,6 +1136,22 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
     if member_db is None:
         return
     _floor_monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+
+
+@per_test_guard
+def _isolate_member_records_seal(_floor_monkeypatch):
+    member_records = sys.modules.get("kiro_crew.member_records")
+    if member_records is None:
+        return
+    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
+
+
+@per_test_guard
+def _isolate_builtin_manifest_listing(_floor_monkeypatch):
+    credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
+    if credential_masks is None:
+        return
+    _floor_monkeypatch.setattr(credential_masks, "_builtin_listing", None, raising=False)
 
 
 @per_test_guard
@@ -1254,6 +1249,7 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)
             if module is not None:
@@ -1777,7 +1773,8 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
     available, but note ``_do_update_check``'s outer ``except Exception`` net will
     convert it into ``error="unknown"`` rather than failing the test — so this is
     a NETWORK guard first and a diagnostic second. A test that means to exercise
-    the feed branch must stub the seam and assert on the result.
+    the feed branch must stub the seam and assert on the result. The cloud launcher's
+    ``release_dashboard._fetch_manifest`` gets an ``OSError``, which its lookup absorbs.
     """
 
     async def _refuse(url: str) -> tuple[int, bytes]:
@@ -1786,9 +1783,13 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
             "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes instead"
         )
 
+    def _refuse_cdn(url: str, timeout: float) -> bytes:
+        raise OSError(f"test reached the release CDN ({url}); stub _fetch_manifest instead")
+
     _floor_monkeypatch.setattr(
         "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes", _refuse, raising=True
     )
+    _floor_monkeypatch.setattr("kiro_crew.cloud.release_dashboard._fetch_manifest", _refuse_cdn)
 
 
 @per_test_guard

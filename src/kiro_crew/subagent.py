@@ -228,6 +228,7 @@ from kiro_crew.subagent_manager import (
     copy_component_docs,
 )
 from kiro_crew.subagent_manager.continuation import (  # noqa: F401 - resolved by continuation.py via bind_component_globals
+    _not_running,
     _run_silent,
 )
 from kiro_crew.subagent_manager.monitoring import (  # noqa: F401 - resolved by monitoring.py via bind_component_globals
@@ -394,6 +395,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _STEER_STARTUP_WAIT_SECS,
     _SUPPRESS_CEILING,
     _SYSTEM_PREFIX,
+    _TEARDOWN_KILL_TIMEOUT,
     _TEARDOWN_REPORT_GRACE,
     _TIMEOUT_SECS,
     _TRANSIENT_CONTINUE_MSG,
@@ -426,6 +428,7 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
     CREW_OWN_TOOLS,
     CREW_TOOLS_WITHHELD_NOTE,
+    STALE_TURN_END_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,

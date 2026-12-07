@@ -267,7 +267,7 @@ async function main() {
   for (const lang of ['zh-CN', 'de', 'it']) {
     await load(lang, '/overview')
     const firstTile = page.getByText(t(lang, 'pages.overviewPage.stat_uptime'), { exact: true }).first()
-    const lastTile = page.getByText(t(lang, 'pages.overviewPage.stat_lessons'), { exact: true }).first()
+    const lastTile = page.getByText(t(lang, 'pages.overviewPage.stat_cron_jobs'), { exact: true }).first()
     await firstTile.waitFor({ state: 'visible', timeout: 8000 })
     await shotUnion([firstTile, lastTile], `${lang}-03-overview-tiles`, { top: 24, bottom: 58, left: 24, right: 24 })
   }

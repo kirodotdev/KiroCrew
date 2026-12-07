@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
@@ -520,6 +521,7 @@ def run_aws(
     timeout: int = 30,
     *,
     extra_visible_dirs: tuple[str, ...] = (),
+    extra_private_dirs: tuple[str, ...] = (),
     stdin_fd: int | None = None,
 ) -> tuple[int, str, str]:
     """Run an ``aws`` CLI command. Returns (returncode, stdout, stderr).
@@ -538,7 +540,10 @@ def run_aws(
     transfer that must land in a directory every agent sandbox masks (so a
     same-UID agent cannot swap the destination for a link) still needs the CLI
     itself to see that directory. Naming it here lifts the mask for the one
-    fixed-argv child, never for the agent.
+    fixed-argv child, never for the agent. ``extra_private_dirs`` is the narrower
+    form for a child whose argv another party builds: each directory is re-exposed
+    as a window inside the masked tree, and the tree's mask and every sibling stay
+    hidden (``sandbox.wrap_argv``).
 
     ``stdin_fd`` becomes the child's standard input, which is how a caller uploads
     a file it has already opened and checked rather than a name the child would
@@ -551,7 +556,10 @@ def run_aws(
     """
     argv = _aws(args, profile)
     sandboxed, cleanup = wrap_argv(
-        argv, mode="standard", extra_visible_dirs=extra_visible_dirs
+        argv,
+        mode="standard",
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
     )
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
     # stdin is CLOSED by default rather than inherited. The CLI resolves credentials
@@ -644,6 +652,11 @@ def _checked(
     if stdin_fd is not None:
         extra["stdin_fd"] = stdin_fd
     rc, out, err = run_aws(args, profile, timeout=timeout, **extra)
+    return checked_output(rc, out, err, action=action)
+
+
+def checked_output(rc: int, out: str, err: str, *, action: str) -> str:
+    """*out* for a zero exit; else :class:`AWSError`, its text redacted and trimmed."""
     if rc != 0:
         # Only attach an IAM-statement remediation hint when the failure is a
         # genuine authorization error. Client-side errors (NoRegion,
@@ -715,32 +728,39 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
 
 # --- create primitives -----------------------------------------------------
 
-def _harden_bucket(bucket: str, profile: str, tagset: str) -> None:
+def _harden_bucket(
+    bucket: str, profile: str, tagset: str, *, checked: Optional[Callable[..., str]] = None
+) -> None:
     """Apply every at-rest control for a deploy bucket. Idempotent puts, so this is
     safe whether the bucket was freshly created or recovered from a partial run.
 
     Single source of truth on purpose: this ran as two divergent copies before, and
     a control added to one silently did not apply to the deploy path that actually
     runs. ``tagset`` is the only per-caller difference.
+
+    ``checked`` runs each call, :func:`_checked` when omitted. The App Kit seam that
+    hardens a bucket an app just created passes its own runner, which records each
+    step and stops at the first that fails (``apps/aws_cli_harden.py``).
     """
-    _checked(
+    run = checked or _checked
+    run(
         ["s3api", "put-public-access-block", "--bucket", bucket,
          "--public-access-block-configuration",
          "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"],
         profile, action="s3:PutBucketPublicAccessBlock",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-ownership-controls", "--bucket", bucket,
          "--ownership-controls", "Rules=[{ObjectOwnership=BucketOwnerEnforced}]"],
         profile, action="s3:PutBucketOwnershipControls",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-encryption", "--bucket", bucket,
          "--server-side-encryption-configuration",
          '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'],
         profile, action="s3:PutEncryptionConfiguration",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-tagging", "--bucket", bucket, "--tagging", tagset],
         profile, action="s3:PutBucketTagging",
     )

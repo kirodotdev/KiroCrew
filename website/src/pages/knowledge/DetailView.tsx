@@ -174,8 +174,8 @@ function isMarkdownContent(item: KnowledgeItem): boolean {
 export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void }) {
   const queryClient = useQueryClient()
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
-  // The delete can finish after this view moved to another item or unmounted;
-  // only the view still showing the deleted item navigates back.
+  // The archive or delete can finish after this view moved to another item or
+  // unmounted; only the view still showing that item navigates back.
   const currentItemIdRef = useRef<string | null>(itemId)
   useEffect(() => {
     currentItemIdRef.current = itemId
@@ -200,10 +200,10 @@ export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: 
     onError: (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
     },
-    onSuccess: () => {
+    onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
-      queryClient.invalidateQueries({ queryKey: ['knowledge-item', itemId] })
-      onBack()
+      queryClient.invalidateQueries({ queryKey: ['knowledge-item', id] })
+      if (currentItemIdRef.current === id) onBack()
     },
   })
 

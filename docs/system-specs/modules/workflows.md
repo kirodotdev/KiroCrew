@@ -57,7 +57,7 @@ Two type aliases carry meaning:
 intra-package imports per module, so the direction cannot drift:
 
 ```
-__init__, validate, dsl, schema, events, registry, store,
+__init__, validate, dsl, schema, events, registry, store, step_transcripts,
 agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or __init__ only)
 library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
@@ -65,7 +65,8 @@ update_from_run                 (run-to-revision update; may import library, val
     ↑
 context      (may import: __init__, validate)
     ↑
-runner       (may import: __init__, validate, dsl, events, context, schema, registry, budget_watch)
+runner       (may import: __init__, validate, dsl, events, context, schema, registry, budget_watch,
+              step_transcripts)
     ↑
 service      (may import: validate, registry, runner, agent_exec, agent_pool, store, library, events,
               update_from_run)
@@ -240,7 +241,7 @@ the run's memory scope apply as to any other step.
 
 `memory=True` makes the step load the memory group (preferences, stored facts,
 history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
-setting decides in `WorkflowMemoryScope.prompt` (`inclusion.child_groups`): `full`
+setting decides in `WorkflowScope.prompt` (`inclusion.child_groups`): `full`
 (default) loads it, `shadow` loads it and logs each memory block's size on the step's
 first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` adds
 `memory` to the call's options, so a call that does not ask keeps its replay
@@ -886,6 +887,10 @@ Two distinct serializations:
   rides only on the detail view, exactly like `events` and `source`. The full
   form adds `result`, `events`, `source`, `partial_results`, `agent_results` and
   `agent_errors`.
+  The derived progress and `ended_at` are walked from the events once per
+  change: a later snapshot of a run whose event list, its length, its last event
+  and the run's status are unchanged reuses that walk, so a list poll does not
+  walk every retained run's events again.
   The `on_done` completion snapshot keeps `include_result=True`, so
   result-to-chat injection is unaffected. Partials are keyed on
   **status**, not on `result is None`: a run can finish and legitimately return
@@ -904,7 +909,9 @@ Two distinct serializations:
   finished run's `agent_results` stays a record of every call, a failed one as
   `None`. The
   `workflow_result` MCP projection includes these outputs through the same
-  recursive redaction as the aggregate result and errors. The completion message
+  recursive redaction as the aggregate result and errors. It sends a finished
+  run's result once, as `result`: its `run_finished` event goes out without the
+  copy of the result it holds, unless that copy differs. The completion message
   names the recorded-call count and this field, and explicitly separates a
   returned workflow function from verified required artifacts.
 - `to_store_json()` / `from_store_json()` is the **durable** round-trip of the
@@ -959,6 +966,12 @@ source publication uses the same queue. The synchronous `ctx.log`/`ctx.phase` co
 and immediate in-memory agent-result settlement are unchanged. `record_agent_result`
 does not force a separate write: durability rides the five-event cadence plus the
 terminal flush. A hard gateway kill can lose payloads no flush has covered yet.
+A checkpoint queued while none of the run's writes is in flight copies the run
+record at once and writes that copy in turn, even if a newer checkpoint follows.
+One queued while a write is in flight copies the record only once it holds the
+run's write lock and is still the newest, so one that a newer checkpoint
+replaced while it waited copies nothing. Every copy a checkpoint builds is
+written.
 A raising `on_event` / `on_done` subscriber is swallowed.
 
 Dynamic registration and host registration both await off-loop eviction and initial
@@ -1667,9 +1680,14 @@ never spawns `kiro-cli` in tests. Two production adapters:
   through `StepStopWatch`, in both executors, so its cut-off text never becomes the
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
-  `run_finished`. Every executor path (cold, pooled worker, unpooled overflow)
-  writes the turn's usage row before that raise, so a cut-off turn's spend is still
-  recorded. Otherwise the output passes
+  `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
+  `refusal`, any other `error:` reason or an unknown one: the failed classes of
+  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  naming the stop, so that step resolves to `None` with its stop on the
+  `agent_finished` error and the run is not marked interrupted; `end_turn` and an
+  absent reason keep their text. Every executor path (cold, pooled worker, unpooled
+  overflow) writes the turn's usage row before either raise, so a cut-off turn's
+  spend is still recorded. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -1763,6 +1781,21 @@ never spawns `kiro-cli` in tests. Two production adapters:
   `_MAX_TURNS_PER_STEP` is imported from `agent_exec` rather than duplicated, so
   one edit retunes both paths; `test_workflows_agent_pool.py` pins them equal.
 
+  **A run an app started is governed as that app.** Its execution context carries the
+  app (`ExecutionContext.app`, set by `ctx.workflows`, [app-kit-platform](app-kit-platform.md)
+  §53), and `WorkflowService._runner` hands it to both executors: besides the spawn
+  vetting above, every step streams with `app=<name>` (`agent_exec.step_gate_app_kwargs`),
+  so the gate judges its tool calls under the app's own profile, and every step session
+  opens with `owning_app=<name>` (`shared_nodes.owning_app_kwargs`) on a process of its
+  own, never a chat's shared KAS process. The session-tool-policy route withholds Kiro
+  Crew's own managed servers whole from such a step (`app_workflows.step_session_app`),
+  since a step's key names a run and no app, so nothing a Crew tool starts from it runs
+  as the person; and the auth middleware attributes the step's own internal calls to
+  the run's app (`derive_caller_app`, `app_workflows.live_step_run_app`), so these routes
+  refuse them as they refuse the app, and a step whose run the registry does not hold is
+  `caller_record_missing`. A run nobody attributed to an app passes neither keyword and
+  is unchanged. Pinned by `test/test_app_workflows_sdk.py`.
+
 Named workflow sessions retain their provider and conversation, not their turn
 lease. Both adapters release every successfully acquired named lease in a
 `finally` block with `cleanup=False`, on success, exception and cancellation.
@@ -1844,6 +1877,9 @@ caller class:
   internal caller whose session an app owns, such as a script cron the app
   registered with `ctx.cron.add_job` (`derive_caller_app` reads the job's
   `created_by="app:<name>"`). Pinned by `test/test_workflow_definition_handlers.py`.
+  An app runs the workflows it ships through the in-process `ctx.workflows` seam
+  instead ([app-kit-platform](app-kit-platform.md) §53), which leaves these routes as
+  they are.
 - **Definition create and update, run promotion, and update from a run** (its
   preview included) are owner-only for every caller.
 - **Run list, detail, cancel and rerun** go through `workflow_memory.authorize_run`
@@ -1871,6 +1907,7 @@ launch a script under a trusted chat's identity.
 | `POST /api/workflows/run_intent` | `{intent, args?, name?, budget_total?, timeout_secs?}` | `{run_id}` immediately |
 | `GET /api/workflows/runs` | | `{runs: [...]}` compact, newest first |
 | `GET /api/workflows/runs/{run_id}` | | full snapshot incl. `events`; adds `plan` under `?plan=1` when one is readable (404 if the run is absent) |
+| `GET /api/workflows/runs/{run_id}/agents/{agent_id}/transcript` | | `{entries: [{kind, text, status?}], dropped}`, one step's kept transcript ([A step's transcript](#a-steps-transcript)); the owner's or a teammate's dashboard only (403 for an app token and an internal caller), then the run's scope gate; 404 `workflow_step_transcript_missing` when the run is absent or nothing was kept |
 | `POST /api/workflows/runs/{run_id}/promote` | `{name?, description?, slug?}` | save exact source from a finished run or paused TaskRunner plan; 404 when unknown, 409 when not promotable or only a restored redacted source remains |
 | `GET /api/workflows/runs/{run_id}/update-definition` | `?workflow=` id or slug, optional | `{target, diff, unchanged, format_mismatch, run_source_sha256}`: the definition an update would revise (`id`, `slug`, `name`, `revision`, `format` only), the uncapped diff from its current source to the run's (empty when they are equal or their formats differ), and the digest the POST sends back; without `workflow` the target is suggested and may be `null`; refused as the POST is |
 | `POST /api/workflows/runs/{run_id}/update-definition` | `{workflow, expected_revision, expected_source_sha256}` | append the run's exact source as the definition's next revision; 404 `workflow_run_not_found` / `workflow_definition_not_found`, 409 for a saved invocation, an unfinished run, a restored redacted source, a run source that changed since the preview or a stale revision, 400 on an unchanged source, a format mismatch or an invalid script |
@@ -1925,7 +1962,7 @@ webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes
 two optional arguments that apply ONLY to that fallback slot: `title` sets its
 title (so many runs of one workflow are told apart) and `folder` files it under
-an EXISTING sidebar folder (id or `/`-path, like session_create's `folder`). The
+an EXISTING sidebar folder (an id or a `/`-path). The
 folder is resolved to an id server-side in the `/api/workflows/run` handler,
 AFTER the run body validates and BEFORE the run starts, through the one
 read-only resolver (`_resolve_chat_folder_id`) — NOTHING is created, and a
@@ -1963,7 +2000,10 @@ stays on the run record (`workflow_status`, the Runs view). The test keeps a
 workflow whose origin is gone on every run from filling the slot table, which
 would answer the person's own new chat with 409 `slot_cap_reached`. A re-fire into an
 existing `workflow-<run_id>` slot and delivery into a live originating chat
-allocate nothing and are not tested.
+allocate nothing and are not tested. A slot an app owns or a script cron opened
+under the `workflow-<run_id>` key is never adopted as the fallback
+(`slot_ownership.app_holds_gateway_key`): the delivery returns `False` and the
+result stays on the run record.
 
 Live progress reaches the browser as a `workflow_run_event` WS broadcast carrying
 the redacted event plus the run's `session_key`, and the frontend
@@ -1980,7 +2020,17 @@ that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too.
+as its `str()` form, in a `text` block too. The message also lists the files the
+result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
+whose folder names may hold a space between words, parentheses, `~` or a dot
+(`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
+folders as it can and then the file, so prose after a file (`and/or`, `km/h`) never
+drops it. The trade-off: a relative path written after a space has a folder's shape,
+so `C:\a\x.py and test\y.py` is listed as one path. A file name with a space is not
+listed, since it cannot be told from prose that names a file further on. On Windows
+a POSIX path right after a drive colon is not listed either, so a drive path or URL
+the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by
@@ -1998,11 +2048,61 @@ as a success: the run ended inside it, so the phase did not complete. So does an
 earlier phase the run ended inside: `pipeline()` has no barrier between stages, so a
 later phase can start while an earlier one still has an agent in flight, and that
 phase reads **stopped** rather than ok beside its stopped row. A `finished`
-run's current phase is ok and a `failed` run's is failed. The tree
+run's current phase is ok and a `failed` run's is failed. A resumed host run reuses
+each step's agent id (`taskrunner:<index>`), so a step a pause or a gateway restart
+cut has no finish and then a second `agent_started`: the fold marks the earlier row
+`stopped` when the same id starts again, that row reads **stopped** whatever the run
+status, and both phase verdicts skip it so the retry decides them (pinned by
+`website/src/test/workflowRunModel.cutStep.test.tsx`). The tree
 (`WorkflowRunTree.tsx`) and the graph (`planModel.ts`, `WorkflowRunGraph.tsx`) share
 the rule so one run cannot read two ways; pinned by
 `website/src/test/WorkflowRunTree.cancelledAgents.test.tsx`,
 `WorkflowRunGraph.test.tsx` and `workflowPlanModel.test.ts`.
+
+### A step's transcript
+
+Nothing else keeps a `ctx.agent()` step's turn: its session and the harness's own
+record end with the step. So the runner gives each live call a
+`step_transcripts.StepTranscript` in its opts (`_transcript`, added after the replay
+fingerprint like `_on_progress`), and `agent_exec.step_on_event`, on every executor
+path, adds to it what the step streams: reply text and reasoning, each through its own
+`StreamRedactor` (a chunk opens its entry when it arrives, a sentence's last plain word
+released with it; what the redactor held is released at any other frame into the
+newest entry of its kind, and flushed at the turn's end, as the sub-agent card's
+reasoning is, or by the transcript's `settle()` in the runner's `finally` when the step
+settles without one), and each tool call as one
+entry, kept under a digest of its id, with its latest status and the same redacted,
+cut title `agent_progress` shows, the status cut the same way. Every pass runs in full
+under `redaction_switch.always_scan()`, whatever the owner's redaction setting: a run
+started from the chat turn streams inside its seam, and a teammate reads the
+transcript. A tool's output is not kept.
+Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
+retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+transcript joins at its first entry, so a call still queued for a slot holds no room;
+the table keeps `MAX_STEPS` (100) across all runs, each to its latest
+`MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
+character beyond its text), dropping its oldest entries and cutting only redacted
+text, and marks it `dropped`. Past `MAX_STEPS` the table lets a settled transcript go
+before a running one: the oldest whose call settled (`settle()`, only in the runner's
+`finally`, never an earlier attempt's `close()`), or the oldest when none has. It keeps
+the keys of the newest `MAX_STEPS` it let go, so such a step reads back with no entries
+and marked `dropped` (the view says earlier parts were dropped) instead of the 404 a
+step that never streamed answers. A text or reasoning entry still empty is left out of
+the read. Every step of a run that left the registry answers 404; what the table still
+holds of it stays in memory, unread, until the table lets it go. A
+replayed call, a step that failed before its first event, and a TaskRunner step
+(`taskrunner:<i>`, run through `execute_single_task`) have none; nothing survives a
+gateway restart.
+
+On the Runs list (`WorkflowsRuns.tsx`) the tree gets the run id, and each `a<N>` row
+becomes a button that opens the step's transcript read-only beneath it
+(`WorkflowStepTranscript.tsx`): reasoning collapsed, reply text as markdown, each tool
+call with its status, re-read every few seconds while the step runs, once more when it
+ends, and on every open. A running step
+with nothing kept yet shows "Waiting for events…"; a settled one says no transcript is
+kept. The chat's progress bar and session-sidebar trees take no run id and stay
+unclickable. Pinned by `test/test_workflows_step_transcripts.py` and
+`website/src/components/workflows/WorkflowRunTree.transcript.test.tsx`.
 
 ### Plan preview and the graph view
 
@@ -2017,16 +2117,24 @@ task-plan source lands there, having no `workflow(ctx)` entrypoint.
 
 Deriving the plan parses the script, and only the graph mode draws it, so it is
 **opt-in**: `GET /api/workflows/runs/{run_id}` reads it only under `?plan=1`. The run
-panel polls that endpoint every couple of seconds, and the tree mode must not pay for
-a parse it never renders.
+panel polls that endpoint every couple of seconds while the run can still change, and
+the tree mode must not pay for a parse it never renders. A workflow run that has ended
+is read once, and again only if its Runs list row then reports another checkpoint
+error; a listed run whose last detail read failed keeps polling until a read
+succeeds, so a transient error notice clears; a run gone from the list is read until a
+read fails, so a deleted run shows its 404, and then not again. A running or paused
+run, a host run (a TaskRunner project, which its host can retry or re-plan under the
+same id), and any run while the list cannot be read keep the poll. Pinned by
+`website/src/components/workflows/WorkflowsRuns.detailPoll.test.tsx`.
 
 Every retained field is bounded. `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound how MANY
 rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title, and a
 node label is bounded by whichever cut the RUN will apply to it. A literal `label=` is
 the runner's own label, which it never cuts, so `MAX_LABEL_CHARS` bounds it. A label
 that falls back to the prompt is cut by the runner at `RUNNER_PROMPT_LABEL_CHARS`,
-because the runner emits `label or prompt[:40]` -- and each word of that expression is
-mirrored: a falsy `label=""` loses to the prompt exactly as a missing one does, and
+because the runner emits `label or _fallback_label(str(prompt))`, which cuts the redacted
+prompt at forty characters -- and its `or` and its `prompt` are mirrored: a falsy
+`label=""` loses to the prompt exactly as a missing one does, and
 `prompt` is read under both its positional and keyword spellings. Drawing a label the
 run will not emit makes a planned box rename itself the moment it lights up. Both cuts go through `_bounded`, which
 **redacts first and cuts second**. The order is load-bearing: the response-level
@@ -2127,6 +2235,11 @@ driver; there is no user-facing engine choice. The Customize →
 Workflows tab is the human management surface. Its Workflow library view owns
 listing, authoring unsaved drafts, lineage, source edits as new revisions,
 removal behind a confirmation that names the workflow, and exact saved runs; its Runs view owns common history and explicit promotion.
+The library editor holds unsaved source, so picking another workflow, starting a
+new one, switching the Customize rail to another tab or unloading the page asks
+first through the shared confirm dialog, and Discard loads the saved text as it
+stands when the person answers. After a revision conflict, picking the same
+workflow again asks too, since that reload drops source Save can no longer write.
 
 The `workflows` builtin app (`apps/builtins/workflows/`) is `defaultEnabled:
 false` and `hidden: true`; it exposes `/validate`, `/run` and `/examples` over its
@@ -2409,7 +2522,7 @@ First-use protocol, entirely under that lock:
    atomic replacement, owner-only access, file fsync and parent-directory fsync.
 3. Only after the initial counter is durable, write byte `1` to the permanent
    lock and fsync it and the directory chain. Only then may an ID be allocated.
-4. Select `max(high_water, recovered_floor) + 1`,
+4. Select `max(high_water, floor) + 1`,
    atomically persist the selected number and sync its parent before returning.
 
 A crash before witness publication leaves either no counter or a valid initial

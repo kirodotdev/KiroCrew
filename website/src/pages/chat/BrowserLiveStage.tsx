@@ -16,7 +16,7 @@ import type { FrameSize } from '../../hooks/useBrowserLive.input'
 import { activeEvent, currentStep, frameAt, frameForAction, prevOffset, useRecording, useRecordingList, type RecordingSummary } from '../../hooks/useBrowserLive.replay'
 import { browserStageStore, type BrowserStage } from '../../hooks/useBrowserLive.stage'
 import BrowserLiveCardCanvas, { type BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
-import { browserLabel, hostOf } from './BrowserLiveCardViews'
+import { browserLabel, hostOf, openTarget } from './BrowserLiveCardViews'
 import { PictureBox, ReplayCanvas, ReplayOverlay } from './BrowserLiveReplayStage'
 import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
@@ -131,11 +131,14 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
   const release = useCallback((said?: BrowserHandbackSaid) => { void browserLiveStore.release(sessionKey, said) }, [sessionKey])
   const openInBrowser = useCallback(() => browserLiveStore.openInBrowser(sessionKey), [sessionKey])
   const goLive = useCallback(() => browserStageStore.update(sessionKey, { mode: 'live' }), [sessionKey])
+  // `player` is a new object on every tick; its `pause` and `seek` are not. Keeping
+  // this callback across ticks lets the memoised step list and markers skip them.
+  const { pause: pausePlayer, seek: seekPlayer } = player
   const seekStep = useCallback((offset: number) => {
     if (mode === 'live') browserStageStore.update(sessionKey, { mode: 'replay', turnId })
-    player.pause()
-    player.seek(offset)
-  }, [mode, sessionKey, turnId, player])
+    pausePlayer()
+    seekPlayer(offset)
+  }, [mode, sessionKey, turnId, pausePlayer, seekPlayer])
   const pickTurn = useCallback((id: string) => {
     const t = browserLiveStore.turn(sessionKey, id)
     browserStageStore.update(sessionKey, { turnId: id, mode: isRunning(t) && !t?.turnOver ? 'live' : 'replay' })
@@ -334,7 +337,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
           {mode === 'live' && (!inControl || quick.scoped) && quick.askSlot}
           <VaultUnsavedNotice sessionKey={sessionKey} />
           {inControl && !quick.scoped && mode === 'live' && turn && (
-            <BrowserLiveHandbackBar key={turn.turnId} offered={turn.handbackOptions} onHandBack={release} draft={browserLiveStore.handBackDraft(sessionKey, turn.turnId)} className="shrink-0" />
+            <BrowserLiveHandbackBar key={turn.turnId} sessionKey={sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} className="shrink-0" />
           )}
           {mode === 'live' && !inControl && turn?.loop && (
             <BrowserLiveLoopLine loop={turn.loop} className="px-3 py-2 border-t border-border shrink-0" />
@@ -382,7 +385,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
               </DropdownMenu>
             )}
             <span className="flex-1" />
-            {turn && (turn.browser === 'user_chrome' || turn.browser === 'edge' || (turn.browser === 'kiro_chromium' && !turn.headless)) && mode === 'live' && (
+            {turn && openTarget(turn) && mode === 'live' && (
               <Btn onClick={openInBrowser} className="text-[12px] border-transparent">
                 <ExternalLink size={13} aria-hidden="true" />
                 {i18nT('pages.chat.browserLiveStage.open_real_window')}

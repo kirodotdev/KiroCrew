@@ -54,6 +54,10 @@ _START_TIMED_OUT = "MCP server 'aws' connection timed out after 20000ms"
         "AccessDeniedException: Invalid token",
         "status code 403",
         "HTTP 403: Forbidden",
+        "credentials.json not found",
+        "credentials are missing",
+        "error: credentials: not found",
+        "credentials not found in native keychain",
     ],
 )
 def test_a_credential_failure_is_recoverable(message):
@@ -85,6 +89,13 @@ def test_a_credential_failure_is_recoverable(message):
             [
                 "loaded credentials from profile default; server exited with code 1",
                 "ModuleNotFoundError: No module named 'credentials_helper'",
+                # A hyphen right after the word makes it part of a program name: a
+                # missing credential helper is a start failure, not a missing credential.
+                "sh: 1: vault-credentials-helper: not found",
+                "spawn vault-credentials-helper: command not found",
+                "/bin/sh: git-credential-manager: command not found",
+                'error getting credentials - err: exec: "docker-credential-desktop": '
+                "executable file not found in $PATH",
                 "using credential_process from config, then spawn uvx ENOENT",
                 "credentials ok; Connection closed",
                 "ModuleNotFoundError: authentication module not found",
@@ -199,6 +210,17 @@ def test_a_non_credential_failure_is_never_re_attempted():
     handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
     handle._note_mcp_sign_in_status(_status(_failed(error="spawn uvx ENOENT")), offer=False)
     handle._reattempt_failed_mcp_servers()
+    assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_missing_credential_helper_program_is_never_re_attempted():
+    begun: list = []
+    handle = _handle(begun)
+    error = "sh: 1: vault-credentials-helper: not found"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=error)), offer=False)
+    for _ in range(MAX_ATTEMPTS):
+        handle._reattempt_failed_mcp_servers()
     assert begun == [] and handle._mcp_reattempt_waiting == set()
 
 

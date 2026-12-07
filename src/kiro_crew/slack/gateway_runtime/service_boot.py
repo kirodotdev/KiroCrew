@@ -10,7 +10,7 @@ Orchestrator fields read: ``_approval_mode``, ``_background_tasks``, ``_bot_toke
 ``_owner_id``, ``_port_override``, ``_runner_admission_adopted``, ``_slack_enabled``,
 ``_test_mode``,
 ``_tracking_channels``, ``autonudge_svc``, ``cron_svc``, ``subagent_mgr``.
-Orchestrator fields written: ``_configured_host``, ``_dashboard_port``,
+Orchestrator fields written: ``_app_update_task``, ``_configured_host``, ``_dashboard_port``,
 ``_dashboard_runner``, ``_feature_video_task``, ``_local_only``, ``_marker_write_task``,
 ``_member_reconcile_task``, ``_memory_startup``, ``_persistence_watchdog_task``,
 ``_profile_watch_task``, ``_session_environments_ready``, ``_sign_in_refresher_task``,
@@ -852,6 +852,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
                     f"version took that name. Your copy was moved to {path} and is no "
                     "longer loaded. To use it again, rename that folder to a name no "
                     "built-in skill uses, without the leading dot.",
+                    i18n={"id": "skill_set_aside", "params": {"name": name, "path": str(path)}},
                 )
 
         task = asyncio.create_task(_notify_set_aside_skills(sync_task))
@@ -926,6 +927,15 @@ async def run(self: GatewayOrchestrator) -> None:
     # plus MCP server subprocesses. Default macOS limit (256) is too low.
     # No-op on Windows (no per-process descriptor rlimit).
     platform_compat.raise_nofile_soft_limit(10240)
+
+    # A saved workspace root on a volume that mounts a few seconds after login is
+    # waited for (bounded) while the steps below run; the task runner's folder is
+    # fixed from it, before the bind, at ``_init_task_runner``, which awaits it.
+    from kiro_crew.workspace_boot_wait import wait_for_saved_workspace
+
+    _workspace_wait_task = asyncio.create_task(wait_for_saved_workspace())
+    self._background_tasks.add(_workspace_wait_task)
+    _workspace_wait_task.add_done_callback(self._background_tasks.discard)
 
     # ── Keystone content-provenance host probe ──
     # Probe once, in a tracked background worker thread, whether this host can build the
@@ -1131,6 +1141,7 @@ async def run(self: GatewayOrchestrator) -> None:
     await self._init_cron(arm=False)
     self._init_mcp_discovery()
     self._init_subagents()
+    await _workspace_wait_task
     self._init_task_runner()
 
     async def _release_orphan_notices_once_rebuilt(tabs_rebuilt: asyncio.Event) -> None:
@@ -1212,9 +1223,12 @@ async def run(self: GatewayOrchestrator) -> None:
     # task, never awaited: write_marker does atomic file writes plus a
     # prune scan over prior runs' markers, so on a slow filesystem an
     # await here would gate READY on file-count-scaled maintenance. The
-    # marker is best-effort discovery metadata — nothing at boot depends
-    # on it, and write_marker never raises. The guard keeps startup alive
-    # even when dashboard init was skipped and no port was ever resolved.
+    # marker is best-effort discovery metadata, and write_marker never
+    # raises. The pid record the CLI's peer check reads is not waited for
+    # here: the credential publication wrote it, best-effort, before the
+    # dashboard answered ready (run_marker.write_identity_record). The
+    # guard keeps startup alive even when dashboard init was skipped and no
+    # port was ever resolved.
     try:
         from kiro_crew.instances import run_marker
 
@@ -1402,6 +1416,10 @@ async def run(self: GatewayOrchestrator) -> None:
         # it while the probe is missing -- which would let the repair close a
         # child that is still running.
         self._register_child_liveness()
+    # Past readiness too, and before the dashboard workers and cron start, so the slot
+    # carry of the first session they open can ask the session map. Not gated on the
+    # subagent manager: every slot that moves to a new session id needs it.
+    self._register_session_key_probe()
     # Past the store-ready pass: with no adoption sweep armed, none will
     # decide the runs a restart recovered, so fair admission stops holding them.
     if self.task_runner is not None and not self._runner_admission_adopted:
@@ -1636,6 +1654,20 @@ async def run(self: GatewayOrchestrator) -> None:
     self._background_tasks.add(self._update_check_task)
     self._update_check_task.add_done_callback(self._background_tasks.discard)
 
+    # Installed-app updates (``app_updates``): their own loop, because an app
+    # update restarts one app's backend, not the gateway, and waits on that
+    # app's own work rather than the gateway-wide drain. It needs the
+    # dashboard state for its notes, its idle check and the cron scheduler.
+    if self.dashboard_state is not None:
+        from kiro_crew.apps import auto_update as _app_auto_update
+
+        _app_auto_update.reset_for_boot()
+        self._app_update_task = asyncio.create_task(
+            _app_auto_update.run_forever(self.dashboard_state), name="app-auto-update"
+        )
+        self._background_tasks.add(self._app_update_task)
+        self._app_update_task.add_done_callback(self._background_tasks.discard)
+
     # ── Announce the dashboard URL — deliberately NOT behind the probe ──
     # The HTTP port is already listening (bound by _init_dashboard above), and
     # nothing about building, formatting or printing a URL depends on MCP
@@ -1695,10 +1727,9 @@ async def run(self: GatewayOrchestrator) -> None:
                 print(line)
 
             # Auto-open dashboard — skip on headless remote sessions
-            from kiro_crew.dashboard.urls import is_ssm_session
+            from kiro_crew.dashboard.urls import is_remote_session
 
-            _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-            _is_remote = _is_ssh or is_ssm_session()
+            _is_remote = is_remote_session()
             _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
             _skip_open = _is_remote and not _has_display and sys.platform != "darwin"
             if self._no_open or not self._cfg.dashboard.auto_open_browser:

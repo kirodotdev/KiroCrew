@@ -11,7 +11,6 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import date
 from functools import partial
 
@@ -91,31 +90,24 @@ def _attach_file_paths(store, items: list[dict], scope_source: str | None = None
     }
     if not folder_sids and not artifact_sids:
         return
-    # Build item_id -> group-label reverse map.
+    # Bound here rather than at module level, so the handlers facade, which
+    # serves every module-level name of this module, gains no name.
+    from kiro_crew.knowledge.retrieval import _state_rows_naming
+
+    # Build item_id -> group-label reverse map from the state rows naming this
+    # page's items only, so a page costs its own rows, not the source's size.
+    page_ids = [i["id"] for i in items]
     item_to_file: dict[str, str] = {}
     # Folder/vault sources: group label is the file path.
-    for sid in folder_sids:
-        for row in store.db.execute(
-            "SELECT file_path, item_ids FROM folder_file_state WHERE source_id = ?", (sid,)
-        ):
-            try:
-                ids = json.loads(row["item_ids"]) if row["item_ids"] else []
-            except (json.JSONDecodeError, TypeError):
-                continue
-            for item_id in ids:
-                item_to_file[item_id] = row["file_path"]
+    for row, item_id in _state_rows_naming(
+        store.db, "folder_file_state", ("file_path",), "file_path", list(folder_sids), page_ids
+    ):
+        item_to_file[item_id] = row["file_path"]
     # Aggregate artifact source: group label is the artifact name (fallback slug).
-    for sid in artifact_sids:
-        for row in store.db.execute(
-            "SELECT slug, name, item_ids FROM artifact_item_state WHERE source_id = ?", (sid,)
-        ):
-            try:
-                ids = json.loads(row["item_ids"]) if row["item_ids"] else []
-            except (json.JSONDecodeError, TypeError):
-                continue
-            label = row["name"] or row["slug"]
-            for item_id in ids:
-                item_to_file[item_id] = label
+    for row, item_id in _state_rows_naming(
+        store.db, "artifact_item_state", ("slug", "name"), "slug", list(artifact_sids), page_ids
+    ):
+        item_to_file[item_id] = row["name"] or row["slug"]
     # Attach to items
     for item in items:
         fp = item_to_file.get(item["id"])
@@ -159,9 +151,13 @@ async def _search_until_exhausted(retriever, q: str, limit: int, status: str | N
 #: An item a source holds: it owns it, or it is a location of it after a
 #: duplicate collapse (`source_locations`). Binds the source id twice. The
 #: same union `source_counts` counts, so a source's list matches its badge.
+#: One rowid set built through the two source indexes, so the count and the
+#: page read the source's own rows: an `i.source_id = ? OR EXISTS (...)` test
+#: scans every item in the library.
 _HELD_BY_SOURCE = (
-    "(i.source_id = ? OR EXISTS (SELECT 1 FROM source_locations sl "
-    "WHERE sl.item_id = i.id AND sl.source_id = ?))"
+    "i.rowid IN (SELECT rowid FROM items WHERE source_id = ? "
+    "UNION SELECT it.rowid FROM source_locations sl JOIN items it ON it.id = sl.item_id "
+    "WHERE sl.source_id = ?)"
 )
 
 
@@ -208,8 +204,9 @@ def _load_items_by_id(store, item_ids: list[str]) -> dict[str, dict]:
 
 
 # The list's orders. The default groups by source; a date order sorts by the day
-# the item was added (``created_at``), with the rowid making page edges stable.
-_SOURCE_ORDER = "s.updated_at DESC, i.chunk_index ASC"
+# the item was added (``created_at``). Each ends on the rowid, so rows that tie
+# keep one order whatever plan SQLite picks and page edges stay stable.
+_SOURCE_ORDER = "s.updated_at DESC, i.chunk_index ASC, i.rowid ASC"
 _DATE_ORDER = {
     "newest": "i.created_at DESC, i.rowid DESC",
     "oldest": "i.created_at ASC, i.rowid ASC",
@@ -241,9 +238,9 @@ def _items_page(
 ) -> tuple[int, list[dict]]:
     """One page of the item listing, with its total, in one off-loop take.
 
-    Sync on purpose: the COUNT is a full scan over ``items``, which grows
-    without bound, and ``_attach_file_paths`` adds two more queries plus the row
-    serialization. The total and the page are separate reads on an autocommit
+    Sync on purpose: an unscoped COUNT is a full scan over ``items``, which
+    grows without bound, and ``_attach_file_paths`` adds two more queries plus
+    the row serialization. The total and the page are separate reads on an autocommit
     connection, so a concurrent insert can make the total disagree with the rows
     by one page-worth; one take removes the suspensions between them, not the
     disagreement. The caller dispatches this to a worker thread; ``store.db``
@@ -428,8 +425,8 @@ def _item_detail(store, item_id: str) -> dict | None:
 
     ``None`` when the item is absent, which is how the handler answers 404.
 
-    Sync on purpose: the queries fan out per mentioned entity -- one lookup each,
-    plus two name lookups per relation -- so a contended connection multiplies
+    Sync on purpose: the queries fan out per mentioned entity -- one lookup and
+    one relations statement each -- so a contended connection multiplies
     its busy wait by the item's entity count. The caller dispatches this to a
     worker thread; ``store.db`` is thread-local, so the thread gets its own
     connection.
@@ -451,21 +448,25 @@ def _item_detail(store, item_id: str) -> dict | None:
     relations = []
     seen_ids = set()
     for eid in entity_ids:
+        # Both ends' names come with the relation, so a hub entity's thousands of
+        # relations cost one statement, not two name lookups each.
         for row in store.db.execute(
-            "SELECT * FROM entity_relations WHERE source_id = ? OR target_id = ?", (eid, eid)
+            "SELECT r.*, src.name AS source_name, tgt.name AS target_name "
+            "FROM entity_relations r "
+            "LEFT JOIN entities src ON src.id = r.source_id "
+            "LEFT JOIN entities tgt ON tgt.id = r.target_id "
+            "WHERE r.source_id = ? OR r.target_id = ?",
+            (eid, eid),
         ):
             r = dict(row)
             if r["id"] not in seen_ids:
                 seen_ids.add(r["id"])
-                # Resolve entity names for display
-                src = store.db.execute(
-                    "SELECT name FROM entities WHERE id = ?", (r["source_id"],)
-                ).fetchone()
-                tgt = store.db.execute(
-                    "SELECT name FROM entities WHERE id = ?", (r["target_id"],)
-                ).fetchone()
-                r["source_name"] = src["name"] if src else r["source_id"]
-                r["target_name"] = tgt["name"] if tgt else r["target_id"]
+                # entities.name is NOT NULL, so a null name means the end has no
+                # entity row; it is shown by its id.
+                if r["source_name"] is None:
+                    r["source_name"] = r["source_id"]
+                if r["target_name"] is None:
+                    r["target_name"] = r["target_id"]
                 relations.append(r)
 
     locations = [
@@ -770,17 +771,19 @@ async def get_full_graph(request: web.Request) -> web.Response:
         # Find entity IDs mentioned in items belonging to the given sources.
         # Items belong to a source via items.source_id (ownership) OR via
         # source_locations.source_id (deduplication — item survives in another
-        # source after a duplicate collapse).
+        # source after a duplicate collapse). One rowid set built through the
+        # two source indexes, with the status test outside it: an OR, or the
+        # status test inside the set, lets SQLite drive the join from
+        # idx_items_status and read every active item of the library.
         rows = await asyncio.to_thread(
             lambda: store.db.execute(
                 f"SELECT DISTINCT m.entity_id FROM mentions m "  # noqa: S608
                 f"JOIN items i ON m.item_id = i.id "
-                f"WHERE i.status = 'active' AND ("
-                f"  i.source_id IN ({placeholders})"
-                f"  OR i.id IN ("
-                f"    SELECT sl.item_id FROM source_locations sl"
-                f"    WHERE sl.source_id IN ({placeholders})"
-                f"  )"
+                f"WHERE i.status = 'active' AND i.rowid IN ("
+                f"  SELECT rowid FROM items WHERE source_id IN ({placeholders})"
+                f"  UNION SELECT it.rowid FROM source_locations sl"
+                f"  JOIN items it ON it.id = sl.item_id"
+                f"  WHERE sl.source_id IN ({placeholders})"
                 f")",
                 source_ids + source_ids,
             ).fetchall()

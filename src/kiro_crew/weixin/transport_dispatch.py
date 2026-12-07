@@ -81,6 +81,8 @@ from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
 from kiro_crew.weixin.turn_renderer import WeixinRenderer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history import ConversationLog
@@ -197,9 +199,10 @@ class WeixinDispatcher:
             attachments_dropped=len(inbound.attachments or ()),
             attachment_names=attachment_names(inbound.attachments or []),
         )
-        # Weixin dispatches inline on its long-lived poll task. A task-done lease
-        # would therefore stay held until disconnect and defer every later update;
-        # this scope releases exactly when this one callback returns.
+        # The transport's receive() awaits this inline on its caller's task, which
+        # may be long-lived. A task-done lease could therefore stay held until
+        # disconnect and defer every later update; this scope releases exactly
+        # when this one callback returns.
         async with hold_inbound_callback(
             self.sessions,
             channel_type="weixin",
@@ -269,6 +272,7 @@ class WeixinDispatcher:
         # sender is told to resend once the turn ends, and any accompanying text
         # still reaches the turn via steer.
         attachment_temp_paths: list[str] = []
+        images: list[str] = []
         # Captured BEFORE ingestion, which clears ``inbound.attachments`` and
         # inlines the temp paths into the text. The durable inbound spool needs
         # both originals: the attachment names tell the restart notice which
@@ -278,7 +282,9 @@ class WeixinDispatcher:
         original_text = text
         original_attachments = attachment_names(inbound.attachments or [])
         if inbound.attachments:
-            ingested, attachment_temp_paths = await self._ingest_or_refuse(inbound, user_id, text)
+            ingested, attachment_temp_paths, images = await self._ingest_or_refuse(
+                inbound, user_id, text
+            )
             if ingested is None:
                 return
             text = ingested
@@ -291,6 +297,7 @@ class WeixinDispatcher:
                 text,
                 original_text=original_text,
                 original_attachments=original_attachments,
+                images=images,
             )
         finally:
             if attachment_temp_paths:
@@ -298,11 +305,12 @@ class WeixinDispatcher:
 
     async def _ingest_or_refuse(
         self, inbound: InboundMessage, user_id: str, text: str
-    ) -> tuple[str | None, list[str]]:
+    ) -> tuple[str | None, list[str], list[str]]:
         """Ingest the message's attachments, or refuse them for a live turn.
 
-        Returns ``(text, temp_paths)``, where ``text`` is ``None`` when there is
-        nothing left to run -- a refused media-only message. ``inbound`` is
+        Returns ``(text, temp_paths, image_paths)``, where ``text`` is ``None`` when
+        there is nothing left to run -- a refused media-only message -- and
+        ``image_paths`` are the pictures among ``temp_paths``. ``inbound`` is
         mutated so a refused attachment cannot be ingested again on re-entry.
 
         The busy check is made twice on purpose. A CDN download takes real time,
@@ -317,7 +325,7 @@ class WeixinDispatcher:
         if self.sessions.is_busy(self._session_key(user_id)):
             inbound.attachments = []
             await self._say_resend_after_turn(user_id)
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
 
         try:
             result = await process_weixin_attachments(inbound.attachments)
@@ -326,11 +334,8 @@ class WeixinDispatcher:
             # told, because silence here is the exact bug this replaced.
             logger.exception("weixin: attachment ingestion failed for %s", user_id)
             inbound.attachments = []
-            return (
-                f"{text}\n\n[Attachment could not be read]"
-                if text
-                else "[Attachment could not be read]"
-            ), []
+            note = "[Attachment could not be read]"
+            return (f"{text}\n\n{note}" if text else note), [], []
 
         inbound.attachments = []
         temp_paths = list(result.temp_paths)
@@ -338,9 +343,9 @@ class WeixinDispatcher:
             if temp_paths:
                 await asyncio.to_thread(cleanup_attachments, temp_paths)
             await self._say_resend_after_turn(user_id)
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
 
-        return append_attachment_context(text, result), temp_paths
+        return append_attachment_context(text, result), temp_paths, list(result.image_paths)
 
     async def _say_resend_after_turn(self, user_id: str) -> None:
         """Tell a mid-turn sender their attachment needs resending."""
@@ -354,13 +359,15 @@ class WeixinDispatcher:
         *,
         original_text: str = "",
         original_attachments: tuple[str, ...] = (),
+        images: Sequence[str] = (),
     ) -> None:
         """Session acquisition + turn dispatch for one already-ingested message.
 
         ``original_text`` / ``original_attachments`` (one name per attachment) are
         the pre-ingestion values, which this frame cannot recover: ingestion clears
         ``inbound.attachments`` and rewrites the text with temp paths that are gone
-        after a restart. They exist for the durable inbound spool.
+        after a restart. They exist for the durable inbound spool. ``images`` are
+        the pictures ingestion downloaded, which the persisted row keeps a copy of.
         """
         assert self.client is not None
         # ── Mid-turn concurrency: check the CURRENT-generation key for an
@@ -456,7 +463,7 @@ class WeixinDispatcher:
                     scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
                 ),
                 persist=lambda user_text, reply, is_new: self._persist_turn(
-                    session_key, user_text, reply, is_new, agent
+                    session_key, user_text, reply, is_new, agent, images
                 ),
                 after_persist=self._surface_own_session,
                 notice=lambda sk, provider: self._maybe_notice(user_id, sk, provider),
@@ -661,8 +668,12 @@ class WeixinDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
         """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
 
         Each row is stamped with a durable ``mid``. A channel turn runs on the
         dispatcher's own session, so unlike the dashboard dual-writers there is no
@@ -676,7 +687,9 @@ class WeixinDispatcher:
         """
         if self.conv_log is None or privacy_mode.is_restricted(session_key):
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()

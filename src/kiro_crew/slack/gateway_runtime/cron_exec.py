@@ -6,7 +6,7 @@ claim-time re-vet, and record the run's verdict on the job. A script's
 ``notify()`` authenticates with the live dashboard's internal secret.
 
 Orchestrator fields read: ``_dashboard_runner``, ``_running_script_ids``, ``cron_svc``,
-``dashboard_state``, ``sessions``.
+``dashboard_state``, ``sessions``, ``slack``.
 Orchestrator fields written: none.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
@@ -22,10 +22,12 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _CRON_FAILURE_DETAIL_CAP,
+        _CRON_MSG_LIMIT,
         CronClaimTimeDenied,
         CronJob,
         CronQueueTimeout,
         CronStoreBusy,
+        CronStoreMigrationError,
         CronStoreUnreadable,
         CronVetOverran,
         GatewayOrchestrator,
@@ -33,18 +35,23 @@ if TYPE_CHECKING:
         _claim_backstop,
         _ClaimHandoff,
         _defer_cron_before_dispatch,
+        _vet_app_messaging,
         _vet_at_claim_then,
         delivery_fingerprint,
+        derive_caller_app,
+        display_safe,
         load_window_off_loop,
         logger,
         redact,
         rehydrate_slot_from_history_async,
+        render_for_slack,
         resurface_stale_grant,
         run_command_sandboxed,
         run_in_cron_pool,
         run_script_sandboxed,
         runtime_death,
         sel,
+        vet_and_audit,
     )
 
 
@@ -137,8 +144,9 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
             return None
         cmd_timeout = job.timeout or 300
         # Read once, as the script arm does: the output goes to the channel the
-        # run launched with, not to a pin edited while the command ran.
+        # run launched with, not to a pin or a --channel edited while it ran.
         run_dest = (job.channel_type, job.target_id)
+        run_channel = (job.channel or "", job.thread_ts or "")
         # Queue wait is NOT charged to cmd_timeout: see
         # run_in_cron_pool.  The timeout here is a backstop only --
         # run_command_sandboxed already enforces cmd_timeout on the
@@ -269,7 +277,7 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
             # run launched with, nothing when silent. Never the origin chat: a row
             # there starts an agent turn, and a command job is the no-LLM kind.
             await self._deliver_script_result(
-                job, job.last_result or "", pin=run_dest, to_session=False
+                job, job.last_result or "", pin=run_dest, channel=run_channel, to_session=False
             )
         return job.last_result
     except CronQueueTimeout as exc:
@@ -470,19 +478,28 @@ async def _deliver_script_result(
     *,
     remove: bool = False,
     pin: tuple[str, str] | None = None,
+    channel: tuple[str, str] | None = None,
     to_session: bool = True,
 ) -> None:
     """Deliver a script or command cron result to its origin session and its pin.
 
     Optionally remove the job.
 
-    *pin* is the ``(channel_type, target_id)`` the run launched with. With
-    *to_session* False the dashboard leg is the bell even when the job has an
-    origin session, so no agent turn starts.
+    *pin* is the ``(channel_type, target_id)`` the run launched with. *channel*
+    is the ``(channel, thread_ts)`` it launched with: when the run had no pin, the
+    result is posted there, each part only while the job's own cron profile
+    permits the service under ``channels`` and, for a job an app created, while
+    that app may send messages. ``None`` posts nothing there. With *to_session*
+    False the dashboard leg is the bell even when the job has an origin session,
+    so no agent turn starts.
     """
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
-    note_meta = {"job_id": job.id, "result_ts": job.last_result_ts}
+    note_meta: dict[str, str | float | bool] = {"job_id": job.id, "result_ts": job.last_result_ts}
+    # Every caller delivers a run that succeeded, after which a one-shot is
+    # removed: its note offers Done, since no later run reads an Acknowledge.
+    if job.delete_after_run:
+        note_meta["one_shot"] = True
     try:
         if message and not job.silent and self.dashboard_state and job.session_key and to_session:
             slot_key = job.session_key.removeprefix("dashboard:")
@@ -553,6 +570,9 @@ async def _deliver_script_result(
             )
         except Exception as pin_exc:
             logger.warning("Cron '%s' pinned delivery failed: %s", job.name, pin_exc)
+    launched_pinned = pin is not None and all(pin)
+    if channel and channel[0] and not launched_pinned and message and not job.silent and self.slack:
+        await self._post_to_launch_channel(job, message, *channel)
     if remove and delivered and self.cron_svc:
         try:
             await self.cron_svc.remove_job_async(
@@ -561,7 +581,7 @@ async def _deliver_script_result(
                 source="cron",
                 one_shot_path="cron_gateway",
             )
-        except (CronStoreBusy, CronStoreUnreadable):
+        except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError):
             # No caller to retry this fire-and-forget removal, so hand
             # it to the service's deferred-removal queue: the job is
             # disabled in memory immediately (can't re-fire) and the
@@ -575,6 +595,53 @@ async def _deliver_script_result(
                 "Cron '%s': store busy, queued one-shot removal for " "the next timer tick",
                 job.name,
             )
+
+
+async def _post_to_launch_channel(
+    self: GatewayOrchestrator, job: CronJob, message: str, launch_channel: str, launch_thread: str
+) -> None:
+    """Post *message* to the job's ``--channel`` under its own governance; never raises.
+
+    The creating app's messaging grant is asked once, then the cron profile's
+    ``channels`` scope before each part, so a denial stops the parts not yet
+    sent. No ``app=`` on that ask: an app bind would replace the cron surface's
+    profile rather than intersect with it. No owner-DM fallback and no thread
+    claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
+    """
+    actor = f"cron:{job.id}"
+    slack = self.slack
+    if slack is None:
+        return
+    try:
+        app = derive_caller_app(None, actor, [job])
+        refusal = await asyncio.to_thread(_vet_app_messaging, app, actor) if app else ""
+        if refusal:
+            logger.info("Cron '%s': channel post refused: %s", job.name, refusal)
+            return
+        thread_ts = launch_thread or None
+        # The job's own caption, when set, replaces the default one ("" = none).
+        caption = job.header if isinstance(job.header, str) else f"⏰ *Cron: {job.name}*"
+        for part in render_for_slack(
+            message, limit=_CRON_MSG_LIMIT, header=f"{caption}\n\n" if caption else ""
+        ):
+            decision = await asyncio.to_thread(
+                vet_and_audit,
+                "channels",
+                "slack",
+                session_key=actor,
+                tool_name="cron.channel_delivery",
+                fail_closed=True,
+            )
+            if not getattr(decision, "permitted", False):
+                logger.info("Cron '%s': channel post denied by the governance profile", job.name)
+                return
+            # Last, after the mrkdwn conversion that could rebuild one: a broadcast
+            # mention in the output or the job name is shown, never sent as one.
+            posted_ts = await slack.post_message(launch_channel, display_safe(part), thread_ts)
+            # Overflow parts continue in the launch thread, else under the first post.
+            thread_ts = thread_ts or posted_ts or None
+    except Exception:
+        logger.warning("Cron '%s': channel post stopped", job.name, exc_info=True)
 
 
 async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | None:
@@ -670,6 +737,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # fingerprint below bound it, not to a pin edited while the script ran.
         run_pin = job.secret_env_pin
         run_dest = (job.channel_type, job.target_id)
+        run_channel = (job.channel or "", job.thread_ts or "")
         result = await run_in_cron_pool(
             _vet_at_claim_then,
             handoff,
@@ -684,8 +752,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             delivery_fingerprint(
                 job.session_key,
                 job.silent,
-                job.channel or "",
-                job.thread_ts or "",
+                *run_channel,
                 *run_dest,
             ),
             self._live_internal_secret,
@@ -777,7 +844,9 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # streak is a LIFETIME total, so after enough deaths the bound is
             # permanently tripped and the exemption silently stops applying.
             runtime_death.clear_shared_deaths(f"cron:{job.id}")
-            await self._deliver_script_result(job, script_msg, remove=True, pin=run_dest)
+            await self._deliver_script_result(
+                job, script_msg, remove=True, pin=run_dest, channel=run_channel
+            )
             try:
                 sel().log_tool_invocation(
                     session_key=f"cron:{job.id}",
@@ -805,7 +874,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # permanently tripped and the exemption silently stops applying.
             runtime_death.clear_shared_deaths(f"cron:{job.id}")
             # Deliver Report message (keep job running)
-            await self._deliver_script_result(job, script_msg, pin=run_dest)
+            await self._deliver_script_result(job, script_msg, pin=run_dest, channel=run_channel)
             try:
                 sel().log_tool_invocation(
                     session_key=f"cron:{job.id}",

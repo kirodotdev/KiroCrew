@@ -397,6 +397,7 @@ from kiro_crew.dashboard.server_runtime.security_middleware import (  # noqa: F4
     _make_deny_audit_middleware,
     _make_host_validation_middleware,
     _mixed_internal_api_paths,
+    _strict_internal_api_paths,
     _would_soften_a_strict_path,
     audit_actor,
     build_host_canonical_redirect,
@@ -706,7 +707,7 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1"}
+SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list
@@ -806,6 +807,9 @@ async def start_dashboard(
 
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # Credit the skill-usage ledger for skill bodies the model reads directly
     # (a file-read tool or `cat`), which bypass the loader entirely.
@@ -1378,7 +1382,7 @@ async def start_dashboard(
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
     # The listener is up -- keep it up. One failed accept() on Windows would

@@ -287,7 +287,7 @@ async def test_a_follow_default_clear_through_one_tab_restarts_the_session_for_t
     from kiro_crew.dashboard import chat_follow_default as follow
 
     # The session double answers a live session for every key, so the reset is armed.
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     chat = state.get_or_create_slot("shared")
     result = state.get_or_create_slot("workflow-r1", linked_session_key=KEY)
     _pick(chat, "model-kept")
@@ -311,7 +311,7 @@ async def test_a_follow_default_clear_keeps_a_model_a_fallback_on_the_other_tab_
     """
     from kiro_crew.dashboard import chat_follow_default as follow
 
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     chat = state.get_or_create_slot("shared")
     result = state.get_or_create_slot("workflow-r1", linked_session_key=KEY)
     _pick(chat, "model-kept")
@@ -342,7 +342,7 @@ async def test_a_follow_default_clear_counts_a_chat_whose_other_tabs_fallback_a_
     """
     from kiro_crew.dashboard import chat_follow_default as follow
 
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     chat = state.get_or_create_slot("shared")
     result = state.get_or_create_slot("workflow-r1", linked_session_key=KEY)
     setattr(result, record, "model-fallback")
@@ -457,7 +457,7 @@ async def test_a_new_result_tab_for_a_closed_chat_keeps_the_chats_saved_model_an
     from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
     from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     await asyncio.to_thread(
         state.conversation_log.update_metadata,
         CLOSED,
@@ -493,7 +493,7 @@ async def test_a_bot_follow_clears_the_model_of_a_tab_still_open_on_the_bots_clo
     from kiro_crew import members
     from kiro_crew.dashboard import bot_chat_follow
 
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     line = members.member_thread_session_alias("atlas")
     tab = state.get_or_create_slot("workflow-r1", linked_session_key=line)
     _pick(tab, "model-a")

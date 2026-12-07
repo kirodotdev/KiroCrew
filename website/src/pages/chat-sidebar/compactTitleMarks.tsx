@@ -3,8 +3,9 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, Goal, Hand, MessageCircleQuestionMark, Pause, ShieldCheck, TriangleAlert, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { i18nT } from '../../i18n/t'
 import type { CrewWorkFacts } from '../../types'
 import { useCrewRootAttention } from '../../components/crew/useCrewRootAttention'
@@ -34,9 +35,9 @@ export function compactAttentionMark(a: {
     const { label, glyph } = codeChannelCrewMark(a.crewState, px)
     return { key: 'code_channel_crew', label, glyph }
   }
-  if (a.key === 'pending_approval') return { key: a.key, label: a.label, glyph: <ShieldCheck size={px} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /> }
+  if (a.key === 'pending_approval') return { key: a.key, label: a.label, glyph: attentionGlyph('approval', px) }
   if (a.key === 'subagent_awaiting') return { key: a.key, label: a.label, glyph: <Bot size={px} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /> }
-  if (a.key === 'needs_input') return { key: a.key, label: a.label, glyph: <MessageCircleQuestionMark size={px} className="shrink-0" style={{ color: 'var(--info)' }} aria-hidden /> }
+  if (a.key === 'needs_input') return { key: a.key, label: a.label, glyph: attentionGlyph('question', px) }
   if (a.key === 'loop_waiting') {
     return {
       key: a.key,
@@ -57,6 +58,37 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
   return (
     <span className="inline-flex shrink-0 items-center" role="img" aria-label={mark.label} title={mark.label} data-testid="session-compact-attention" data-state={mark.key}>
       {mark.glyph}
+    </span>
+  )
+}
+
+/** The session-state markers a title-only card would lose with its agent and
+ *  metadata lines: popped out, incognito or temporary, process released and
+ *  pinned, each with the full card's glyph and label, in the full card's
+ *  order. `SessionRow` puts them last on the title line. Their own clipping
+ *  group shrinks far ahead of its siblings (`shrink-[1000]`), so on a short
+ *  line it gives up its width before a shrinkable earlier mark (the
+ *  runs-elsewhere chip) does, and every earlier mark keeps its place. Its
+ *  negative left margin cancels the line's gap before it, and its first mark
+ *  carries that gap inside the clip, so a fully clipped group takes no width. */
+export function CompactSessionStateMarks({ out, memoryMode, released, pinned, iconPx }: {
+  out: boolean; memoryMode: string | undefined; released: boolean; pinned: boolean; iconPx: number
+}) {
+  const marks = [
+    out && { id: 'popped-out', label: i18nT('pages.chatSidebar.popped_out_to_a_separate_window'), glyph: <ExternalLink size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+    memoryMode === 'incognito' && { id: 'incognito', label: i18nT('pages.chatSidebar.incognito_no_memory_writes'), glyph: <EyeOff size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    memoryMode === 'temporary' && { id: 'temporary', label: i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes'), glyph: <VenetianMask size={iconPx} className="shrink-0 text-aim" aria-hidden /> },
+    released && { id: 'released', label: i18nT('pages.chatSidebar.process_released'), glyph: <Moon size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    pinned && { id: 'pinned', label: i18nT('pages.chatSidebar.pinned'), glyph: <Pin size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+  ]
+  if (!marks.some(Boolean)) return null
+  return (
+    <span className="inline-flex min-w-0 shrink-[1000] overflow-x-clip items-center gap-1.5 -ml-1.5 [&>:first-child]:ml-1.5" data-testid="session-compact-state-marks">
+      {marks.map(m => m && (
+        <span key={m.id} className="inline-flex shrink-0 items-center" data-testid={`session-row-${m.id}`} role="img" aria-label={m.label} title={m.label}>
+          {m.glyph}
+        </span>
+      ))}
     </span>
   )
 }

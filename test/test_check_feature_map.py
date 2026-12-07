@@ -42,9 +42,7 @@ NESTED_PAGE = "website/src/pages/settings/NewPanel.tsx"
 HANDLER = "src/kiro_crew/dashboard/handlers/new_thing.py"
 
 
-# ---------------------------------------------------------------------------
 # The trigger matrix
-# ---------------------------------------------------------------------------
 
 
 class TestTriggers:
@@ -184,9 +182,7 @@ class TestEvidence:
         assert verdict.added == (PAGE,)
 
 
-# ---------------------------------------------------------------------------
 # The git-reading shell
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.xdist_group(name="subprocess_spawn")

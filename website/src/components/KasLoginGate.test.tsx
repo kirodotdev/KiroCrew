@@ -4,7 +4,7 @@ import { renderWithProviders } from '../test/helpers'
 import KasLoginGate, { KasLoginEmbedded, SignInBackContext } from './KasLoginGate'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { COMPANY_SIGN_IN_URL_KEY } from '../utils/companySignIn'
+import { COMPANY_SIGN_IN_URL_KEY, rememberCompanySignIn } from '../utils/companySignIn'
 import { fmtTime } from '../i18n/format'
 import { i18next } from '../i18n/all'
 import { attachReport, sendErrorToChat } from '../utils/errorReport'
@@ -587,7 +587,10 @@ describe('KasLoginGate', () => {
     })
   })
 
-  it('company SSO form remembers the submitted URL and region for the next visit', async () => {
+  it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
+    kasLoginPoll.mockResolvedValue({ status: 'authorized' })
+    // With an organization default, only a pair the sign-in confirmed can win over it.
+    withOrgDefault()
     const first = renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
     await screen.findByTestId('kas-login-sso-form')
@@ -598,8 +601,9 @@ describe('KasLoginGate', () => {
       target: { value: 'eu-west-1' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    await waitFor(() => expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBe('https://acme.awsapps.com/start'))
     first.unmount()
+    kasLoginPoll.mockResolvedValue({ status: 'pending' })
 
     // A reload or gateway restart mounts the chooser again; the fields are filled.
     renderWithProviders(<KasLoginGate />)
@@ -607,6 +611,7 @@ describe('KasLoginGate', () => {
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://acme.awsapps.com/start')
     expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
   })
 
@@ -639,8 +644,8 @@ describe('KasLoginGate', () => {
     })
   })
 
-  it('company SSO says nothing about the gateway default when this browser remembered a URL', async () => {
-    localStorage.setItem(COMPANY_SIGN_IN_URL_KEY, 'https://mine.awsapps.com/start')
+  it('company SSO says nothing about the gateway default when a sign-in here confirmed a URL', async () => {
+    rememberCompanySignIn('https://mine.awsapps.com/start', '', { confirmed: true })
     kasLoginStatus.mockResolvedValue({
       authenticated: false,
       provider: null,
@@ -684,6 +689,87 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('')
+  })
+
+  const ORG_DEFAULT = { start_url: 'https://example.awsapps.com/start', region: 'us-east-1' }
+  const withOrgDefault = () =>
+    kasLoginStatus.mockResolvedValue({
+      authenticated: false,
+      provider: null,
+      identity: null,
+      transport: 'device',
+      company_sign_in: ORG_DEFAULT,
+    })
+  const openSsoForm = async () => {
+    const view = renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
+    await screen.findByTestId('kas-login-sso-form')
+    return view
+  }
+
+  it('company SSO keeps nothing from a sign-in that was submitted but never succeeded', async () => {
+    const first = await openSsoForm()
+    fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
+      target: { value: 'https://typo.awsapps.com/start' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBeNull()
+    first.unmount()
+
+    withOrgDefault()
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ code: 'start_url_or_region_rejected' }],
+    [{ code: 'invalid_start_url', reason: 'aws_rejected' }],
+  ])('company SSO drops a remembered URL that AWS refused (%j), and opens next on the organization value', async refusal => {
+    rememberCompanySignIn('https://typo.awsapps.com/start', '', { confirmed: true })
+    kasLoginBeginDevice.mockRejectedValueOnce(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'refused', ...refusal })),
+    )
+    withOrgDefault()
+    const first = await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://typo.awsapps.com/start')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByRole('alert')
+    expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBeNull()
+    first.unmount()
+
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue(ORG_DEFAULT.region)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
+  })
+
+  it('company SSO keeps a confirmed pair when AWS refused the same URL with another Region', async () => {
+    rememberCompanySignIn('https://mine.awsapps.com/start', 'eu-west-1', { confirmed: true })
+    kasLoginBeginDevice.mockRejectedValueOnce(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'refused', code: 'start_url_or_region_rejected' })),
+    )
+    withOrgDefault()
+    const first = await openSsoForm()
+    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), { target: { value: 'eu-north-9' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByRole('alert')
+    first.unmount()
+
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://mine.awsapps.com/start')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
+  })
+
+  it('company SSO opens on the organization value over a remembered URL no sign-in confirmed', async () => {
+    // What a browser holds today when it once submitted a typo: the URL, never confirmed.
+    localStorage.setItem(COMPANY_SIGN_IN_URL_KEY, 'https://typo.awsapps.com/start')
+    withOrgDefault()
+    await openSsoForm()
+    expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
+    expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
   })
 
   const PORTAL = "Use your company's AWS access portal URL, which looks like https://your-company.awsapps.com/start."
@@ -839,6 +925,11 @@ describe('KasLoginGate', () => {
       'href',
       'https://app.kiro.dev/account/device?user_code=ABCD-EFGH',
     )
+    // The link itself is on screen too, as a link: a press that opens nothing
+    // (desktop hand-off failed, embedded web view) still leaves a way on.
+    const shown = screen.getByRole('link', { name: 'https://app.kiro.dev/account/device?user_code=ABCD-EFGH' })
+    expect(shown).toHaveAttribute('href', 'https://app.kiro.dev/account/device?user_code=ABCD-EFGH')
+    expect(shown).toHaveAttribute('target', '_blank')
     // With no host drawing them, the screen keeps its heading and hint.
     expect(screen.getByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(screen.getByTestId('kas-login-code-heading')).toHaveTextContent('Check the page shows this code')
@@ -890,6 +981,12 @@ describe('KasLoginGate', () => {
     // The explicit re-open button covers a blocked popup.
     fireEvent.click(screen.getByRole('button', { name: 'Open the sign-in page again' }))
     expect(openSpy).toHaveBeenCalledTimes(2)
+    // The address itself is on screen too, as a link: an open the blocker or
+    // the desktop hand-off swallowed still leaves a way on.
+    expect(screen.getByRole('link', { name: 'https://app.kiro.dev/signin?state=s1' })).toHaveAttribute(
+      'href',
+      'https://app.kiro.dev/signin?state=s1',
+    )
   })
 
   it('after 30 s the browser wait says the sign-in is not finished, and Start over begins it again', async () => {
@@ -1107,8 +1204,8 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
-  async function companySsoPollAnswers(code: string) {
-    kasLoginPoll.mockResolvedValue({ status: 'error', code })
+  async function companySsoPollAnswers(code: string, refusal?: { status: number; type?: string }) {
+    kasLoginPoll.mockResolvedValue({ status: 'error', code, ...(refusal ? { refusal } : {}) })
     renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
     fireEvent.change(await screen.findByLabelText('Company sign-in URL'), {
@@ -1150,6 +1247,82 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).toHaveBeenLastCalledWith('idc', {
       start_url: 'https://acme.awsapps.com/start',
     })
+  })
+
+  it.each([
+    ['profile_lookup_throttled', { status: 400, type: 'ThrottlingException' }],
+    ['profile_lookup_throttled', { status: 429 }],
+  ])(
+    'a rate-limited lookup (%s, %o) says what Kiro answered, that the account is fine, and offers Try again',
+    async (code, refusal) => {
+      await companySsoPollAnswers(code, refusal)
+      expect(
+        await screen.findByRole('heading', { level: 1, name: 'Kiro answered: too many requests' }),
+      ).toBeInTheDocument()
+      const notice = screen.getByTestId('kas-login-problem-detail')
+      expect(notice).toHaveAttribute('role', 'alert')
+      expect(within(notice).getByText('Nothing is wrong with your account. Try again later.')).toBeInTheDocument()
+      expect(within(notice).queryByText(i18next.t('components.kasLogin.profile_lookup_unfinished_body'))).toBeNull()
+      const line = within(notice).getByTestId('kas-login-problem-refusal').textContent ?? ''
+      expect(line).toContain(String(refusal.status))
+      expect(screen.queryByRole('button', { name: 'Start over' })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(kasLoginBeginDevice).toHaveBeenCalledTimes(2))
+    },
+  )
+
+  it.each([
+    ['profile_lookup_failed', { status: 400, type: 'AccessDeniedException' }, 'profile_lookup_refused_title'],
+    ['profile_lookup_failed', { status: 503, type: 'InternalServerException' }, 'profile_lookup_error_title'],
+    ['profile_lookup_failed', { status: 200 }, 'profile_lookup_unreadable_title'],
+  ])(
+    'a profile lookup Kiro answered (%s, %o) has its own headline, the shared sentence and the answer line',
+    async (code, refusal, titleKey) => {
+      await companySsoPollAnswers(code, refusal)
+      const headline = i18next.t(`components.kasLogin.${titleKey}`)
+      const sentence = i18next.t('components.kasLogin.profile_lookup_unfinished_body')
+      expect(await screen.findByRole('heading', { level: 1, name: headline })).toBeInTheDocument()
+      expect(screen.queryByText(i18next.t('components.kasLogin.sign_in_failed'))).not.toBeInTheDocument()
+      const notice = screen.getByTestId('kas-login-problem-detail')
+      expect(notice).toHaveAttribute('role', 'alert')
+      expect(within(notice).getByText(sentence)).toBeInTheDocument()
+      // The answer line sits inside the notice, so it is part of what is announced.
+      const line = within(notice).getByTestId('kas-login-problem-refusal').textContent ?? ''
+      expect(line).toContain(String(refusal.status))
+      if ('type' in refusal) expect(line).toContain(refusal.type)
+      else expect(line).not.toMatch(/Exception|undefined/)
+      fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+      await waitFor(() => expect(kasLoginBeginDevice).toHaveBeenCalledTimes(2))
+    },
+  )
+
+  it('a rate-limited lookup with no answer to show keeps its headline and shows no answer line', async () => {
+    await companySsoPollAnswers('profile_lookup_throttled')
+    const headline = i18next.t('components.kasLogin.profile_lookup_throttled_title')
+    expect(await screen.findByRole('heading', { level: 1, name: headline })).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-login-problem-refusal')).not.toBeInTheDocument()
+  })
+
+  it('in the card, handing a refused lookup to the agent carries the code, the status and the type', async () => {
+    kasLoginPoll.mockResolvedValue({
+      status: 'error',
+      code: 'profile_lookup_failed',
+      refusal: { status: 400, type: 'AccessDeniedException' },
+    })
+    vi.mocked(sendErrorToChat).mockClear()
+    renderWithProviders(<KasLoginEmbedded renderAuthenticated={() => null} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
+    fireEvent.change(await screen.findByLabelText(START_URL), {
+      target: { value: 'https://acme.awsapps.com/start' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const notice = await screen.findByTestId('kas-login-problem-detail')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
+    expect(sendErrorToChat).toHaveBeenCalledTimes(1)
+    const prompt = vi.mocked(sendErrorToChat).mock.calls[0][0]
+    expect(prompt).toContain('profile_lookup_failed')
+    expect(prompt).toContain('400')
+    expect(prompt).toContain('AccessDeniedException')
   })
 
   it('a poll the gateway never answered says the connection dropped, not "Failed to fetch"', async () => {

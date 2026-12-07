@@ -489,6 +489,26 @@ class TestGetAlias:
             except SystemExit as e:
                 assert e.code == 1
 
+    @pytest.mark.parametrize(
+        "no_answer",
+        [EOFError(), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")],
+    )
+    def test_exits_with_alias_hint_when_stdin_has_no_answer(self, monkeypatch, capsys, no_answer):
+        monkeypatch.delenv("USER", raising=False)
+        with (
+            patch("os.getlogin", side_effect=OSError("no tty")),
+            patch("builtins.input", side_effect=no_answer),
+        ):
+            from kiro_crew.cli_setup import _get_alias
+
+            with pytest.raises(SystemExit) as exc:
+                _get_alias()
+
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Cannot determine username" in err
+        assert "--alias" in err
+
 
 class TestManifest:
     """Tests for _manifest."""

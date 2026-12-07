@@ -133,11 +133,9 @@ CADENCES = (CADENCE_DAILY, CADENCE_WEEKLY, CADENCE_MONTHLY, CADENCE_HEARTBEAT)
 #: 30-minute floor and an hourly default (RFC "Crewmate heartbeat", Cost and cache).
 HEARTBEAT_INTERVALS = (30, 60, 120, 240)
 DEFAULT_HEARTBEAT_INTERVAL = 60
-#: The user's answer to the Heartbeat checkbox on a ``crewmate.goal`` card, kept
-#: as the record's ``heartbeat_offer``: a decline is remembered, so no later goal
-#: card offers the Heartbeat again, and either answer tells the goal-setup turn
-#: that the card already settled it. A goal card offers the Heartbeat while it is
-#: off and this is not ``declined`` (``change_card_catalog_plans._goal_heartbeat_offer``).
+#: A goal card's Heartbeat checkbox answer (``heartbeat_offer``): either tells the goal-setup
+#: turn the card settled it; a decline is kept, an accept is dropped with the last goal. A card
+#: offers it while off and not declined (``change_card_catalog_plans._goal_heartbeat_offer``).
 HEARTBEAT_OFFER_ACCEPTED = "accepted"
 HEARTBEAT_OFFER_DECLINED = "declined"
 HEARTBEAT_OFFER_ANSWERS = (HEARTBEAT_OFFER_ACCEPTED, HEARTBEAT_OFFER_DECLINED)
@@ -785,10 +783,12 @@ def _strip_goal(rec: dict[str, Any], gid: str) -> list[str]:
 
 
 def _no_goals_left(rec: dict[str, Any]) -> None:
-    # A crewmate with no goal has nothing to be reminded of.
+    # A crewmate with no goal has nothing to be reminded of, so a goal card's yes is spent.
     if not rec["goals"]:
         for cadence in CADENCES:
             rec["schedules"][cadence] = False
+        if rec.get("heartbeat_offer") == HEARTBEAT_OFFER_ACCEPTED:
+            rec["heartbeat_offer"] = None
 
 
 def set_goal(
@@ -1281,7 +1281,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
                 item["readings"] = _prune_readings(
                     [*item.get("readings", []), {"value": reading, "at": now}], now
                 )
-                return {"item": dict(item), "record": copy.deepcopy(rec)}
+                return {"item": dict(item)}  # no record copy: the route sends the item alone
         raise GoalError("key_result_not_found", "no key result has that id")
 
     return _mutate(slug, member, fn)

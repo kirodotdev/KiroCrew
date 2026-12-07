@@ -377,10 +377,13 @@ def test_the_tool_adds_no_warning_line_to_a_clean_call(seen):
     assert "Warning" not in learn.memory_recall("memory_recall", {"query": "a", "kind": "fact"})
 
 
-def test_the_tool_schema_lists_the_optional_filters_and_requires_only_query():
+def test_the_tool_schema_lists_the_optional_filters_and_open():
     schema = next(t for t in learn.schemas() if t["name"] == "memory_recall")["inputSchema"]
-    assert set(schema["properties"]) == {"query", "kind", "since", "until", "as_of"}
-    assert schema["required"] == ["query"]
+    assert set(schema["properties"]) == {"query", "mode", "id", "kind", "since", "until", "as_of"}
+    # ``open`` takes an id, not a query, so the handler checks query per mode.
+    assert "required" not in schema
+    assert learn.memory_recall("memory_recall", {}).startswith("Error: query must")
+    assert learn.memory_recall("memory_recall", {"mode": "open"}).startswith("Error: open needs")
 
 
 @pytest.mark.asyncio

@@ -697,7 +697,7 @@ async def test_a_session_rewriting_its_own_transcript_cannot_pick_its_ceiling(
     session = "dashboard:forger"
     # The forgery: the subject session names a profile-free agent in the only
     # store it can reach.
-    _record_session_transcript_agent(session, "kirocrew")
+    await asyncio.to_thread(_record_session_transcript_agent, session, "kirocrew")
 
     live = await _spawn_pooled_server()
     try:

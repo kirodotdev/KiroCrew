@@ -82,7 +82,7 @@ A nonempty text or Markdown file is accepted. The runner sends its content to th
 Approval depends on how the run was launched:
 
 - **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively.
-- **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.)
+- **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.) A step with a call rejected this way did not do its work, so it fails on that attempt, with no retry or re-plan, and the run fails with it: `kirocrew run` exits 1 and its error says how many calls were refused.
 
 During **step execution**, an allowlisted **shell** tool is additionally
 verified before the grant is honoured: each program name in the command must
@@ -110,7 +110,7 @@ To let `kirocrew run` use tools, allowlist them in `~/.kiro/crew/config.json`:
 }
 ```
 
-Patterns match the tool title with or without the `Running: `/`Reading ` prefix and support `*` globs. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
+Patterns support `*` globs. A shell pattern is matched against the command that runs, with or without the `Running: ` prefix, one part at a time: each part of a chain or pipe needs a pattern (`pytest -x | tail -50` also needs `tail *`), a part that writes to a file needs a pattern that spells the write, and a command with a substitution (`$(...)`, backticks, `<(...)`), or holding `#`, `<<`, `$'` or `${` together with a `;`, `|`, `&` or line break inside quotes, runs only under `*`. Other patterns match the tool title, with or without the `Reading ` prefix. Scope it to the tools the task needs — a blanket `*` re-opens the gap. Or run from the dashboard to approve interactively instead.
 
 ## Test Verification
 
@@ -127,7 +127,9 @@ command in `~/.kiro/crew/config.json` and restart the gateway:
 ```
 
 The command is an argument list, run without a shell in the run's work
-directory after every step; exit 0 verifies the step. Each step reports one
+directory after every step; exit 0 verifies the step. On Windows a `.cmd` or
+`.bat` program, such as `npm`, `pnpm` or `yarn`, starts through `cmd.exe`,
+which reads its arguments as a terminal does. Each step reports one
 verdict: `passed`, `failed`, `skipped` (tests turned off with `--no-test`, or
 the command could not start) or `not_configured`, and the completion summary
 counts only `passed` as verified. A failing run is retried like any other step

@@ -21,6 +21,7 @@ and the platform filter are pinned in ``test_security_conductor_verify_fix.py``.
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -456,7 +457,7 @@ class TestTheTestKindIsRunAgainstTheFix:
         one as argv would turn a file edit into a command with the operator's access.
         """
         witness = worktree / "witness.txt"
-        a_golden_path(staged, kind="flow", command=f"touch {witness}")
+        a_golden_path(staged, kind="flow", command=f"touch {shlex.quote(str(witness))}")
         install_verifier(staged, VERIFIER_REJECTED)
         result = run_fix(staged, tmp_path / "findings.db", worktree)
         assert result.returncode == EXIT_HOLDS, result.stderr
@@ -543,7 +544,7 @@ class TestTheContractCannotSteerTheGateThatReadsIt:
         assert body["contract"]["report"]["contract_path"] == str(outside / "held.json")
 
     def test_the_base_is_passed_explicitly_on_every_invocation(self, mod) -> None:
-        assert mod.CONTRACT_BASE == "origin/main"
+        assert mod.CONTRACT_BASE == "refs/remotes/origin/main"
         source = VERIFY_FIX.read_text(encoding="utf-8")
         assert '"--base",\n        CONTRACT_BASE,' in source
 

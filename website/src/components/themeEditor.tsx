@@ -11,6 +11,7 @@ import { askAppConfirm } from '../lib/appConfirm'
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 /* ── CSS variable groups for the color picker ── */
 
 /**
@@ -373,7 +374,7 @@ export function ColorRow({ label, value, onChange }: { label: string; value: str
   const isSimpleColor = /^#[0-9a-fA-F]{3,8}$/.test(value) || /^[a-z]+$/i.test(value)
   return (
     <div className="flex items-center gap-2 py-1">
-      <span className="text-[13px] text-muted w-28 shrink-0 truncate" title={label}>{label}</span>
+      <TruncatedText full={label} className="text-[13px] text-muted w-28 shrink-0" />
       {isSimpleColor ? (
         <input type="color" aria-label={i18nT('components.themeEditor.color_picker_for_var', { label })} value={toHex(value)} onChange={e => onChange(e.target.value)}
           className="w-8 h-7 rounded border border-border cursor-pointer bg-transparent shrink-0" />

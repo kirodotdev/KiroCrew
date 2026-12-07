@@ -2,6 +2,7 @@
 
 A reply's local image reference goes out as a WeChat picture after the text,
 within the session's cwd and scratch roots and the incognito/temporary ceiling.
+A picture the user sends is kept with the session, so its row outlives the turn.
 The fakes are the ones the dispatcher tests use.
 """
 
@@ -14,7 +15,7 @@ import pytest
 from image_destination_helpers import md_image_dest
 from messaging_privacy_mode_helpers import session_map_fixture  # noqa: F401
 from messaging_privacy_mode_helpers import _land_on_disk, _Sessions
-from test_weixin_dispatch import FakeClient, FakeProvider, _make, _msg
+from test_weixin_dispatch import FakeClient, FakeProvider, _make, _media_msg, _msg
 
 from kiro_crew.weixin.client import ContextTokenStore
 from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
@@ -272,7 +273,7 @@ def test_a_restricted_session_persists_no_row_and_no_title(tmp_path, mark):
             self.rows: list[tuple[str, str]] = []
             self.titles: list[str] = []
 
-        def append(self, key, role, text, agent=None, mid=None):
+        def append(self, key, role, text, agent=None, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -289,3 +290,29 @@ def test_a_restricted_session_persists_no_row_and_no_title(tmp_path, mark):
         assert d.conv_log.titles == ["an ordinary turn"]
     finally:
         privacy_mode.reset()
+
+
+def test_a_picture_row_names_a_copy_kept_with_the_session(tmp_path, monkeypatch):
+    """The user row names a stored copy, not the temp file the turn deletes."""
+    from kiro_crew.chat_attachments import attachments_dir
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.weixin import attachments as weixin_attachments
+
+    async def _download(*_a, **_kw) -> bytes:
+        return _PNG
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(weixin_attachments, "download_media", _download)
+    log = ConversationLog(base_dir=tmp_path / "sessions")
+    d, _, _ = _make(tmp_path)
+    d.conv_log = log
+
+    asyncio.run(d.handle_message(_media_msg(text="look")))
+
+    key = d._session_key("userA")
+    path = log._path(key)
+    user_text = next(r["content"] for r in log.read_messages(key) if r.get("role") == "user")
+    store = attachments_dir(path.parent, path.stem)
+    assert store.is_dir(), user_text
+    (stored,) = store.iterdir()
+    assert user_text.splitlines() == ["look", f"![image]({md_image_dest(stored)})"], user_text

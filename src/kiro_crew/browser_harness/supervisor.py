@@ -162,6 +162,10 @@ _CHROMIUM_ARGS: tuple[str, ...] = (
     "--disable-background-networking",
     "--use-mock-keychain",
     "--password-store=basic",
+    # No extension is loaded into this profile, yet Chromium starts the background
+    # page of its own component extensions: one more process and one more
+    # service-worker target per launch.
+    "--disable-component-extensions-with-background-pages",
     "--window-size=1280,800",
 )
 #: The keystore pair above, by name, so the regression test and the spec can point at it.
@@ -287,10 +291,11 @@ class HarnessSupervisor:
         #: empties the venv in place, so a start then would spawn a missing
         #: interpreter. The job's owner sets it back to ``False`` when the job ends.
         self.installing_harness = False
-        #: The last start ran under ``auto`` and found the person's Chrome or Edge
-        #: not accepting debugging connections, so it used Kiro's Chromium instead.
-        #: Status reports that browser until a start finds the person's one usable.
-        self._auto_fallback = False
+        #: The person's browsers the last start, under ``auto``, found not accepting
+        #: debugging connections, so it moved on to the next one in the order.
+        #: ``_choose`` skips them, for status too while no browser is held; each
+        #: start clears the set before it checks the person's browsers again.
+        self._auto_refused: frozenset[discover.BrowserKind] = frozenset()
         self._request_ids = itertools.count(1)
         #: A helper round trip; tests shorten it.
         self.call_timeout = CALL_TIMEOUT_SECS
@@ -619,8 +624,9 @@ class HarnessSupervisor:
     def _choose(self, state: install.InstallState) -> discover.BrowserChoice | None:
         """The browser a start would use now.
 
-        Under ``auto``, after a start found the person's own browser not accepting
-        debugging connections (:meth:`_auto_falls_back`), that is Kiro's Chromium.
+        Under ``auto``, a browser the last start found not accepting debugging
+        connections (:meth:`_auto_falls_back`) is skipped: Edge on Windows, then
+        Kiro's Chromium.
         """
         try:
             cfg = self._config_reader()
@@ -631,19 +637,11 @@ class HarnessSupervisor:
                 cfg,
                 kiro_chromium=state.chromium.executable,
                 kiro_profile=self.profile_dir,
+                refused=self._auto_refused,
             )
         except Exception:  # noqa: BLE001 - a probe failure is "unknown", not a crash
             logger.debug("browser discovery failed", exc_info=True)
             return None
-        if (
-            self._auto_fallback
-            and choice.kind != "kiro_chromium"
-            and discover.configured_choice(cfg) == discover.CHOICE_AUTO
-        ):
-            # discover only picks the person's browser on a host with a display.
-            choice = discover.BrowserChoice(
-                "kiro_chromium", state.chromium.executable, False, self.profile_dir
-            )
         # The headless shell has no window: a windowed pin on a display host still
         # runs headless, and status, the live card and the startup warm must say so.
         if (
@@ -674,14 +672,15 @@ class HarnessSupervisor:
             raise
         # The person's own browser is checked again at every start, so turning its
         # remote debugging on takes effect at the next one.
-        self._auto_fallback = False
+        self._auto_refused = frozenset()
         choice = await asyncio.to_thread(self._choose, state)
-        if (
+        while (
             choice is not None
             and choice.kind != "kiro_chromium"
+            and choice.kind not in self._auto_refused
             and await self._auto_falls_back(choice)
         ):
-            self._auto_fallback = True
+            self._auto_refused = self._auto_refused | {choice.kind}
             choice = await asyncio.to_thread(self._choose, state)
         if choice is None:
             self._set(ERROR, "could not pick a browser")
@@ -764,7 +763,13 @@ class HarnessSupervisor:
         self._credentials_relay = relay
         # Held before any await, so a cut run leaves the guard reachable to the next.
         self._guard = sign_in_guard.prepare(
-            self._guard, relay, provider, key[1], choice, self._credential_settings
+            self._guard,
+            relay,
+            provider,
+            key[1],
+            choice,
+            self._credential_settings,
+            self.refresh_credentials_if_source_changed,
         )
         _audit_injection(self._credentials, reason)
         if self._guard is not None and not await sign_in_guard.converge(self._guard):
@@ -826,8 +831,9 @@ class HarnessSupervisor:
         )
 
     async def refresh_credentials_if_source_changed(self) -> bool:
-        """Before an agent navigation: re-pull when the source or the settings moved,
-        or a cookie the gateway set has reached its ``expires``.
+        """Before an agent navigation, and when the sign-in guard lets a bounce go on
+        to the sign-in host or sees a main-frame 401: re-pull when the source or the
+        settings moved, or a cookie the gateway set has reached its ``expires``.
 
         Cheap when nothing changed (one bounded ``fingerprint()`` call and a config
         read; nothing at all without a provider). The re-pull is bounded by
@@ -955,7 +961,7 @@ class HarnessSupervisor:
 
         "Automatic" promises Chrome, then Edge, then Kiro's Chromium. A Chrome whose
         remote debugging is off (no live ``DevToolsActivePort``) can never connect,
-        so the start moves on to Kiro's Chromium instead of failing. A hand pick of
+        so the start moves on to the next browser instead of failing. A hand pick of
         Chrome keeps failing with the reason: the person chose that browser.
         """
         try:
@@ -967,7 +973,8 @@ class HarnessSupervisor:
         if choice.user_data_dir is not None and await _devtools_ws_url(choice.user_data_dir):
             return False
         logger.info(
-            "browser: %s is not accepting debugging connections; using Kiro's Chromium", choice.kind
+            "browser: %s is not accepting debugging connections; trying the next browser",
+            choice.kind,
         )
         return True
 
@@ -992,7 +999,7 @@ class HarnessSupervisor:
         """Start Kiro's Chromium; return it and the relay's upstream (pipe, or a URL on Windows)."""
         exe = state.chromium.executable
         if exe is None:
-            if self._auto_fallback:
+            if self._auto_refused:
                 raise BrowserUnavailable(
                     "your browser is not accepting debugging connections, so Kiro switched "
                     "to its own Chromium, which is not downloaded yet: click Install in "

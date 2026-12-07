@@ -252,6 +252,13 @@ class ProcessSession(Protocol):
         """Have the session read stdout between turns (idempotent)."""
 
 
+def wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    """``SpawnPlan.wrap_child`` of every host but one with a wrap of its own."""
+    return wrap(argv, **options)
+
+
 @dataclass(frozen=True)
 class SpawnPlan:
     """The argv to spawn, plus what the spawn decided about itself."""
@@ -368,6 +375,15 @@ class SpawnPlan:
     For a value the spawn itself minted, which a harness keeps no state to hand on
     (the DeepSeek Harness gate nonce its read-back was booted with, and the
     permission mode it pinned). Empty for every other host.
+    """
+
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=wrap_as_is)
+    """How this spawn's argv reaches the sandbox wrap: ``wrap_child(wrap, argv, **options)``.
+
+    The default calls the wrap with what it was given, and every host but the ones
+    below keeps it. A harness the Windows harness mask covers hands over
+    ``launch.wrap_harness_session`` bound to its backend, which starts the child
+    through that mask's launcher on native Windows.
     """
 
 

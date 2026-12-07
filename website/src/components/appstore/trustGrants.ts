@@ -1,5 +1,9 @@
 import type { TrustAppTarget } from './TrustAppModal'
 import { knownChatLaunch } from './chatLaunch'
+import { declaredAgentTools } from './agentTools'
+
+// The install retry sends back the entries `trustGrants` put on the card.
+export { agentToolEntries } from './agentTools'
 
 /** The manifest `permissions` fields the trust prompt discloses. */
 export interface DisclosedPermissions {
@@ -17,20 +21,30 @@ export interface DisclosedPermissions {
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
+  sandboxedChildren?: boolean
+  githubCli?: string[]
+  awsCli?: string[]
+  workflows?: string[]
+  members?: boolean
+  unattended?: boolean
+  slack?: boolean
+  hostData?: string[]
 }
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'hostData'
 >
 
 /**
  * The declared grants a trust prompt shows, read off an app's manifest
  * `permissions`. Every caller that opens the prompt reads them here, so a grant
  * the prompt learns to show reaches every entry point at once. A flag counts
- * only as the literal `true`, as the gateway reads it.
+ * only as the literal `true`, as the gateway reads it. `agentTools` is the
+ * manifest's top-level block of that name, not a `permissions` field.
  */
-export function trustGrants(permissions: DisclosedPermissions | undefined): TrustGrants {
+export function trustGrants(permissions: DisclosedPermissions | undefined, agentTools?: unknown): TrustGrants {
+  const tools = declaredAgentTools(agentTools)
   return {
     sessionApproval: permissions?.sessionApproval === true,
     memberThreads: permissions?.memberThreads === true,
@@ -46,5 +60,14 @@ export function trustGrants(permissions: DisclosedPermissions | undefined): Trus
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,
     mcpInventory: permissions?.mcpInventory === true,
+    sandboxedChildren: permissions?.sandboxedChildren === true,
+    members: permissions?.members === true,
+    unattended: permissions?.unattended === true,
+    slack: permissions?.slack === true,
+    ...(tools.length ? { agentTools: tools } : {}),
+    githubCli: permissions?.githubCli,
+    awsCli: permissions?.awsCli,
+    workflows: permissions?.workflows,
+    hostData: permissions?.hostData,
   }
 }

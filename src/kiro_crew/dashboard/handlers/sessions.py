@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _filed_in_folder,
         _guarded_tail_wanted,
         _has_user_content,
         _is_machine_only_session,
@@ -136,10 +137,14 @@ if TYPE_CHECKING:
         _remove_slot_for_history_key,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
+        _STACKED_PREFIX_DEPTH,
+        WORKER_RELEASE_UNRECORDED_CODE,
+        _another_transcript_shares_worker,
         _claim_history_delete,
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _release_work_binding,
         _user_only_query,
         api_session_delete,
         api_sessions_clear,
@@ -182,6 +187,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
         _reset_all_sessions,
+        _restart_mcp_broker,
         api_sessions_restart,
         reset_sessions,
     )
@@ -234,6 +240,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_spec_pins import pinned_memo_key  # noqa: F401
     from kiro_crew.channel_transcript_migration import _orphan_target_stem  # noqa: F401
     from kiro_crew.cloud.login_target import parse_whoami_output  # noqa: F401
+    from kiro_crew.config.loader import inject_kiro_cli_api_key  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
     from kiro_crew.context import RECALL_ROLES  # noqa: F401
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
@@ -251,7 +258,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
-    from kiro_crew.history import _SEARCH_SCAN_WINDOW  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401
     from kiro_crew.history import HistoryLockTimeout  # noqa: F401
     from kiro_crew.history import SEARCH_MIN_CHARS  # noqa: F401
@@ -285,6 +291,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform import redact_log_via_context  # noqa: F401
     from kiro_crew.runtime_ownership import release_session_lease  # noqa: F401
     from kiro_crew.sandbox import configured_sandbox_mode  # noqa: F401
+    from kiro_crew.sandbox import scrub_agent_subprocess_env  # noqa: F401
     from kiro_crew.sandbox import wrap_argv  # noqa: F401
     from kiro_crew.search_shown_text import shown_text  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
@@ -324,6 +331,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (
     _fetch_whoami_or_none,
     _identity_matches_account,
     _kiro_api_key_configured,
+    _kiro_cli_child_env,
     _normalize_text_usage,
     _parse_usage,
     _redact_strings,
@@ -346,10 +354,7 @@ from kiro_crew.kiro_prerequisite import (
     spawn_supervised_oneshot,
 )
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
-from kiro_crew.sandbox import (
-    cgroup_scope_argv,
-    scrub_agent_subprocess_env,
-)
+from kiro_crew.sandbox import cgroup_scope_argv
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
@@ -1228,8 +1233,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
 
         The wrap and the spawn stay in this one function so the spawn's argv
         is visibly the sandboxed, cgroup-scoped one. ``before_spawn`` runs
-        after the wrap and immediately before the child starts (the identity
-        bracket in ``_refresh``).
+        after the wrap, just before the child's environment is built and the
+        child starts (the identity bracket in ``_refresh``).
 
         Route through the OS-level sandbox, consistent with how the main agent
         kiro-cli process is spawned (AcpClient._spawn -> wrap_argv) — including
@@ -1260,11 +1265,12 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         argv = cgroup_scope_argv(wrapped)  # cgroup DoS ceiling
         if before_spawn is not None:
             await before_spawn()
+        env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=scrub_agent_subprocess_env(),
+            env=env,
             # Windows: the gateway has no console, so a helper spawned without
             # CREATE_NO_WINDOW gets a fresh console allocated and flashes on
             # screen ~every 30s. Suppress it (no-op on POSIX, where the flag is
@@ -1783,7 +1789,7 @@ async def _alert_on_cached_reading(state: DashboardState) -> None:
     takes them, and judged by the GET's rule (:func:`_reading_not_servable`) on a fresh
     :func:`_vault_owns_usage` verdict: a reading the GET would not serve is not checked.
     That identity names the account the alert record is kept for. Off, with no identity
-    read, while ``telemetry.plan_alert_pcts`` is empty. Never raises.
+    read, while ``telemetry.plan_alert_pcts`` is empty and ``day_spike_factor`` is 0. Never raises.
     """
     usage, vault_fp, user_id = _usage_cache, _usage_cache_vault_fp, _usage_cache_user_id
     try:
@@ -1853,7 +1859,9 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
             # the kiro-cli path): the user may have just signed in, so ask now.
-            # The marker stays on screen until the refresh replaces it.
+            # Served as loading, as a foreign reading is: beside a fresh sign-in
+            # the marker reads as that sign-in having lapsed.
+            served = {}
             refresh_now = True
     elif not_servable == "vault_unowned":
         # The vault path published this reading, but the vault does not own

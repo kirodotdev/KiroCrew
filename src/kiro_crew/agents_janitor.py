@@ -20,7 +20,16 @@ when they are old enough that no in-flight operation could still own them:
   a backup exists precisely to outlive its write, so the millisecond "garbage by
   construction" argument that justifies 24h for a temp does not apply. The
   wired-in callers therefore leave backups alone unless
-  ``agent.sweep_agents_backups`` is enabled.
+  ``agent.sweep_agents_backups`` is enabled;
+* numbered copies of a spec Kiro Crew writes itself, ``<owned spec>.json.bak.<digits>``
+  for a name in :data:`kiro_crew.agent_files.OWNED_KIRO_AGENT_FILES` — ALWAYS
+  swept, at any age. kiro-cli's agent upgrade keeps such a copy each time it
+  rewrites one of those specs, and when another tool changes every spec in the
+  directory at each session start, a new copy lands per spec per start, without
+  limit. Each copy holds a file Kiro Crew re-derives from its own source, so it
+  recovers nothing; the plain ``<owned spec>.json.bak`` is kept as the one copy.
+  Tens of thousands of them make the agent engine hold one handle per file, until
+  it can start no process (``spawn EBADF``).
 
 Conservative by construction — an in-flight atomic replace completes in
 milliseconds, so a recognized temp older than the 24h threshold is garbage. The
@@ -37,8 +46,8 @@ sweep is deliberately narrow and fail-open:
 * a failure on any one entry (unreadable, vanished mid-sweep, permission
   denied) is tolerated and the sweep continues.
 
-Its small, side-effect-free surface is wired into ``kirocrew doctor`` and
-gateway boot.
+Its small, side-effect-free surface is wired into ``kirocrew doctor``, gateway
+boot and the gateway's hourly wake.
 """
 
 from __future__ import annotations
@@ -50,6 +59,8 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from kiro_crew.agent_files import MATE_SERVICE_AGENT_FILENAMES, OWNED_KIRO_AGENT_FILES
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +78,13 @@ DEFAULT_TEMP_MAX_AGE_SECONDS = 24 * 60 * 60
 #: "garbage by construction" argument that justifies 24h for temps does not
 #: apply to backups, so they are aged separately.
 DEFAULT_BACKUP_MAX_AGE_SECONDS = 14 * 24 * 60 * 60
+
+#: The age each class of :func:`_classify_junk_name` must reach before a sweep removes it.
+_MAX_AGE_SECONDS = {
+    "temp": DEFAULT_TEMP_MAX_AGE_SECONDS,
+    "own_copy": 0.0,
+    "backup": DEFAULT_BACKUP_MAX_AGE_SECONDS,
+}
 
 #: Recognized non-live TEMP shapes, anchored so a match is the WHOLE filename.
 #:
@@ -99,9 +117,21 @@ _BACKUP_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^.+\.json\.bak\.\d+$"),
 )
 
+#: A numbered copy of a spec Kiro Crew writes itself: ``<owned spec>.bak.<digits>``.
+#: Swept whatever its age and whatever ``sweep_backups`` says (see the module notes).
+#: Not the two crewmate specs: Crew writes those in ``~/.kiro/mates/agents/``, and a
+#: file of that name in this directory is one a person changed and Crew keeps.
+_OWN_COPY_PATTERN = re.compile(
+    r"^(?:"
+    + "|".join(
+        re.escape(f) for f in OWNED_KIRO_AGENT_FILES if f not in MATE_SERVICE_AGENT_FILENAMES
+    )
+    + r")\.bak\.\d+$"
+)
+
 
 def _classify_junk_name(name: str) -> str | None:
-    """Return ``"temp"``/``"backup"`` if *name* is a recognized dead shape, else ``None``.
+    """Return ``"temp"``/``"own_copy"``/``"backup"`` for a recognized dead shape, else ``None``.
 
     Name-only classification — it never touches the filesystem, so it cannot be
     a live ``*.json`` spec (none of the anchored patterns match a bare ``.json``)
@@ -110,6 +140,8 @@ def _classify_junk_name(name: str) -> str | None:
     """
     if any(pattern.match(name) for pattern in _TEMP_PATTERNS):
         return "temp"
+    if _OWN_COPY_PATTERN.match(name):
+        return "own_copy"
     if any(pattern.match(name) for pattern in _BACKUP_PATTERNS):
         return "backup"
     return None
@@ -198,7 +230,9 @@ def sweep_agents_dir(
     (see :data:`_TEMP_PATTERNS` / :data:`_BACKUP_PATTERNS`) AND that are regular
     files (not symlinks, not directories) old enough for their class:
     :data:`DEFAULT_TEMP_MAX_AGE_SECONDS` for temps,
-    :data:`DEFAULT_BACKUP_MAX_AGE_SECONDS` for backups. Temps and backups are
+    :data:`DEFAULT_BACKUP_MAX_AGE_SECONDS` for backups, and any age for a numbered
+    copy of a spec Kiro Crew writes itself (:data:`_OWN_COPY_PATTERN`), which
+    *sweep_backups* does not gate. Temps and backups are
     aged separately because a backup exists to outlive its write, so the
     millisecond "garbage by construction" argument that justifies a 24h temp
     threshold does not apply to it. Everything else — live ``*.json`` specs,
@@ -227,6 +261,7 @@ def sweep_agents_dir(
         the directory — deletion is left to the fire-and-forget boot sweep.
     """
     result = SweepResult()
+    own_copies = 0
     reference = time.time() if now is None else now
     directory = Path(agents_dir)
 
@@ -279,9 +314,7 @@ def sweep_agents_dir(
             # (directories, sockets, fifos) are never candidates.
             continue
 
-        threshold = (
-            DEFAULT_TEMP_MAX_AGE_SECONDS if kind == "temp" else DEFAULT_BACKUP_MAX_AGE_SECONDS
-        )
+        threshold = _MAX_AGE_SECONDS[kind]
         age = reference - info.st_mtime
         if age < threshold:
             # A genuinely in-flight temp, or a backup still inside its retention
@@ -304,6 +337,10 @@ def sweep_agents_dir(
         # ``%r`` on the name: foreign writers control these filenames, so a raw
         # ``%s`` would let a crafted name inject a terminal-control sequence into
         # a log stream an operator later views in a terminal.
+        if kind == "own_copy":
+            # Thousands at once on an affected host: one summary line below instead.
+            own_copies += 1
+            continue
         logger.info(
             "agents janitor: %s %r (%s, age %.1fh, %d bytes)",
             "would remove" if dry_run else "removed",
@@ -313,4 +350,10 @@ def sweep_agents_dir(
             info.st_size,
         )
 
+    if own_copies:
+        logger.info(
+            "agents janitor: %s %d numbered copies of Kiro Crew's own agent specs",
+            "would remove" if dry_run else "removed",
+            own_copies,
+        )
     return result

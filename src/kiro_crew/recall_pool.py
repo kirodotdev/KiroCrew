@@ -26,8 +26,9 @@ vector, the caps) and returns the rendered text. These stay in the gateway:
 
 * the query embedding: the child asks over its pipe and the gateway answers from
   its own embedder, so no second copy of the model loads;
-* the ``last_accessed_at`` touch an episodic hit makes: the child reports the row
-  ids and the gateway writes them, through the same debounce, at most every few
+* the use a hit records (V1: the episodic ``last_accessed_at`` touch; V2: the
+  ``memory_usage`` reading of every fact, lesson and episode the read returned): the
+  child reports the row ids and the gateway writes them at most every few
   minutes (``_TOUCH_FLUSH_SECS``). A read in a child never commits, and the
   gateway's commit for the accesses moves SQLite's ``data_version`` for every child
   once per flush instead of once per read;
@@ -82,9 +83,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
+from kiro_crew import memory_usage
 from kiro_crew.consolidation_write_child import (
     ChildUnavailable,
     _ChildState,
@@ -466,17 +469,20 @@ def shutdown_pool() -> None:
 #: a commit, which moves SQLite's ``data_version`` for every child and makes each rebuild its
 #: resident sets (several seconds on a large store); ``last_accessed_at`` only feeds recency
 #: reporting, so a few minutes of delay costs nothing and a rebuild per read would cost a lot.
+#: A V2 store's own in-process reads wait here too (``memory_usage``).
+#: shortcut: a gateway that exits with no recall pool started drops up to one window of V2
+#: readings; register an exit flush here if those readings start to feed anything.
 _TOUCH_FLUSH_SECS = 300.0
 _touch_lock = threading.Lock()
-_pending_touches: dict[int, tuple[Any, set[str]]] = {}
+_pending_touches: dict[int, tuple[Any, Counter[str]]] = {}
 _touch_timer: threading.Timer | None = None
 
 
-def _queue_touches(store: Any, ids: list[str]) -> None:
-    """Hold *ids* (episodic rows a child's read returned) until the next flush."""
+def _queue_touches(store: Any, ids: Iterable[str]) -> None:
+    """Hold *ids* (rows a read returned, with repeats) until the next flush."""
     global _touch_timer
     with _touch_lock:
-        _pending_touches.setdefault(id(store), (store, set()))[1].update(ids)
+        _pending_touches.setdefault(id(store), (store, Counter()))[1].update(ids)
         if _touch_timer is None:
             _touch_timer = threading.Timer(_TOUCH_FLUSH_SECS, flush_touches)
             _touch_timer.daemon = True
@@ -484,7 +490,8 @@ def _queue_touches(store: Any, ids: list[str]) -> None:
 
 
 def flush_touches() -> None:
-    """Write the buffered accesses through each store's own debounce, in this process."""
+    """Write the buffered accesses, in this process: a V2 store's to ``memory_usage``,
+    a V1 store's through its own ``last_accessed_at`` debounce."""
     global _touch_timer
     with _touch_lock:
         pending = list(_pending_touches.values())
@@ -494,7 +501,10 @@ def flush_touches() -> None:
         timer.cancel()
     for store, ids in pending:
         try:
-            store._touch_last_accessed(sorted(ids))
+            if store.algorithm_version == "v2":
+                memory_usage.record(store, ids)
+            else:
+                store._touch_last_accessed(sorted(ids))
         except Exception:  # noqa: BLE001 - recency reporting never fails a recall
             logger.debug("Could not record episodic access", exc_info=True)
 
@@ -619,6 +629,7 @@ def lessons_args(
     lesson_fold: str = "off",
     relevance_rule: str = "off",
     lesson_topic_index: str = "off",
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Job arguments for a lessons read.
 
@@ -655,6 +666,7 @@ def lessons_args(
         "lesson_fold": lesson_fold,
         "relevance_rule": relevance_rule,
         "lesson_topic_index": lesson_topic_index,
+        "exclude_keys": sorted(exclude_keys),
     }
 
 
@@ -777,6 +789,7 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
                 lesson_fold=args.get("lesson_fold", "off"),
                 relevance_rule=args.get("relevance_rule", "off"),
                 lesson_topic_index=args.get("lesson_topic_index", "off"),
+                exclude_keys=frozenset(args.get("exclude_keys") or ()),
             )
         else:
             return {"ok": False, "message": f"unknown job kind {kind!r}"}

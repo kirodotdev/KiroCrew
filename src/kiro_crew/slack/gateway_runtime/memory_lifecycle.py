@@ -16,7 +16,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import time
+
     from kiro_crew.slack.gateway import (
+        BACKLOG_LOAD_COOLDOWN_SECS,
         Any,
         GatewayOrchestrator,
         asyncio,
@@ -199,6 +202,18 @@ def _initialize_memory_worker(self: GatewayOrchestrator, dashboard_state: Any = 
 def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
+    # End the memory graph's build children now and remove their files. Only for
+    # promptness: a child this misses exits when its stdin pipe closes, on Windows
+    # when this gateway's pid is gone.
+    try:
+        from kiro_crew.memory_graph_files import child_tied_to_gateway
+
+        if child_tied_to_gateway():
+            from kiro_crew.memory_graph_service import stop_builds
+
+            stop_builds()
+    except Exception:  # noqa: BLE001 -- the stop goes on
+        logger.warning("Memory graph builds not ended at stop", exc_info=True)
     startup = self._memory_startup
     if startup is not None and startup.stop():
         vector = getattr(self, "vector_memory", None)
@@ -420,16 +435,76 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
             return False
     if self._memory_repair_stop.is_set():
         return False
-    # Fresh rows load an idle-unloaded model; the backlog alone does not, so a
-    # row that never embeds cannot keep ~700 MB resident past idle eviction.
-    if peek_ready_shared_embedder() is None and not (
-        fresh
-        and wait_for_cold_shared_embedder(_COLD_LOAD_RETRY_SECS, self._memory_repair_stop.is_set)
-    ):
-        # No model yet: only the model-free lesson-dedup rollback can run.
-        from kiro_crew.memory_lesson_dedup import rollback_if_off
+    import os
 
-        rollback_if_off(store)
+    from kiro_crew import resource_status
+    from kiro_crew.memory_dream import person_turn_running
+
+    # Idle: no chat turn and under half a runnable task per core (no load
+    # average, as on Windows, reads as busy).
+    def host_idle() -> bool:
+        load = resource_status._read_load_per_cpu(os.cpu_count() or 1)
+        return load is not None and load < 0.5 and not person_turn_running(self)
+
+    def memory_ample() -> bool:
+        status = resource_status.probe()
+        return status.decision_posture == resource_status.POSTURE_AMPLE and not (
+            status.memory_pressure_held
+        )
+
+    loaded_at = getattr(self, "_memory_backlog_loaded_at", None)
+    if loaded_at is None:
+        loaded_at = self._memory_backlog_loaded_at = {}
+
+    def backlog_may_load() -> bool:
+        # Bound cold loads even for rows that never embed, without requiring
+        # progress from a visit that may stop as soon as the host turns busy.
+        if not (host_idle() and memory_ample()):
+            return False
+        previous = loaded_at.get(name)
+        if previous is not None and time.monotonic() - previous < BACKLOG_LOAD_COOLDOWN_SECS:
+            return False
+        return store.has_pending_embeddings()
+
+    if host_idle() and memory_ample():
+        from kiro_crew.memory_self_repair import repair_visit
+
+        # Model-free row repairs, before any model decision: they need none.
+        try:
+            repair_visit(store, lambda: self._memory_repair_stop.is_set() or not host_idle())
+        except Exception:  # noqa: BLE001 - left for a later visit; the embedding sweep still runs
+            logger.debug("Memory self-repair deferred", exc_info=True)
+    backend = peek_ready_shared_embedder()
+    # The store whose backlog alone keeps the model resident, or "".
+    owner = getattr(self, "_memory_backlog_model", "") if backend is not None else ""
+    if backend is None:
+        # Fresh rows load an idle-unloaded model. The backlog alone loads it only
+        # while the host is idle and memory is ample.
+        loaded = (fresh or backlog_may_load()) and wait_for_cold_shared_embedder(
+            _COLD_LOAD_RETRY_SECS, self._memory_repair_stop.is_set
+        )
+        if loaded and not fresh:
+            loaded_at[name] = time.monotonic()
+        owner = name if loaded and not fresh else ""
+        self._memory_backlog_model = owner
+        if not loaded:
+            # No model yet: only the model-free lesson-dedup rollback can run.
+            from kiro_crew.memory_lesson_dedup import rollback_if_off
+
+            rollback_if_off(store)
+            return False
+    elif fresh:
+        self._memory_backlog_model = owner = ""
+    owned = bool(owner)
+
+    def release_backlog_model() -> None:
+        # Unloads only a model nothing else used for a minute or has queued.
+        evict = getattr(peek_ready_shared_embedder(), "evict_if_idle", None)
+        if owned and callable(evict) and evict(60.0):
+            self._memory_backlog_model = ""
+
+    if owned and not (host_idle() and memory_ample()):
+        release_backlog_model()
         return False
     import logging
 
@@ -443,24 +518,32 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
     with timed_step("reconcile_store_repair", level=level):
         reconcile_store_embedding_space(store)
     if not store.has_pending_embeddings() and not store_embedding_space_is_stale(store):
+        # Only the store whose backlog loaded the model hands it back here:
+        # another store's empty visit must not evict a drain still running.
+        if owner == name:
+            release_backlog_model()
         return False
     if store.embed_fn is None:
         store.embed_fn = make_sync_embed_fn()
     import contextlib
-    import os
 
     from kiro_crew.embeddings import bulk_backlog_boost
-    from kiro_crew.memory_dream import person_turn_running
-    from kiro_crew.resource_status import _read_load_per_cpu
     from kiro_crew.vector_memory_runtime.embedding_repair import pending_rows_at_least
 
-    # A store with 500+ rows waiting drains at the backlog duty while the host
-    # is idle: no chat turn and under half a runnable task per core, asked again
-    # before every paced row (no load average, as on Windows, reads as busy).
-    def host_idle() -> bool:
-        load = _read_load_per_cpu(os.cpu_count() or 1)
-        return load is not None and load < 0.5 and not person_turn_running(self)
+    # The backlog stops between rows under memory pressure, and on a model it
+    # loaded itself also for a turn or a busy host; queued fresh rows do not.
+    def should_stop() -> bool:
+        if self._memory_repair_stop.is_set():
+            return True
+        if fresh:
+            return False
+        status = resource_status.probe()
+        if status.under_pressure or status.memory_pressure_held:
+            return True
+        return owned and not host_idle()
 
+    # A store with 500+ rows waiting drains at the backlog duty while the host
+    # is idle, asked again before every paced row.
     try:
         backlog = pending_rows_at_least(store, 500)
     except Exception:  # noqa: BLE001 - the boost is optional; the sweep still runs
@@ -468,9 +551,7 @@ def _repair_store_once(self: GatewayOrchestrator, name: str, store: Any, *, fres
         backlog = False
     boost = bulk_backlog_boost(host_idle) if backlog else contextlib.nullcontext()
     with boost:
-        store.backfill_missing_embeddings(
-            max_rows_per_kind=16, should_stop=self._memory_repair_stop.is_set
-        )
+        store.backfill_missing_embeddings(max_rows_per_kind=16, should_stop=should_stop)
     return True
 
 
@@ -482,6 +563,66 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
+    from kiro_crew.memory_graph_files import child_tied_to_gateway
+
+    def start_graph_build() -> None:
+        # The memory graph's layout of each store with memories, open in this
+        # gateway or not, built once before its Graph tab is first opened and
+        # adopted once it exits, the store written last first and a capped number
+        # per start (memory_graph_service.start_due_build). The service admits no child after
+        # the stop signal; this keeps a pass queued before the stop
+        # from opening store files while the stop closes them.
+        if self._memory_repair_stop.is_set():
+            return
+        from kiro_crew.context import cached_vector_store_entries
+        from kiro_crew.memory_graph_service import start_due_build
+        from kiro_crew.memory_provider.resolver import builtin_background_allowed
+        from kiro_crew.memory_startup import require_memory_ready
+        from kiro_crew.memory_stores import (
+            DEFAULT_MEMORY_STORE,
+            active_store_names,
+            require_memory_store,
+            resolve_store_path,
+        )
+
+        def admitted(name: str) -> bool:
+            # The store resolver's check that the repair pass makes of a store,
+            # and the startup gate a cached handle passes before it is opened
+            # (a store whose recovery failed is refused, as a graph read is).
+            try:
+                require_memory_ready(name)
+                require_memory_store(name)
+            except Exception:  # noqa: BLE001 -- skipped this pass, as repair skips it
+                logger.debug("Memory graph build skips store %s", name, exc_info=True)
+                return False
+            return True
+
+        named = dict(cached_vector_store_entries())
+        named.pop(DEFAULT_MEMORY_STORE, None)
+        default = getattr(self, "vector_memory", None)
+        stores: list[tuple[str, Any]] = [
+            (name, store)
+            for name, store in [(DEFAULT_MEMORY_STORE, default), *sorted(named.items())]
+            if getattr(store, "_db_path", None) is not None
+        ]
+        # Every other store too, by its database path: the pass builds it without
+        # opening it, and its first graph read reconciles it (start_due_build).
+        # No stat here: the pass stats only a store it has still to ask, and a
+        # missing database is never built.
+        for name in active_store_names():
+            if name == DEFAULT_MEMORY_STORE or name in named:
+                continue
+            try:
+                db_path = resolve_store_path(name)
+            except Exception:  # noqa: BLE001 -- skipped this pass, as an unusable store
+                logger.debug("Memory graph build skips store %s", name, exc_info=True)
+                continue
+            stores.append((name, db_path))
+        start_due_build(
+            stores,
+            lambda name: builtin_background_allowed(None if name == DEFAULT_MEMORY_STORE else name),
+            admitted,
+        )
 
     loop = asyncio.get_running_loop()
     while not self._memory_repair_stop.is_set():
@@ -497,6 +638,17 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         except Exception:
             if not self._memory_repair_stop.is_set():
                 logger.warning("Memory embedding repair deferred", exc_info=True)
+        # Once the boot's migration and re-embedding are over, so a layout is not
+        # built from vectors about to change.
+        migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
+        if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
+            try:
+                await loop.run_in_executor(memory_background_executor(), start_graph_build)
+            except asyncio.CancelledError:
+                self._memory_repair_stop.set()
+                raise
+            except Exception:
+                logger.warning("Memory graph build start deferred", exc_info=True)
         try:
             await memory_dream.gateway_visit(self)
         except asyncio.CancelledError:

@@ -60,6 +60,9 @@ Push (new): gateway rekey() ─────────────────�
    "caller": {...}}` and reads one ack. `pid_start_id` is the runtime's process
    start token (`platform_compat.get_process_start_id`; `None` where
    unavailable). The session token is omitted for legacy/tokenless runtimes.
+   The token read, and an agent binding's token and confinement-tier reads, run
+   off the loop on their own pool (`claim_pool.claim_executor`, `mc-claim`), not
+   the teardown pool, so wedged teardown work cannot spend a claim's budget.
    Fire-and-forget (`schedule_claim`), bounded at 5 s, no-ops cleanly when
    preconditions are missing. The ack is one of three: `claimed` (connections
    retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,

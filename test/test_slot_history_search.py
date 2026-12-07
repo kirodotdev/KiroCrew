@@ -3,6 +3,7 @@ history search window, read in bounded pages."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -171,6 +172,14 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     assert images["hits"][0]["snippet"] == "drawn"
     assert files["hits"][1]["snippet"] == ""
     assert files["hits"][1]["file_count"] == 1
+
+
+def test_a_reference_inside_another_ones_title_goes_with_it_and_the_words_after_stay():
+    # The scan reports the inner reference as well as the outer one, and
+    # cutting the inner one first moves the text under the outer span.
+    row = 'see ![a](/home/u/a.png "next to ![b](/home/u/b.png) here") and pick one'
+
+    assert shs.readable_text(row) == "see  and pick one"
 
 
 def test_kind_links_keeps_rows_with_a_web_link_and_the_snippet_reads_as_text():
@@ -714,7 +723,9 @@ async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
     _, appended = await _get(app, path)
     generation = log.rotation_generation(key)
     for i in range(100):
-        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        await asyncio.to_thread(
+            log.append, key, "user", f"plum filler {i:03d} with enough text to rotate " * 4
+        )
         if log.rotation_generation(key) != generation:
             break
     assert log.rotation_generation(key) != generation, "fixture must rotate"

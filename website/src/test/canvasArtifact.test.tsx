@@ -79,6 +79,21 @@ afterEach(() => {
 })
 
 describe('a canvas artifact', () => {
+  it.each([
+    { source_copy_only: true, canAddImage: true },
+    { source_copy_only: false, canAddImage: false },
+    { source_copy_only: undefined, canAddImage: false },
+  ])('offers image upload for a source copy only when source_copy_only=$source_copy_only', ({ source_copy_only, canAddImage }) => {
+    render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()), {
+      source_path: '/Downloads/board.canvas', source_copy_only,
+    })} isCurrent />))
+    if (canAddImage) {
+      expect(screen.getByRole('button', { name: 'Add image' })).toBeEnabled()
+    } else {
+      expect(screen.queryByRole('button', { name: 'Add image' })).not.toBeInTheDocument()
+    }
+  })
+
   it('lets the page canvas shrink to a short popout without a fixed height floor', () => {
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />))
     const page = screen.getByTestId('canvas-artifact-page')
@@ -722,6 +737,13 @@ describe('New canvas on the Artifacts page', () => {
 })
 
 describe('a canvas in the chat side panel', () => {
+  it('shows a stored picture from its canvas', () => {
+    const file = `assets/${'b'.repeat(64)}.png`
+    const pic = { id: 'p', kind: 'image' as const, x: 0, y: 0, w: 100, h: 80, text: '', color: 'white', file, alt: 'Shot' }
+    render(wrap(<CanvasPanelView content={serializeCanvas({ ...withShapes(0), shapes: [pic] })} heightStyle={{ height: 400 }} slug="my-board" />))
+    expect(screen.getByAltText('Shot')).toHaveAttribute('src', `/api/artifacts/my-board/${file}`)
+  })
+
   it('draws the canvas read-only, and a document that is not one offers the agent', () => {
     const { unmount } = render(wrap(<CanvasPanelView content={serializeCanvas(withShapes(2))} heightStyle={{ height: 400 }} />))
     expect(screen.getByTestId('canvas-panel-view')).toBeTruthy()

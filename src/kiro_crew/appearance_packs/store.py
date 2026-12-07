@@ -292,7 +292,7 @@ class AppearanceStore:
                     # The new pack already won; every backup is leftover garbage.
                     stale = group
                 else:
-                    os.replace(group[-1], target)
+                    replace_with_retry(group[-1], target)
                     logger.info(
                         "appearance-packs: restored pack %r from backup %s", head, group[-1].name
                     )
@@ -686,12 +686,12 @@ class AppearanceStore:
                 backup = target.with_name(f"{target.name}.old.{transaction}")
                 if backup.exists():
                     shutil.rmtree(backup, ignore_errors=True)
-                os.replace(target, backup)
+                replace_with_retry(target, backup)
             try:
-                os.replace(staging, target)
+                replace_with_retry(staging, target)
             except OSError:
                 if backup is not None:  # put the original back, then report
-                    os.replace(backup, target)
+                    replace_with_retry(backup, target)
                 raise
             if backup is not None:
                 shutil.rmtree(backup, ignore_errors=True)

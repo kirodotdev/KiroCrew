@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _turn_retry_outcomes,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
+    from kiro_crew.dashboard.chat_turn.tool_approval import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.turn_context import _record_consumed_merge_contexts
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -107,6 +108,29 @@ def _stale_replay_vetoed(turn: _ChatTurn) -> bool:
     )
 
 
+def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
+    """The tool-stall continue-nudge, under its card prefix, for the call the terminal named."""
+    _evidence = turn._stall_evidence or ""
+    _stall_status = turn._stall_status
+    _idle_m = re.search(r"idle_secs=(\d+)", _evidence)
+    _terminated_m = re.search(r"processes_terminated=(\d+)", _evidence)
+    # Typed first: an execution-layer / oracle ``waiting_input`` status
+    # is the verdict; the evidence-text marker stays as the fallback for
+    # a provider that forwards no status object.
+    _stuck = (
+        _stall_status is not None and _stall_status.wait_reason == WAIT_REASON_INPUT
+    ) or "stuck_input" in _evidence
+    _body = build_tool_stall_recovery_prompt(
+        turn._stall_tool_title,
+        int(_idle_m.group(1)) if _idle_m else 0,
+        command=turn._stall_command,
+        stuck_input=_stuck,
+        processes_terminated=int(_terminated_m.group(1)) if _terminated_m else 0,
+        timed_out=is_silence_timeout(_evidence),
+    )
+    return f"{TOOL_STALL_RECOVERY_PREFIX}\n{_body}"
+
+
 async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     """Recover from the stop reasons the turn can retry on its own."""
     from kiro_crew.dashboard import gateway_notice as gn
@@ -117,10 +141,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     # the arms a nested turn takes below: it gives up with its notice, spends no
     # retry budget and queues nothing.
     _requeues = _prompt_depth == 0 and not turn._agent_started
-    _stall_command = turn._stall_command
     _stall_evidence = turn._stall_evidence
-    _stall_status = turn._stall_status
-    _stall_tool_title = turn._stall_tool_title
     _stop_class = turn._stop_class
     _stop_reason = turn._stop_reason
     _turn_emitted = turn._turn_emitted
@@ -185,6 +206,16 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=payload_for_replay(_is_synthetic),
                 )
+            elif _stall_evidence:
+                # A tool stall whose cancel went unanswered: the resumed
+                # session is told what became of the stalled call.
+                _queue_recovery(
+                    turn,
+                    0,
+                    _tool_stall_recovery_message(turn),
+                    kind=SYNTHETIC_RECOVERY_KIND,
+                    payload=RecoveryPayload.CONTINUATION,
+                )
             else:
                 _queue_recovery(
                     turn,
@@ -237,30 +268,12 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     if _stop_reason == STOP_REASON_TOOL_STALL:
         await _persist_partial_reply(turn, _stop_reason)
 
-        _idle_m = re.search(r"idle_secs=(\d+)", _stall_evidence or "")
-        _idle_secs = int(_idle_m.group(1)) if _idle_m else 0
-        _terminated_m = re.search(r"processes_terminated=(\d+)", _stall_evidence or "")
-        _terminated = int(_terminated_m.group(1)) if _terminated_m else 0
-        # Typed first: an execution-layer / oracle ``waiting_input`` status
-        # is the verdict; the evidence-text marker stays as the fallback for
-        # a provider that forwards no status object.
-        _stuck = (
-            _stall_status is not None and _stall_status.wait_reason == WAIT_REASON_INPUT
-        ) or "stuck_input" in (_stall_evidence or "")
         if _requeues and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
             slot._tool_stall_retries += 1
-            _body = build_tool_stall_recovery_prompt(
-                _stall_tool_title,
-                _idle_secs,
-                command=_stall_command,
-                stuck_input=_stuck,
-                processes_terminated=_terminated,
-                timed_out=is_silence_timeout(_stall_evidence or ""),
-            )
             _queue_recovery(
                 turn,
                 0,
-                f"{TOOL_STALL_RECOVERY_PREFIX}\n{_body}",
+                _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
             )
@@ -682,11 +695,13 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # Not a user stop: the backend aborted the turn on the rejected tool
         # (codex answers its only reject option, `cancel`, this way). Logged
         # apart from the user case so an operator reading "cancelled by user"
-        # is not sent looking for a Stop press that never happened.
+        # is not sent looking for a Stop press that never happened. A refusal
+        # the transport made counts even past its recovery cap.
         logger.info(
-            "Turn for slot %s aborted by the backend after a policy-blocked tool "
-            "call (stopReason=cancelled, no Stop pressed) -- refusal recovery follows",
+            "Turn for slot %s aborted by the backend after a refused tool call "
+            "(stopReason=cancelled, no Stop pressed) -- %s",
             slot.key,
+            "refusal recovery follows" if _owed_refusal_reasons(turn) else "no recovery is owed",
         )
     elif _stop_reason == STOP_REASON_CANCELLED:
         logger.info("Turn cancelled by user for slot %s", slot.key)

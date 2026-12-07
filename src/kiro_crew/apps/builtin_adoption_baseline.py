@@ -14,10 +14,11 @@ that instead of the record: the host adopts exactly as one that booted the last
 release with the copy and then upgraded.
 
 Some core limits read their input from the wheel copy alone (app-kit-platform.md § 33,
-rows 1 to 4 and 9): the stdio server ceiling and the own-server grant (the copy's
+rows 1 to 4, 6 and 9): the stdio server ceiling and the own-server grant (the copy's
 ``mcpServers`` and its agents' names), the ``agentTools`` ceiling and the
-``app-own-tools`` gate row (its ``agentTools``), and the built-in leg of the credential
-masks and agent read-only directories. The same freeze carries each of those inputs
+``app-own-tools`` gate row (its ``agentTools``), the built-in host grants (its
+``host_grants`` data), and the built-in leg of the credential masks and agent read-only
+directories. The same freeze carries each of those inputs
 (:data:`builtin_adoption_pins.DELETED_COPY_LIMIT_KEYS`), and with no wheel copy each
 reader reads it from the row (``builtin_adoption_pins.frozen_limit_input``), so every
 limit answers as the last shipped copy made it answer, and nothing past it.
@@ -50,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.apps.builtin_adoption_pins import (
+    HOST_GRANTS_KEY,
     PLACEHOLDER_RE,
     PLACEHOLDER_SPELLINGS_KEY,
     SPELLING_SEGMENT_SEP,
@@ -115,16 +117,19 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     declares one, so a copy that supplied none adds nothing to the row:
 
     - ``mcpServers``: the parsed manifest's servers, the ceiling of E10 and of the
-      own-server grant (``builtin_adoption_mcp.carried_server``), with
-      :data:`AGENT_NAMES_KEY`, the names its agent files declare as the gate's
-      agent-to-app map reads them (``execution.declared_agent_names``). The map names an
-      adopted app's agents only beside a server it keeps
-      (``builtin_adoption_gate._publish``), so a copy with no server freezes no names;
+      own-server grant (``builtin_adoption_mcp.carried_server``);
     - ``agentTools``: the parsed block, the ceiling and deny universe of
       ``app_agent_tools``;
+    - :data:`AGENT_NAMES_KEY`: the names its agent files declare as the gate's
+      agent-to-app map reads them (``execution.declared_agent_names``). The map names an
+      adopted app's agents only beside a server it keeps or a tool its copy declares
+      (``builtin_adoption_gate._publish``), so a copy with neither freezes no names;
     - ``credentialMasks`` and ``agentReadOnlyDirs``: the built-in leg's entries for the
       package (``credential_masks.builtin_package_entries``, which takes the app's name
       from the directory, as that leg does);
+    - ``hostGrants``: the ``host_grants`` module's ``HOST_GRANTS``, the fields it set
+      (``builtin_host_grants.freeze_copy_host_grants``), which that seam reads once the
+      copy is gone;
     - ``placeholderSpellings``: the ``agent_placeholders`` module's spellings
       (:func:`host_spellings`), no limit but what an adopted tree's agents may still name;
     - ``workerSlotModes``: the worker slot mode the ``seams`` module registers
@@ -135,6 +140,7 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     ``builtin_app_agents`` resolves a shipped root before its containment check.
     """
     from kiro_crew.apps import agent_readonly_dirs, credential_masks
+    from kiro_crew.apps.builtin_host_grants import freeze_copy_host_grants
     from kiro_crew.apps.execution import declared_agent_names
     from kiro_crew.apps.manifest import AppManifest
     from kiro_crew.user_json import loads_user_json
@@ -145,13 +151,15 @@ def freeze_deleted_copy(copy_root: Path) -> dict[str, Any]:
     manifest = AppManifest.from_dict(raw)
     frozen = freeze_grant_inputs(raw)
     servers = dict(manifest.mcpServers)
+    named = bool(servers or manifest.agentTools.tools)
     inputs: dict[str, Any] = {
         "mcpServers": servers,
-        AGENT_NAMES_KEY: declared_agent_names(root, raw) if servers else [],
+        AGENT_NAMES_KEY: declared_agent_names(root, raw) if named else [],
         "agentTools": manifest.agentTools.to_dict(),
     }
     for kind in (credential_masks.CREDENTIAL_MASKS, agent_readonly_dirs.KIND):
         inputs[kind.key] = list(credential_masks.builtin_package_entries(package, kind))
+    inputs[HOST_GRANTS_KEY] = freeze_copy_host_grants(package, raw.get("name"))
     inputs[PLACEHOLDER_SPELLINGS_KEY] = host_spellings(package)
     inputs[WORKER_SLOT_MODES_KEY] = copy_worker_slot_modes(package, raw.get("name"))
     frozen.update({key: value for key, value in inputs.items() if value})

@@ -448,6 +448,7 @@ async def _check_agent_off_loop(
     app: str = "",
     execution_context: "Mapping[str, Any] | None" = None,
     prevalidated: bool = False,
+    conversation_key: str = "",
 ) -> "AgentCheck | None":
     """The gate's two agent-directory checks for *agent*, on a worker thread.
 
@@ -455,9 +456,10 @@ async def _check_agent_off_loop(
     run will use, keyed by their inputs so the gate uses the answer only for
     the same ``(agent, cwd, app)`` (``AgentCheck``). An explicit *cwd* is
     canonicalized here exactly as the gate resolves it (``validate_cwd``
-    against the configured roots), and the app is the one the gate settles
-    on (the captured *execution_context*'s app wins over the caller's, as
-    ``resolve_spawn_execution`` does), so the keys match. None when there is
+    against the configured roots, then, for a continuation, its
+    *conversation_key*'s own run directory), and the app is the one the gate
+    settles on (the captured *execution_context*'s app wins over the caller's,
+    as ``resolve_spawn_execution`` does), so the keys match. None when there is
     nothing to check, or when the cwd will be refused anyway."""
     if prevalidated:
         return None
@@ -478,7 +480,11 @@ async def _check_agent_off_loop(
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
-            if err:
+            if err and conversation_key:
+                from kiro_crew.session_work_dir import conversation_run_dir
+
+                resolved = conversation_run_dir(cwd, conversation_key)
+            if not resolved:
                 return None
             effective = resolved
         checked = named or _inherited_member_agent(selection_kind, template_id, effective)
@@ -655,6 +661,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             app=str(kwargs.get("app") or ""),
             execution_context=kwargs.get("_execution_context"),
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
+            conversation_key=str(kwargs.get("conversation_key") or ""),
         )
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the

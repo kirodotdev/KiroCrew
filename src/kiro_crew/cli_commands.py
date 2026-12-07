@@ -70,7 +70,6 @@ from kiro_crew.apps.plugin_import import (
     read_manifest_name,
 )
 from kiro_crew.apps.scaffold import scaffold_app
-from kiro_crew.cli_server import _marker_port, resolve_client_port
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -155,7 +154,7 @@ from kiro_crew.memory_stores import (
     retire_unpublished_allocation,
 )
 from kiro_crew.platform import redact_log_via_context
-from kiro_crew.port_resolution import resolve_client_port_ex
+from kiro_crew.port_resolution import _marker_port, resolve_client_port, resolve_client_port_ex
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
 from kiro_crew.secrets.migrate import (
     MigrationConflictError,
@@ -948,6 +947,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _print_file_only_app_result,
         _print_git_update_hint,
         _print_pointer_cleanup,
+        _refuse_sandboxed_app_cron_write,
         _refuse_session_approval_from_cli,
         _refuse_unsafe_app_name,
         _register_app_crons_to_scheduler,
@@ -962,6 +962,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.cli_commands_cron import (  # noqa: F401
         _CHANNEL_ID_HINT,
+        _CRON_LIST_ERROR_CHARS,
         _CRON_LIST_UNGROUPED,
         _cron,
         _cron_add,
@@ -970,6 +971,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_dispatch,
         _cron_folder_label,
         _cron_folder_ref,
+        _cron_list_cell,
+        _cron_list_clip,
+        _cron_list_health_note,
         _cron_model,
         _cron_preview,
         _cron_update_not_found,
@@ -1060,7 +1064,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _policy_fetch,
         _print_denied_command_summary,
         _print_policy_source,
+        _print_type_counts,
         _security,
+        _window_text,
         parse_time_selector,
     )
     from kiro_crew.cli_commands_usage import (  # noqa: F401

@@ -28,9 +28,7 @@ class _ReadyKiroPrerequisiteService(KiroPrerequisiteService):
 _READY_KIRO_PREREQUISITE = object.__new__(_ReadyKiroPrerequisiteService)
 
 
-# ---------------------------------------------------------------------------
 # Unit: _flatten_messages
-# ---------------------------------------------------------------------------
 
 
 class TestFlattenMessages:
@@ -210,9 +208,7 @@ class TestOpenAiCompatNeutralizesPromptFences:
         assert out == expected
 
 
-# ---------------------------------------------------------------------------
 # Unit: _make_id
-# ---------------------------------------------------------------------------
 
 
 class TestMakeId:
@@ -225,9 +221,7 @@ class TestMakeId:
         assert _make_id() != _make_id()
 
 
-# ---------------------------------------------------------------------------
 # Integration: api_completions
-# ---------------------------------------------------------------------------
 
 
 def _make_slot():
@@ -540,9 +534,7 @@ class TestAgentMapping:
         assert slot.agent == "oncall-triage"
 
 
-# ---------------------------------------------------------------------------
 # Integration: streaming mode
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -720,9 +712,7 @@ class TestStreamingResponse:
         assert slot.key not in state._slots
 
 
-# ---------------------------------------------------------------------------
 # Edge cases: blocking timeout and empty agent
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -767,9 +757,7 @@ class TestBlockingEdgeCases:
         assert "tool output" not in data["choices"][0]["message"]["content"]
 
 
-# ---------------------------------------------------------------------------
 # A turn that ends on its error row is a failed completion
-# ---------------------------------------------------------------------------
 
 _RUNTIME_ERROR_ROW = {
     "role": "error",
@@ -918,9 +906,7 @@ class TestTurnErrorRow:
             assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Coverage: remaining edge cases
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -1073,9 +1059,7 @@ class TestRemainingCoverage:
         assert slot.key in state._slots
 
 
-# ---------------------------------------------------------------------------
 # Rev 3 comment fixes: App-Kit, unsupported roles, multimodal, agent mismatch
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

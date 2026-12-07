@@ -29,4 +29,17 @@ describe('ChatInput model chip name', () => {
     expect(chip.getAttribute('title')).toContain(id)
     expect(chip.getAttribute('aria-label')).toContain(id)
   })
+
+  it('marks a model the agent set and says so on hover', () => {
+    renderWithProviders(<ChatInput {...defaultProps} modelName="claude-opus-4.8" modelIsAgentSet onModelClick={vi.fn()} />)
+    const chip = screen.getByTestId('composer-model-chip')
+    expect(chip.querySelector('bdi')).toHaveTextContent('claude-opus-4.8')
+    // The marker sits outside the truncating span, so a long id never hides it.
+    const mark = screen.getByTestId('composer-model-chip-agent')
+    expect(mark).toHaveTextContent('agent')
+    expect(mark.closest('.truncate')).toBeNull()
+    const sentence = 'This session runs on the model its agent sets (claude-opus-4.8), not on the Default Model.'
+    expect(chip.getAttribute('title')).toContain(sentence)
+    expect(chip.getAttribute('aria-label')).toContain(sentence)
+  })
 })

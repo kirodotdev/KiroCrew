@@ -123,10 +123,12 @@ export function useEnvironmentStartLabel(
     ...SLOT_ENVIRONMENT_RETRY,
     refetchInterval: (query) => (running && query.state.data?.profile ? START_POLL_MS : false),
   })
-  // The cached record predates the turn: read at once when a turn starts.
+  // The cached record predates the turn: read at once when a turn starts. A read
+  // already in flight answers it (enabling this query starts one for a stale
+  // record), so join that read: cancelling it would send the same request again.
   const wasRunning = useRef(false)
   useEffect(() => {
-    if (running && !wasRunning.current && slot) void refetch()
+    if (running && !wasRunning.current && slot) void refetch({ cancelRefetch: false })
     wasRunning.current = running
   }, [running, slot, refetch])
   // When this turn began, for the gap before the first reported stage.

@@ -26,6 +26,7 @@ import kiro_crew.env as env_mod
 from kiro_crew.env import augmented_path, emit_env, mcp_runtime_path, mcp_search_path
 from kiro_crew.mcp_gateway import gatewayd as gatewayd_mod
 from kiro_crew.mcp_gateway import manager as manager_mod
+from kiro_crew.mcp_gateway import rewriter_env
 from kiro_crew.mcp_gateway.backend import Backend
 from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
@@ -54,6 +55,9 @@ def _captured_daemon_env(monkeypatch, tmp_path: Path, inherited_path: str) -> di
 
     monkeypatch.setenv("PATH", inherited_path)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
+    # No agent.env: reading it from disk would load the real config, which
+    # publishes its own PATH dirs over the ones these tests published.
+    monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: {})
 
     manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")

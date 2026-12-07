@@ -852,6 +852,19 @@ def _memory_dream(args: argparse.Namespace) -> None:
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
         if p.get("kind") == memory_dream.KIND_MISLABELED:
             print("    would relabel: source user_explicit -> consolidation, applies on_topic")
+        if p.get("kind") in memory_dream.CLUSTER_KINDS:
+            print(
+                f"    {p.get('size')} rows, mean cosine {p.get('cohesion')}, "
+                f"checked by {p.get('checked')}"
+            )
+            if p.get("kind") == memory_dream.KIND_SKILLIFY:
+                print("    would become a script or skill, then the rows retire")
+            if p.get("owner_approval"):
+                owner = ", ".join(str(k) for k in p["owner_approval"])
+                print(f"    needs owner approval: {safe_terminal_line(owner)}")
+            if p.get("keeps_clause"):
+                kept = ", ".join(str(k) for k in p["keeps_clause"])
+                print(f"    keeps its NOT-clause, not changed: {safe_terminal_line(kept)}")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]
@@ -954,6 +967,20 @@ def _memory_verb(args: argparse.Namespace) -> None:
     if action == "show":
         _memory_show(args)
         return
+    # The markdown layer is the DEFAULT store's only (see `_markdown_memory_store`),
+    # so a named store's search reads its own rows and never the default's history.
+    # Only an omitted `--store` or the exact default name reaches that history: an
+    # empty or padded name is not normalised here, so admission still refuses it.
+    if action == "search" and getattr(args, "store", None) not in (None, DEFAULT_MEMORY_STORE):
+        if getattr(args, "layer", "all") == "history":
+            print(
+                f"Error: memory store {args.store!r} has no history layer; the markdown "
+                "history belongs to the default store. Re-run with --layer vector, or "
+                "without --store.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args.layer = "vector"
     # "search --layer history" reads only the markdown FTS index, so don't open
     # (or create) the vector store for it — same reason as "show" above.
     if action == "search" and getattr(args, "layer", "all") == "history":
@@ -999,8 +1026,8 @@ def _memory_verb(args: argparse.Namespace) -> None:
         _memory_shadow(args)
         return
     cfg = KiroCrewConfig.load()
-    # Only `export` and `import` name a store here; every other verb resolves the
-    # DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
+    # `export`, `import`, `list`, `search` and `stats` name a store here; every other
+    # verb resolves the DEFAULT store, the same `config_dir()/MEMORY_DB_FILE` `VectorMemoryStore()`
     # derives for itself.
     #
     # Defaulted only when the flag is ABSENT: an `or` would swallow `--store ''`
@@ -1016,7 +1043,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     #
     # `memory_store_namespace_lock` is ordered BEFORE the store's own file locks, so
     # holding it around the open cannot invert. Taken for every verb that names a
-    # store here (`import`, `export --store`): an `import` into a NAMED store removes
+    # store here (`import`, a read's `--store`): an `import` into a NAMED store removes
     # the empty database it created, and a read that checked the file in between and
     # opened it after would recreate it, so the read's check and open are one hold
     # too. A read ends it once `init()` returns: an import that starts later finds a

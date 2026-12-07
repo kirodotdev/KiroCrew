@@ -1,5 +1,6 @@
 import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 
+import type { ChatMessage } from '../../types'
 import type { DisplayItem } from './types'
 import { leadMessage, rowOfMessage } from '../../chat-core/transcript/rowKeys'
 import { useStableMessageKey } from '../../chat-core/transcript/useStableMessageKey'
@@ -11,8 +12,10 @@ import {
   computeLiveCardH,
   computePinnedCardMaxH,
   computePinPush,
+  PROMPT_ABOVE_IDX,
   findNextPromptIdx,
   findPinnedPromptIdx,
+  isPromptMessage,
   jumpAnchorIdx,
   nextPinnedPromptState,
   pinHandoffY,
@@ -138,6 +141,11 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   const pinFoldRef = useRef<HTMLDivElement | null>(null)
   const pinCardRef = useRef<HTMLDivElement | null>(null)
   const pinEnabledRef = useRef(true)
+  // The newest prompt ABOVE the rows the list holds: the slot-detail read's
+  // `prompt_above` (api/promptAbove), kept current by a host that pages its
+  // transcript. When no loaded prompt precedes the hand-off it is the answer,
+  // pinned at PROMPT_ABOVE_IDX, so a long session's banner needs no older page.
+  const promptAboveRef = useRef<ChatMessage | null>(null)
   const [pinned, setPinnedState] = useState<PinnedPromptState | null>(null)
   // Every writer goes through this setter, so the ref holds the newest value
   // React will commit. The recompute runs on every scroll and list change and
@@ -180,7 +188,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   }, [scrollerRef])
   // Recompute which prompt is pinned, and how far the incoming prompt has
   // pushed it out, from the current scroll position.
-  const updatePinnedPrompt = useCallback(() => {
+  const recomputePinned = useCallback(() => {
     const el = scrollerRef.current
     if (!el) return
     // A side panel sliding, or the transcript settling its place after it
@@ -271,8 +279,17 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     }
 
     if (!pinEnabledRef.current || handoffIdx < 0) { setPinned(null); return }
-    const pinIdx = findPinnedPromptIdx(list, handoffIdx)
-    const pinItem = pinIdx >= 0 ? list[pinIdx] : undefined
+    let pinIdx = findPinnedPromptIdx(list, handoffIdx)
+    let pinItem = pinIdx >= 0 ? list[pinIdx] : undefined
+    // Every row above the hand-off is loaded and none is a prompt: the one the
+    // reader last typed is older than the list. It has no row, so it takes the
+    // path of a prompt whose row is unmounted (no stand-in, no fold), and the
+    // first loaded prompt still pushes it out.
+    const above = promptAboveRef.current
+    if (pinIdx < 0 && above && isPromptMessage(above)) {
+      pinIdx = PROMPT_ABOVE_IDX
+      pinItem = { kind: 'single', msg: above, idx: PROMPT_ABOVE_IDX }
+    }
     if (!pinItem || pinItem.kind !== 'single') { setPinned(null); return }
     // The measured collapsed height belongs to the card it was measured on, and
     // collapsed heights differ between prompts (an image-only card is two lines
@@ -424,11 +441,18 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     // strip's OWN rect, so whatever a host renders there is measured rather than
     // assumed. A row without a strip falls back to the fold itself. The strip is
     // a direct child of the user root (UserMessage renders it beside the
-    // bubble), never something found inside the bubble — see `userRoot`.
+    // bubble), never something found inside the bubble — see `userRoot`. The
+    // row's pinned mark (`data-message-pinned-mark`, the same kind of direct
+    // child) sits between the bubble and the strip, so it goes under the card
+    // first; it is measured too, so it never stays visible under the card.
     const strip = userRoot
       ? Array.from(userRoot.children).find(c => c.hasAttribute('data-message-actions')) ?? null
       : null
     const stripBottom = strip ? strip.getBoundingClientRect().bottom : null
+    const mark = userRoot
+      ? Array.from(userRoot.children).find(c => c.hasAttribute('data-message-pinned-mark')) ?? null
+      : null
+    const markBottom = mark ? mark.getBoundingClientRect().bottom : null
     // Against the card's LIVE bottom — the one read of the live card this
     // geometry makes. The resting-height rule below exists because the card's
     // size must not feed the geometry that SETS the card's size; this flag only
@@ -453,6 +477,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     const stripUncovered = stripBottom != null
       ? stripBottom > cardBottom + 0.5
       : liveH != null
+    const markCovered = markBottom != null && markBottom <= cardBottom + 0.5
     // The SETTLED resting height, never the live card rect.
     //
     // The card grows past its resting size in two states — the hover peek
@@ -500,8 +525,38 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       liveH,
       maxH,
       stripUncovered,
+      markCovered,
     }))
   }, [requiresMountedHandoff, scrollerRef, setPinned])
+  // How far the title row and the pinned card reach down over the scroller,
+  // written on it as `--mc-transcript-top-inset`: the line a code block's
+  // sticky header stops at (CodeBlock). The card's part is its displayed
+  // height (byline included, so an expanded or peeked card counts in full),
+  // floored by the collapsed `bannerH` before the card has laid out, plus the
+  // band's padding: the opaque mask's bottom. A card the next prompt is pushing
+  // up takes its push off, as PinnedPrompt takes it off the mask, so the line
+  // rises with the card instead of leaving the block above showing under it.
+  // Published after every recompute, including the card's ResizeObserver ones,
+  // so a scroller that mounts, a fold that moves or a card that expands is
+  // picked up on the next one, and written only when the value changes: every
+  // row inherits the property, so a write restyles all of them. A card that is
+  // folding paints over a stuck header for those frames, as it does over any row.
+  const publishTopInset = useCallback(() => {
+    const el = scrollerRef.current
+    const foldTop = pinFoldRef.current?.getBoundingClientRect().top
+    if (!el || foldTop == null) return
+    const bannerH = pinnedRef.current?.bannerH
+    const push = pinnedRef.current?.push ?? 0
+    const cardH = bannerH == null ? null : Math.max(pinCardRef.current?.getBoundingClientRect().height ?? 0, bannerH)
+    const fold = foldTop - el.getBoundingClientRect().top
+    const inset = cardH == null ? fold : fold + pinPushTravel(cardH) + ROW_PAD_Y - push
+    const value = `${Math.max(0, Math.round(inset))}px`
+    if (el.style.getPropertyValue('--mc-transcript-top-inset') !== value) el.style.setProperty('--mc-transcript-top-inset', value)
+  }, [scrollerRef])
+  const updatePinnedPrompt = useCallback(() => {
+    recomputePinned()
+    publishTopInset()
+  }, [recomputePinned, publishTopInset])
   const updatePinnedPromptRef = useRef(updatePinnedPrompt)
   updatePinnedPromptRef.current = updatePinnedPrompt
   // The card grows at rest with no scroll to run the recompute — the hover peek
@@ -655,6 +710,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
     pinFoldRef,
     pinCardRef,
     pinEnabledRef,
+    promptAboveRef,
     pinned,
     setPinned,
     pinExpanded,

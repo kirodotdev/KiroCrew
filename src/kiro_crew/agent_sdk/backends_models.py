@@ -290,7 +290,7 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # travels as ``session/set_config_option``, and this set says who decides there is
 # a level to send. A harness in the first and not the second is asked
 # ``model_supports_effort``, which is a NAME test -- it answers True for the
-# Claude and GPT families and False for everything it does not recognise, so on a
+# Claude, GPT and Ergo families and False for everything it does not recognise, so on a
 # harness serving the operator's own model ids it answers False for every ordinary
 # session and the effort control never appears.
 #
@@ -599,9 +599,10 @@ ACP_BACKENDS_CONFIG_MODEL_SELECT_IS_CANONICAL = frozenset({ACP_BACKEND_ANTIGRAVI
 # opencode is NOT a member, and the reason is not that nothing is supplied to it:
 # this set drives the RE-SEED on ``set_model``, because claude's
 # ``settings.local.json`` pins the model. What opencode is handed is inline config in
-# its own environment carrying ``permission`` alone, and its model travels as a
-# config option, so a claim that switches model leaves nothing stale to re-seed --
-# and there is no file of Crew's in the work dir at all.
+# its own environment carrying ``permission`` (plus, on a conductor's or a Bot's own
+# chat and a sub-agent, an ``mcp`` switch-off of opencode's own servers) and never a
+# model: its model travels as a config option, so a claim that switches model leaves
+# nothing stale to re-seed -- and there is no file of Crew's in the work dir at all.
 #
 # deepseek is NOT a member, and for it the answer is simpler than for either
 # harness above: Crew writes no file for it at all. What it supplies to the child is

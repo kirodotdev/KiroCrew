@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from kiro_crew.apps import host_data_grants
 from kiro_crew.apps.manager import _read_installed, get_app_manifest, is_app_enabled
 from kiro_crew.apps.manifest import AppManifest
 
@@ -396,6 +397,24 @@ _DESKTOP_CAPABILITY_WORDS = {
 
 #: How the install summary words each ``permissions.browser`` verb. An install
 #: approves none of them: the owner approves each on the app's page.
+#: ``permissions.hostData`` entry -> what the install summary says the gateway does.
+_HOST_DATA_WORDS: dict[str, str] = {
+    host_data_grants.AWS_PROFILES_READ: (
+        "reads your registered AWS profiles (names, regions and account ids, never keys)"
+        " and the profile names in your AWS config files"
+    ),
+    host_data_grants.AWS_PROFILES_EDIT: "adds and removes registered AWS profiles (not ~/.aws)",
+    host_data_grants.ARTIFACTS_READ: (
+        "reads every artifact in your library, not just its own (read-only)"
+    ),
+    host_data_grants.EXPORT_SNAPSHOT: "copies a redacted snapshot of your data into its folder",
+    host_data_grants.EXPORT_SESSIONS: (
+        "copies your chat sessions, and kiro-cli's session files on request, redacted,"
+        " into its folder"
+    ),
+    host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
+}
+
 _BROWSER_VERB_WORDS = {
     "view": "see the page you and the Bot are browsing",
     "read": "read that page",
@@ -427,6 +446,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Chat:      runs its own chat sessions, listed under the app")
     if perms.hiddenSessions:
         lines.append("  Chat list: keeps its own chats out of your session list")
+    if perms.sandboxedChildren:
+        lines.append(
+            "  Programs:  runs long-lived programs of its own, sandboxed and resource-limited"
+        )
     if perms.chatLaunch is not None:
         launch = perms.chatLaunch
         where = f" in the {launch.folder!r} folder" if launch.folder else ""
@@ -453,6 +476,37 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
         lines.append("             commands or settings, and may start one you turned on to")
         lines.append("             list its tools")
+    if perms.githubCli:
+        lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
+        lines.append("             the app gets their redacted output, never your token:")
+        lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.awsCli:
+        lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
+        lines.append("             that costs money runs only after you confirm that service")
+        lines.append("             for the AWS account:")
+        lines.extend(f"               aws {entry}" for entry in perms.awsCli)
+    if perms.workflows:
+        lines.append("  Workflows: runs these workflows it ships, as itself, under your approval")
+        lines.append("             rules and its own limits; their agents get none of the")
+        lines.append("             gateway's own tools:")
+        lines.extend(f"             {workflow}" for workflow in perms.workflows)
+    if perms.members:
+        lines.append("  Bots:      adds bots of its own to your crew, gives them work and removes")
+        lines.append("             them again; never changes or removes a bot you made or")
+        lines.append("             another app's")
+    if perms.unattended:
+        lines.append("  Unattended: runs its own agents with nobody watching; a tool call runs")
+        lines.append("             only when the task allows that tool, every file it touches")
+        lines.append("             is in the app's own folder and your policy allows it; any")
+        lines.append("             other call is refused, never asked")
+    if perms.slack:
+        lines.append("  Slack:     posts and edits its own messages in the Slack channels you set")
+        lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
+        lines.append("             a thread it started; never another message or channel")
+    host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
+    if host_data:
+        lines.append("  Your data: the gateway, for it:")
+        lines.extend(f"             {words}" for words in host_data)
 
     if not lines:
         return "  No special permissions required"

@@ -1277,7 +1277,11 @@ class TestOptionsChoicesAreRedacted:
     def test_ordinary_choices_are_unchanged(self) -> None:
         """Redaction must be identity for text that holds no secret."""
         blocks = build_options_blocks(["Merge it now", "Show me the diff"])
-        labels = [el["text"]["text"] for el in blocks[0]["elements"] if el["type"] == "button"]
+        labels = [
+            el["text"]["text"]
+            for el in blocks[0]["elements"]
+            if el["action_id"].startswith(slack_format.OPTIONS_ACTION_PREFIX)
+        ]
         assert labels == ["Merge it now", "Show me the diff"]
 
 

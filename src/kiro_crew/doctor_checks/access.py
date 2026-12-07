@@ -168,7 +168,8 @@ def _doctor_name_grant_platform_scope() -> None:
             "This is the platform's scope, not your configuration. Windows could "
             "not report where the user's Documents folder is, so this check cannot "
             "tell whether a PowerShell profile runs before each command and "
-            "declines every name grant. Hooks that auto-approve on macOS and "
+            "declines every name grant, except in chats whose agent shell is known "
+            "to start without loading a profile. Hooks that auto-approve on macOS and "
             "Linux go to the approval card instead."
         )
         return
@@ -181,7 +182,11 @@ def _doctor_name_grant_platform_scope() -> None:
         # which one it is; a generic sentence there beats naming the wrong file.
         profiles: tuple[str, ...] = ()
         if cli_doctor.platform_compat.IS_WINDOWS and refusal.code == name_grant.AMBIGUOUS_ENV:
-            remedy = "remove or rename the profile to restore them."
+            remedy = (
+                "chats whose agent shell is known to start without loading a profile "
+                "are not refused for it; elsewhere, remove or rename the profile to "
+                "restore them."
+            )
             # The detail names the profile to remove, and a Documents folder can hold
             # a space (OneDrive's "OneDrive - <Org>"), so its path prints whole.
             profiles = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()

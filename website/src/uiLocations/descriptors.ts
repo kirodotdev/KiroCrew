@@ -141,8 +141,8 @@ export const SEARCH_TERMS: Record<string, UiSearchTerms> = {
     'zh-CN': ['账户余额', '额度', '我的账户', '用量'],
   },
   // What people ask when their bots' sessions are missing from the Sessions
-  // sidebar; the label alone ("Show all bots in my Sessions") matches none of it.
-  'setting:chat.show-all-bots-in-my-sessions': {
+  // sidebar; the label alone ("Show every bot's sessions in Sessions") matches none of it.
+  'setting:chat.show-every-bot-s-sessions-in-sessions': {
     'zh-CN': ['在会话列表显示 bot 的会话', 'bot 的会话不显示', '侧边栏看不到 bot 的会话', '机器人的会话不显示', '隐藏 bot 的会话'],
   },
   // The split-view button in the chat header shows only while this is on, so a

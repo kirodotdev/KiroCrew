@@ -53,13 +53,18 @@ def load_private_copy(module_name: str, copy_name: str, patcher: _ItemSetter) ->
     package (``--cov=kiro_crew``) judges a module by its ``__name__``: a copy named
     outside the package goes unmeasured on any worker that had not traced the file
     already, and the branch only the copy runs reads as uncovered.
+
+    A package's own ``__init__`` is copied into the package itself
+    (``kiro_crew.<copy_name>`` for ``kiro_crew``), so its relative imports still
+    resolve against that package.
     """
     if "." in copy_name:
         raise ValueError(f"copy_name is one name inside the package, not {copy_name!r}")
     found = importlib.util.find_spec(module_name)
     if found is None or found.origin is None:
         raise ModuleNotFoundError(f"no source file for {module_name}")
-    package = module_name.rpartition(".")[0]
+    is_package = found.submodule_search_locations is not None
+    package = module_name if is_package else module_name.rpartition(".")[0]
     private_name = f"{package}.{copy_name}" if package else copy_name
     spec = importlib.util.spec_from_file_location(private_name, found.origin)
     if spec is None or spec.loader is None:

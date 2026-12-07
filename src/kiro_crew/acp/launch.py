@@ -72,6 +72,7 @@ from kiro_crew.sandbox import (
     RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
     RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
     kiro_internal_sandbox_enabled,
+    shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
 
@@ -667,6 +668,131 @@ async def _run_preflight_bounded(
         ) from None
 
 
+# ── The Windows harness mask ──
+
+
+def _windows_mask_argv(
+    backend: str,
+    argv: list[str],
+    mode: str,
+    hidden: tuple[str, ...],
+    expose: tuple[str, ...],
+    write: tuple[str, ...],
+    grant: tuple[str, ...],
+    project: str,
+) -> tuple[list[str], str | None] | None:
+    """The Windows-mask launcher argv for one child of *backend*, or ``None``.
+
+    ``None`` whenever the Windows harness mask is not what masks this harness here
+    (``tool_gate.windows_mask_state``): off Windows, an unlisted harness, or a host
+    where a sandbox backend applies the mask itself. Blocking.
+    """
+    from kiro_crew import sandbox_windows
+    from kiro_crew.agent_sdk import tool_gate
+
+    state = tool_gate.windows_mask_state(backend, mode)
+    if state is None:
+        return None
+    return sandbox_windows.mask_argv(
+        argv,
+        mode=mode,
+        hidden=tool_gate.windows_mask_hidden(hidden),
+        expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
+        state=state,
+        other_state=tool_gate.windows_mask_other_state(backend),
+        write=write,
+        grant=grant,
+        project=project,
+    )
+
+
+async def wrap_harness_child(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    backend: str,
+    argv: list[str],
+    *,
+    mode: str,
+    write: tuple[str, ...] = (),
+    grant: tuple[str, ...] = (),
+    project: str = "",
+    **options: Any,
+) -> tuple[list[str], str | None]:
+    """Wrap one child of a harness the Windows harness mask covers.
+
+    Called by that harness's own adapter for every child it starts: the session host
+    (:func:`wrap_harness_session`, its ``SpawnPlan.wrap_child``), and the version and
+    read-back children it starts before it. On native Windows the child is started
+    through the mask's launcher (``sandbox_windows.mask_argv``), with *write* and
+    *grant* naming the session's own folders and *project* the folder it works in.
+    Everywhere else this is exactly ``wrap(argv, mode=mode, **options)``.
+
+    One function decides, so an adapter cannot mask its session and leave the child
+    it starts first unmasked. A caller that hands over no hidden path does not reach
+    the plain wrap either: the launcher refuses a plan that hides nothing. No other
+    host's spawn comes through here.
+    """
+    hidden = tuple(options.get("extra_hidden_dirs", ()))
+    if platform_compat.IS_WINDOWS:
+
+        def prepare() -> tuple[list[str], dict[str, str], str | None]:
+            masked = _windows_mask_argv(
+                backend,
+                list(argv),
+                mode,
+                hidden,
+                tuple(options.get("extra_expose_files", ())),
+                write,
+                grant,
+                project,
+            )
+            return ([], {}, None) if masked is None else (masked[0], {}, masked[1])
+
+        # Shielded: the worker writes the plan, and a plan left behind by a cancelled
+        # start would keep its exposed files readable to every other masked harness.
+        masked_argv, _env, plan = await shielded_prepare_off_loop(prepare)
+        if plan is not None:
+            return masked_argv, plan
+    return await wrap(argv, mode=mode, **options)
+
+
+def wrap_harness_session(
+    backend: str,
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]],
+    argv: list[str],
+    *,
+    mode: str,
+    **options: Any,
+) -> Awaitable[tuple[list[str], str | None]]:
+    """The session child of *backend*, through :func:`wrap_harness_child`.
+
+    An adapter the Windows harness mask covers hands this over, bound to its backend,
+    as its ``SpawnPlan.wrap_child``. The folders the launcher labels are read off what
+    the launch tail hands every wrap: the session's own folder, and the scratch
+    windows made for this process.
+    """
+    project = str(options.get("project_folder") or "")
+    scratch = tuple(options.get("extra_private_dirs", ()))
+    return wrap_harness_child(
+        wrap,
+        backend,
+        argv,
+        mode=mode,
+        # A Low-integrity child writes only where a folder is labelled for it. The
+        # scratch windows are folders Kiro Crew made, which an elevated gateway
+        # creates for administrators only.
+        write=tuple(p for p in (project, *scratch) if p),
+        grant=scratch,
+        project=project,
+        **options,
+    )
+
+
+def _wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    return wrap(argv, **options)
+
+
 # ── A host's read-back child ──
 
 
@@ -1017,6 +1143,9 @@ class LaunchRequest:
     env_after_marker: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     env_after_scratch: Callable[[dict[str, str]], None] = field(default=_no_env_step)
     scope_argv: Callable[[list[str]], tuple[list[str], str]] = field(default=_unscoped)
+    #: How the child's argv reaches the sandbox wrap (``SpawnPlan.wrap_child``). The
+    #: default hands the wrap its arguments as they are.
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=_wrap_as_is)
     #: ``agent.env`` as the driver already read it for this spawn, or ``None`` to
     #: read it here. A driver whose harness verifies its config before the spawn
     #: passes the snapshot that verification used, so both see the same values.
@@ -1339,7 +1468,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
-    argv, host._sandbox_cleanup = await tools.wrap_argv_async(
+    argv, host._sandbox_cleanup = await request.wrap_child(
+        tools.wrap_argv_async,
         argv,
         mode=request.sandbox_mode,
         strip_python_env=True,

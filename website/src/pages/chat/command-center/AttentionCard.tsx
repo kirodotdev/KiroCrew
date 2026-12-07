@@ -12,6 +12,7 @@ import { memberThreadTitle } from '../../../lib/memberThreadTitle'
 import type { OpenMateSessionsState } from '../../../lib/crewMode'
 import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName } from '../../../utils/questionAnswers'
 import { sendTurn } from '../../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../../hooks/useTranscriptAnnouncement'
 import { slotBusySteer } from '../../../components/chat-input/busySend'
 import { useJevAutoSend } from '../useJevAutoSend'
 import { Btn } from '../../../components/ui'
@@ -224,6 +225,8 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           // A follow-up choice is a chip send, so it takes the composer's busy
           // decision for its slot (steer, queue or auto per the busy-send mode).
           const steer = q.followUp ? slotBusySteer(chatStore.getState(), item.slot, jevAutoConsented) : (q.native && busy ? true : undefined)
+          // Spoken at the send, as the composer's own send is.
+          announceSentIn(item.slot, message)
           const receipt = await sendTurn({ slot: item.slot, message, ...(steer ? { steer } : {}) })
           if (receipt.status !== 'dispatched' && receipt.status !== 'queued') {
             throw new Error(receipt.status === 'refused' ? receipt.reason || t('commandCenter.send_refused') : t('commandCenter.send_unknown'))

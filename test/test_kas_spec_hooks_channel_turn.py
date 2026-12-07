@@ -32,7 +32,14 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
 )
 from kiro_crew.agent_sdk import spec_hooks
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.hooks import (
@@ -266,6 +273,35 @@ async def test_a_spec_pre_tool_use_deny_refuses_a_granted_call(tmp_path, runs, s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["spec", "hooks-page", "hook-file"])
+async def test_a_native_sub_agents_call_is_refused_by_each_hook_the_turn_fires(
+    tmp_path, monkeypatch, runs, store, wire, source
+):
+    """A native sub-agent's request arrives on its parent's session, so the session
+    agent's spec guard, the Hooks page's and a ``~/.kiro/hooks`` file's each get the
+    sub-agent's own command, and an exit 2 from any of them refuses the call."""
+    import dataclasses
+
+    _write_spec(_SPEC_HOOKS if source == "spec" else {})
+    if source == "hooks-page":
+        store.create({"name": "store-guard", "event": HOOK_EVENT_PRE_TOOL_USE, "command": "deny"})
+    if source == "hook-file":
+        _write_user_hook_file(tmp_path, monkeypatch)
+    command = {"spec": "guard", "hooks-page": "deny", "hook-file": "file-guard"}[source]
+    runs.exits[command] = 2
+    events = _shell_call(finished=False)
+    events[1] = dataclasses.replace(events[1], native_child_call=True, requesting_subagent="kid")
+    provider = _Provider(events, tmp_path)
+
+    await _driver(provider).run("run touch")
+
+    gate = [e for e in runs.seen if e[0] == HOOK_EVENT_PRE_TOOL_USE and e[1] == command][-1]
+    assert gate[3]["tool_input"] == {"command": "touch /tmp/hooktest-ran"}
+    assert provider.approved == []
+    assert provider.rejected == ["r1"]
+
+
+@pytest.mark.asyncio
 async def test_an_allowed_call_runs_and_its_post_tool_use_meets_execute_bash(
     tmp_path, runs, store, wire
 ):
@@ -478,6 +514,39 @@ async def test_a_reused_session_gates_on_the_agent_it_runs_not_the_resolved_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "started", "projected", "guarded"),
+    [
+        (ACP_BACKEND_GOOSE, _AGENT, "", True),
+        (ACP_BACKEND_OPENCODE, _AGENT, "", True),
+        (ACP_BACKEND_STRANDS, _AGENT, "", True),
+        (ACP_BACKEND_GOOSE, "", "", False),
+        (ACP_BACKEND_KAS, "unguarded", _AGENT, True),
+    ],
+)
+async def test_a_channel_turn_gates_on_the_agent_its_session_was_started_with(
+    tmp_path, runs, store, wire, backend, started, projected, guarded
+):
+    """A harness that records no running agent: the reused session's own agent gates,
+    not the one the channel resolves now; with none on the session the resolved one
+    does, and a KAS batch's recorded agent still wins."""
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    agents = paths_mod.kiro_agents_dir()
+    (agents / "unguarded.json").write_text(
+        json.dumps({"name": "unguarded", "prompt": "p", "tools": ["*"]}), encoding="utf-8"
+    )
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=backend)
+    provider.kas_projected_agent = projected
+    # Where a real provider keeps it: on the client it wraps.
+    provider._client = SimpleNamespace(_agent=started)
+    await _driver(provider, hook_agent="unguarded").run("run touch")
+    assert runs.commands(spec=True) == ([(HOOK_EVENT_PRE_TOOL_USE, "guard")] if guarded else [])
+    assert provider.rejected == (["r1"] if guarded else [])
+    assert provider.approved == ([] if guarded else ["r1"])
+
+
+@pytest.mark.asyncio
 async def test_a_new_session_runs_agent_spawn_once_into_the_hook_context(
     tmp_path, runs, store, wire
 ):
@@ -606,20 +675,22 @@ _SECRET = github_classic(seed=44)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held_cut", [False, True], ids=["whole", "cut-by-the-acp-hold"])
+@pytest.mark.parametrize("held", [False, True], ids=["whole", "held-past-the-acp-hold"])
 async def test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output(
-    tmp_path, monkeypatch, runs, store, wire, held_cut
+    tmp_path, monkeypatch, runs, store, wire, held
 ):
     """kiro-cli hands the hooks it runs the whole result, so Crew does too for the
     ones it runs in kiro-cli's place: the spec's own and the ``~/.kiro/hooks``
     file's. The Hooks page's keep the 2,000 cut. A result the ACP layer held only
-    part of says so."""
+    part of reaches them from its longer copy, which says when it was cut."""
     _write_spec(_SPEC_HOOKS)
     _write_user_hook_file(tmp_path, monkeypatch)
     store.create({"name": "page", "event": HOOK_EVENT_POST_TOOL_USE, "command": "page-post"})
     output = ("x" * 3000 + f" token={_SECRET} ").ljust(5000, "y")
     events = _shell_call(finished=True)
-    events[2].tool_output, events[2].tool_output_cut = output, held_cut
+    events[2].tool_output = output[:2500] if held else output
+    if held:
+        events[2].hook_tool_output, events[2].hook_tool_output_cut = output, True
     await _driver(_Provider(events, tmp_path)).run("run touch")
     seen = {c: ev["tool_response"] for e, c, _s, ev in runs.seen if e == HOOK_EVENT_POST_TOOL_USE}
     whole = seen["post"]["output"]
@@ -627,13 +698,13 @@ async def test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output(
     for command in ("post", "file-post"):
         assert seen[command] == {
             "output": whole,
-            "truncated": held_cut,
+            "truncated": held,
             "output_length": len(whole),
         }
     assert seen["page-post"] == {
         "output": whole[:2000],
         "truncated": True,
-        "output_length": len(whole),
+        "output_length": 2500 if held else len(whole),
     }
 
 

@@ -325,6 +325,12 @@ def _audit_surface_items() -> list[PostureItem]:
     ]
 
 
+# Untrue while the signing key is too short to sign with; see ``_live_summary``.
+_AUDIT_CHAIN_CLAIM = (
+    "Append-only, HMAC-chained security event log; the chain is verifiable for tampering."
+)
+
+
 def _token_auth_items() -> list[PostureItem]:
     # circular import: token_auth lives under kiro_crew.dashboard, whose package
     # __init__ imports the server (which imports this module via handlers.core).
@@ -501,8 +507,7 @@ _CONTROLS: tuple[PostureControl, ...] = (
         label="SEL audit logging",
         unit="session-key surfaces",
         summary=(
-            "Append-only, HMAC-chained security event log; the chain is verifiable "
-            "for tampering. Redaction is applied on the forward path, and on-disk "
+            f"{_AUDIT_CHAIN_CLAIM} Redaction is applied on the forward path, and on-disk "
             "records are redacted by each caller before `log`. Listed below are the "
             "surfaces SEL infers from a session key; a call site may also stamp a "
             "more specific source of its own, so this is a floor, not a total."
@@ -521,17 +526,27 @@ _CONTROLS: tuple[PostureControl, ...] = (
 )
 
 
+def _live_summary(control: PostureControl) -> str:
+    """``control.summary``, with the audit row's chain claim replaced by the repair line
+    :func:`sel.sel_key_problem` gives while the signing key is too short to sign with."""
+    if control.key != "audit_surfaces":
+        return control.summary
+    problem = _sel_mod.sel_key_problem(_sel_mod.sel())
+    return control.summary.replace(_AUDIT_CHAIN_CLAIM, problem) if problem else control.summary
+
+
 def _control_payload(control: PostureControl) -> dict:
     """Serialize one control, degrading to a count-less entry on failure.
 
-    A control whose ``items_fn`` raises must not take down the whole posture
-    response — the panel should show the rest of the posture and mark this one
+    A control whose ``items_fn`` (or live summary) raises must not take down the whole
+    posture response — the panel should show the rest of the posture and mark this one
     unavailable, since this endpoint is purely informational.
     """
     try:
         items = control.items_fn()
+        summary = _live_summary(control)
     except Exception:
-        logger.warning("Security posture: items unavailable for %r", control.key, exc_info=True)
+        logger.warning("Security posture: %r unavailable", control.key, exc_info=True)
         return {
             "key": control.key,
             "label": control.label,
@@ -546,7 +561,7 @@ def _control_payload(control: PostureControl) -> dict:
         "key": control.key,
         "label": control.label,
         "unit": control.unit,
-        "summary": control.summary,
+        "summary": summary,
         "source": control.source,
         "count": len(items),
         "items": [{"label": i.label, "detail": i.detail} for i in items],
@@ -565,7 +580,26 @@ def build_posture_snapshot() -> dict:
     return {
         "controls": controls,
         "counts": {c["key"]: c["count"] for c in controls},
+        "sandbox": _sandbox_payload(),
     }
+
+
+def _sandbox_payload() -> dict | None:
+    """What the process sandbox does to a new session, or ``None`` when it cannot be read.
+
+    ``sandbox.applied_sandbox_state`` is the spawn path's own verdict, asked at the
+    tier a session starts at (``agent.sandbox``), so the panel states what a session
+    gets and derives nothing itself. ``None`` on a failure, for
+    the reason ``_control_payload`` degrades: one unreadable row must not take the
+    panel down, and the row then says it is unavailable instead of naming a state.
+    """
+    try:
+        from kiro_crew import sandbox
+
+        return sandbox.applied_sandbox_state(sandbox.configured_sandbox_mode())
+    except Exception:
+        logger.warning("Security posture: sandbox state unavailable", exc_info=True)
+        return None
 
 
 def posture_counts() -> dict[str, int | None]:

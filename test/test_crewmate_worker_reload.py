@@ -239,7 +239,9 @@ def test_the_capabilities_route_schedules_the_reload(monkeypatch):
 
     async def go():
         app = web.Application()
-        app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, sessions=None)
+        app["state"] = SimpleNamespace(
+            push_refresh=lambda *_a: None, sessions=None, _agent_folder_signatures={}
+        )
         app[route._SERVICE] = _Service()
         app.router.add_put("/api/agents/{name}/capabilities", route.api_member_capabilities)
         async with TestClient(TestServer(app)) as client:

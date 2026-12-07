@@ -77,15 +77,18 @@ MCP_NOT_CONNECTED = "MCP tool call failed: Not connected"
 # one. The word "credential" alone does not qualify: a start failure that merely
 # mentions one ("loaded credentials from profile default", then a crash) is not
 # cured by a later credential, so it counts only next to wording that says the
-# credential is absent or bad. A refused or expired login is not spelled here:
-# it is the shared auth vocabulary, ``transport_errors.is_auth_failure_output``.
+# credential is absent or bad. A hyphen right after the word makes it part of a
+# program or file name (a credential helper such as ``git-credential-manager``),
+# and a missing program is a start failure a later credential cannot cure. A
+# refused or expired login is not spelled here: it is the shared auth
+# vocabulary, ``transport_errors.is_auth_failure_output``.
 _CREDENTIAL_ABSENT = re.compile(
     r"\b(?:"
     r"(?:no|missing|invalid|expired|bad|partial)\s+(?:[\w-]+\s+){0,2}credentials?"
     r"|(?:unable|failed|could\s+not|cannot|can't)\s+(?:to\s+)?"
     r"(?:locate|load|find|resolve|obtain|get|refresh|retrieve)\s+"
     r"(?:[\w-]+\s+){0,2}credentials?"
-    r"|credentials?\b[^\n]{0,40}?\b(?:not\s+(?:found|available|provided|set)"
+    r"|credentials?\b(?!-)[^\n]{0,40}?\b(?:not\s+(?:found|available|provided|set)"
     r"|missing|expired|invalid|rejected|unavailable|required)"
     r"|(?:security|session)\s+token\b[^.\n]{0,60}?\bexpired"
     r"|nocredentials\w*"

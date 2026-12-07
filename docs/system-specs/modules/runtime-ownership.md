@@ -193,9 +193,13 @@ A **chat-shared** runtime is the other way round: each of its chat sessions hold
 its own lease, so `outstanding_leases` reads the number of chats resident on it,
 and a sub-agent mid-turn on that process adds a tenancy on top. Both are holders
 the gate refuses a kill for, which is why the reset path's "is this process still
-in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`, asked only
-for a shared chat session) reads both tables, and why the RSS watchdog scales its
-ceiling by the leases on a pid (`session_cleanup_spare.rss_limit_for`).
+in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`) reads both
+tables for a shared chat session, and why the RSS watchdog scales its ceiling by the
+leases on a pid (`session_cleanup_spare.rss_limit_for`). A reset of any other chat
+asks the same question of the tenancy table alone: a session-sharing sub-agent
+bound to or mid-turn on that chat's process keeps it, and its children, alive past the reset's
+survivor force-kill, and the debt the reset records hands the process back when
+that sub-agent's last tenancy is released.
 
 ### Shared chats never wait for each other
 
@@ -453,6 +457,36 @@ the commit is refused with `RuntimeTeardownCommitted` rather than granted. The
 barrier is dropped on every exit from the signal path, including a raise — a pid
 left committed is one no tenant can claim for the life of the gateway.
 
+### Kill paths outside the runtime gate
+
+**A tree with one owner holds a claim the kernel releases.** A process tree outside the
+lease model whose whole lifetime belongs to the process that started it is owned through
+a descriptor or handle only that owner holds, so the owner's exit, SIGKILL included,
+releases the claim in the kernel and ends the tree; and every member that is signalled
+is pinned by a pidfd before its membership is re-read, never named by number. A host
+where a member cannot be pinned refuses the tree rather than start one it could only
+stop by pid. That is how "no orphan outlives its owner" is enforced there; the helper is
+[platform-compat](../common/platform-compat.md)'s row for such a tree.
+
+An app's long-lived sandboxed child (App Kit seam level 29,
+[app-kit-platform](app-kit-platform.md) section 40, "Sandboxed child") is not an
+agent runtime, so no lease or tenancy covers it and `authorize_runtime_kill` is not
+asked, as for the host memory guard's tool trees. It follows the same shape with one
+holder: the handle that started it owns it, the claim is a descriptor or a handle only
+that owner holds, and the claim's end is the kernel's. On POSIX the child's
+process-group supervisor holds the read end of a control pipe whose write end only the
+handle has; the handle closing it, or its process exiting, makes the supervisor end its
+own group, each member pinned by a pidfd (`_process_group_supervisor._wait_under_control`).
+On Windows the child is in a `KILL_ON_JOB_CLOSE` Job whose only handle the handle holds
+(`platform_compat.open_kill_on_close_job`). Neither side ever signals by pid, and the
+handle exposes none. A host where the supervisor cannot pin a member refuses the child
+rather than start one it could only stop by number. The in-process registry
+(`apps/sandboxed_child_host.py`) is for every teardown that unloads the app's code
+(`hooks_integration.on_app_disable`: the dashboard's, uninstall's and the hook reconciler's)
+and the gateway's shutdown, which stop the children with their grace; a start that races a stop is
+refused through the app's stop fence, read before the grant and again as it registers;
+it is not what keeps them from outliving their owner.
+
 ## A death is a process event
 
 `runtime_death.announce` is called ONCE, where the death is detected, and records
@@ -489,7 +523,12 @@ it.
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
 per-session streak it is exempt from. A substitute ceiling must share the key and
-the clearing point of the counter it replaces, or it never trips. Its contract:
+the clearing point of the counter it replaces, or it never trips. A cron agent
+run splits that clearing point: the job's streak clears at the gate verdict of a
+clean run the engine did not stop early, before the result is delivered, and the
+job's own counter (`consecutive_failures`) clears only after the delivery returns
+([learn-cron-dashboard](learn-cron-dashboard.md#auto-pause-applies-to-agent-message-crons-too)).
+Its contract:
 
 - **Charge sites.** The typed recovery handlers (dashboard chat, task executor,
   cron, the Slack sub-agent path) and, for channel dispatchers that catch a failed
@@ -863,6 +902,12 @@ runtime root from outside and the registry must forget it and the lease holder m
 recover.
 
 ## Known gaps
+
+- **Some of a Windows tree whose root exited is kept, not ended.** The next gateway ends
+  the descendants an `AcpRuntime` recorded, by exact identity, but not an `AcpClient` tree,
+  a descendant created after the last recorded pass, a token-less row, or a process the
+  recorder's walk never reached: the sweeps end none of those ([session](session.md),
+  "Reclaim identity").
 
 - **A session token binds only where the tables can speak.** `X-Session-Token` is
   a bearer: a same-uid process that can read `/proc/<pid>/environ` can present a

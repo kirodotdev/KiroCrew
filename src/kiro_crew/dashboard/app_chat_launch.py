@@ -20,7 +20,10 @@ reads anything else:
   the declared folder;
 - the key holds no app-owned or non-chat slot, no other live slot has the key or its
   transcript up to letter case, and its saved transcript records no owning app and no
-  other app's launch.
+  other app's launch;
+- a ``resume`` rides only with ``embed_app`` (the scoped client's create; anywhere else it
+  is an undeclared option), names the record ``ctx.chat_launch.prepare`` checked, and starts
+  a key that holds nothing; the create alone applies it (``app_chat_launch_resume``).
 
 What passes is the ordinary create, unchanged: the chat is the person's, with the
 person's approval rules. A refusal is one uniform 403 whatever the reason; the
@@ -30,6 +33,7 @@ reason goes to the security-event log under the app's name.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -46,6 +50,8 @@ _OPERATION = "chat_launch"
 _LAUNCH_FIELDS = frozenset(
     {"name", "agent", "memory_mode", "title", "folder_id", APP_LAUNCH_FIELD, "embed_app"}
 )
+#: The field a launch carrying ``embed_app`` may add: the record the chat starts from.
+_RESUME_FIELD = "resume"
 
 
 def _refused(app: str, resource: str, reason: str) -> web.Response:
@@ -77,15 +83,25 @@ def _live_slot_reason(state: Any, key: str) -> str:
     return live_case_alias_reason(state, key, _history_key_for(key))
 
 
-def live_slot_refusal(body: dict[str, Any], state: Any, key: str) -> web.Response | None:
+def live_slot_refusal(
+    request: web.Request,
+    body: dict[str, Any],
+    state: Any,
+    key: str,
+    stack: contextlib.AsyncExitStack,
+) -> web.Response | None:
     """The refusal for a launch whose key a slot took during the create's awaits, else ``None``.
 
-    Synchronous, so the create handler runs it with no await before the mint.
+    Synchronous, so the create handler runs it with no await before the mint. A resumed
+    launch also needs the key to hold nothing still, and arms its rollback on the create's
+    exit *stack* (``app_chat_launch_resume.resume_live_refusal``).
     """
+    from kiro_crew.dashboard.app_chat_launch_resume import resume_live_refusal
+
     app = body.get(APP_LAUNCH_FIELD)
     if not isinstance(app, str):
         return None
-    reason = _live_slot_reason(state, key)
+    reason = _live_slot_reason(state, key) or resume_live_refusal(request, body, state, key, stack)
     return _refused(app, f"session={key}", reason) if reason else None
 
 
@@ -128,7 +144,11 @@ def _shape_reason(body: dict[str, Any], launch: ChatLaunch, state: Any) -> tuple
     from kiro_crew.dashboard.slot_ownership import app_reserved_key_reason
     from kiro_crew.dashboard.state import _normalize_slot_key
 
-    extra = sorted(set(body) - _LAUNCH_FIELDS)
+    # Only the scoped client's create, which names the launching app in ``embed_app``, may
+    # carry a resume; anywhere else it is an undeclared option.
+    resumable = body.get("embed_app") == body.get(APP_LAUNCH_FIELD)
+    declared = _LAUNCH_FIELDS | ({_RESUME_FIELD} if resumable else set())
+    extra = sorted(set(body) - declared)
     if extra:
         return "", f"undeclared create options: {', '.join(extra)}"
     name = body.get("name")
@@ -187,6 +207,12 @@ async def app_launch_refusal(
     log = getattr(state, "conversation_log", None)
     if log is not None:
         reason = await asyncio.to_thread(_transcript_reason, log, _history_key_for(key), app)
+        if reason:
+            return _refused(app, f"session={key}", reason)
+    if _RESUME_FIELD in body:
+        from kiro_crew.dashboard.app_chat_launch_resume import resume_refusal
+
+        reason = await resume_refusal(request, state, body, app, launch, key)
         if reason:
             return _refused(app, f"session={key}", reason)
     return None

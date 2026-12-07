@@ -77,9 +77,7 @@ async def _noop_turn(turn, *, sessions, ctx_builder):
     return None
 
 
-# ------------------------------------------------------------------
 # Tests: mid-turn attachments
-# ------------------------------------------------------------------
 
 
 def _with_files(text: str = "", urls: tuple[str, ...] = ("https://webexapis.com/v1/c/A",)):

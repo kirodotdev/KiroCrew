@@ -688,7 +688,7 @@ class TestSlackEnforcement:
         return [f"Choice {i}" for i in range(1, n + 1)]
 
     def test_widget_caps_at_declared_and_overflow_is_visible(self) -> None:
-        from kiro_crew.slack.format import build_options_blocks
+        from kiro_crew.slack.format import OPTIONS_ACTION_PREFIX, build_options_blocks
         from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
         n = SLACK_CAPABILITIES.max_buttons
@@ -698,7 +698,7 @@ class TestSlackEnforcement:
             for b in blocks
             if b["type"] == "actions"
             for el in b["elements"]
-            if el["type"] == "button"
+            if el["action_id"].startswith(OPTIONS_ACTION_PREFIX)
         ]
         assert len(buttons) == n
         overflow = next(b for b in blocks if b["type"] == "context")
@@ -740,8 +740,9 @@ class TestSlackEnforcement:
         blocks = build_options_blocks(huge)
         ctx = [b for b in blocks if b["type"] == "context"]
         assert len(ctx) <= 4, "block budget must be bounded"
-        # Two rows of buttons (the cap is ten, five to a row) plus the context.
-        assert len(blocks) <= 6
+        # Two rows of choices (the cap is ten, five to a row), the Choose several
+        # row, plus the context.
+        assert len(blocks) <= 7
         marker = ctx[-1]["elements"][0]["text"]
         assert "omitted" in marker
         # The marker counts what was dropped — no silent loss.
@@ -846,7 +847,13 @@ class TestDiscordEnforcement:
 
         asyncio.run(_go())
         comps = cli.final_components()
-        labels = [b["label"] for row in comps for b in row["components"]]
+        # Past 20 choices Discord offers them as string selects, 25 to a menu.
+        labels = [
+            option["label"]
+            for row in comps
+            for c in row["components"]
+            for option in (c["options"] if c["type"] == 3 else [c])
+        ]
         assert len(labels) == n
         final = cli.final_text()
         assert f"{n + 1}. Choice {n + 1}" in final

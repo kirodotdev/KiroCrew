@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.config.loader import KiroCrewConfig
@@ -29,6 +30,7 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 from kiro_crew.platform import PROFILE_STANDALONE, current_context, safe_context_call
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.suggestions import recent_history_excerpt
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
 from kiro_crew.tips_exploratory import load_exploratory_tips
 from kiro_crew.tips_metrics import record_tip_feedback_metric, tip_metric_labels
@@ -124,7 +126,7 @@ Respond with ONLY a JSON array. No explanation, no markdown fences.
 # Filled into the ``{language}`` slot of ``_PROMPT_TEMPLATE`` when the workspace has
 # an explicit UI language. A tip renders beside chrome in that language, so it
 # follows the configured tag and not the language of the user context
-# (``chat_title._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
+# (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
 # given: ``doc`` is matched against the catalog and doubles as the dismissal
 # identity. The tag is shape- and catalog-validated by ``context.ui_language_tag``
 # before it reaches the prompt.
@@ -937,7 +939,9 @@ def _build_context(state: DashboardState) -> str:
             parts.append(f"## Active Projects\n{projects[:3000]}")
         recent_history = memory.read_recent_history(days=2)
         if recent_history:
-            parts.append(f"## Recent Activity\n{recent_history[:4000]}")
+            parts.append(
+                f"## Recent Activity (newest first)\n{recent_history_excerpt(recent_history)}"
+            )
     except Exception:
         logger.debug("Failed to read memory for tips", exc_info=True)
     return "\n\n".join(parts)
@@ -1306,11 +1310,18 @@ async def refresh_tips(state: DashboardState, cache: TipsCache) -> None:
 
 
 async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
-    """Trigger a background refresh if tips are stale."""
+    """Trigger a background refresh if tips are stale.
+
+    Not while Kiro's per-user rate limit is in force: the call would be throttled
+    and its fallback would replace the cached tips for the whole interval. The
+    first poll after the pause regenerates.
+    """
     now = time.time()
     if now - cache.state.last_generated < _REFRESH_INTERVAL_SECS:
         return
     if cache._task and not cache._task.done():
+        return
+    if user_rate_limit_pauses_background(state.sessions):
         return
     task = asyncio.create_task(refresh_tips(state, cache))
     cache._task = task

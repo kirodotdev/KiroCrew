@@ -763,9 +763,9 @@ class TestMalformedRequestReachesTheHandlePath:
         assert "'code': -32603" not in msg
         assert "ACP error: {" not in msg
         assert "Internal error" not in msg
-        # It names the failure class and offers a repair affordance.
+        # It names the failure class and the repair that works.
         assert "malformed" in msg.lower()
-        assert "/compact" in msg
+        assert "Start a new conversation" in msg
         # request_id survives for support correlation.
         assert "863ae6fe-de1d-4149-b3ff-6ee02d8d58a2" in msg
 

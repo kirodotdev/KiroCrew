@@ -19,7 +19,7 @@
  *  (5) A card face tracks the clip's rect, and the content fades out on collapse
  *      and in on open, so the window never shows a hard-edged slab of sliced rows.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render } from '@testing-library/react'
 import OverlayDrawer from '../components/OverlayDrawer'
 import { paneCovered } from '../hooks/paneVisibility'
@@ -70,6 +70,11 @@ vi.mock('framer-motion', async () => {
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     useReducedMotion: () => reduceMotion,
   }
+})
+
+beforeEach(() => {
+  reduceMotion = false
+  morphing = false
 })
 
 const BTN = { x: 8, y: 9, size: 28 }

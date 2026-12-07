@@ -58,6 +58,29 @@ def test_a_file_at_the_root_itself_is_named(tmp_path: Path) -> None:
 
 
 @requires_symlinks
+def test_a_saved_root_and_a_default_that_both_fail_are_both_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both roots behind a link to a volume not mounted yet leave no workspace to run in."""
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    link = tmp_path / "workplace"
+    link.symlink_to(tmp_path / "not-mounted")
+    saved = tmp_path / "workspace_dir"
+    saved.write_text(f"{link / 'ws'}\n", encoding="utf-8")
+    monkeypatch.setattr(loader, "_workspace_dir_file", lambda: saved)
+    monkeypatch.setattr(loader, "_default_workspace_base", lambda: link)
+
+    with pytest.raises(NotADirectoryError) as caught:
+        loader.workspace_root()
+
+    message = str(caught.value)
+    assert str(link / "ws") in message
+    assert str(link / loader._WORKSPACE_DIR_NAME) in message
+    assert "does not exist" in message
+    assert not os.path.lexists(tmp_path / "not-mounted")
+
+
+@requires_symlinks
 def test_a_link_to_a_directory_still_works(tmp_path: Path) -> None:
     real = tmp_path / "volume"
     real.mkdir()

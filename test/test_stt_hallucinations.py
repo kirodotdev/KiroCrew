@@ -233,9 +233,7 @@ class TestFilterHallucinationsVisibility:
         # the removals this logging exists to surface.
         with caplog.at_level(logging.INFO, logger="kiro_crew.stt.hallucinations"):
             filter_hallucinations("We agreed to ship on Friday.")
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.stt.hallucinations"] == []
 
 
-# ---------------------------------------------------------------------------
 # Install path
-# ---------------------------------------------------------------------------

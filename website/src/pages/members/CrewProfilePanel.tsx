@@ -1,6 +1,6 @@
 import { createContext, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { AlarmClock, Brain, ChevronLeft, ChevronRight, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
+import { AlarmClock, Brain, ChevronLeft, ChevronRight, Coins, Copy, Download, FolderOpen, Goal, IdCard, NotebookPen, Pencil, RotateCcw, Route, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
@@ -10,6 +10,7 @@ import type { AutomationRecord } from '../../monitoring/automation'
 import type { CronJob } from '../../types'
 import CrewScheduleList from './CrewScheduleList'
 import CrewHeldLimits from './CrewHeldLimits'
+import CrewProfileFaceEdit from './CrewProfileFaceEdit'
 // Loaded on first open, so the export view stays out of the profile card's chunk.
 const CrewExportView = lazy(() => import('./CrewExportView'))
 import { cn } from '../../lib/utils'
@@ -18,6 +19,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Row, TONE } from './profileRow'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 
 /** The card's four tabs, in strip order (crewmate-panel IA sketch). */
 export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'profile'] as const
@@ -31,10 +34,10 @@ export const PROFILE_FACE_PX = 84
  *  the card), for the things a tab opens in place: the full description, the
  *  crewmate's notes, the Export confirm view (in its export or copy mode), and
  *  the schedule create form. */
-type Pushed = 'about' | 'notes' | 'export' | 'copy' | 'new-schedule' | 'tab-page'
+type Pushed = 'about' | 'notes' | 'export' | 'copy' | 'spend' | 'new-schedule' | 'tab-page'
 
-/** A tab's own pages pushed over the card (the Goals tab's milestone, goal and
- *  check-in pages; the Profile tab's Settings page and the picker pages over
+/** A tab's own pages pushed over the card (the Goals tab's milestone and goal
+ *  pages; the Profile tab's Settings page and the picker pages over
  *  it). The tab keeps each page's state and renders it into that depth's host
  *  through a portal; the card owns the slide, the back control and Escape, so a
  *  tab page moves exactly like About and Notes do. Pages stack (iOS push): each
@@ -54,6 +57,11 @@ export interface ProfilePagePush {
   hosts: Array<HTMLElement | null>
 }
 export const ProfilePagePushContext = createContext<ProfilePagePush | null>(null)
+
+/** Switch the card to another tab through the rail's own guards, for a link
+ *  inside one tab that points at another (Schedules' check-ins and Goals'
+ *  Reports name each other). */
+export const ProfileTabSwitchContext = createContext<((tab: ProfileTab) => void) | null>(null)
 
 /** One level of the tab-page stack: its title, what runs when the user goes
  *  back from it, and the control that opened it (focus goes back there). */
@@ -80,6 +88,11 @@ export interface CrewProfilePanelProps {
   /** Opens the management page of THIS crewmate's private memory store.
    *  Absent when the binding is not its own store: the tile stays a readout. */
   onOpenMemory?: () => void
+  /** What the crewmate spends (CrewSpendSections: Credits used, then Usage),
+   *  the page the Profile tab's Credits used row pushes. Absent: no row. */
+  spendBody?: ReactNode
+  /** The Credits used figure the row reads before its chevron. */
+  spendValue?: string
   /** Which tab opens first. */
   initialTab?: ProfileTab
   /** The head face's element, for the page's face flight (#18236): the page
@@ -90,10 +103,9 @@ export interface CrewProfilePanelProps {
   /** Hold the head face's place but paint nothing: the page's flight copy is
    *  the one face on screen until it lands here. */
   faceHidden?: boolean
-  /** What wakes this crewmate WITHOUT a schedule, on the Schedules tab above the
-   *  list under its own "On its own" header (CrewOnItsOwn: the patrol over the
-   *  tasks it handed out). Absent when nothing does, and then the list stands
-   *  alone with no headers: most crewmates. */
+  /** The patrol over the tasks this crewmate handed out (CrewOnItsOwn), the
+   *  last row of the Schedules tab's Proactive section. Absent while no patrol
+   *  runs or is retained. */
   selfBody?: ReactNode
   /** The schedules that wake this crewmate, as the page already reads them. */
   schedules: CronJob[]
@@ -106,24 +118,24 @@ export interface CrewProfilePanelProps {
   /** The schedule CREATE form (the crew editor's own pane), pushed as a page.
    *  The card is a summary with doors, never a second source of truth. */
   newScheduleBody: ReactNode
-  /** The Heartbeat row at the top of the Schedules tab (CrewHeartbeatRow):
-   *  the one wake that is neither a schedule nor a goal check-in. */
+  /** The Heartbeat and goal check-in rows at the top of the Schedules tab's
+   *  Proactive section (CrewHeartbeatRow). */
   heartbeatBody?: ReactNode
   /** Whether that Heartbeat is on: the schedule list's empty line then says
    *  "No schedules yet" instead of "Nothing wakes this mate on its own yet",
    *  which the row above it would contradict. */
   heartbeatOn?: boolean
   /** Whether a goal check-in (daily, weekly or monthly) is on: it wakes the
-   *  mate too, so the empty line points to the Goals tab that lists it. */
+   *  mate too, so the empty line says only that there are no schedules. */
   checkInsOn?: boolean
-  /** A write from one of the "On its own" rows (Heartbeat or patrol) is in
+  /** A write from one of the Proactive rows (Heartbeat, check-in or patrol) is in
    *  flight: the tab rail refuses to leave Schedules until it settles (the
    *  host's leave guard refuses close and navigation the same way). */
   heartbeatBusy?: boolean
   sessionsBody: ReactNode
   notesBody: ReactNode
-  /** The Goals tab: the goals, the milestones, the check-in switches
-   *  and the reports (CrewGoalsPane). */
+  /** The Goals tab: the goals, the milestones and the reports
+   *  (CrewGoalsPane). */
   goalsBody?: ReactNode
   /** The crewmate's own settings group (CrewProfileSettings): permission, model,
    *  effort, the worker pair and the dashboard lock. They are set here, never in
@@ -140,10 +152,23 @@ export interface CrewProfilePanelProps {
    *  offered, since the copy lands through the same import card. */
   canCopy?: boolean
   onEdit: () => void
+  /** The face opens the avatar builder, and Apply saves the avatar: the
+   *  owner's only, as Pause and Make a copy are. Absent: the face is a picture. */
+  avatarEditable?: boolean
+  /** The face's avatar builder is open (an unapplied pick) or its save is in
+   *  flight: the host's exit guards ask, or refuse, before dropping it. */
+  onAvatarDraftChange?: (dirty: boolean, busy: boolean) => void
   onOpenFiles: () => void
   /** Fresh start: stop any turn and start a clean conversation on the same
    *  thread. Absent while the thread is unbound or a reset runs. */
   onFreshStart?: () => void
+  /** The Bot's Pause / Resume pill (CrewBotPauseControl), beside Fresh start.
+   *  Absent for a Bot this gateway does not hold. */
+  pauseControl?: ReactNode
+  /** The Schedules tab's one line above its lists while the Bot is paused. */
+  schedulesNotice?: ReactNode
+  /** The Bot is paused: the schedule list reads the schedules it skips as Paused. */
+  botPaused?: boolean
 }
 
 function Tile({ icon, tone, label, value, title, onClick, testId }: {
@@ -179,7 +204,7 @@ function Tile({ icon, tone, label, value, title, onClick, testId }: {
  * the selected tab's word. Profile is a summary with doors (edit, description,
  * memory, workspace, notes) plus the crewmate's own settings (permission,
  * model, effort); Schedules is a readable list of
- * what wakes it, the Heartbeat row first; Sessions is the sessions it is driving; Goals is the goal
+ * what wakes it, its Proactive section (Heartbeat and check-ins) first; Sessions is the sessions it is driving; Goals is the goal
  * record the user and the crewmate share (CrewGoalsPane).
  *
  * It is a floating card over the right of the thread — a hover card, not a
@@ -243,19 +268,21 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   }, [setTabStack])
 
   // Escape belongs to this card only. A key event in the roster switcher,
-  // the chat composer, or another overlay never reaches it.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !rootRef.current?.contains(e.target as Node)) return
-      const target = e.target as HTMLElement
-      if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
-      e.stopPropagation()
-      if (pushed) p.onRequestBack(popPage)
-      else p.onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [pushed, p, popPage])
+  // the chat composer, or another overlay never reaches it. It answers through
+  // the Escape stack (#25202), ranked with the flyouts, so a press inside the
+  // card pops or closes it and never also reaches a layer under it. A dialog,
+  // a menu, IME composition and a `[data-escape-owner]` keep their own press.
+  useEscapeLayer(true, e => {
+    const target = e.target
+    if (!(target instanceof HTMLElement) || !rootRef.current?.contains(target)) return 'pass'
+    // A dialog that holds the whole card (a phone sheet) is not another dialog.
+    if (e.isComposing || escapeFromAnotherDialog(e, rootRef.current.closest('[role="dialog"]'))) return 'yield'
+    if (target.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return 'pass'
+    if (pushed) p.onRequestBack(popPage)
+    else p.onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
 
   const push = (page: Pushed) => {
     openerRef.current = captureOpener()
@@ -277,7 +304,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   useEffect(() => {
     const deeper = depth > prevDepth.current
     prevDepth.current = depth
-    if (pushed === 'about' || pushed === 'notes' || pushed === 'export' || pushed === 'copy' || (pushed === 'tab-page' && deeper)) {
+    if (pushed === 'about' || pushed === 'notes' || pushed === 'export' || pushed === 'copy' || pushed === 'spend' || (pushed === 'tab-page' && deeper)) {
       backRef.current?.focus({ preventScroll: true })
     } else if (!pushed || pushed === 'tab-page') {
       const opener = openerRef.current
@@ -318,6 +345,14 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
     openerRef.current = stack[level].opener
     setTabStack(stack.slice(0, level))
   }, [setTabStack])
+  const selectTab = (next: ProfileTab) => {
+    if (tab === 'goals' && next !== tab) p.onRequestBack(() => { popPage(); setTab(next) })
+    // A Heartbeat, check-in or patrol write still in flight would be unmounted
+    // by the switch and its failure lost: refuse the exit until it settles, as
+    // the leave guard refuses a busy Goals write.
+    else if (tab === 'schedule' && p.heartbeatBusy) return
+    else setTab(next)
+  }
   const pagePush = useMemo<ProfilePagePush>(
     // A host outlives its level for the exit slide (the node unmounts when the
     // slide ends), so the tab can keep painting its page while it leaves.
@@ -354,7 +389,9 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
         ? t('pages.membersPage.export_title')
         : pushed === 'copy'
           ? t('pages.membersPage.copy_title')
-          : t('pages.membersPage.schedule_new')
+          : pushed === 'spend'
+            ? t('pages.membersPage.goals_spend')
+            : t('pages.membersPage.schedule_new')
 
   const slide = reduce
     ? { initial: { opacity: 1 }, animate: { opacity: 1 }, exit: { opacity: 1 } }
@@ -418,23 +455,26 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
         >
           {/* No hairline under the title bar, so the head starts right below it. */}
           <div className="relative flex flex-col items-center gap-1.5 pt-1 pb-3 text-center">
-            <span
-              ref={p.faceRef}
-              className="flex rounded-full"
-              style={p.faceHidden ? { visibility: 'hidden' } : undefined}
-              data-testid="crew-profile-face"
-            >
-              <CrewMonitoredAvatar
-                seed={p.member.name}
-                avatar={p.member.avatar}
-                slotKey={p.slotKey}
-                running={p.running}
-                automation={p.automation}
-                indicatorTestId="crew-profile-loop-indicator"
-                size={PROFILE_FACE_PX}
-                working="full"
-              />
-            </span>
+            <CrewProfileFaceEdit enabled={!!p.avatarEditable} name={p.member.name} size={PROFILE_FACE_PX} onDraftChange={p.onAvatarDraftChange}>
+              <span
+                ref={p.faceRef}
+                className="flex rounded-full"
+                style={p.faceHidden ? { visibility: 'hidden' } : undefined}
+                data-testid="crew-profile-face"
+              >
+                <CrewMonitoredAvatar
+                  seed={p.member.name}
+                  avatar={p.member.avatar}
+                  slotKey={p.slotKey}
+                  running={p.running}
+                  automation={p.automation}
+                  surface="elevated"
+                  indicatorTestId="crew-profile-loop-indicator"
+                  size={PROFILE_FACE_PX}
+                  working="full"
+                />
+              </span>
+            </CrewProfileFaceEdit>
             {/* Face and name only: the id, the role and the activity line were
                 dropped from the head (they live in the pill and the editor). */}
             <div className="mt-1 text-[19px] font-bold tracking-tight text-text-strong leading-tight" data-testid="crew-profile-name">{name}</div>
@@ -453,16 +493,21 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 colour over Btn's defaults. `hover:border-border` is spelled
                 out to hold Btn's brighter hover border back: this control
                 stays quiet, and only its fill and label move on hover. */}
-            {p.onFreshStart && (
-              <Btn
-                type="button"
-                onClick={p.onFreshStart}
-                className="gap-1.5 h-7 px-3 mt-1 rounded-full bg-bg text-[12px] text-muted hover:border-border hover:bg-bg-hover hover:text-text focus-ring"
-                data-testid="crew-profile-fresh-start"
-              >
-                <RotateCcw size={12} aria-hidden="true" />
-                <span>{t('pages.membersPage.fresh_start')}</span>
-              </Btn>
+            {(p.onFreshStart || p.pauseControl) && (
+              <div className="flex flex-wrap items-start justify-center gap-2" data-testid="crew-profile-head-pills">
+                {p.onFreshStart && (
+                  <Btn
+                    type="button"
+                    onClick={p.onFreshStart}
+                    className="gap-1.5 h-7 px-3 mt-1 rounded-full bg-bg text-[12px] text-muted hover:border-border hover:bg-bg-hover hover:text-text focus-ring"
+                    data-testid="crew-profile-fresh-start"
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    <span>{t('pages.membersPage.fresh_start')}</span>
+                  </Btn>
+                )}
+                {p.pauseControl}
+              </div>
             )}
             <button
               type="button"
@@ -481,14 +526,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
             <Tablist<ProfileTab>
               tabs={tabs}
               value={tab}
-              onChange={next => {
-                if (tab === 'goals' && next !== tab) p.onRequestBack(() => { popPage(); setTab(next) })
-                // A Heartbeat or patrol write still in flight would be unmounted
-                // by the switch and its failure lost: refuse the exit until it
-                // settles, as the leave guard refuses a busy Goals write.
-                else if (tab === 'schedule' && p.heartbeatBusy) return
-                else setTab(next)
-              }}
+              onChange={selectTab}
               ariaLabel={t('pages.membersPage.profile_card')}
               layoutId="crew-profile-tab-indicator"
               labels="active"
@@ -554,6 +592,14 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   <Tile icon={<FolderOpen size={18} />} tone="info" label={t('pages.membersPage.profile_workspace')} value={wsLabel || t('pages.membersPage.profile_workspace_none')} title={p.member.workspace} onClick={p.onOpenFiles} testId="crew-profile-workspace" />
                 </div>
 
+                {/* One door for what the crewmate spends: Credits used and
+                    Usage live on the page it pushes. */}
+                {p.spendBody && (
+                  <div className="rounded-2xl border border-border bg-bg overflow-hidden">
+                    <Row icon={<Coins size={16} />} tone="ok" label={t('pages.membersPage.goals_spend')} value={p.spendValue} onClick={() => push('spend')} testId="crew-profile-spend" />
+                  </div>
+                )}
+
                 {/* The doors: Notes, and the Settings row the settings body
                     contributes (its pages push over the card through the context). */}
                 <div className="rounded-2xl border border-border bg-bg overflow-hidden">
@@ -566,26 +612,33 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
             )}
             {tab === 'schedule' && (
               <div className="flex flex-col gap-3">
-                {/* "On its own" is what wakes the mate without a schedule a
-                    person wrote: its Heartbeat first (`heartbeatBody`, the
-                    first row by the 2026-10-22 decision), then its patrol over
+                {p.schedulesNotice}
+                {/* "Proactive" is what wakes the mate without a schedule a
+                    person wrote (the 2026-12-02 decision): its Heartbeat and
+                    goal check-ins first (`heartbeatBody`), then its patrol over
                     the tasks it handed out (`selfBody`, only while one runs or
                     is retained). Two headers only when there is something
                     under the first: a lone "Your schedules" over the list
                     would name a split the reader cannot see. */}
                 {(p.selfBody || p.heartbeatBody) && (
                   <>
-                    <h3 className="text-[11px] font-semibold tracking-wide uppercase text-muted px-0.5" data-testid="crew-schedule-heading-self">{t('pages.membersPage.on_its_own')}</h3>
-                    {p.heartbeatBody}
+                    <h3 className="text-[11px] font-semibold tracking-wide uppercase text-muted px-0.5" data-testid="crew-schedule-heading-self">{t('pages.membersPage.schedule_proactive')}</h3>
+                    <ProfileTabSwitchContext.Provider value={selectTab}>
+                      <ProfilePagePushContext.Provider value={pagePush}>{p.heartbeatBody}</ProfilePagePushContext.Provider>
+                    </ProfileTabSwitchContext.Provider>
                     {p.selfBody}
                     <h3 className="text-[11px] font-semibold tracking-wide uppercase text-muted px-0.5 mt-1" data-testid="crew-schedule-heading-yours">{t('pages.membersPage.your_schedules')}</h3>
                   </>
                 )}
-                <CrewScheduleList jobs={p.schedules} loading={p.schedulesLoading} error={p.schedulesError} nowTs={p.nowTs} onOpenAll={p.onOpenSchedule} onOpenJob={p.onOpenScheduleJob} onCreate={() => push('new-schedule')} selfWaking={p.heartbeatOn || !!p.selfBody} checkInsOn={p.checkInsOn} />
+                <CrewScheduleList jobs={p.schedules} loading={p.schedulesLoading} error={p.schedulesError} nowTs={p.nowTs} onOpenAll={p.onOpenSchedule} onOpenJob={p.onOpenScheduleJob} onCreate={() => push('new-schedule')} selfWaking={p.heartbeatOn || p.checkInsOn || !!p.selfBody} botPaused={p.botPaused} />
               </div>
             )}
             {tab === 'sessions' && p.sessionsBody}
-            {tab === 'goals' && <ProfilePagePushContext.Provider value={pagePush}>{p.goalsBody}</ProfilePagePushContext.Provider>}
+            {tab === 'goals' && (
+              <ProfileTabSwitchContext.Provider value={selectTab}>
+                <ProfilePagePushContext.Provider value={pagePush}>{p.goalsBody}</ProfilePagePushContext.Provider>
+              </ProfileTabSwitchContext.Provider>
+            )}
           </div>
         </motion.div>
 
@@ -614,6 +667,8 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.export_loading')}</div>}>
                   <CrewExportView slug={p.member.slug} member={p.member.name} onDirtyChange={p.onExportDraftChange} />
                 </Suspense>
+              ) : pushed === 'spend' ? (
+                p.spendBody
               ) : pushed === 'copy' ? (
                 <Suspense fallback={<div className="px-4 py-4 text-[13px] text-muted" data-testid="crew-export-loading">{t('pages.membersPage.copy_loading')}</div>}>
                   <CrewExportView mode="copy" slug={p.member.slug} member={p.member.name} name={name} />

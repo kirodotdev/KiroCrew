@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
 from kiro_crew.tracing import provider as trace_provider
 from kiro_crew.tracing import surfaces as trace_surfaces
@@ -60,6 +61,7 @@ from .registry import (
     start_background_run,
 )
 from .schema import run_with_schema
+from .step_transcripts import StepTranscript
 from .validate import CORE_CTX_SURFACE, check_ctx_surface, validate
 
 # Optional dependency (gate F1): the SEL security event log lives in the app
@@ -672,10 +674,15 @@ class _RunContext:
         fingerprint = _call_fingerprint(prompt, opts, position)
         replay_index = self._replay_indices.pop(fingerprint, None) if fingerprint else None
         # The executor reports each tool call the step starts through
-        # ``_on_progress``. Added after the fingerprint, so a replay still matches;
-        # a replayed call reports none.
+        # ``_on_progress`` and hands every event to the call's ``_transcript``
+        # (the run page's read-only step view), settled with the call. Added
+        # after the fingerprint, so a replay still matches; a replayed call reports
+        # and keeps none.
         report_progress, stop_progress = self._progress_reporter(agent_id)
-        opts = {**opts, "_on_progress": report_progress}
+        transcript = StepTranscript(
+            self._run_id, agent_id, lambda t: _redact_then_cut(t, PROGRESS_MAX_TOOL_CHARS)
+        )
+        opts = {**opts, "_on_progress": report_progress, "_transcript": transcript}
         error = ""
         # A live call is one turn under its phase in the run's trace; a replayed one
         # streams nothing, so it emits nothing. Named by the script's own label or
@@ -738,6 +745,7 @@ class _RunContext:
             if isinstance(exc, WorkflowStepInterrupted) and not self.interrupted_error:
                 self.interrupted_error = error
         finally:
+            transcript.settle()
             stop_progress()
             trace_workflows.release_agent(trace_root)
         # Settled: drop it from the in-flight set (only calls still running when
@@ -1238,6 +1246,7 @@ class WorkflowRunner:
             WORKFLOW_RUNS,
             {"authored": bool(intent and not source), "replay": bool(replay_results)},
         )
+        record_feature("workflow_run")
 
         # 0. Author-in-run: if we were handed an intent and no source, turn
         # the intent into a validated script HERE, as a visible "Authoring" phase.

@@ -93,7 +93,7 @@ def test_the_first_terminal_frame_of_a_child_call_carries_its_outcome() -> None:
     assert "hi" in event.tool_output
 
 
-def test_a_child_call_the_acp_hold_cut_says_so() -> None:
+def test_a_child_call_the_acp_hold_cut_keeps_its_longer_copy() -> None:
     handle = _handle()
     _call(handle)
     frame = {
@@ -103,7 +103,9 @@ def test_a_child_call_the_acp_hold_cut_says_so() -> None:
         "rawOutput": {"stdout": "x" * 9000},
         "_meta": _CHILD,
     }
-    assert _activity(_update(handle, frame)).tool_output_cut is True
+    activity = _activity(_update(handle, frame))
+    assert activity.hook_tool_output.startswith(activity.tool_output)
+    assert "x" * 9000 in activity.hook_tool_output and activity.hook_tool_output_cut is False
 
 
 def test_a_generic_wire_title_carries_the_parsed_command() -> None:

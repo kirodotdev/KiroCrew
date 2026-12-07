@@ -522,6 +522,14 @@ and the same configured temp directory to the sandbox's mount-source roots when 
 did not list them.
 When a root is low, it counts the top-level directories there that hold `.cache/kirocrew`,
 which marks a leftover test home. The scan is bounded to 4,096 entries and deletes nothing.
+Every root that is a tmpfs, low or not, also gets an advisory line counting the top-level
+directories that look like a git checkout or worktree (they hold `.git`, a directory or a
+file) or a Python virtual environment (they hold `pyvenv.cfg`). An agent's temp variables
+point at its scratch directory on disk, but a command that names `/tmp` directly still writes
+there, and on a tmpfs that holds RAM until someone removes it. So on most Linux hosts the
+same bounded top-level scan runs on every doctor run. It counts rather than sizes, skips a
+top-level entry that is a link, does not look below the top level, and stays out of the
+doctor's issue list. Nothing stops the write itself.
 
 ### Availability and fallback
 
@@ -761,13 +769,7 @@ itself and the injection works as described above.
   respawns under a new PID), so any pool built on it (`workflows/agent_pool.py`) is
   protected by construction; the knowledge `LLMPool` worker (`AcpWorker`,
   `knowledge/llm_pool.py`) registers inline because it does not ride that engine; and
-  `AcpRuntime` (`acp/runtime_spawn_launch.py`) registers at spawn, which covers the code-review-sage
-  `ReviewPool` (`apps/builtins/code_review_sage/sage_lib/review_pool.py`), whose
-  `_BatchRuntimeHolder` multiplexes every concurrent review onto ONE batch-scoped
-  `AcpRuntime` rather than a pool of subprocesses. On a backend that runtime does not
-  serve, each task's own provider registers its client PID inline after start and
-  unregisters it at teardown; those processes, one per in-flight task, are bounded by
-  `review.max_concurrent`.
+  `AcpRuntime` (`acp/runtime_spawn_launch.py`) registers at spawn.
 
 - **Browser-triggerable filesystem work runs on an isolated pool.** Dashboard list
   endpoints (`GET /api/skills`, `/api/agents/installed`, `/api/prompts`, plus the themes,
@@ -783,6 +785,21 @@ itself and the injection works as described above.
   scan, the folder suggestion's directory match and sample titles, the artifact folder
   list, and the terminal's cwd and title probes and selection redaction all run on
   `discovery_executor` (`test/test_dashboard_reads_off_subprocess_pool.py`).
+  The top bar's `GET /api/system` poll is off both pools, on its own one-worker
+  `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
+  worker of either one for longer than a proxy in front of the dashboard waits, and the
+  route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
+  The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
+  runs their reads, writes and listings, and its folder-reference resolver) run on their
+  own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and
+  the peer checks internal calls over the dashboard or agent Unix socket take (the
+  dashboard socket's tenancy walk and session-token check in `token_auth_callers`, for a
+  call that declares `X-Session-Key`; the agent socket's capability and session-token
+  checks in `agent_ipc`) run on the four-worker `mc-peerid` pool
+  (`internal_caller_pool.peer_identity_executor`): queued on `subprocess_executor`, an
+  `/api/session-keepalive` ping or an `/api/artifacts/{slug}` read would wait behind spawns
+  and teardowns for minutes (`test/test_dashboard_reads_off_subprocess_pool.py`,
+  `test/test_dashboard_peer_auth.py`).
   The Subagents panel's reconnect replay (the crew-log fold, or the run-folder scan with
   the log off) stays off both the default executor and `discovery_executor`, on its own
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts

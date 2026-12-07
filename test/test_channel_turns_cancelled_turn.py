@@ -33,6 +33,9 @@ def _stopped(ctx: RecordingCtxBuilder) -> tuple[FakeSessions, ScriptedProvider, 
         {"role": "user", "content": "write the release notes"},
         {"role": "assistant", "content": "Here is a first draft of"},
     ]
+    log.read_newest_first.side_effect = lambda _key, consume, **_kw: consume(
+        reversed(log.read_messages.return_value)
+    )
     ctx.conversation_log = log  # type: ignore[attr-defined]
     provider = ScriptedProvider()
     sessions = FakeSessions(provider)

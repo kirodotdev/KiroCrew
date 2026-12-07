@@ -41,14 +41,11 @@ from types import ModuleType
 import pytest
 
 from kiro_crew import cloud, crew_log, skill_providers
-from kiro_crew.apps.builtins import mochi
 from kiro_crew.apps.builtins.aws_control import backend as aws_control_backend
 from kiro_crew.apps.builtins.aws_control.backend import storage as aws_control_storage
 from kiro_crew.apps.builtins.aws_control.backend.backup_parts import (
     identity as aws_control_identity,
 )
-from kiro_crew.apps.builtins.mochi import appearance_store, petdex_import
-from kiro_crew.apps.builtins.mochi import settings as mochi_settings
 from kiro_crew.cloud import config as cloud_config
 from kiro_crew.cloud import ec2, fargate_engine, login_target, ssm
 from kiro_crew.cloud.fargate import identity, runtask, taskdef
@@ -64,7 +61,6 @@ _REQUEST_PATH_PACKAGES = (
     cloud,
     skill_providers,
     crew_log,
-    mochi,
     aws_control_backend,
 )
 
@@ -106,9 +102,6 @@ _VALIDATORS = (
     pytest.param(skill_provider_github._SEGMENT_RE, "SKILL.md", id="skill-provider-path-segment"),
     pytest.param(skill_provider_github._REF_RE, "release/1.2", id="skill-provider-ref"),
     pytest.param(crew_log_schema._SEGMENT_RE, "activity", id="crew-log-name-segment"),
-    pytest.param(appearance_store._SAFE_ID, "idle", id="mochi-pack-id-or-slot"),
-    pytest.param(petdex_import._SLUG_RE, "space-cat.v2", id="mochi-petdex-slug"),
-    pytest.param(mochi_settings._LANGUAGE_TAG_RE, "zh-Hant-TW", id="mochi-language-tag"),
     pytest.param(
         aws_control_storage._KEY_SEGMENT_RE, "photos 2026", id="aws-control-drive-key-segment"
     ),
@@ -189,7 +182,6 @@ class TestTrailingNewlineContract:
         vacuously -- so assert the walk still reaches the known validator
         modules."""
         walked = {m.__name__ for p in _REQUEST_PATH_PACKAGES for m in _package_modules(p)}
-        assert appearance_store.__name__ in walked
         assert aws_control_storage.__name__ in walked
         assert ec2.__name__ in walked
         assert identity.__name__ in walked

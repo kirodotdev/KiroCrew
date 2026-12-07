@@ -133,6 +133,43 @@ def is_system_notice(role: object, meta: object) -> bool:
     )
 
 
+#: ``meta.kind`` of the two system rows a boot leaves in a chat about its Trust or
+#: Reads (``dashboard.chat_trust_restart``): the mode was turned off, or it was
+#: kept. Wire values: the dashboard keys its localized card on the turned-off kind
+#: (``TrustResetNoticeCard.tsx``), and ``RESTART_NOTICE_KINDS`` in
+#: ``website/src/hooks/unreadOnAttention.ts`` is the twin of the set.
+TRUST_RESET_NOTICE_KIND = "trust_reset_notice"
+TRUST_KEPT_NOTICE_KIND = "trust_kept_notice"
+RESTART_NOTICE_KINDS: frozenset[str] = frozenset({TRUST_RESET_NOTICE_KIND, TRUST_KEPT_NOTICE_KIND})
+#: The modes a chat holds (``chat_trust_restart._MODE_LABELS``), as a kept row's
+#: ``approval_mode`` names them.
+_RESTART_NOTICE_MODES: frozenset[str] = frozenset({"trust", "trust_reads"})
+
+
+def is_restart_notice(role: object, meta: object) -> bool:
+    """True for a system row a boot wrote about the chat's Trust or Reads.
+
+    The row reports what the restart did while nobody wrote in the chat, so the
+    sidebar's activity and unread times skip it (``slot_row_memo.summarize_rows``),
+    as the live badge does (``chatMessageMarksUnread``). ``last_ts`` still counts
+    it: that is the read watermark, and a read must be able to cover the row.
+
+    A kept row an earlier release wrote carries ``approval_mode`` (one of the two
+    modes a chat holds) and no ``kind``; it is the one system row with that field,
+    and it sits in the transcripts of exactly the chats this classification is
+    for, so it counts as one too.
+    """
+    if role != "system" or not isinstance(meta, dict):
+        return False
+    # Saved meta holds whatever JSON a writer put there: a membership test on an
+    # unhashable value would raise instead of answering False.
+    kind = meta.get("kind")
+    if isinstance(kind, str):
+        return kind in RESTART_NOTICE_KINDS
+    mode = meta.get("approval_mode")
+    return kind is None and isinstance(mode, str) and mode in _RESTART_NOTICE_MODES
+
+
 #: The injected workflow-completion envelope (``workflow_inject.py``) is written
 #: under the assistant role, like the system notices above, and is likewise
 #: status rather than speech -- but only when its HEADER parses. The frontend

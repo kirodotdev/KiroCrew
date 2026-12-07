@@ -388,7 +388,9 @@ def test_a_writer_label_does_not_shrink_the_rule_capacity(tmp_path):
     store = _store(tmp_path)
     try:
         stamp = memory_changes.writer_stamp(BOB)
-        assert store.write_lesson("x" * 900, "knowledge", written_by=stamp)
+        # Past a new lesson's length cap, so through the legacy import, the writer
+        # that still reaches the store's byte ceiling.
+        assert store.write_lesson("x" * 900, "knowledge", source="migration", written_by=stamp)
     finally:
         store.close()
 

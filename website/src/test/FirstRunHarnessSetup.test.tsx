@@ -341,4 +341,27 @@ describe('FirstRunHarnessSetup', () => {
     expect(onDone).toHaveBeenCalled()
     expect(api.patchConfig).not.toHaveBeenCalled()
   })
+
+  it('tells its host how the person got past it: Kiro CLI and another harness are their own answers', async () => {
+    backends(kiroInstalled, strands)
+    const onAnswer = vi.fn()
+    const view = renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} onAnswer={onAnswer} />,
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro-cli', {}, WAIT))
+    await screen.findByTestId('harness-setup-ready', {}, WAIT)
+    expect(onAnswer.mock.calls).toEqual([['kiro_cli']])
+    view.unmount()
+
+    onAnswer.mockClear()
+    renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} onAnswer={onAnswer} />,
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    await screen.findByTestId('harness-setup-own-sign-in', {}, WAIT)
+    expect(onAnswer.mock.calls).toEqual([['own_harness']])
+  })
 })

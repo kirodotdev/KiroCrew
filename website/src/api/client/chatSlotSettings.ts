@@ -100,6 +100,10 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** Why that switch cannot be turned on, in the harness's own words (`""` when
          *  it gives none); present only while it reads off and something blocks it. */
         fast_unavailable?: string
+        /** `true` while the Claude Code session runs in auto mode, where Claude Code
+         *  approves tool calls on its own; `false` once turned off in this chat, until
+         *  its session restarts; absent otherwise. */
+        auto_mode?: boolean
         /** The KAS session's approve-for-me (KAS approves tool calls on its own);
          *  present only while the session offers it. */
         approve_for_me?: boolean
@@ -181,6 +185,10 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
     /** Turn the live session's Fast mode switch on or off; answers the value it reads back. */
     chatSlotFastMode: (slot: string, enabled: boolean) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/fast', { enabled }).then(j) as Promise<{ ok: boolean; fast: boolean }>,
+    /** Move the live session out of Claude Code's auto mode; only off is offered.
+     *  Answers `auto_mode: false` once the session has left it. */
+    chatSlotLeaveAutoMode: (slot: string) =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/auto-mode', { enabled: false }).then(j) as Promise<{ ok: boolean; auto_mode: boolean }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =
      *  this machine) plus the configured profiles to choose from. Owner-only. */
     chatSlotEnvironment: (slot: string) =>

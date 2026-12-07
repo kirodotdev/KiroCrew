@@ -13,6 +13,7 @@ const {
   DEFAULT_FEED_BASE,
   SUPPORTED_PLATFORMS,
   resolveMacDistArch,
+  resolveMacFeedArch,
   manualDownloadUrl,
   DOWNLOAD_BASE,
 } = require("../auto-update");
@@ -121,11 +122,11 @@ test("an explicit insider preference still selects insider on promoted bytes", a
 // Single-arch macOS builds follow their OWN feed directory. electron-updater
 // names the channel file from the platform alone on darwin (latest-mac.yml,
 // no arch suffix), so feed/<channel>/<arch>/ -- the directory
-// sign-and-notarize.yml's mac_variant legs write -- is the only seam, and the
-// universal build (no stamp) must keep reading the channel root untouched.
+// sign-and-notarize.yml's mac_variant legs write -- is the only seam. The
+// channel root is read only when the arch cannot be resolved.
 // ---------------------------------------------------------------------------
 
-test("a universal mac build (no stamp) reads the channel root, as before", async () => {
+test("a mac install whose arch cannot be resolved reads the channel root", async () => {
   const { deps, calls } = makeDeps({ appVersion: "1.0.0" });
   deps.macDistArch = "";
   const u = initAutoUpdate(deps);
@@ -166,7 +167,64 @@ test("an x64-only mac build reads feed/<channel>/x64/ whatever the host arch say
   assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-x64.dmg`);
 });
 
-test("manualDownloadUrl: the mac DMG follows the BUILD arch, not the host arch", () => {
+// An unstamped (universal) build follows the machine it runs on (#38151):
+// arm64 on Apple Silicon, also when the universal app runs as its x86_64
+// slice under Rosetta, x64 on Intel, and the universal feed when the arch
+// cannot be named. These tests leave macDistArch to its default, which reads
+// the repo's own unstamped package.json.
+function initUnstamped({ osPlatform = "darwin", osArch, translated } = {}) {
+  const { deps, calls } = makeDeps({ osPlatform, appVersion: "1.0.0" });
+  delete deps.macDistArch;
+  deps.osArch = osArch;
+  if (translated !== undefined) deps.app.runningUnderARM64Translation = translated;
+  const u = initAutoUpdate(deps);
+  return { u, calls };
+}
+
+for (const [name, input, dir, dmg] of [
+  ["on Apple Silicon", { osArch: "arm64", translated: false }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["under Rosetta on Apple Silicon", { osArch: "x64", translated: true }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["on Intel", { osArch: "x64", translated: false }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on Intel with no translation property", { osArch: "x64" }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on an arch it cannot name", { osArch: "ia32", translated: false }, "stable/", "KiroCrew.dmg"],
+]) {
+  test(`an unstamped mac build ${name} reads feed/${dir} and is offered ${dmg}`, async () => {
+    const { u, calls } = initUnstamped(input);
+    await u.check();
+    assert.ok(calls.setFeedURL.length >= 1);
+    assert.ok(
+      calls.setFeedURL.every((o) => o.url === `https://cdn.example.dev/feed/${dir}`),
+      `expected feed/${dir}, got: ${calls.setFeedURL.map((o) => o.url)}`,
+    );
+    assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/${dmg}`);
+  });
+}
+
+test("resolveMacFeedArch: a stamp always wins over the host", () => {
+  const stamped = (arch) => () => ({ desktopDistArch: arch });
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: stamped("arm64") }), "arm64");
+  const unstamped = () => ({});
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: unstamped }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "ia32", translated: false, readPackageJson: unstamped }), "");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: () => { throw new Error("boom"); } }), "arm64");
+});
+
+test("the host arch never reaches a Linux or Windows install", async () => {
+  const linux = initUnstamped({ osPlatform: "linux", osArch: "arm64", translated: true });
+  await linux.u.check();
+  assert.ok(linux.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(linux.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-aarch64.AppImage`);
+  const win = initUnstamped({ osPlatform: "win32", osArch: "x64", translated: true });
+  await win.u.check();
+  assert.ok(win.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(win.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-Setup.exe`);
+});
+
+test("manualDownloadUrl: the mac DMG follows macDistArch, not osArch", () => {
   assert.strictEqual(
     manualDownloadUrl("nightly", "darwin", "arm64", "", ""),
     `${DOWNLOAD_BASE}/desktop/nightly/latest/KiroCrew.dmg`,
@@ -1018,6 +1076,7 @@ const AUTO_UPDATE_EXPORTS = [
   "manualDownloadUrl",
   "resolveLinuxInstall",
   "resolveMacDistArch",
+  "resolveMacFeedArch",
   "readExternallyManaged",
   "runStartupApply",
   "canRewriteMarker",
@@ -1026,7 +1085,7 @@ const AUTO_UPDATE_EXPORTS = [
   "SUPPORTED_PLATFORMS",
 ];
 
-test("the facade exports exactly its eighteen names, in order", () => {
+test("the facade exports exactly its nineteen names, in order", () => {
   assert.deepStrictEqual(Object.keys(require("../auto-update")), AUTO_UPDATE_EXPORTS);
 });
 

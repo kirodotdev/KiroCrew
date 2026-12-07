@@ -2,15 +2,15 @@
 
 Single source of the gh TRUST POLICY — binary validation, resolution order,
 and the child-environment key set — for every ``gh``-spawning surface: the
-dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), Issue
-Radar (``apps/builtins/issue_radar/backend/github_client.py``), and Code
-Review Sage (``apps/builtins/code_review_sage/sage_lib/discovery.py`` /
-``pipeline.py``). Without one home each carries its own copy of the
+dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), the app
+registry's private-source fetch (``apps/registry_pipeline/gh_credential.py``), and
+the ``gh`` an app runs through its context (``apps/github_cli_sdk.py``,
+``ctx.github_cli``). Without one home each carries its own copy of the
 hardened-runner pattern, so a hardening fix has to land in three places and a
 missed copy silently keeps the weaker guard.
 
-Spawning is shared for the sync app-side callers only: Issue Radar and Sage
-route every spawn through :func:`run_gh` below, while the sidebar keeps its
+Spawning is shared for the sync callers only: the registry fetch and the app
+``gh`` seam route every spawn through :func:`run_gh` below, while the sidebar keeps its
 own async, sandbox-routed, output-bounded spawn (``_run_json``) and consumes
 only this module's validation/candidates/env-key policy. A spawn-level
 hardening change must therefore land in ``run_gh`` AND ``_run_json`` — two
@@ -36,9 +36,8 @@ The shared pieces:
 This module MUST NOT import ``kiro_crew.dashboard.*`` (at module scope or
 lazily): it exists to dissolve that cross-layer dependency. Heavy runtime deps
 (``kiro_crew.sel``, ``kiro_crew.apps.registry``, ``kiro_crew.config.loader``)
-are imported lazily inside functions so Code Review Sage's standalone import
-path (``sage_lib`` without the Kiro Crew runtime) keeps working for callers
-that guard their import of this module.
+are imported lazily inside functions, so a caller that only parses a repository
+URL or validates a binary does not load the runtime.
 """
 
 from __future__ import annotations
@@ -64,8 +63,8 @@ class SetupError(RuntimeError):
     """``gh`` is missing or unusable on this host — a setup problem the user
     must fix (install / sign in / fix an override path), distinct from a
     transient API failure. Callers wrap this into their own error taxonomy
-    (``SourceProviderError``, Issue Radar's ``GhSetupError``, Sage's
-    ``GhSetupError``) so route-level handlers and UI treatment are untouched.
+    (``SourceProviderError``, for one) so route-level handlers and UI treatment are
+    untouched.
 
     ``reason`` is an optional fixed, credential-free word (for example
     ``executable_not_found`` or ``executable_untrusted``) an audit row can
@@ -137,7 +136,7 @@ PROVIDER_WINGET_ID = {
 WINDOWS_PROGRAM_ROOT_VARS = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
 
 # Generic operator override for the gh binary, honored by every caller after
-# its own caller-specific override (KIROCREW_ISSUE_RADAR_GH / KIROCREW_SAGE_GH).
+# any caller-specific override of its own.
 GH_BIN_ENV = "KIROCREW_GH_BIN"
 PROVIDER_CLI_OVERRIDE_ENV = {
     "gh": GH_BIN_ENV,
@@ -225,9 +224,9 @@ def _user_bus_socket_candidates() -> tuple[str, ...]:
 def session_bus_address() -> str | None:
     """The explicit ``DBUS_SESSION_BUS_ADDRESS`` an allowlist-built provider CLI child gets.
 
-    Applied by the five builders that assemble a provider-CLI environment from an
-    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env``, the
-    dashboard source-provider runner, Issue Radar's glab and az clients). A spawn
+    Applied by the builders that assemble a provider-CLI environment from an
+    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env`` and the
+    dashboard source-provider runner). A spawn
     that inherits the scrubbed gateway environment instead keeps the gateway's own
     bus locators and is not in this class.
 
@@ -864,7 +863,8 @@ def validate_provider_directory(candidate: str) -> str:
     try:
         resolved = original.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        message = "path does not exist" if isinstance(exc, OSError) else "path does not resolve"
+        loop = isinstance(exc, RuntimeError) or platform_compat.is_symlink_loop_error(exc)
+        message = "path does not resolve" if loop else "path does not exist"
         raise ValueError(message) from exc
     same_path = (
         original.as_posix().casefold() == resolved.as_posix().casefold()
@@ -954,7 +954,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
     (``~/.config/gh`` among them) but leaves the rest of the filesystem
     writable, while a provider child runs UNSANDBOXED with those credentials.
     A root agent can therefore overwrite a root-owned ``/usr/bin/gh`` and have
-    the next Issue Radar call execute it with the credentials the sandbox hid
+    the next provider call execute it with the credentials the sandbox hid
     from it — and this walk cannot tell that write from the operator's install,
     because both are root. Refusing the root gateway is what keeps the mask a
     boundary. Where there is no such boundary the refusal protects nothing:
@@ -1359,7 +1359,13 @@ def gh_env(pin_host: str = "") -> dict[str, str]:
 
 
 def _audit_run(
-    caller: str, target: str, outcome: str, *, error: str = "", critical: bool = False
+    caller: str,
+    target: str,
+    outcome: str,
+    *,
+    error: str = "",
+    critical: bool = False,
+    source: str = "builtin-app",
 ) -> None:
     """SEL event for a gh spawn (reads and writes).
 
@@ -1369,9 +1375,11 @@ def _audit_run(
     are best-effort — the spawn already happened and its ``invoked`` record
     landed, so a failed outcome write is logged at warning, never silently.
 
-    The operation name is namespaced from *caller* (``core:issue-radar`` →
-    ``issue_radar.gh_run``) so each surface keeps its historical SEL operation
-    identity while the emission point is shared.
+    The operation name is namespaced from *caller* (``core:app-registry`` →
+    ``app_registry.gh_run``) so each surface keeps its historical SEL operation
+    identity while the emission point is shared. *source* is the row's source:
+    ``builtin-app`` for a packaged caller, ``app_context`` for an app's
+    ``ctx.github_cli`` (``apps/github_cli_sdk.py``).
     """
     namespace = caller.split(":", 1)[-1].replace("-", "_") or "github_runner"
     try:
@@ -1381,7 +1389,7 @@ def _audit_run(
             caller=caller,
             operation=f"{namespace}.gh_run",
             outcome=outcome,
-            source="builtin-app",
+            source=source,
             resources=target[:200],
             error=error[:200] if error else "",
             critical=critical,
@@ -1401,6 +1409,8 @@ def run_gh(
     input_text: str | None = None,
     audit_caller: str,
     pin_host: str = "",
+    audit_source: str = "builtin-app",
+    audit_target: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """Single spawn chokepoint for the sync app-side ``gh`` callers.
 
@@ -1410,12 +1420,15 @@ def run_gh(
     receives exactly :func:`gh_env` (minimal, gh-scoped — this is what keeps
     unrelated gateway secrets away from a substituted or compromised gh), a
     bounded *timeout*, and SEL audit events tagged with *audit_caller*
-    (``core:issue-radar``, ``core:code-review-sage``, …): a fail-closed
+    (``core:app-registry``, ``app:<name>``, …): a fail-closed
     ``invoked`` event before the spawn (audit unavailable ⇒ the call is
     refused with :class:`SetupError`), then a best-effort outcome event on
     success, non-zero exit, timeout, and spawn ``OSError``. ``pin_host`` is forwarded to :func:`gh_env`
     for callers whose bare API paths never pass ``--hostname`` and must not
-    drift to an ambient ``GH_HOST``.
+    drift to an ambient ``GH_HOST``. ``audit_source`` and ``audit_target`` are
+    each row's source and resource, the resource ``gh <first two arguments>``
+    when no target is given; an app's ``ctx.github_cli`` names the command it
+    matched instead, so no argument of the call is recorded.
 
     Error mapping is deliberately transparent: ``subprocess.TimeoutExpired``
     and ``FileNotFoundError`` are re-raised (after auditing) so each caller
@@ -1434,12 +1447,12 @@ def run_gh(
             "run_gh requires a validated absolute gh path as argv[0] — resolve it "
             "with resolve_gh()"
         )
-    operation = f"gh {' '.join(argv[1:3])}"  # e.g. "gh api repos/…" (bounded)
+    operation = audit_target or f"gh {' '.join(argv[1:3])}"  # e.g. "gh api repos/…" (bounded)
     # Audit-or-deny, matching the sidebar's _run_json: the invoked event is
     # written synchronously and critically BEFORE the spawn, so unwritable or
     # full SEL storage refuses the gh call instead of running it unaudited.
     try:
-        _audit_run(audit_caller, operation, "invoked", critical=True)
+        _audit_run(audit_caller, operation, "invoked", critical=True, source=audit_source)
     except Exception as exc:
         raise SetupError("gh spawn audit unavailable — refusing to run gh unaudited") from exc
     try:
@@ -1469,10 +1482,16 @@ def run_gh(
             env=gh_env(pin_host=pin_host),
         )
     except FileNotFoundError:
-        _audit_run(audit_caller, operation, "failure", error="gh not found")
+        _audit_run(audit_caller, operation, "failure", error="gh not found", source=audit_source)
         raise
     except subprocess.TimeoutExpired:
-        _audit_run(audit_caller, operation, "failure", error=f"timeout after {timeout}s")
+        _audit_run(
+            audit_caller,
+            operation,
+            "failure",
+            error=f"timeout after {timeout}s",
+            source=audit_source,
+        )
         raise
     except OSError as exc:
         # A cached binary can go bad between resolution and spawn (deleted is
@@ -1480,7 +1499,9 @@ def run_gh(
         # lands here as PermissionError / "Exec format error"). Audit with the
         # coarse exception class only — no path or errno text — then let the
         # caller's own error taxonomy handle it.
-        _audit_run(audit_caller, operation, "failure", error=type(exc).__name__)
+        _audit_run(
+            audit_caller, operation, "failure", error=type(exc).__name__, source=audit_source
+        )
         raise
     try:
         decoded = subprocess.CompletedProcess(
@@ -1493,14 +1514,22 @@ def run_gh(
         # gh emits UTF-8, so this is a genuine anomaly rather than a locale
         # mismatch. Audit and raise with the stream and offset only -- never the
         # offending bytes, which are provider payload.
-        _audit_run(audit_caller, operation, "failure", error="undecodable output")
+        _audit_run(
+            audit_caller, operation, "failure", error="undecodable output", source=audit_source
+        )
         raise SetupError(
             f"gh returned output that is not valid UTF-8 (at byte {exc.start})"
         ) from exc
     if decoded.returncode != 0:
-        _audit_run(audit_caller, operation, "failure", error=f"exit {decoded.returncode}")
+        _audit_run(
+            audit_caller,
+            operation,
+            "failure",
+            error=f"exit {decoded.returncode}",
+            source=audit_source,
+        )
     else:
-        _audit_run(audit_caller, operation, "ok")
+        _audit_run(audit_caller, operation, "ok", source=audit_source)
     return decoded
 
 

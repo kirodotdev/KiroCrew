@@ -41,7 +41,7 @@ _FILE = OutboundFile(path="/work/chart.png", data=_PNG, alt="", mime="image/png"
 
 
 def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) -> SimpleNamespace:
-    return SimpleNamespace(
+    transport = SimpleNamespace(
         channel_type="feishu",
         capabilities=SimpleNamespace(
             supports_proactive_send=True,
@@ -54,6 +54,9 @@ def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) ->
         send_outbound_image=AsyncMock(return_value=True),
         may_send_to=lambda conversation_id, thread_id=None, principal="": True,
     )
+    # The base transport's ``send_markdown`` is the plain send.
+    transport.send_markdown = transport.send_message
+    return transport
 
 
 def _state(tmp_path, monkeypatch, transport, *, restricted: bool = False):
@@ -107,6 +110,26 @@ async def test_a_channel_with_no_picture_send_names_the_picture(tmp_path, monkey
     tp.send_outbound_image.assert_not_awaited()
     (sent,) = _sent(tp)
     assert md_image_dest(work, angle_wrapped=True) not in sent and "Image: chart.png" in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("audit")
+async def test_a_picture_inside_another_ones_title_is_named_once_and_the_text_kept(
+    tmp_path, monkeypatch
+):
+    # The scan reports the inner reference as well as the outer one, and
+    # labelling the inner one first moves the text under the outer span.
+    tp = _transport(limits=None)
+    state, work = _state(tmp_path, monkeypatch, tp)
+    chart, other = md_image_dest(work / "chart.png"), md_image_dest(work / "other.png")
+
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f'see ![c]({chart} "next to ![o]({other}) here") and pick one'
+    )
+
+    (sent,) = _sent(tp)
+    assert "see Image: chart.png and pick one" in sent
+    assert "other.png" not in sent
 
 
 @pytest.mark.asyncio

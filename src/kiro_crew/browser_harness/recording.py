@@ -52,6 +52,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.platform_compat import is_link_or_junction, remove_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -506,47 +507,99 @@ class RecordingStore:
     def _total_bytes(self) -> int:
         return sum(t.bytes for turns in self._loaded().values() for t in turns.values())
 
-    def _drop_turn(self, sdir: str, turn_id: str) -> None:
+    @staticmethod
+    def _remove_turn_dir(tdir: Path, attempts: int | None = None) -> bool:
+        """Remove a turn's folder, ``meta.json`` last. ``False`` when part of it stays.
+
+        On Windows a file another program holds open cannot be deleted, so the caller
+        keeps such a turn indexed: it stays counted, and with its ``meta.json`` still
+        there a restart finds it, so a later eviction removes it once the file is closed.
+        Every other file is still removed. A link or junction is unlinked, never
+        traversed. *attempts* goes to ``remove_with_retry``.
+        """
+        hint = "The turn stays counted and a later eviction removes it."
+        try:
+            # Where rmtree walks by path anyway (Windows, where a held file can stop it),
+            # walk the turn here; on POSIX an open file never blocks the one rmtree.
+            if not shutil.rmtree.avoids_symlink_attacks and not is_link_or_junction(tdir):
+                first: OSError | None = None
+                for child in tdir.iterdir():
+                    if child.name == "meta.json":
+                        continue
+                    try:
+                        remove_with_retry(child, retry_hint=hint, attempts=attempts)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        first = first or exc
+                if first is not None:
+                    logger.warning("recording: could not remove %s: %s", tdir, first)
+                    return False
+            remove_with_retry(tdir, retry_hint=hint, attempts=attempts)
+        except FileNotFoundError as exc:
+            if os.path.lexists(tdir):
+                logger.warning("recording: could not remove %s: %s", tdir, exc)
+                return False
+        except OSError as exc:
+            logger.warning("recording: could not remove %s: %s", tdir, exc)
+            return False
+        return True
+
+    def _drop_turn(self, sdir: str, turn_id: str) -> bool:
+        """Remove a turn and forget it, only once its folder is gone.
+
+        An eviction never waits on a held file: the next pass retries the turn.
+        """
+        if not self._remove_turn_dir(self._turn_dir(sdir, turn_id), attempts=1):
+            return False
         turns = self._loaded().get(sdir, {})
         turns.pop(turn_id, None)
         self._live.discard((sdir, turn_id))
-        shutil.rmtree(self._turn_dir(sdir, turn_id), ignore_errors=True)
         if not turns:
             self._loaded().pop(sdir, None)
             try:
                 (self.root() / sdir).rmdir()
             except OSError:
                 pass
+        return True
 
     def _evict(self, sdir: str, extra: int = 0, keep: str = "") -> None:
         """Oldest finished turns first, until *extra* more bytes fit both caps.
 
         The session's cap first, then the global one. Running turns are never
         evicted, nor *keep* (the turn that just ended); when only they are left,
-        the caller's write is refused instead.
+        the caller's write is refused instead. A turn whose folder could not be
+        removed stays indexed and is skipped for the rest of this call.
         """
         cfg = self.config
+        held: set[tuple[str, str]] = set()
         while self._session_bytes(sdir) + extra > cfg.max_session_bytes:
             victims = [
                 t
                 for t in self._loaded().get(sdir, {}).values()
-                if (sdir, t.turn_id) not in self._live and t.turn_id != keep
+                if (sdir, t.turn_id) not in self._live
+                and (sdir, t.turn_id) not in held
+                and t.turn_id != keep
             ]
             if not victims:
                 break
             oldest = min(victims, key=lambda t: (t.started_ts, t.turn_id))
-            self._drop_turn(sdir, oldest.turn_id)
+            if not self._drop_turn(sdir, oldest.turn_id):
+                held.add((sdir, oldest.turn_id))
         while self._total_bytes() + extra > cfg.max_total_bytes:
             anywhere: list[tuple[str, TurnInfo]] = [
                 (s, t)
                 for s, turns in self._loaded().items()
                 for t in turns.values()
-                if (s, t.turn_id) not in self._live and (s, t.turn_id) != (sdir, keep)
+                if (s, t.turn_id) not in self._live
+                and (s, t.turn_id) not in held
+                and (s, t.turn_id) != (sdir, keep)
             ]
             if not anywhere:
                 break
             where, oldest = min(anywhere, key=lambda st: (st[1].started_ts, st[1].turn_id))
-            self._drop_turn(where, oldest.turn_id)
+            if not self._drop_turn(where, oldest.turn_id):
+                held.add((where, oldest.turn_id))
 
     def _over_cap(self, sdir: str, extra: int) -> bool:
         cfg = self.config
@@ -713,7 +766,9 @@ class RecordingStore:
 
         *keep*: turn ids to leave alone, so a chat that reopens this key while the
         deletion runs keeps its own replay. It is read once the store lock is held,
-        so an id added until then counts. ``None`` removes everything.
+        so an id added until then counts. ``None`` removes everything. A turn whose
+        folder could not be removed stays indexed, so it stays counted, and a later
+        eviction that reaches it removes it.
         """
         if not session_key:
             return False
@@ -725,17 +780,23 @@ class RecordingStore:
             if any(turn_id in kept for turn_id in turns):
                 gone = [turn_id for turn_id in turns if turn_id not in kept]
                 for turn_id in gone:
-                    turns.pop(turn_id)
                     self._live.discard((sdir, turn_id))
-                    shutil.rmtree(self._turn_dir(sdir, turn_id), ignore_errors=True)
+                    if self._remove_turn_dir(self._turn_dir(sdir, turn_id)):
+                        turns.pop(turn_id)
                 return bool(gone)
             existed = sdir in index
-            index.pop(sdir, None)
             self._live = {(s, t) for s, t in self._live if s != sdir}
             path = self.root() / sdir
             if path.is_symlink():
+                index.pop(sdir, None)
                 path.unlink()
                 return True
+            for turn_id in list(turns):
+                if self._remove_turn_dir(self._turn_dir(sdir, turn_id)):
+                    turns.pop(turn_id)
+            if turns:
+                return True
+            index.pop(sdir, None)
             if path.exists():
                 existed = True
                 shutil.rmtree(path, ignore_errors=True)

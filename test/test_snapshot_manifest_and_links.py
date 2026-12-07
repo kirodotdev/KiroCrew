@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 
@@ -142,7 +143,7 @@ class TestRestoreHonoursTheBundleManifest:
             )
             == 0
         )
-        assert (dest / "crons.json").is_file()
+        assert (dest / _CRONS_FILE).is_file()
         # memory was in the bundle but not requested.
         assert not (dest / "memory.db").exists()
 
@@ -153,7 +154,7 @@ class TestRestoreHonoursTheBundleManifest:
         monkeypatch.setenv("KIROCREW_HOME", str(dest))
         assert restore_main([str(tarball), "--mode", "replace", "--force"] + unpinnable_argv()) == 0
         assert (dest / "memory.db").is_file()
-        assert (dest / "crons.json").is_file()
+        assert (dest / _CRONS_FILE).is_file()
         assert (dest / "skills/my-skill/SKILL.md").is_file()
 
     def test_a_manifest_naming_an_unknown_component_drops_it(self, src, tmp_path, monkeypatch):

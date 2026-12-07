@@ -24,6 +24,8 @@ from typing import NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
+from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
@@ -225,11 +227,6 @@ _SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "vi
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
 
-#: Splits a shell command into independently-invoked segments, so the verb that
-#: applies to a given path is the one that precedes it in ITS segment — without
-#: this, ``cat a.txt && rm x/SKILL.md`` would read as a ``cat`` of the skill.
-_SHELL_SEGMENT_RE = re.compile(r"(?:\|\||&&|[;|&\n]|\$\(|`)")
-
 
 def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
     """Decode SKILL.md bytes with ``read_text``'s newline handling.
@@ -412,7 +409,19 @@ def _read_enumerated_skill_bytes(
         #
         # A direct read also keeps the failure policy intact for free: an
         # unreadable file raises OSError here, which writers must hear.
-        return path.read_bytes()
+        if max_bytes is None:
+            return path.read_bytes()
+        # A bounded caller gets the cap on the read itself: a size taken
+        # earlier (a stat) says nothing about the file this open reaches, so
+        # at most one byte past the cap is ever read.
+        with path.open("rb") as handle:
+            bounded = bounded_read(handle, max_bytes + 1)
+        if len(bounded) > max_bytes:
+            if refusal_reasons is not None:
+                refusal_reasons.append("size_cap")
+            logger.warning("Skipping oversized skill file: %s", path)
+            return None
+        return bounded
     try:
         confined_max = (
             hooks_module.MAX_FILE_BYTES
@@ -715,7 +724,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": skill_label(skill)})
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 

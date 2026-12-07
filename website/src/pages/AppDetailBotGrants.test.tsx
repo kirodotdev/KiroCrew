@@ -26,6 +26,8 @@ function wrap(children: ReactNode) {
 }
 
 beforeEach(() => {
+  // Nothing else clears these mocks, so calls and answers from an earlier test would carry in.
+  vi.resetAllMocks()
   api.members.mockResolvedValue({
     members: [
       { name: 'code-reviewer', slug: 'code-reviewer', display_name: 'Reviewer' },

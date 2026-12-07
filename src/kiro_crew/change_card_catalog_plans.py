@@ -23,6 +23,7 @@ import shlex
 import urllib.parse
 from typing import Any
 
+from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import guide_catalog
 from kiro_crew import mate_capability_catalog as _mate_catalog
@@ -499,9 +500,10 @@ def build_preview(
             out["changes"].append({"field": "model", "label": "Model", "after": model})
         inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
         if inherited:
-            # The crewmate runs these without asking from its first turn; the
-            # click grants that, so the card says so and asks for the same
-            # acknowledgement any other widening change does.
+            # Only a card stored by an earlier build has these: today's state
+            # read reports none, since a new Bot gets its own file and no
+            # template grants. Kept so such a card rebuilds to the plan it
+            # stored and keeps its history and Undo.
             out["changes"].append(
                 {
                     "field": "auto_approve",
@@ -924,6 +926,8 @@ def build_preview(
         from kiro_crew.change_card_mcp_server import build_preview as _mcp_server_preview
 
         _mcp_server_preview(p, snapshot, out)
+    elif kind == _hook_kind.KIND_HOOK_CREATE:
+        _hook_kind.build_preview(p, snapshot, out)
     elif kind == KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
@@ -1306,6 +1310,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_WORKFLOW_UPDATE,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
+        # The Hooks tab edits, switches off and deletes the hook the card made.
+        _hook_kind.KIND_HOOK_CREATE,
     ):
         return True
     return kind == KIND_DENIED_COMMAND and params.get("action") == "add"
@@ -1478,7 +1484,8 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     # because an unset mode opens in MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE.
     inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
     # ``import_approval`` only when a row of inherited grants follows: its
-    # hint says the crewmate asks like the owner's other crewmates do.
+    # hint says the crewmate asks like the owner's other crewmates do. Only a
+    # card stored by an earlier build has inherited grants (as crewmate.create).
     mode = "import_approval" if inherited else "approval_mode"
     changes.append({"field": mode, "label": "Approval", "after": "normal"})
     if inherited:  # granted by the template, so the press widens (as crewmate.create)

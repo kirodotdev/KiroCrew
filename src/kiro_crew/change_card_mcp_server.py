@@ -96,7 +96,7 @@ _FOLDER_PLACEHOLDERS = (
 )
 
 
-def _names_the_chat_folder(value: str) -> bool:
+def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
     """Whether one arg or env value points at the folder the server runs in."""
     text = value.strip()
     if text.startswith("-") and "=" in text:
@@ -116,6 +116,14 @@ def _names_the_chat_folder(value: str) -> bool:
     if _is_time_zone_name(text):
         # ``America/Chicago`` has a slash and names a zone, not a folder entry.
         return False
+    if filter_value and not re.search(r"\s", text):
+        unescaped = re.sub(r"\\.", "_", text)
+        # A leading ! or ] belongs to the class. Beyond the last ] no class can
+        # close, and searching a long run of [ there would take quadratic time.
+        if re.search(r"[*?]", unescaped) or re.search(
+            r"\[(?>!?\]?)[^]]*\]", unescaped[: unescaped.rfind("]") + 1]
+        ):
+            return False
     return "@" not in text and ("/" in text or low.endswith((".js", ".mjs", ".cjs", ".ts", ".py")))
 
 
@@ -141,10 +149,13 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     a path relative to the folder (``./scripts/server``): a shared backend runs in
     one fixed folder, where it is not found. A bare executable name (``npx``) is
     looked up on ``PATH`` and says nothing about the folder. An IANA time zone name
-    (``America/Chicago``) has a slash but is not a path. The server's name and package
-    are not read: a name says nothing certain about the folder. A remote server
-    (``url``) runs no process here, so it has no folder to read. Anything this
-    cannot read is treated as using the folder.
+    (``America/Chicago``) has a slash but is not a path. Only a single-token glob
+    passed to a flag whose name contains ``filter`` (case-insensitive) is exempt:
+    ``--filter foo/*`` and ``--filter=foo/*``. Explicit relative roots and folder
+    placeholders still win. Other arguments and all env values keep the path rule.
+    The server's name and package are not read: a name says nothing certain about
+    the folder. A remote server (``url``) runs no process here, so it has no folder
+    to read. Anything this cannot read is treated as using the folder.
     """
     if not isinstance(entry, dict):
         return True
@@ -156,8 +167,20 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
         return True
     if _command_is_folder_relative(entry.get("command")):
         return True
-    values = [str(a) for a in args] + [str(v) for v in env.values()]
-    return any(_names_the_chat_folder(v) for v in values)
+    options = True
+    next_is_filter_value = False
+    for arg in args:
+        text = str(arg)
+        if text == "--":
+            options = False
+        flag, equals, _ = text.partition("=")
+        is_flag = options and flag.startswith("-")
+        is_filter = is_flag and "filter" in flag.lower() and not re.search(r"\s", flag)
+        filter_value = (is_filter and bool(equals)) if is_flag else next_is_filter_value
+        if _names_the_chat_folder(text, filter_value=filter_value):
+            return True
+        next_is_filter_value = is_filter and not equals
+    return any(_names_the_chat_folder(str(v)) for v in env.values())
 
 
 def _command_is_folder_relative(command: Any) -> bool:

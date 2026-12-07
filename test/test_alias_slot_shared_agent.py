@@ -205,7 +205,7 @@ async def test_a_second_result_tab_keeps_the_first_tabs_switched_unit(tmp_path, 
     from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
     from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
-    state = _state(tmp_path, monkeypatch)
+    state = await asyncio.to_thread(_state, tmp_path, monkeypatch)
     await asyncio.to_thread(
         state.conversation_log.update_metadata,
         CLOSED,

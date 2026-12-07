@@ -114,6 +114,7 @@ import {
   openGoogleEntry,
   deferred,
 } from './ConnectionsPage.coverageTestUtils'
+import { pressMouse } from './mousePress'
 
 const STRIPE_URL = 'https://mcp.stripe.com'
 
@@ -432,7 +433,7 @@ describe('the provider gallery', () => {
     expect(bubble).toHaveTextContent('client ID and secret')
     fireEvent.click(icon)
     expect(icon).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 
@@ -655,7 +656,7 @@ describe('the provider gallery', () => {
     expect(screen.getByRole('tooltip')).toBeInTheDocument()
 
     // ...and a click anywhere else dismisses it.
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(icon).toHaveAttribute('aria-expanded', 'false')
 

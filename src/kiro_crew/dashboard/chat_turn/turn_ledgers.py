@@ -10,12 +10,21 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
+    SOUND_AUTOMATION_META_KEY,
     attachment_meta,
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
-from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    MENTION_TYPED_WORDS_META_KEY,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.recovery_replays import replays_of
-from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META, stamp_source_channels
+from kiro_crew.dashboard.slot_queue_repository import (
+    PROMPT_HOOKS_RAN_META,
+    RECOVERY_SENDER_KEY,
+    stamp_source_channels,
+)
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -80,7 +89,10 @@ def _prompt_hooks_ran(turn) -> bool:
     person's message whose first attempt died before its fire (a cold start or a
     session claim that failed) has neither, so its re-send is their first fire.
     """
-    if turn._prompt_hooks_fired:
+    if turn._prompt_hooks_fired or any(
+        (e.get("meta") or {}).get(PROMPT_HOOKS_RAN_META) is True
+        for e in getattr(turn, "_queued_entries", ())
+    ):
         return True
     row = turn._current_message
     meta = row.get("meta") if isinstance(row, dict) else None
@@ -173,6 +185,13 @@ def _queue_recovery(
 
     if content == turn.message and not keep_merge_cards:
         content = turn._message_without_merge_cards
+    _replays_this_turn = content in (turn.message, turn._message_without_merge_cards)
+    # The sender line is the prompt's, not the person's words: it leaves the
+    # requeued text and rides the entry, so the retry stamps it before the text
+    # again instead of carrying it inside the text its scrub reads.
+    _restamp = turn._sender_stamp if turn._sender_stamp in content else ""
+    if _restamp:
+        content = content.replace(_restamp, "", 1)
     _address_keys = (CHANNEL_RECIPIENT_META_KEY, SEND_ORIGIN_META_KEY)
     _recovery_meta = containment_meta(state, slot)
     # A caller's extra meta can be the handed row's whole meta, so its
@@ -192,9 +211,17 @@ def _queue_recovery(
     if turn._expansions_off:
         # The same holds for a tap's mentions: the retry keeps them as text.
         _recovery_meta[EXPANSIONS_OFF_META_KEY] = True
-    if turn._text_injected:
-        # And for text the person did not write: the retry is injected context too.
+    if turn._text_injected or any(
+        source == SOURCE_INJECTED
+        for source, _ in segments_of(getattr(turn, "_incoming_message", ""))
+    ):
+        # And for text the person did not write, or did not write all of (an API
+        # request's history): the retry is injected context too.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
+    elif turn._mention_typed_words is not None:
+        # And for a prompt body that is context: only the words typed beside its
+        # mention stay the person's on the retry.
+        _recovery_meta[MENTION_TYPED_WORDS_META_KEY] = turn._mention_typed_words
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
@@ -208,6 +235,11 @@ def _queue_recovery(
         from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
         _recovery_meta[CARD_ORIGIN_META_KEY] = True
+    if turn._sound_automation is not None:
+        # A queue batch's explicit verdict and a peer's server mark survive a
+        # retry. True keeps the peer quiet; False tells the drain not to fall
+        # back to an unchanged automation actor. Restore trusts only False.
+        _recovery_meta[SOUND_AUTOMATION_META_KEY] = turn._sound_automation
     if payload == RecoveryPayload.ORIGINAL and isinstance(_current_replay_message, dict):
         # ORIGINAL replays must preserve the triggering row's attachment
         # lists. The provider prompt already carries the full markers, but
@@ -265,7 +297,11 @@ def _queue_recovery(
     # the channels admission judges it by. A restriction only, so it is kept
     # even on a turn whose channel-origin flag a restart removed.
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
-    _replays_this_turn = content in (turn.message, turn._message_without_merge_cards)
+    if _restamp:
+        for _entry in slot._queue:
+            if _entry.get("id") == _recovery_qid:
+                _entry[RECOVERY_SENDER_KEY] = _restamp
+                break
     if _replays_this_turn and _turn_is_completion:
         # A verbatim requeue still replays the completion; runner-written
         # text queued after it (a continuation, a retry prompt) does not.

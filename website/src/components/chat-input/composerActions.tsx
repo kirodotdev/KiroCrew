@@ -9,8 +9,10 @@ import { currentTheme } from '../../appFrame/sandboxFrame'
 import { ComposerActionHost, type EndReason } from '../../composerActions/composerActionHost'
 import type { ComposerActionItem } from '../../composerActions/composerActionRegistry'
 import { composerWouldResolve, draftIsEmpty } from '../../composerActions/literalInsert'
-import type { ComposerControl } from '../composerControl'
+import type { ComposerControl, PlaceCaret } from '../composerControl'
 import type { PasteBlock } from '../../utils/pasteTokens'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './escapeOwners'
 
 /* App composer actions (`contributes.composerActions`): rows in the "+" menu that
    open the app's sandboxed frame in a popover above the composer. The app is
@@ -46,6 +48,7 @@ export interface ComposerActionsOptions {
   onChange: (v: string) => void
   pasteBlocks: readonly PasteBlock[]
   composerControl: () => ComposerControl | null
+  placeCaret: PlaceCaret
   /** Changes when the composer starts holding another session's draft: an open
    *  invocation is cancelled then, never answered into the other draft. */
   scopeKey?: string | null
@@ -56,15 +59,15 @@ export interface ComposerActionsOptions {
   anchor: () => { left: number; top: number } | null
 }
 
-export function useComposerActions({ items, value, onChange, pasteBlocks, composerControl, scopeKey, locked = false, anchor }: ComposerActionsOptions) {
+export function useComposerActions({ items, value, onChange, pasteBlocks, composerControl, placeCaret, scopeKey, locked = false, anchor }: ComposerActionsOptions) {
   const [open, setOpen] = useState<Open | null>(null)
   const [phase, setPhase] = useState<Phase>({ kind: 'running' })
   const [frameHeight, setFrameHeight] = useState(DEFAULT_FRAME_HEIGHT)
   const frameRef = useRef<ComposerActionHost | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   // Read at offer time, after the app worked: the live draft, not the render's.
-  const live = useRef({ value, pasteBlocks, onChange, composerControl, locked })
-  live.current = { value, pasteBlocks, onChange, composerControl, locked }
+  const live = useRef({ value, pasteBlocks, onChange, composerControl, placeCaret, locked })
+  live.current = { value, pasteBlocks, onChange, composerControl, placeCaret, locked }
   const openRef = useRef(open)
   openRef.current = open
 
@@ -104,7 +107,7 @@ export function useComposerActions({ items, value, onChange, pasteBlocks, compos
         // The text alone would resolve: a command, mention, skill or path.
         if (composerWouldResolve(text)) { setPhase({ kind: 'running', refused: 'not_literal' }); return 'not_literal' }
         now.onChange(text)
-        requestAnimationFrame(() => now.composerControl()?.setSelection(text.length, text.length, { focus: true }))
+        now.placeCaret(text.length, text.length, { focus: true })
         frameRef.current = null
         setOpen(null)
         return undefined
@@ -181,12 +184,21 @@ function ComposerActionPopover({ item, anchor, phase, frameHeight, containerRef,
   // Never taller than the room above its anchor, so the header and close stay on screen.
   const maxHeight = Math.max(MIN_FRAME_HEIGHT, window.innerHeight - bottom - 8)
   const title = i18nT('components.chatInput.composer_action_dialog', { title: item.title, app: item.appLabel })
-  // Escape from the dashboard closes it; Escape inside the frame arrives as `escape`.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  // Escape from the dashboard closes it; Escape inside the frame arrives as
+  // `escape`. It answers through the Escape stack (issue #25202) at the flyout
+  // rank, above the composer's own layer and a docked panel, so one Escape
+  // closes it and nothing under it (the composer's optimize cancel or
+  // dictation discard, a docked panel). It stays up while the user works
+  // elsewhere, so recency decides between it and a hover card or sheet opened
+  // after it, and a menu opened after it closes first. A press from a dialog
+  // in front of it, an open menu or an IME composition is theirs.
+  const popRef = useRef<HTMLDivElement>(null)
+  useEscapeLayer(true, e => {
+    if (escapeFromAnotherDialog(e, popRef.current) || escapeFromOpenMenu(e)) return 'yield'
+    if (e.isComposing || e.keyCode === 229) return 'yield'
+    onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   // A switch to a remote Crew cancels the invocation, so that Crew's Escape
   // never reaches this listener.
   useCloseWhenCrewHidden(true, onClose)
@@ -197,6 +209,7 @@ function ComposerActionPopover({ item, anchor, phase, frameHeight, containerRef,
   return (
     <OverlayPortal>
       <div
+        ref={popRef}
         role="dialog"
         aria-label={title}
         data-composer-action={item.key}

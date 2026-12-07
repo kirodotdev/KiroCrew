@@ -21,6 +21,7 @@ Instance fields read: ``_held_run_records``, ``_held_run_records_guard``,
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import _RunClaim
 from kiro_crew.cron_service.execution import run_parks_one_shot
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS
+from kiro_crew.cron_service.service.run_kill import without_fenced_start
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.process_identity import MAX_ERROR_DETAIL_LEN, failure_name, with_kill_failure
 
@@ -285,6 +287,9 @@ async def _force_reap(
             # not ``job``: a reload may have replaced ``job``, and
             # ``run_never_started`` and the other park inputs are runtime-only.
             ran = taken.job if taken.job is not None else job
+            # The run as it stood when it was killed, for its tab row: a later run
+            # of the job resets ``ran``'s runtime-only fields during the awaits below.
+            ending_run = copy.copy(ran)
             park_one_shot = taken.started_monotonic is not None and run_parks_one_shot(ran)
             if park_one_shot:
                 job.enabled = False
@@ -340,7 +345,7 @@ async def _force_reap(
             except Exception:
                 logger.exception("Reaper: failed to record history for cron %s", job_id)
             if counted:
-                self._alert_timeout(job, last_error)
+                self._alert_timeout(job, last_error, ending_run)
 
         # SEL audit.
         try:
@@ -488,9 +493,12 @@ async def cancel(self: CronService, job_id: str) -> bool:
         pause_not_saved: CronPauseNotSaved | None = None
         if job:
             last_error = f"Cancelled by user after {int(elapsed)}s"
-            if kill_failed is not None:
+            # The record leaves out a start the fence itself refused and
+            # hard-killed; the audit below still names it.
+            shown_failure = without_fenced_start(kill_failed)
+            if shown_failure is not None:
                 # Same bound as the reaper's (``with_kill_failure``).
-                last_error = with_kill_failure(last_error, kill_failed)
+                last_error = with_kill_failure(last_error, shown_failure)
             last_run_ts = seams.time.time()
             # Drawn here, in the same loop step as the release in step 3 (no
             # await between them), so a replacement claim always draws a higher
@@ -634,7 +642,7 @@ async def cancel(self: CronService, job_id: str) -> bool:
                     # The keys this cancel actually ended, newest first --
                     # only those every session of which was answered; a key
                     # whose kill was refused or failed is not listed (it
-                    # stays registered, named in last_error). None for a
+                    # stays registered, named in kill_failed). None for a
                     # script or command job, whose sessions step 2 never
                     # touches, or when step 2 raised.
                     "session_keys": ended,

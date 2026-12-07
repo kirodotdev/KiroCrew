@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test'
 
 // Overview after the mission-control rewrite: no sub-tab bar. The page is a
-// health hero + stat tiles + summary cards whose "View details" actions drill
-// into the Usage and WakaTime reports (URL-backed ?view=). Memory is its own
-// Settings section now, one entry below Overview in the Settings list.
+// health hero + stat tiles + a Usage summary card whose "View details" action
+// drills into the Usage report (URL-backed ?view=). The WakaTime report is a
+// second ?view= drill-in with no card here. Memory is its own Settings section
+// now, one entry below Overview in the Settings list.
 test.describe('Overview Page E2E Tests', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/overview', { waitUntil: 'domcontentloaded' })
@@ -16,9 +17,10 @@ test.describe('Overview Page E2E Tests', () => {
     // Old sub-tab bar is gone.
     await expect(page.getByRole('button', { name: 'KiroCrew Config', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Import/Export', exact: true })).toHaveCount(0)
-    // Two summary cards (Usage, WakaTime) expose the same drill-in verb; the
-    // Memory card left with the memory page, which has its own Settings entry.
-    await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(2)
+    // One summary card (Usage) exposes the drill-in verb; the Memory card left
+    // with the memory page, which has its own Settings entry, and the WakaTime
+    // report has no card.
+    await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(1)
     await expect(page.getByRole('heading', { name: /^Memory/, level: 3 })).toHaveCount(0)
   })
 
@@ -26,7 +28,7 @@ test.describe('Overview Page E2E Tests', () => {
     const sections = page.getByRole('navigation').filter({ has: page.getByRole('button', { name: 'Overview', exact: true }) })
     await sections.getByRole('button', { name: 'Memory', exact: true }).click()
     await expect(page).toHaveURL(url => url.pathname === '/settings/memory')
-    await expect(page.getByRole('tablist', { name: 'Memory for Shared · Global Memory V1', exact: true })).toBeVisible({ timeout: 5000 })
+    await expect(page.getByRole('tablist', { name: 'Memory for Global memory', exact: true })).toBeVisible({ timeout: 5000 })
     await expect(page.getByRole('combobox', { name: 'Memory store', exact: true })).toContainText('Global memory')
     await sections.getByRole('button', { name: 'Overview', exact: true }).click()
     await expect(page.getByText(/All systems running|Connecting…|Reconnecting…/)).toBeVisible({ timeout: 5000 })
@@ -35,7 +37,7 @@ test.describe('Overview Page E2E Tests', () => {
   test('an old Overview memory link lands on the Memory page', async ({ page }) => {
     await page.goto('/settings/overview?view=memory', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(url => url.pathname === '/settings/memory' && !url.searchParams.has('view'))
-    await expect(page.getByRole('tablist', { name: 'Memory for Shared · Global Memory V1', exact: true })).toBeVisible({ timeout: 5000 })
+    await expect(page.getByRole('tablist', { name: 'Memory for Global memory', exact: true })).toBeVisible({ timeout: 5000 })
   })
 
   test('Memory page exposes the manual summarize action', async ({ page }) => {
@@ -47,9 +49,9 @@ test.describe('Overview Page E2E Tests', () => {
     await expect(summarize).toBeEnabled()
   })
 
-  test('drills into WakaTime and back', async ({ page }) => {
-    // WakaTime card renders second (index 1).
-    await page.getByRole('button', { name: 'View details' }).nth(1).click()
+  test('opens the WakaTime report by its link and goes back', async ({ page }) => {
+    // No card opens it: Settings > Secrets links here.
+    await page.goto('/settings/overview?view=wakatime', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('button', { name: 'Back to Overview' })).toBeVisible({ timeout: 5000 })
     await page.getByRole('button', { name: 'Back to Overview' }).click()
     await expect(page.getByText(/All systems running|Connecting…|Reconnecting…/)).toBeVisible({ timeout: 5000 })

@@ -4,6 +4,9 @@ import { MemoryRouter, Router, UNSAFE_createMemoryHistory as createMemoryHistory
 import type { ReactNode } from 'react'
 import { createElement } from 'react'
 import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, useSettingHighlight } from './useSettingHighlight'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 // Mock scrollIntoView (not available in jsdom)
 beforeEach(() => {
@@ -136,7 +139,6 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
    * catalogs under a real language switch, so those two failures are reachable.
    */
   afterAll(async () => {
-    const { i18next } = await import('../i18n/all')
     await i18next.changeLanguage('en')
   })
 
@@ -358,7 +360,6 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     // `/all` for the Japanese catalog: `../i18n` registers English only, so the
     // switch below would fall back to English and the label match would be
     // self-consistently wrong.
-    const { i18next } = await import('../i18n/all')
     const { i18nT } = await import('../i18n/t')
     const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
 

@@ -1,5 +1,5 @@
 import type React from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
@@ -1416,7 +1416,9 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
       ? { ok: false, code: 'timeout', error: 'annotate stop timed out after 8000ms' }
       : impl(p, op, args))
     const seen: Event[] = []
-    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e))
+    const listening = new AbortController()
+    onTestFinished(() => listening.abort())
+    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e), { signal: listening.signal })
     fireEvent.click(screen.getByTestId('browser-annotations-send'))
     await waitFor(() => expect(seen).toHaveLength(1))
     await waitFor(() => expect(screen.getByText('annotate stop timed out after 8000ms')).toBeInTheDocument())

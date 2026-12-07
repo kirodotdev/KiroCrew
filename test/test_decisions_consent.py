@@ -406,9 +406,11 @@ class TestWrite:
 
         consent.save_enabled(True, endpoint=DEFAULT_ENDPOINT, history_budget_chars=2000)
         real_write = module.rewrite_in_place
+        keeper_writing = threading.Event()
 
         def _slow_keeper_write(path, text, **kwargs):
             if '"history_budget_chars": 2000' in text:
+                keeper_writing.set()
                 time.sleep(0.3)
             return real_write(path, text, **kwargs)
 
@@ -434,7 +436,7 @@ class TestWrite:
         keeper = threading.Thread(target=_keep)
         lowerer = threading.Thread(target=_lower)
         keeper.start()
-        time.sleep(0.05)
+        assert keeper_writing.wait(timeout=30), "the keeper never reached its write"
         lowerer.start()
         keeper.join(timeout=5)
         lowerer.join(timeout=5)

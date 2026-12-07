@@ -11,6 +11,7 @@ import asyncio
 import os
 import re
 import socket
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -652,39 +653,62 @@ def test_cli_a_bad_port_exits_with_the_usual_message(
 
 
 @pytest.mark.parametrize(
-    ("env", "expect_no_open"),
+    ("env", "ssm", "opens"),
     [
-        ({"DISPLAY": ":0"}, False),
-        ({"SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"}, True),
+        ({"DISPLAY": ":0"}, False, True),
+        ({}, False, True),
+        ({"SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"}, False, False),
+        # A Session Manager shell sets no SSH variable and has no display.
+        ({}, True, False),
+        ({"DISPLAY": ":0"}, True, True),
     ],
+    ids=["display", "local", "ssh", "session-manager", "session-manager-with-display"],
 )
-def test_cli_opens_a_browser_only_where_the_gateway_would(
-    lts: None,
-    signed_out: list[bool],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-    env: dict[str, str],
-    expect_no_open: bool,
+def test_the_browser_opens_only_where_the_gateway_would(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], ssm: bool, opens: bool
 ) -> None:
     for name in ("SSH_CONNECTION", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    from kiro_crew import cli
+    # The non-macOS branch on every host.
+    monkeypatch.setattr(signin, "IS_MACOS", False)
+    monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: ssm)
+    opened: list[str] = []
+    monkeypatch.setattr(
+        signin, "browser_open_with_user_lookup", lambda _open, url: opened.append(url)
+    )
+    signin._open_browser("http://127.0.0.1:1/")
+    assert opened == (["http://127.0.0.1:1/"] if opens else [])
 
-    # Take the non-macOS branch on every host through `cli`'s own one-line helper. A faked
-    # `sys.platform` or `platform_compat` would be live while `_cli_gateway` imports
-    # `cli_server`, and every module imported then would see the fake value.
-    monkeypatch.setattr(cli, "_headless_ssh_skips_browser_here", lambda: True)
-    seen: dict[str, Any] = {}
 
-    def sign_in_then_exit(_exc: BaseException, **kwargs: Any) -> None:
-        seen.update(kwargs)
-        raise SystemExit(0)
+@pytest.mark.asyncio
+async def test_the_browser_opens_through_the_remote_check_once_the_app_listens(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _fast(monkeypatch)
+    monkeypatch.setattr(signin, "_SEEN_WAIT_SECS", 0.0)
+    events: list[str] = []
+    real_start = web.SockSite.start
 
-    monkeypatch.setattr(signin, "sign_in_then_exit", sign_in_then_exit)
-    _cli_gateway(monkeypatch, tmp_path)
-    assert seen["no_open"] is expect_no_open
+    async def start(self: web.SockSite) -> None:
+        await real_start(self)
+        events.append("listening")
+
+    monkeypatch.setattr(web.SockSite, "start", start)
+    monkeypatch.setattr(signin, "signed_in", lambda: True)
+    opened = threading.Event()
+
+    def open_browser(url: str) -> None:
+        events.append(url)
+        opened.set()
+
+    monkeypatch.setattr(signin, "_open_browser", open_browser)
+    task = asyncio.ensure_future(signin.serve_until_signed_in(0, "", no_open=False))
+    port = await await_until(task, what="the sign-in app to see the sign-in")
+    await async_wait_until(opened.is_set)
+    link = re.findall(rf"http://127\.0\.0\.1:{port}\?token=\S+", capsys.readouterr().out)
+    assert events == ["listening", link[0]]
 
 
 def test_ctrl_c_at_the_sign_in_screen_exits_cleanly(

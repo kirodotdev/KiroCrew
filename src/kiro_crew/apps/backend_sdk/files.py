@@ -1,8 +1,10 @@
 """File helpers with the gateway's own refusals: the path gate, no-follow reads, atomic writes.
 
 The gateway's Windows sharing-violation retries for a read, a replace and a rename
-are here too (seam level 21), and its owner-only creation helpers (an opener, a
-directory chain, a SQLite database) and its tolerant JSON read (seam level 22).
+are here too (seam level 21), its owner-only creation helpers (an opener, a
+directory chain, a SQLite database) and its tolerant JSON read (seam level 22),
+the atomic write through a pinned parent (seam level 27), and the no-follow read of a
+file's first bytes (seam level 46).
 """
 
 from __future__ import annotations
@@ -67,6 +69,43 @@ def read_bytes_nofollow(
     )
 
 
+def read_prefix_nofollow(
+    path: str,
+    n: int,
+    *,
+    within_root: str | None = None,
+    within_root_is_canonical: bool = False,
+) -> bytes | None:
+    """The first *n* bytes of *path*, or ``None`` when the read gate refuses it (level 46).
+
+    ``kiro_crew.hooks.safe_read_file_bytes_nolink`` with ``max_bytes=n`` and
+    ``allow_truncate=True``, so it refuses everything :func:`read_bytes_nofollow`
+    refuses. The path gate resolves *path* once, every link followed, and judges the
+    real target, which is what is opened: a sensitive target is refused, and so are a
+    link swapped in at the final name after that check, a hardlinked or non-regular
+    file, a descriptor whose real path escapes *within_root* or cannot be determined,
+    and an unreadable file. A longer file is cut at *n* instead of raising
+    :data:`FileTooLargeError`. At most ``n + 1`` bytes are read. A hardlinked
+    file is refused whatever its length, never handed back as a prefix, which is what
+    sets it apart from the private ``safe_read_prefix``. Pass ``cap + 1`` to learn
+    whether a file was cut. *n* must be an ``int`` of at least 0; anything else
+    raises ``TypeError`` or ``ValueError`` before anything is opened. A spawned backend
+    starts with the home overrides the gateway's sensitive-path list anchors on
+    (``apps.backend_settings_env``), so a relocated credential home is refused there too.
+    """
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TypeError("n must be an int")
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    return hooks.safe_read_file_bytes_nolink(
+        path,
+        within_root,
+        max_bytes=n,
+        allow_truncate=True,
+        within_root_is_canonical=within_root_is_canonical,
+    )
+
+
 def atomic_write(
     path: Path | str,
     content: str | bytes,
@@ -75,6 +114,7 @@ def atomic_write(
     mode: int | None = None,
     newline: str | None = None,
     restrict_to_owner: bool = False,
+    parent_dir_fd: int | None = None,
 ) -> None:
     """Write *content* to *path* through a unique temp file and one rename.
 
@@ -82,6 +122,16 @@ def atomic_write(
     one, never a torn write, and a failed write leaves no temp behind. *mode*
     sets the new file's permission bits; ``restrict_to_owner`` makes it owner-only
     on every platform and raises when that cannot be applied.
+
+    *parent_dir_fd* (seam level 27) is an open descriptor for *path*'s directory,
+    pinned by the caller (:func:`pin_parent`). With it the temp file is created
+    ``O_EXCL | O_NOFOLLOW`` relative to that descriptor and published by a rename
+    relative to it, so neither step resolves the parent by name again and a folder
+    swapped after the caller's check cannot redirect the write. It needs the
+    descriptor-relative calls :func:`pinned_parent_replace_supported` answers for,
+    and raises ``ValueError`` where they are missing, or alongside
+    ``restrict_to_owner`` (whose lockdown names the temp file by path), rather than
+    write unpinned. ``None`` keeps the by-name write.
     """
     _atomic_write.atomic_write(
         path,
@@ -90,7 +140,19 @@ def atomic_write(
         mode=mode,
         newline=newline,
         restrict_to_owner=restrict_to_owner,
+        parent_dir_fd=parent_dir_fd,
     )
+
+
+def pinned_parent_replace_supported() -> bool:
+    """Whether :func:`atomic_write` can stage and publish through a pinned parent (level 27).
+
+    ``kiro_crew.atomic_write.pinned_parent_replace_supported``: ``O_NOFOLLOW`` and a
+    descriptor-relative ``open`` and ``rename`` on this platform. ``False`` on
+    Windows, where a caller holds the folder chain open by name instead. Ask it
+    before pinning a parent for ``parent_dir_fd``.
+    """
+    return _atomic_write.pinned_parent_replace_supported()
 
 
 def ensure_owner_only_dir(path: str | os.PathLike[str]) -> None:

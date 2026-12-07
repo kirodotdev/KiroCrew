@@ -30,6 +30,8 @@ vi.mock('../api/client', async () => ({
     patchConfig: vi.fn(),
     kasLoginStatus: vi.fn(),
     kasBundleStatus: vi.fn(),
+    reportOnboardingStep: vi.fn(),
+    viewerOwnerOk: vi.fn(async () => true),
   },
 }))
 
@@ -110,6 +112,7 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
   })
   afterEach(() => {
     notifyManager.setScheduler((cb) => setTimeout(cb, 0))
+    vi.mocked(api.viewerOwnerOk).mockReset()
   })
 
   it('holds a first run behind the sign-in, with a Skip', async () => {
@@ -175,6 +178,23 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     // At most the early read that decides the paint while the status was pending; never the hold's own.
     expect(vi.mocked(api.kasBundleStatus).mock.calls.length).toBeLessThanOrEqual(1)
     expect(api.kasLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it("never holds a Shared Crew teammate, since signing the Crew in is the owner's", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    nextStatus(firstRun)
+    signInNeeded(true)
+    renderGate()
+    await settledStatus()
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled(), CHAIN)
+    await act(async () => {
+      await vi.mocked(api.viewerOwnerOk).mock.results[0].value
+    })
+    await settledBundle(2)
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByRole('button', CHOOSER)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', SKIP)).not.toBeInTheDocument()
   })
 
   it('keeps holding after the first-run marker is written mid-load', async () => {
@@ -339,6 +359,28 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
   })
 
+  it('with the built-in engine on, a teammate known only after the answer is let go from the harness step', async () => {
+    let owner!: (ok: boolean) => void
+    vi.mocked(api.viewerOwnerOk).mockReturnValueOnce(new Promise<boolean>(resolve => { owner = resolve }))
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(
+      { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true } as never,
+    )
+    renderGate()
+    await settledStatus()
+    await settledBundle(2)
+    // The hold has latched the harness step before the owner read answers.
+    expect(await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)).toBeInTheDocument()
+    await act(async () => {
+      owner(false)
+    })
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'How do you want to start?' })).not.toBeInTheDocument()
+    expect(api.reportOnboardingStep).not.toHaveBeenCalled()
+  })
+
   it('with the built-in engine off, keeps the plain sign-in hold', async () => {
     nextStatus(firstRun)
     vi.mocked(api.kasBundleStatus).mockResolvedValue(
@@ -368,5 +410,99 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     expect(screen.getByText('Dashboard loaded')).toBeVisible()
     expect(screen.queryByRole('button', CHOOSER)).not.toBeInTheDocument()
     expect(api.kasLoginStatus).not.toHaveBeenCalled()
+  })
+})
+
+describe('first run counts how the person got past its first page', () => {
+  const engineOn = { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true }
+  const reports = () => vi.mocked(api.reportOnboardingStep).mock.calls.map(([sent]) => sent)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kas' } })
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [] })
+    vi.mocked(api.kasLoginStatus).mockResolvedValue(signedOut)
+    vi.mocked(api.patchConfig).mockResolvedValue({} as never)
+    vi.mocked(api.reportOnboardingStep).mockResolvedValue(undefined as never)
+    notifyManager.setScheduler((cb) => cb())
+  })
+  afterEach(() => {
+    notifyManager.setScheduler((cb) => setTimeout(cb, 0))
+  })
+
+  it('Skip on the sign-in is one skip', async () => {
+    nextStatus(firstRun)
+    signInNeeded(true)
+    renderGate()
+    fireEvent.click(await screen.findByRole('button', SKIP, CHAIN))
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(reports()).toEqual([{ step: 'start', action: 'skip' }])
+  })
+
+  it('a sign-in made on the page is one sign-in', async () => {
+    nextStatus(firstRun)
+    signInNeeded(true)
+    const { queryClient } = renderGate()
+    await screen.findByRole('button', CHOOSER, CHAIN)
+    expect(reports()).toEqual([])
+    vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
+    await refetch(queryClient, 'kas-login')
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(reports()).toEqual([{ step: 'start', action: 'sign_in' }])
+  })
+
+  it('an admission the person did not choose is not an answer', async () => {
+    nextStatus(firstRun)
+    signInNeeded(true)
+    // A sign-in already stored, then one whose status cannot be read.
+    vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
+    const first = renderGate()
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    first.unmount()
+    vi.mocked(api.kasLoginStatus).mockRejectedValue(new Error('token_store_failed'))
+    renderGate()
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(reports()).toEqual([])
+  })
+
+  it('a returning user, never held, reports nothing', async () => {
+    nextStatus(returning)
+    signInNeeded(true)
+    renderGate()
+    await settledStatus()
+    expect(screen.getByText('Dashboard loaded')).toBeVisible()
+    expect(reports()).toEqual([])
+  })
+
+  it('with the built-in engine on, Set up later is one skip', async () => {
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(engineOn as never)
+    renderGate()
+    fireEvent.click(await screen.findByTestId('harness-setup-later', {}, CHAIN))
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(reports()).toEqual([{ step: 'start', action: 'skip' }])
+  })
+
+  it('with the built-in engine on, a saved Kiro sign-in is one sign-in, and Start chatting adds nothing', async () => {
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(engineOn as never)
+    vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
+    renderGate()
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
+    fireEvent.click(await screen.findByTestId('harness-setup-start', {}, CHAIN))
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(reports()).toEqual([{ step: 'start', action: 'sign_in' }])
+  })
+
+  it('with the built-in engine on, a save that fails is not an answer yet', async () => {
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(engineOn as never)
+    vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
+    vi.mocked(api.patchConfig).mockRejectedValue(new Error('failed to write config file'))
+    renderGate()
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
+    expect(await screen.findByTestId('harness-setup-save-error', {}, CHAIN)).toBeInTheDocument()
+    expect(reports()).toEqual([])
   })
 })

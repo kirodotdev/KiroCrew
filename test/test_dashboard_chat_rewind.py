@@ -76,6 +76,36 @@ class TestRewindSlot:
             slot.task.cancel()
 
     @pytest.mark.asyncio
+    async def test_app_rewind_keeps_its_actor_and_chimes(self, tmp_path, _mock_run_chat):
+        """The app relays a person's edit: the app actor stays, with no quiet mark."""
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.dashboard.chat_rewind import api_chat_slot_rewind
+
+        state = _make_state(tmp_path)
+        slot = _populate_slot(state)
+        slot._app = "some-app"
+        state.sessions._session_map.get = MagicMock(return_value="")
+        request = make_mocked_request(
+            "POST",
+            "/api/chat/slots/src/rewind",
+            match_info={"slot": "src"},
+            app=_make_app(state),
+        )
+        request["app"] = "some-app"
+
+        async def _json():
+            return {"at_message_index": 0, "content": "edited first question"}
+
+        request.json = _json  # type: ignore[method-assign]
+        resp = await api_chat_slot_rewind(request)
+        assert resp.status == 200, resp.text
+        await slot.task
+
+        assert _mock_run_chat.await_args.kwargs["_turn_actor"] == "app"
+        assert "_sound_automation" not in _mock_run_chat.await_args.kwargs
+
+    @pytest.mark.asyncio
     async def test_rewind_discards_queued_successors(self, tmp_path):
         """Queued work from the discarded suffix must not run afterwards."""
         state = _make_state(tmp_path)

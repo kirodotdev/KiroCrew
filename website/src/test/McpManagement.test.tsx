@@ -18,6 +18,7 @@ import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { CATALOGS } from '../i18n/catalogs'
+import { pressMouse } from './mousePress'
 /** The page's own English copy, so a wording change never breaks a test. */
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 
@@ -324,7 +325,7 @@ describe('sharing assessment', () => {
     const tab = await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 })
     // Radix's tab trigger activates on mousedown (so a drag off the rail cannot
     // leave the selection half-applied); a bare `.click()` never synthesises it.
-    fireEvent.mouseDown(tab)
+    pressMouse(tab)
   }
 
   it('shows the verdict and its reason instead of only a yes or no', async () => {
@@ -724,7 +725,7 @@ describe('sharing assessment evidence cell', () => {
       ],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
 
     expect(await screen.findByText(M('assessment.reason_all_tools_read_only'), undefined, { timeout: 5000 })).toBeTruthy()
     // The generic line is gone from the cell; the legend still carries the caveat.
@@ -746,7 +747,7 @@ describe('sharing assessment evidence cell', () => {
       ],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
 
     // An empty Evidence cell beside a filled verdict would read as missing data.
     expect(await screen.findByText(M('assessment.reason_no_objection_found'), undefined, { timeout: 5000 })).toBeTruthy()
@@ -1156,7 +1157,7 @@ describe('stub every server the evidence allows', () => {
       servers: [{ ...server({ name: 'good-mcp' }), recommendation: measured }],
     } as never)
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
     // An unmapped tier falls back to "not measured", which would read as the
     // measurement having never happened.
     expect(await screen.findByText(M('assessment.strength_measured'), { timeout: 5000 })).toBeTruthy()
@@ -1363,7 +1364,7 @@ describe('state chip honours the rewriter, not just the allowlist', () => {
     } as never)
 
     mount()
-    fireEvent.mouseDown(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
+    pressMouse(await screen.findByRole('tab', { name: M('view_assessment') }, { timeout: 5000 }))
     const panel = await screen.findByRole('tabpanel', undefined, { timeout: 5000 })
     const rows = await within(panel).findAllByRole('row')
     const alpha = rows.find(r => r.textContent?.includes('alpha-mcp'))!

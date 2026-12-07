@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         effective_session_key,
         generate_session_summary,
         logger,
+        signout_hold_active,
         spawn_guarded_turn,
         synthesis_fire_verdict,
         teardown_hold_active,
@@ -106,6 +107,15 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         if not slot._pending_synthesis or crew_pause.holds_slot(slot):
             await _finish_queue_cycle(state, slot)
             return
+        from kiro_crew.dashboard import stop_report_hold
+
+        if stop_report_hold.holds(slot):
+            # A person's Stop keeps it armed for the tab's next turn; what else is
+            # queued still runs.
+            if slot._queue and await _start_next_queued_turn(state, slot):
+                return
+            await _finish_queue_cycle(state, slot)
+            return
         if slot._queue:
             state.push_slots_update()
             # The caller reached here only on a `clear` verdict
@@ -113,8 +123,8 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             # batch: no second read.
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
-            # That drain awaited: a Pause all published meanwhile holds this too.
-            if crew_pause.holds_slot(slot):
+            # That drain awaited: a Pause all or a Stop published meanwhile holds this too.
+            if crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -228,10 +238,13 @@ def _arm_synthesis_recheck(state: DashboardState, slot: _ChatSlot) -> None:
 
     async def _recheck() -> None:
         slot._synthesis_recheck = None
+        from kiro_crew.dashboard import stop_report_hold
 
         def _still_wanted() -> bool:
             return bool(
                 slot._pending_synthesis
+                # A person's Stop since the timer was armed holds it too.
+                and not stop_report_hold.holds(slot)
                 and not slot._synthesis_inflight
                 and not slot.turn_running
                 and not slot._closing
@@ -306,11 +319,12 @@ async def _start_chosen_restored_after_release(
                 return
             slot._turn_admission_reserved = True
             try:
-                started = await _start_next_queued_turn(state, slot, required_queue_id=chosen)
+                await _start_next_queued_turn(state, slot, required_queue_id=chosen)
             finally:
                 slot._turn_admission_reserved = False
-        if started:
-            state.push_slots_update()
+                # The slot list read the reservation as running: the frame goes
+                # out whether a turn started or the drain left the slot idle.
+                state.push_slots_update()
     except Exception:
         # A background task: an error here would otherwise surface only at exit.
         logger.warning("chosen restored card could not start on slot %s", slot.key, exc_info=True)
@@ -341,11 +355,15 @@ async def _finish_queue_cycle(
     a cycle of local commands and cancelled replays has no reply to title and
     no remote work to re-read."""
 
+    from kiro_crew.dashboard import stop_report_hold
+
     will_synthesize = False
     verdict = SYNTHESIS_HELD
     if (
         allow_automatic_successor
         and slot._pending_synthesis
+        # After a person's Stop it stays armed for the tab's next turn.
+        and not stop_report_hold.holds(slot)
         and not slot._synthesis_inflight
         # A slot gone from the registry is being torn down, so it has no next
         # user turn to owe a held note to -- withholding there would lose it.
@@ -367,7 +385,7 @@ async def _finish_queue_cycle(
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
-        if not will_synthesize and drain and slot._queue and not slot._last_turn_auth_required:
+        if not will_synthesize and drain and slot._queue and not signout_hold_active(slot):
             # A message the user sent while the fire gate read the store found
             # the turn still running and was queued behind it. Drain it as a
             # normal turn end does (`_start_next_queued_turn` keeps its own hold
@@ -449,7 +467,7 @@ async def _finish_queue_cycle(
         and state._slots.get(slot.key) is slot
         and effective_session_key(slot) == stop_session_key
         and not slot.is_closing
-        and not slot._last_turn_auth_required
+        and not signout_hold_active(slot)
     ):
         from kiro_crew.dashboard import responsive_chat
 
@@ -532,7 +550,26 @@ async def _send_chat_done(
     if payload is None:
         payload = await chat_done_payload(state, slot, continuing=continuing, ends_turn=ends_turn)
     _report_run_seconds(slot, payload)
+    _report_run_automation(slot, payload)
     state.broadcast_ws("chat_done", payload)
+
+
+def _report_run_automation(slot: _ChatSlot, payload: dict[str, Any]) -> None:
+    """Report sound provenance only on the frame that reports ``run_seconds``.
+
+    The run boundary is :func:`_report_run_seconds`'s. ``automation_started`` is
+    true only when every turn and steer was positively established as automation.
+    Missing or unknown provenance therefore fails toward the chime. The flag
+    resets at every terminal run boundary, including one with no duration field,
+    so the next run cannot inherit the prior verdict.
+    """
+    if "turn" not in payload or (payload.get("continuing") and not payload.get("needs_input")):
+        return
+    # A slot no turn or steer folded a verdict into has none to report: it chimes.
+    automation_started = getattr(slot, "_run_automation_started", False)
+    slot._run_automation_started = True
+    if "run_seconds" in payload:
+        payload["automation_started"] = automation_started
 
 
 def _report_run_seconds(slot: _ChatSlot, payload: dict[str, Any]) -> None:
@@ -893,7 +930,7 @@ async def _end_turn_tail(
     await _hand_off_queue(
         state,
         slot,
-        drain=memory_admitted and not slot._last_turn_auth_required and not setup_failed,
+        drain=memory_admitted and not signout_hold_active(slot) and not setup_failed,
         allow_automatic_successor=memory_admitted and not setup_failed,
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
@@ -960,7 +997,7 @@ async def _end_unstarted_cycle(state: DashboardState, slot: _ChatSlot) -> None:
         await _hand_off_queue(
             state,
             slot,
-            drain=memory_admitted and not slot._last_turn_auth_required,
+            drain=memory_admitted and not signout_hold_active(slot),
             allow_automatic_successor=memory_admitted,
         )
     except Exception:

@@ -23,6 +23,7 @@ Every test writes under ``tmp_path`` and pins the agents directory it uses.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -353,11 +354,15 @@ class TestParser:
         real_scandir = os.scandir
 
         def failing(path: Any = ".") -> Any:
-            if isinstance(path, (str, os.PathLike)) and os.fspath(path) == os.fspath(tmp_path):
+            # ``Path()`` drops the trailing separator CPython 3.14's glob lists it with.
+            if isinstance(path, (str, os.PathLike)) and Path(path) == tmp_path:
                 raise OSError(5, "input/output error")
             return real_scandir(path)
 
         monkeypatch.setattr(os, "scandir", failing)
+        if sys.version_info[:2] == (3, 13):
+            # 3.13's glob kept the ``os.scandir`` it imported; 3.12 and 3.14 look it up.
+            monkeypatch.setattr(getattr(glob, "_StringGlobber"), "scandir", staticmethod(failing))
         assert iter_agent_spec_files(tmp_path) == []
         with pytest.raises(OSError, match="input/output error"):
             iter_agent_spec_files_strict(tmp_path)
@@ -1104,15 +1109,16 @@ def test_doctor_dead_path_walk_reads_markdown(tmp_path: Path) -> None:
         "---\nname: bot\nmcpServers:\n  gone:\n    command: /definitely/not/here/bin\n---\nhi\n",
         encoding="utf-8",
     )
-    dead, unreadable = dp._walk_spec(spec)
-    assert unreadable is None
-    assert [d.server for d in dead] == ["gone"]
+    walked = dp._walk_spec(spec)
+    assert walked is not None and walked.unreadable is None
+    assert [d.server for d in walked.dead] == ["gone"]
 
     # A fenced file that fails to parse announced itself as a spec: still
     # reported as malformed.
     (tmp_path / "broken.md").write_text("---\nname: [unclosed\n---\nhi\n", encoding="utf-8")
-    dead, unreadable = dp._walk_spec(tmp_path / "broken.md")
-    assert dead == [] and unreadable is not None and "malformed frontmatter" in unreadable
+    walked = dp._walk_spec(tmp_path / "broken.md")
+    assert walked is not None and walked.dead == []
+    assert walked.unreadable is not None and "malformed frontmatter" in walked.unreadable
 
     # A plain markdown document with no opening fence is not a spec.
     (tmp_path / "README.md").write_text("# notes\n", encoding="utf-8")
@@ -1158,8 +1164,8 @@ def test_doctor_dead_path_walk_skips_an_over_cap_plain_document(
     (tmp_path / "README.md").write_text("# notes\n" + "x" * 100, encoding="utf-8")
     assert dp._walk_spec(tmp_path / "README.md") is None
     (tmp_path / "bot.md").write_text("---\nname: bot\n---\n" + "x" * 100, encoding="utf-8")
-    dead, unreadable = dp._walk_spec(tmp_path / "bot.md")
-    assert dead == [] and unreadable is not None
+    walked = dp._walk_spec(tmp_path / "bot.md")
+    assert walked is not None and walked.dead == [] and walked.unreadable is not None
 
 
 def test_doctor_dead_path_walk_reports_a_plain_document_behind_a_sensitive_link(
@@ -1183,8 +1189,7 @@ def test_doctor_dead_path_walk_reports_a_plain_document_behind_a_sensitive_link(
     )
     walked = dp._walk_spec(tmp_path / "linked" / "README.md")
     assert walked is not None
-    dead, unreadable = walked
-    assert dead == [] and unreadable is not None
+    assert walked.dead == [] and walked.unreadable is not None
 
 
 def test_doctor_dead_path_walk_reads_through_the_hardened_gate(
@@ -1206,9 +1211,9 @@ def test_doctor_dead_path_walk_reads_through_the_hardened_gate(
         "is_sensitive_canonical_path",
         lambda p: str(p) == str(secret.resolve()),
     )
-    dead, unreadable = dp._walk_spec(tmp_path / "bot.md")
-    assert dead == []
-    assert unreadable is not None and "sensitive" in unreadable
+    walked = dp._walk_spec(tmp_path / "bot.md")
+    assert walked is not None and walked.dead == []
+    assert walked.unreadable is not None and "sensitive" in walked.unreadable
 
 
 def test_active_mcp_endpoint_lookup_tolerates_a_null_server_map(

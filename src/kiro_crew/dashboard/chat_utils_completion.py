@@ -15,6 +15,7 @@ from typing import Any
 
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_DELIVERY_KINDS,
+    signout_hold_active,
     teardown_hold_active,
 )
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_session_key
@@ -239,10 +240,16 @@ async def background_wake_pending(state: DashboardState, slot: _ChatSlot, operat
     A probe failure RAISES rather than answering False: each caller decides
     which way unknown activity must fail.
     """
-    if slot._pending_synthesis:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # After a person's Stop the tab's children and the synthesis they arm wait for the
+    # person's next turn: neither starts one.
+    held = stop_report_hold.holds(slot)
+    if slot._pending_synthesis and not held:
         return True
     session_key = effective_session_key(slot)
-    if await subagents_attached_async(state, slot, session_key, operation):
+    if not held and await subagents_attached_async(state, slot, session_key, operation):
         return True
     workflows = getattr(state, "workflow_service", None)
     if workflows is not None and workflows.registry.has_pending_work_for(session_key):
@@ -369,7 +376,7 @@ async def chat_done_payload(
                 slot.queue_depth
                 and not queue_held
                 and not only_restored_cards
-                and not slot._last_turn_auth_required
+                and not signout_hold_active(slot)
                 and not teardown_hold_active(state, slot)
             )
             or await background_wake_pending(state, slot, "completion_sound")
@@ -440,7 +447,12 @@ def idle_compaction_blocker(
         return "slot_queue"
     if slot._question_pending:
         return "question"
-    if slot._compacting or slot._pending_synthesis or slot._subagent_deliveries_inflight:
+    # circular import: stop_report_hold loads this module through the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # A synthesis a person's Stop keeps armed waits for the person, not this check.
+    _synthesis = slot._pending_synthesis and not stop_report_hold.holds(slot)
+    if slot._compacting or _synthesis or slot._subagent_deliveries_inflight:
         return "slot_activity"
     approvals = getattr(state, "_pending_approvals", {}) or {}
     if any(record.get("slot") == slot.key for record in approvals.values()):

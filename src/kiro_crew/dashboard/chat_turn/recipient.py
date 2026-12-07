@@ -35,6 +35,7 @@ from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL, split_options_traile
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.mirror_admission import admission_required, verify_mirror_admission
 from kiro_crew.platform import redact_via_context
+from kiro_crew.span_rewrite import rewrite_spans
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -612,6 +613,126 @@ def slack_publication_withheld(state: Any, slot: Any, channel_id: Any, thread_ts
     return publication_withheld(state, slot, (None, str(thread_ts), str(channel_id)))
 
 
+async def app_link_withheld(channel_id: Any, thread_ts: Any) -> bool:
+    """Whether a turn may not post into Slack thread *thread_ts* of *channel_id*, as an app's link.
+
+    A thread an app linked (``ctx.slack.link_thread``) takes a turn only while a post of
+    that app's there would pass (``apps.slack_sdk.linked_thread_refusal``: which app linked
+    it is read by the thread alone from the sandbox-hidden store, never from the session
+    map, then its grant, a configured channel and governance are asked again now), so a
+    revocation after the link holds. A thread no app linked withholds nothing here. An
+    error withholds.
+    """
+    if not thread_ts:
+        return False
+    try:
+        # Deferred: the seam's module is only needed for a linked thread.
+        from kiro_crew.apps.slack_sdk import linked_thread_refusal
+
+        refusal = await asyncio.to_thread(
+            linked_thread_refusal, str(channel_id or ""), str(thread_ts)
+        )
+    except Exception:
+        logger.warning(
+            "a Slack link could not be vetted as an app's; nothing is sent there", exc_info=True
+        )
+        return True
+    return bool(refusal)
+
+
+#: How many times a vet re-reads a Slack destination that moved while it was asked before
+#: it gives up and withholds: a destination churning that fast is answered on the dashboard.
+_LINK_VET_ROUNDS = 3
+
+
+def _slack_link_pair(value: Any) -> tuple[str, str] | None:
+    """``(thread_ts, channel_id)`` from a ``get_slack_link`` answer, or ``None`` for no link."""
+    try:
+        thread_ts, channel_id = value
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(thread_ts, str) or not thread_ts:
+        return None
+    return thread_ts, channel_id if isinstance(channel_id, str) else ""
+
+
+def _turn_link_pairs(state: Any, slot: Any, session_key: str) -> list[tuple[str, str]]:
+    """The Slack destinations a turn could post into now: the session's link and the slot's."""
+    pairs: list[tuple[str, str]] = []
+    sessions = getattr(state, "sessions", None)
+    if sessions is not None:
+        try:
+            pair = _slack_link_pair(sessions.get_slack_link(session_key))
+        except Exception:
+            logger.debug("the session's Slack link could not be read", exc_info=True)
+            pair = None
+        if pair is not None:
+            pairs.append(pair)
+    own = _slack_link_pair(
+        (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+    )
+    if own is not None and own not in pairs:
+        pairs.append(own)
+    return pairs
+
+
+async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[tuple[str, str], bool]:
+    """Whether each Slack destination this turn could post into is withheld.
+
+    Keyed by ``(thread_ts, channel_id)``, asked when the turn is dispatched
+    (:func:`app_link_withheld`) for the session's link (``get_slack_link``, where the mirror
+    posts) and the slot's own (``_slack_thread_ts``, where an approval prompt posts). Each
+    ask awaits, so the destinations are read again after it and any that moved meanwhile is
+    asked too, until the read finds every one answered; the caller reads its destination
+    with no await after this returns, so the answer it finds is for the destination it
+    posts to. One still moving after :data:`_LINK_VET_ROUNDS` reads has no answer, which
+    its reader takes as withheld.
+    """
+    verdicts: dict[tuple[str, str], bool] = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        pending = [
+            pair for pair in _turn_link_pairs(state, slot, session_key) if pair not in verdicts
+        ]
+        if not pending:
+            break
+        for thread_ts, channel_id in pending:
+            verdicts[(thread_ts, channel_id)] = await app_link_withheld(channel_id, thread_ts)
+    return verdicts
+
+
+async def slack_approval_withheld(turn: Any, slot: Any) -> bool:
+    """Whether an approval prompt may not go into the slot's Slack thread, as an app's link.
+
+    The answer :func:`app_link_verdicts` gave when the turn was dispatched when it covers
+    the slot's destination, with no await. A destination the slot was linked to after that
+    is asked now (:func:`app_link_withheld`), so a thread a person linked during the turn
+    takes its prompt as before and one an app linked is held to the app's rules. That ask
+    awaits, so the destination is read again after it and asked again if it moved; the
+    answer returned is for the destination the slot holds when this returns, which the
+    caller posts to with no await between. One still moving after
+    :data:`_LINK_VET_ROUNDS` reads withholds. The caller asks before the card's future
+    exists: the prompt's post is the one cancellable await between that future and the
+    block that pops it.
+    """
+    try:
+        verdicts = turn._slack_link_verdicts
+    except (AttributeError, NameError):
+        verdicts = {}
+    if not isinstance(verdicts, dict):
+        verdicts = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        destination = _slack_link_pair(
+            (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+        )
+        if destination is None:
+            return False
+        if destination in verdicts:
+            return bool(verdicts[destination])
+        withheld = await app_link_withheld(destination[1], destination[0])
+        verdicts = {**verdicts, destination: withheld}
+    return True
+
+
 async def _deliver_linked_slack_message(
     state: Any,
     slot: Any,
@@ -625,6 +746,9 @@ async def _deliver_linked_slack_message(
     if (not thread_ts or not channel_id) and sessions is not None:
         thread_ts, channel_id = sessions.get_slack_link(session_key)
     if not (thread_ts and channel_id):
+        return
+    # A thread an app linked takes the notice only while a post of the app's would pass.
+    if await app_link_withheld(channel_id, thread_ts):
         return
     # A reconnect may have taken the client: post through the one it publishes.
     await wait_for_slack_reconnect(state)
@@ -682,11 +806,11 @@ def _label_local_images(text: str) -> str:
     (``outbound_files.iter_local_refs``), so inline code, fences and remote
     destinations are left as written. Blocking; call it off the event loop.
     """
-    for ref in reversed(iter_local_refs(text)):
+    labels: list[tuple[int, int, str]] = []
+    for ref in iter_local_refs(text):
         name = _local_file_name(strip_url_syntax(ref.dest))
-        label = f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""
-        text = text[: ref.start] + label + text[ref.end :]
-    return text
+        labels.append((ref.start, ref.end, f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""))
+    return rewrite_spans(text, labels)
 
 
 async def _mirror_upload_roots(state: Any, session_key: str) -> tuple[str, str]:
@@ -983,8 +1107,8 @@ async def _deliver_cross_surface_reply(
     text, images, notes = await _cross_surface_images(
         state, session_key, link.channel_type, assistant_text, limits
     )
-    # Strip, display-redact, number the ``[OPTIONS:]`` choices (``send_message``
-    # takes none, so the mirror builds no button), chunk and send: the shared
+    # Strip, display-redact, number the ``[OPTIONS:]`` choices (neither send takes
+    # any, so the mirror builds no button), chunk and send: the shared
     # unattended-egress leg, ``messaging.egress``. Chunking keeps a long reply
     # whole rather than hard-truncated by the transport (Telegram caps at 4096).
     # An answer that was nothing but images sends only the images.
@@ -994,7 +1118,10 @@ async def _deliver_cross_surface_reply(
         else []
     )
     try:
-        await send_channel_parts(transport, link.channel_id, parts, thread_id=link.thread_id)
+        # The reply is the agent's markdown; the image notes below are host text.
+        await send_channel_parts(
+            transport, link.channel_id, parts, thread_id=link.thread_id, markdown=True
+        )
         await _send_mirror_images(transport, link, images, notes)
         if notes:
             # A follow-up rather than appended text: prose after an

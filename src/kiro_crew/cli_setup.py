@@ -76,7 +76,11 @@ def _get_alias() -> str:
         except OSError:
             pass
     if not alias:
-        alias = input("  Your username (e.g. johndoe): ").strip()
+        try:
+            alias = input("  Your username (e.g. johndoe): ").strip()
+        except (EOFError, UnicodeDecodeError):
+            # stdin at EOF or not decodable: no answer, so the error below.
+            alias = ""
     if not alias:
         print(
             "❌ Cannot determine username. Set $USER or re-run with "

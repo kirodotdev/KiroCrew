@@ -24,6 +24,7 @@ through it reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import shlex
+from collections.abc import Iterator
 from typing import Any
 
 from .argv_floor_git_tar_parallel import _unmasked
@@ -303,6 +304,48 @@ def _git_shell_lines(verb: str, tokens: "list[str]") -> "tuple[str, ...]":
         words[0] = _bind_positional_parameters(words[0], args, fields)
     bound = " ".join(words[:1] + args)
     return (line,) if bound == line else (line, bound)
+
+
+# ``git grep``'s short flags that take no value, lower-cased as the floor reads them
+# (``-NUM`` digits included): a bundle runs through these to reach its ``-O``.
+_GIT_GREP_FLAG_LETTERS = frozenset("acefghilnpqrvwz0123456789()")
+
+
+def _git_grep_pagers(verb: str, tokens: "list[str]") -> "Iterator[str]":
+    """The commands ``git grep`` may open its matches with (``-O`` / ``--open-files-in-pager``).
+
+    Before the first ``--``: the attached ``=`` value of every long option word, since
+    git takes any unique prefix (``--open=``) and no grep long option takes a pattern,
+    and in a short option word the tail after each ``o`` reached through grep's
+    no-value flags (``-O<cmd>``, ``-inO<cmd>``).  A ``--`` after a word ending on a
+    bare ``e`` / ``f`` is that option's value, so the read goes on past it.  The words
+    arrive lower-cased, so ``e`` / ``f`` may be the no-value ``-E`` / ``-F`` (whose
+    ``--`` is then read past too): they do not end the scan, and a glued ``-e``
+    pattern is read on until a letter no flag spells (refused only when its tail
+    dials this host).  ``-O`` with nothing attached takes no value.  Lazy, so a caller
+    that stops at the first refusal never builds every tail of a long word.
+    """
+    if verb != "grep":
+        return
+    value_next = False
+    for tok in tokens:
+        if (_ends_argv(tok) and tok in (";", "&", "|", "\n", "&&", "||")) or (
+            tok == "--" and not value_next
+        ):
+            break
+        word = _unmasked(tok)
+        value_next = False
+        if word.startswith("--"):
+            yield word.partition("=")[2]
+            continue
+        letters = word[1:] if word.startswith("-") else ""
+        for at, letter in enumerate(letters, 2):
+            if letter == "o":
+                yield word[at:]
+            elif letter not in _GIT_GREP_FLAG_LETTERS:
+                break
+        else:
+            value_next = letters[-1:] in ("e", "f")
 
 
 def _git_options_before_terminator(tokens: "list[str]") -> "tuple[str, ...]":

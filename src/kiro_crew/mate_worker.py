@@ -253,25 +253,27 @@ def is_mate_owned_agent(kiro_agent: str) -> bool:
 
 
 def _mate_file_on_disk(kiro_agent: str) -> bool:
-    """Whether ``<mates>/<kiro_agent>.json`` exists and ``<agents>/<kiro_agent>.json`` does not.
+    """Whether *kiro_agent*'s Bot file is a file and ``<agents>/<kiro_agent>.json`` is not.
 
     The on-loop answer for a name the snapshot does not know yet: two ``stat``
     calls, no directory scan. A user-level file of that name wins, the rule the
-    full scan applies, so a real user agent is never read as a crewmate. The mate
+    full scan applies, so a real user agent is never read as a crewmate. Both ask
+    for a regular file: on Windows ``Nul.json`` stats as the NUL device. The mate
     conductor and worker share the crewmate folder and are never a crewmate's file.
     A name that is not a plain file stem, or a stat that fails, answers False.
     """
     from kiro_crew.agent_files import is_mate_service_agent
     from kiro_crew.config import paths as paths_mod
+    from kiro_crew.mate_config import mate_config_path
 
     if is_mate_service_agent(kiro_agent) or Path(kiro_agent).name != kiro_agent:
         return False
     if kiro_agent in (".", ".."):
         return False
     try:
-        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").exists():
+        if (paths_mod.kiro_agents_dir() / f"{kiro_agent}.json").is_file():
             return False
-        return (paths_mod.mate_agents_dir() / f"{kiro_agent}.json").is_file()
+        return mate_config_path(kiro_agent).is_file()
     except (OSError, ValueError):
         return False
 
@@ -683,6 +685,7 @@ def resolve_worker_spec(
     mcp_tool_limits_carried: bool = False,
     native_tool_limits_carried: bool = False,
     conducting: bool = False,
+    app_turn: bool = False,
 ) -> dict[str, Any]:
     """The worker spec a session of *member_id*'s worker runs on.
 
@@ -703,11 +706,20 @@ def resolve_worker_spec(
     by :func:`worker_session_spec`), the conducting kit
     (:func:`kiro_crew.mate_worker_conducts.conducting_worker_kit`) is layered on
     the governed merge before the revocations and held approvals strip it.
+    With *app_turn* (an app's turn for the Bot, :func:`worker_session_spec`), the turn's
+    switch-offs join the file's additions (``mate_worker_app_turns``): no scheduling
+    server and no core tool that starts other work.
     """
     from kiro_crew import mate_approval_revocations as revocations
+    from kiro_crew.mate_worker_app_turns import app_turn_additions
+
+    def _offs(additions: dict[str, Any]) -> dict[str, Any]:
+        return _with_global_tool_offs(
+            base, app_turn_additions(additions) if app_turn else additions
+        )
 
     if not member_id:
-        return merge_worker_spec(base, _with_global_tool_offs(base, {}))
+        return merge_worker_spec(base, _offs({}))
     name = mate_file_for_member(member_id)
     if not name:
         claimed = _claimed_file(member_id)
@@ -717,9 +729,7 @@ def resolve_worker_spec(
                 f"by a user-level agent, so its worker would run without its limits"
             )
         return revocations.strip(
-            _with_conducting_kit(
-                merge_worker_spec(base, _with_global_tool_offs(base, {})), conducting
-            ),
+            _with_conducting_kit(merge_worker_spec(base, _offs({})), conducting),
             _revoked_or_refuse(member_id, _binding_alias(member_id)),
         )
     from kiro_crew.agent_sdk import agent_specs
@@ -779,9 +789,7 @@ def resolve_worker_spec(
     # and a capability a held limit covers keeps no pre-approval, so its calls ask.
     return strip_held_approvals(
         revocations.strip(
-            _with_conducting_kit(
-                merge_worker_spec(base, _with_global_tool_offs(base, additions)), conducting
-            ),
+            _with_conducting_kit(merge_worker_spec(base, _offs(additions)), conducting),
             _revoked_or_refuse(member_id, name),
         ),
         member_id,
@@ -1118,7 +1126,19 @@ def worker_session_spec(
     # control for it (``mate_worker_conducts.holds_conducting_kit`` reads the same
     # two facts). Handed down only when it holds, so every other worker's
     # projection is the call, and the spec, it was before.
-    if mounted is None:
+    from kiro_crew.members import is_member_app_turn_key
+
+    # An app's turn for the Bot never conducts and holds no tool that starts other
+    # work, on a host that can hold those tools off (``mate_worker_app_turns``).
+    app_turn = is_member_app_turn_key(session_key)
+    if app_turn:
+        from kiro_crew.mate_worker_app_turns import refuse_uncarried
+
+        refuse_uncarried(
+            refuse_tool_limits=refuse_tool_limits, mcp_tool_limits_carried=mcp_tool_limits_carried
+        )
+        conducts = False
+    elif mounted is None:
         conducts = is_conducting_worker_execution(session_key, execution)
     else:
         from kiro_crew.members import is_thread_born_crewmate_worker
@@ -1129,6 +1149,8 @@ def worker_session_spec(
             and is_thread_born_crewmate_worker(session_key)
         )
     kit: dict[str, bool] = {"conducting": True} if conducts else {}
+    if app_turn:
+        kit["app_turn"] = True
     if refuse_tool_limits or refuse_spec_policy:
         return resolve_worker_spec(
             literal_base,

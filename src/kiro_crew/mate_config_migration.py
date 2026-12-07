@@ -40,6 +40,7 @@ from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
     has_mate_config,
+    mate_id_of_file,
     source_agents_dir,
     write_mate_spec,
 )
@@ -1253,9 +1254,9 @@ def repair_partial_platform_servers() -> list[str]:
     except OSError:
         return repaired
     for path in files:
-        name = path.stem
-        if is_mate_service_agent(name):
-            # The generated conductor and worker specs share the folder.
+        name = mate_id_of_file(path)
+        if not name or is_mate_service_agent(name):
+            # Not a Bot's own file; the generated conductor and worker specs share the folder.
             continue
         try:
             with agents_spec_lock(path.parent):

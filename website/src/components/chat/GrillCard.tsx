@@ -225,6 +225,7 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
       role="group"
       aria-label={t('components.grillCard.label')}
       data-testid="grill-card"
+      data-fills-bubble=""
       data-result={shownResult ?? undefined}
       className="mt-2 min-w-0 flex flex-col gap-2 rounded-lg border border-border bg-card text-card-fg px-3 py-2.5"
     >

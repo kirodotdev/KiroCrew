@@ -127,7 +127,9 @@ from kiro_crew.messaging.queue_drain import (
     register_drain,
     tag_entry,
 )
+from kiro_crew.messaging.queue_receipt import MAX_COLLAPSE as _MAX_COLLAPSE
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, receipt_address_key
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.mirror_admission import sign_mirror_admission
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
 from kiro_crew.sel import sel
@@ -180,12 +182,6 @@ if TYPE_CHECKING:
     from kiro_crew.webex.transport import WebexTransport
 
 logger = logging.getLogger(__name__)
-
-# How many queued messages collapse into one drained turn, so a burst gets one
-# coherent answer. The surplus waits in order (never dropped), keeping the
-# combined prompt bounded. Same value as the Telegram and Discord drains: one
-# person will not burst past it mid-turn.
-_MAX_COLLAPSE = 50
 
 # Bound on an in-place compaction so a backend that streams text without ever
 # reporting a compaction result cannot hold the session semaphore for the
@@ -276,6 +272,7 @@ class WebexDispatcher:
         # Per-conversation agent picked with /agent. Keyed by ROUTE (a DM or a
         # space), because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[str] = ChannelAgentPicks()
+        self._turn_rooms = TurnPlaces()  # the room a held turn answers in
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
@@ -520,16 +517,14 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
-        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
-        # turn), so narrow before reusing ``session_key``.
-        resolved_key = await resolve_pre_turn(
-            conv=self._conv,
-            sessions=self.sessions,
-            key=route,
-            session_key_for=self._session_key,
-            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
-            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
                 inbound,
                 sk,
                 body,
@@ -544,7 +539,18 @@ class WebexDispatcher:
                     skill_trigger_text=skill_trigger_text,
                     option_press=option_press,
                 ),
-            ),
+            )
+
+        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
+        # turn), so narrow before reusing ``session_key``.
+        resolved_key = await resolve_pre_turn(
+            conv=self._conv,
+            sessions=self.sessions,
+            key=route,
+            session_key_for=self._session_key,
+            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn
@@ -569,17 +575,26 @@ class WebexDispatcher:
             if self.approval_mode == APPROVAL_INTERACTIVE
             else None
         )
-        # Files become prompt material before the turn starts, so the agent sees
+        # Files become prompt material before the turn is sent, so the agent sees
         # them as context rather than as a separate event. A message carrying
         # files is never steered (steer forwards TEXT ONLY and would drop every
         # file), which the busy path above already guarantees by queueing it.
+        # The fetch runs once the turn holds the session (``prepare``): Webex
+        # scans a file before serving it, and a message sent while it downloads
+        # must find the session busy and queue behind it, not run ahead of it.
         temp_paths: list[str] = []
         images: list[str] = []
-        if inbound.file_urls:
-            ingested = await process_webex_attachments(self.client, inbound)
-            temp_paths = list(ingested.temp_paths)
-            images = list(ingested.image_paths)
-            body = append_attachment_context(body, ingested)
+        fetched: list[Any] = []
+        client = self.client
+
+        async def _prepare(_provider: Any, prompt: str) -> str:
+            # Fetched once per message, so a second attempt reuses the files.
+            if not fetched:
+                ingested = await process_webex_attachments(client, inbound)
+                temp_paths.extend(ingested.temp_paths)
+                images.extend(ingested.image_paths)
+                fetched.append(ingested)
+            return append_attachment_context(prompt, fetched[0])
 
         renderer = WebexRenderer(
             self.client,
@@ -613,6 +628,23 @@ class WebexDispatcher:
 
             await surface_dispatcher_session(self)
 
+        def _answering() -> bool:  # this turn's token for the room record
+            return renderer._started and not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_rooms.hold(session_key, _answering, room_id, provider)
+            # The upload root has to be the provider's OWN resolved cwd, so extraction is
+            # confined to the directory this session actually works in. Read through the
+            # pipeline's hook rather than from the session map up here: on the FIRST turn of
+            # a generation no session exists yet, so reading it early leaves uploads off for
+            # exactly that turn. Without a root they stay off. The runtime's own
+            # `$KIROCREW_SCRATCH` goes beside it: that is where the agent is told to stage
+            # screenshots.
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         _pick_before = self._model_pref.get(email)
         try:
             await drive_turn(
@@ -633,6 +665,7 @@ class WebexDispatcher:
                     conversation_id=conversation_id,
                     agent=agent,
                     user_text=body,
+                    prepare=_prepare if inbound.file_urls else None,
                     skill_trigger_text=skill_trigger_text,
                     quick_prompts=not option_press,
                     renderer=renderer,
@@ -650,18 +683,7 @@ class WebexDispatcher:
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
                     origin_conversation=self._origin_mirror_link(room_id),
-                    # The upload root has to be the provider's OWN resolved cwd, so
-                    # extraction is confined to the directory this session actually
-                    # works in. Read through the pipeline's hook rather than from
-                    # the session map up here: on the FIRST turn of a generation no
-                    # session exists yet, so reading it early leaves uploads off
-                    # for exactly that turn. Without a root they stay off. The
-                    # runtime's own `$KIROCREW_SCRATCH` goes beside it: that is
-                    # where the agent is told to stage screenshots.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
@@ -686,6 +708,7 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
             # be resolved by a stray answer to a later prompt.
@@ -740,7 +763,7 @@ class WebexDispatcher:
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                live
+                (live and self._turn_rooms.steers(session_key, inbound.room_id, provider))
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)

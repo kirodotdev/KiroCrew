@@ -806,6 +806,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         model=section.get("model"),
         role_models=coerce_role_models(section.get("role_models")),
         role_efforts=coerce_role_efforts(section.get("role_efforts")),
+        optimizer_instructions=section.get("optimizer_instructions"),
         model_context_tokens=section.get("model_context_tokens"),
         spec_pins=coerce_spec_pins(section.get("spec_pins")),
         fallback_model=coerce_fallback_model(section.get("fallback_model")),
@@ -1335,6 +1336,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         export_interval_seconds=section.read("export_interval_seconds", _safe_int),
         retention_days=section.read("retention_days", _safe_int),
         max_total_mb=section.read("max_total_mb", _safe_int),
+        personal_app_ids=bool(section.get("personal_app_ids")),
         otlp_endpoint=str(section.get("otlp_endpoint")),
         # Shape only: a list of objects, else the field default. Each entry is
         # checked where destinations are resolved (metrics/otlp_endpoints.py),
@@ -1353,6 +1355,7 @@ def _build_telemetry_config(telemetry_data: dict) -> TelemetryConfig:
         beacon_enabled=bool(section.get("beacon_enabled")),
         beacon_endpoint=str(section.get("beacon_endpoint")),
         plan_alert_pcts=section.read("plan_alert_pcts", _percent_list),
+        day_spike_factor=section.read("day_spike_factor", _safe_float, 0.0),
     )
 
 
@@ -1368,6 +1371,17 @@ def _title_refresh_every_turns(value: object, default: int) -> int:
     """
     every = _safe_int(value, default, 0, _sections.TITLE_REFRESH_EVERY_TURNS_MAX)
     return every if every == 0 else max(every, _sections.TITLE_REFRESH_EVERY_TURNS_MIN)
+
+
+def _title_instructions(value: object, default: str) -> str:
+    """Parse ``dashboard.title_instructions``: trimmed text, at most MAX characters.
+
+    A non-string takes *default*, the field's ``""``, which is the built-in
+    instructions. Surrounding whitespace carries nothing, so all-whitespace reads as
+    ``""`` too, and a value over MAX is cut there.
+    """
+    text = value.strip() if isinstance(value, str) else default
+    return text[: _sections.TITLE_INSTRUCTIONS_MAX_CHARS].rstrip()
 
 
 def _session_folder_root_or_empty(value: object) -> str:
@@ -1464,6 +1478,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
         title_ticket_prefix=section.read("title_ticket_prefix", _safe_bool),
+        title_instructions=section.read("title_instructions", _title_instructions),
         upload_max_mb=section.read(
             "upload_max_mb",
             _safe_int,
@@ -1542,6 +1557,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         default_session_folder=_default_session_folder_or_empty(
             section.get("default_session_folder")
         ),
+        new_chat_previous_project=section.read("new_chat_previous_project", _safe_bool),
         theme_mode=section.get("theme_mode"),
         theme_schedule_light=section.get("theme_schedule_light"),
         theme_schedule_dark=section.get("theme_schedule_dark"),

@@ -7,7 +7,7 @@ for the type checker; this module assigns them.
 
 Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
-``_app_token``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
+``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
 ``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
@@ -18,7 +18,8 @@ Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_marker_clear_pending``, ``_marker_write_task``, ``_mcp_gateway_manager``,
 ``_mcp_launch_approval_ready``, ``_mcp_resolve_home``, ``_mcp_resolve_prefetch``,
 ``_mcp_resource_subscription_task``,
-``_mcp_target_env``, ``_memory_repair_cursor``, ``_memory_repair_fresh_cursor``,
+``_mcp_target_env``, ``_memory_backlog_loaded_at``, ``_memory_backlog_model``,
+``_memory_repair_cursor``, ``_memory_repair_fresh_cursor``,
 ``_memory_repair_fresh_turn``, ``_memory_repair_stop``, ``_memory_repair_timed``,
 ``_memory_repair_task``, ``_memory_startup``, ``_memory_startup_task``,
 ``_model_download_task``, ``_no_crons``, ``_no_dashboard``, ``_no_open``,
@@ -199,6 +200,8 @@ def __init__(
     self._memory_startup_task = None
     self._memory_repair_task = None
     self._memory_repair_stop = threading.Event()
+    self._memory_backlog_loaded_at = {}
+    self._memory_backlog_model = ""
     self._memory_repair_cursor = ""
     self._memory_repair_fresh_cursor = ""
     self._memory_repair_fresh_turn = True
@@ -252,6 +255,7 @@ def __init__(
     # installed. Cancelled on shutdown so stalled network or installer work
     # cannot hold the process open.
     self._update_check_task = None
+    self._app_update_task = None
     # Periodic governance-profile re-projection; cancelled at shutdown beside the
     # distribution refresher, so no rebuild starts into a closing gateway.
     self._profile_watch_task = None

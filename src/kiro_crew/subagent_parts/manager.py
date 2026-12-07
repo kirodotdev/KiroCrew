@@ -412,6 +412,10 @@ class SubagentManager:
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
+        # One-shot timers, one per held wave result, that run the hold-deadline
+        # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
+        # leaves the set when it fires; ``cancel_all`` cancels the rest.
+        self._digest_hold_timers: set[asyncio.TimerHandle] = set()
         # agent_id -> the ``approval_mode`` a durable row was accepted with, for
         # as long as it waits: the store never carries it, so a window refill
         # restores it from here (``_refill_apply``).
@@ -980,6 +984,8 @@ class SubagentManager:
     _sweep_stuck_waves_async = _terminal_surface._sweep_stuck_waves_async
     _sweep_digest_holds = _terminal_surface._sweep_digest_holds
     _sweep_digest_holds_async = _terminal_surface._sweep_digest_holds_async
+    arm_digest_hold_deadline = _terminal_surface.arm_digest_hold_deadline
+    _cancel_digest_hold_timers = _terminal_surface._cancel_digest_hold_timers
     force_digest_flush = _terminal_surface.force_digest_flush
     _announce_digest_flush = _terminal_surface._announce_digest_flush
     settle_queued_delivery = _terminal_surface.settle_queued_delivery

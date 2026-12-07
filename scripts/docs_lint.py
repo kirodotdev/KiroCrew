@@ -312,8 +312,8 @@ _MAX_LINE_DIGITS = 9
 # join the citation onto: a doc cites a source file relative to whatever root its
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
-# ``website/src/``), an app's own root (``providers/pagerduty.py``, really under
-# ``apps/builtins/ops_mission_control/backend/``) or a skill's
+# ``website/src/``), an app's own root (``backend/routes.py``, really under
+# ``apps/builtins/auto_improvement/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -364,12 +364,12 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # -- This crew's own RUNTIME data, under ~/.kiro/crew. Written by the code
         #    that resolves each path; never present in a checkout.
         #
-        # ops-mission-control's app data dir. `store.py`'s `incidents_dir()` /
-        # `index_path()` join `app_data_dir(APP_NAME)` from `apps/manager.py`.
+        # An app's data dir, `app_data_dir(name)` from `apps/manager.py`: the generic
+        # config file every app has, and Ops Mission Control's incident index.
         "data/config.json",
         "incidents/index.json",
-        # The same two files spelled from the home root, in security.py's
-        # write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
+        # That app's two write-protected files spelled from the home root, in
+        # security.py's write-protect table (`_CREW_HOME_PREFIXES` + the literal suffix).
         "apps/ops-mission-control/data/rotation.yaml",
         "apps/ops-mission-control/data/incidents/index.json",
         # spec-builder's decision record, in the `trust/` directory its manifest
@@ -431,8 +431,6 @@ _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     "docs/api/accelerator.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
-    # Review-bot fixtures embed arbitrary diff paths as test DATA.
-    "code_review_sage/tests/",
     # This linter documents the paths it couples to and plants deliberately
     # missing ones in its self-test; scanning itself would report both as real.
     "scripts/docs_lint.py",

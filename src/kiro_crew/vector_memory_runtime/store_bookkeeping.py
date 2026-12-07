@@ -58,6 +58,11 @@ def with_record_metadata(self: VectorMemoryStore, rows: list[dict]) -> list[dict
         return result
 
 
+#: The ``memory_record_meta`` rows that can make a record ineligible; a record with
+#: no such row is eligible at every instant. SQL over that table's columns.
+MAY_BLOCK = "status != 'active' OR valid_from != '' OR valid_until != ''"
+
+
 def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None) -> set[str]:
     """Filter before rank/cap; validity is evaluated again on every recall."""
 
@@ -65,7 +70,7 @@ def _ineligible_ids(self: VectorMemoryStore, record_ids: list[str] | None = None
 
     _MAX_SQL_PARAMS = vm._MAX_SQL_PARAMS
 
-    predicate = "status != 'active' OR valid_from != '' OR valid_until != ''"
+    predicate = MAY_BLOCK
     if record_ids is None:
         rows = self._fetch_all_locked(
             "SELECT record_id, status, valid_from, valid_until "
@@ -172,8 +177,14 @@ def _log_event(
     old_value: str | None,
     new_value: str | None,
     source: str,
+    *,
+    commit: bool = True,
 ) -> int | None:
-    """Append to the audit trail; return the new row's id, or None when it was not written."""
+    """Append to the audit trail; return the new row's id, or None when it was not written.
+
+    ``commit=False`` is for a caller that holds its own write transaction (a
+    copy job's group): the event then commits, or rolls back, with that write.
+    """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -189,7 +200,8 @@ def _log_event(
                 "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (event_type, memory_type, key, old_value, new_value, source, _now_iso()),
             )
-            self.db.commit()
+            if commit:
+                self.db.commit()
             return cursor.lastrowid
     except Exception:
         logger.debug("Failed to log memory event", exc_info=True)
