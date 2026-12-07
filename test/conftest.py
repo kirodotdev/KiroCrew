@@ -413,7 +413,10 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
 )
-from conftest_resets_apps import _forget_app_auto_update_state  # noqa: E402,F401
+from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_app_auto_update_state,
+    _forget_hook_load_backoff,
+)
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
 )
@@ -517,14 +520,13 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_operator_deny_unlisted_servers,
 )
-from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
-    _isolate_memory_edit_caches,
-)
+from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
 from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_memory_graph_redactions,
     _forget_memory_graphs,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
+from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
 )
@@ -571,6 +573,9 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
+)
+from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_thread_reply_watermarks,
 )
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,

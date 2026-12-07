@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import logging as _logging
+import os as _os
 import time as _time
 from typing import TYPE_CHECKING, Any
 
@@ -77,7 +78,6 @@ if TYPE_CHECKING:
         asyncio,
         cap_buckets,
         clear_leaked_process,
-        compact_cost_log,
         consult_offloaded,
         has_dashboard_surface,
         list_leaked_processes,
@@ -193,6 +193,35 @@ def tombstone_recovery_action(agent_id: str, state: dict) -> str:
     if not _check_result_available(_agent_dir(agent_id) / "result.txt"):
         return "notification_pending"
     return "result_available" if result_is_whole(state) else "partial_result"
+
+
+def _cost_log_identity() -> tuple[int, int, int, int] | None:
+    """The cost log's inode, size and change times, or ``None`` when it cannot be read."""
+    from ..subagent_cost import _cost_log_path
+
+    try:
+        st = _os.stat(_cost_log_path())
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def compact_cost_log_when_changed(seen: list[tuple[int, int, int, int] | None]) -> None:
+    """Trim the cost log unless it is the file the last trim left behind.
+
+    The trim parses every record, so a log that nothing has appended to since
+    the last trim costs a full read for no change. *seen* holds the identity the
+    last trim ended on (one slot, owned by the caller); an unreadable or absent
+    log is never remembered, so it is tried again on the next call. A trim that
+    raises leaves *seen* as it was.
+    """
+    from .. import subagent as _facade
+
+    before = _cost_log_identity()
+    if before is not None and before == seen[0]:
+        return
+    _facade.compact_cost_log()
+    seen[0] = _cost_log_identity()
 
 
 class OrphanStallMonitor(ManagerComponent):
@@ -1254,6 +1283,11 @@ class OrphanStallMonitor(ManagerComponent):
         or ``reset()`` hanging in the finally block).
         """
 
+        # Imported here: this method runs on the ``subagent`` facade's globals.
+        from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+        compacted_identity: list[Any] = [None]
+
         async def compact_cost_log_off_loop(label: str = "") -> None:
             # Off the loop: the trim reads, fsyncs and replaces a file, and on a
             # slow, saturated disk that held the loop past the stall watchdog.
@@ -1262,7 +1296,7 @@ class OrphanStallMonitor(ManagerComponent):
                 return
             try:
                 await asyncio.get_running_loop().run_in_executor(
-                    maintenance_executor(), compact_cost_log
+                    maintenance_executor(), compact_cost_log_when_changed, compacted_identity
                 )
             except Exception:
                 logger.debug("Reaper: %scost-log compaction failed", label, exc_info=True)

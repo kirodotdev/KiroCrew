@@ -3576,7 +3576,9 @@ is not lowercase letters, digits and `_` (at most 64) is recorded as
 ### Worker auto-approve (`ctx.auto_approve`)
 
 A bounded auto-approve grant on a worker slot your app owns, so an agent session you
-run with nobody watching does not stall on a tool-approval prompt. Present only when the
+run with nobody watching does not stall on a tool-approval prompt. The grant does not
+cover the browser tool's `js`, `cdp` and `http_get`: on an app's slot they always ask a
+person on their own card ([browser](../system-specs/modules/browser.md)). Present only when the
 manifest declares `permissions.workerAutoApprove: true`; `None` otherwise and on an older
 host, so feature-detect it:
 

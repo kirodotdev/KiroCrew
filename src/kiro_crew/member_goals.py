@@ -73,6 +73,7 @@ from kiro_crew import dashboard_frame, member_goals_hours, member_records, platf
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import data_home
+from kiro_crew.member_goals_check_ins import kept_check_ins, no_goals_left, restore_check_ins
 
 logger = logging.getLogger(__name__)
 
@@ -531,6 +532,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
                 "key_result_ids": [
                     k for k in (links if isinstance(links, list) else []) if isinstance(k, str)
                 ],
+                "check_ins": kept_check_ins(gone.get("check_ins"), CADENCES),
             }
     if data.get("heartbeat_offer") in HEARTBEAT_OFFER_ANSWERS:
         rec["heartbeat_offer"] = data["heartbeat_offer"]
@@ -782,13 +784,10 @@ def _strip_goal(rec: dict[str, Any], gid: str) -> list[str]:
     return served
 
 
-def _no_goals_left(rec: dict[str, Any]) -> None:
-    # A crewmate with no goal has nothing to be reminded of, so a goal card's yes is spent.
-    if not rec["goals"]:
-        for cadence in CADENCES:
-            rec["schedules"][cadence] = False
-        if rec.get("heartbeat_offer") == HEARTBEAT_OFFER_ACCEPTED:
-            rec["heartbeat_offer"] = None
+def _no_goals_left(rec: dict[str, Any]) -> list[str]:
+    if not rec["goals"] and rec.get("heartbeat_offer") == HEARTBEAT_OFFER_ACCEPTED:
+        rec["heartbeat_offer"] = None  # nothing to be reminded of: a goal card's yes is spent
+    return no_goals_left(rec, CADENCES)
 
 
 def set_goal(
@@ -901,8 +900,8 @@ def remove_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
             "index": index,
             "at": _now(),
             "key_result_ids": served,
+            "check_ins": _no_goals_left(rec),
         }
-        _no_goals_left(rec)
         return {"removed": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -924,12 +923,13 @@ def restore_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
         ):
             rec["removed_goal"] = None
             return {"stale": True}
+        on = restore_check_ins(rec, removed["check_ins"])
         rec["goals"].insert(min(int(removed["index"]), len(rec["goals"])), copy.deepcopy(goal))
         for kr in _key_results_with_held(rec):
             if kr["id"] in removed["key_result_ids"] and goal["id"] not in kr["goal_ids"]:
                 kr["goal_ids"].append(goal["id"])
         rec["removed_goal"] = None
-        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
+        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec), "check_ins": on}
 
     result = _mutate(slug, member, fn)
     if result.get("stale"):

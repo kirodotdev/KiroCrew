@@ -309,6 +309,8 @@ class StoreIndex:
         shortcut: a busy store keeps its log until the next start or install retries
         the open; retry on later recalls if a log left that way is seen to grow.
         """
+        if self.follower:
+            return  # the owner's index reads this log; only the owner strips it
         # Every statement on the store's shared connection runs under its lock; the
         # caller (``_usable``) holds it already, and the lock is reentrant.
         with self._store._db_lock:
