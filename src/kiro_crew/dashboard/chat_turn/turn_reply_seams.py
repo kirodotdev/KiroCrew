@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from kiro_crew.constants import reflow_and_label_glued_option_marker, strip_control_comments
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
+from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.messaging.steer_ack import strip_steering_acks
@@ -557,6 +558,8 @@ def _flush_thinking_stream(turn) -> None:
     if wire:
         _ttft_visible.mark(wire)
         state.broadcast_ws("chat_thinking", {"slot": slot.key, "content": wire})
+        note_live_thinking(slot, wire)
+    flush_live_thinking(slot)
 
 
 def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
