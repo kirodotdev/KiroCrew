@@ -115,8 +115,9 @@ def turn_lessons_block(
     builds, and the real record is never touched.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
-    cfg = ctx.KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.turn_lessons_config", ctx.KiroCrewConfig.load, lambda c: c)
     mode = cfg.memory.inject_lessons_per_turn
     if mode == "off":
         return ""
