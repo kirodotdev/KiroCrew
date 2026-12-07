@@ -100,7 +100,11 @@ page is their only home. The right-hand side panel is the chat page's panel with
 two standing tabs: **Dashboard** (the page the Bot publishes itself) and
 **Files** (its workspace). The Dashboard's **Download as HTML** button saves the
 page as it looks now as one file you can open anywhere, offline, or send to
-someone; it does not update after it is saved. In the tab, a link on the page
+someone; it does not update after it is saved. Its **Refresh** button asks the
+Bot, in its own thread, to update its page: at once when **Send replies in one
+click** is on for the Bot, or put in your chat box to send when it is off. The
+button spins until the Bot's turn ends, and a line above the page says when
+the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
