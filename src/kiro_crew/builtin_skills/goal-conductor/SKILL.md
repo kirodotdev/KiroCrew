@@ -406,8 +406,8 @@ Patrol ends on exactly two signals:
 2. **The user says stop** — in words, or by a round or time budget they set
    that is now spent.
 
-Nothing else ends the loop: it has no cycle cap, and the 7-day runaway
-backstop is a safety net, not a stop signal.
+Nothing else ends it: no cycle cap; the backstop (7 days with no ledger
+activity) is a safety net, not a stop.
 These cases look like stops but are handled while the loop keeps going:
 
 - **The same item has failed acceptance three times.** Close that item

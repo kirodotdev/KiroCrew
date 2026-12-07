@@ -798,6 +798,33 @@ def has_open_items(conductor_key: str) -> bool:
         return False
 
 
+def last_activity_ts(conductor_key: str, *, not_after: float | None = None) -> float | None:
+    """When *conductor_key*'s ledger last moved, as epoch seconds, or ``None``.
+
+    The newest event across every item, open or closed. Every item write appends
+    exactly one event (a report, a create, a bind, a decide, a verdict, a close, a
+    person's steer), so this is the ledger's last activity. What the AutoNudge timer
+    measures a work-ledger watch's runaway backstop from. A stamp later than
+    *not_after* is skipped, so one untrusted stamp cannot hide the others. ``None``
+    when no event stamp could be read; the caller then keeps the loop's age as the
+    measure, so doubt never keeps a watch running longer than it would have run
+    before. Read-only; blocking file reads, so call it off the event loop.
+    """
+    try:
+        newest: float | None = None
+        for item in work_ledger.list_work_items(conductor_key):
+            for event in work_ledger.read_events(conductor_key, item.item_id):
+                stamp = work_ledger.parse_stamp(event.ts)
+                if stamp is None or (not_after is not None and stamp.timestamp() > not_after):
+                    continue
+                if newest is None or stamp.timestamp() > newest:
+                    newest = stamp.timestamp()
+        return newest
+    except Exception:  # noqa: BLE001 - a read fault leaves the age as the measure
+        logger.debug("work-ledger probe: last-activity read failed for %s", conductor_key)
+        return None
+
+
 def worker_report_revision(items: list[work_ledger.WorkItem]) -> str:
     """A digest of each item's newest WORKER report: the one rule both readers share.
 
