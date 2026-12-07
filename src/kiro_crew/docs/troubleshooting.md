@@ -545,9 +545,9 @@ start. If it keeps failing:
   verifies whatever is downloaded
 - To run a different model entirely, set `memory.embed_model_path` (see below).
   The default model is then never downloaded at all
-- The Embedding Model card on the **Settings** tab of **Settings → Memory** shows
-  the download error. It has no retry button: the download retries on the next
-  gateway start
+- Click **Retry** beside the error on the Embedding Model card (the **Settings**
+  tab of **Settings → Memory**), or do nothing: it retries on the next gateway
+  start
 - Coming from an install that used Ollama for embeddings? The download is
   usually skipped: Kiro Crew finds the identical model in the local Ollama blob
   store and copies it (sha256-verified) instead of re-downloading
