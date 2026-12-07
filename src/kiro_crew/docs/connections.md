@@ -1,0 +1,612 @@
+# Connections
+
+**Connections** is the one page for everything outside Kiro Crew that an agent can
+reach: the MCP servers this install runs, and the third-party services you have
+signed into. A curated vendor connects in a click and its tools appear in your next
+session; a server nobody curated is added by hand on the **MCP Servers** page
+(**Customize → MCP Servers**, `/mcp`) and behaves the same way afterwards. The page
+also reports whether each one is actually answering, which is usually the question
+you came with.
+
+Open it from the sidebar: **Settings → Connections**. The older
+`/connections` address still works and redirects there.
+
+The gallery ships on. To remove every Connections surface from an install, set
+`connections_ui: false` in that instance's `config.json`. Config is read live, so
+neither direction needs a gateway restart, and with the gallery off chat is again
+the only place a sign-in is offered.
+
+## The vendor catalogue
+
+`src/kiro_crew/connections/registry.json` holds the curated providers. A catalogue
+entry is what lets Kiro Crew offer a one-click **Connect** instead of asking you for
+a URL: the entry carries the vendor's MCP endpoint, the scopes worth asking for, the
+revoke page to send you to later, and a baseline of the vendor's published OAuth
+metadata that a nightly job watches for drift.
+
+Of those, the entries in the first two rows below render a card today:
+
+| Entry state | Card | Why |
+|---|---|---|
+| Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
+| Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
+| Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
+| Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Four entries: Figma, Canva, Dropbox, Square |
+
+Every entry also carries a `category` — eight buckets, from `developer-tools` to
+`payments-finance` — and a `tier`. Both are catalogue metadata. **Tier is not
+latency and not quality**: tier 3 means the vendor gates clients by allowlist, which
+is the same fact as the hidden row above.
+
+A hidden entry is not a missing feature. If a vendor you want is in the catalogue but
+has no card, you can still add its MCP endpoint by hand as an ordinary remote server
+— you give up the curated scopes, the revoke link and the **Sign in** control, and
+you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
+row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
+its url reads **Sign-in unavailable**, unless its `oauth` block names a public client
+of your own.
+
+## Adding your own MCP server
+
+Anything not in the catalogue is added by hand on the **MCP Servers** page
+(**Customize → MCP Servers**, `/mcp`), not on Settings → Connections. A server takes
+one of two shapes, and exactly one:
+
+**stdio** — Kiro Crew launches a local process and talks to it over its pipes:
+
+```json
+{ "command": "npx", "args": ["-y", "some-mcp-server"], "env": { "API_REGION": "us-east-1" } }
+```
+
+**remote** — an HTTP endpoint Kiro Crew calls over the network:
+
+```json
+{ "url": "https://mcp.example.com/" }
+```
+
+`command` and `url` are mutually exclusive; the URL must be `http://` or `https://`.
+`args` and `env` belong only to the stdio shape. When you paste a block of several
+servers, every entry is validated before any of them is written, so a single bad
+entry fails the whole paste rather than half-applying it. A name already configured
+anywhere is refused rather than overwritten.
+
+**MCP Servers** is the place to add or turn on a server. The default agent's spec,
+`~/.kiro/agents/kirocrew.json`, is rebuilt on every gateway start from this list,
+`~/.kiro/settings/mcp.json` and installed apps, so it is not edited to add one. A
+stdio server whose program is not found on this computer is dropped from that spec;
+if a server's tools are missing in chat, check its row on MCP Servers first.
+
+### Remote servers that need a sign-in
+
+A remote server usually answers the first request with a `401`, and that is the whole
+trigger — there is no command to run. The harness (`kiro-cli`, or the KAS engine)
+runs the OAuth exchange itself, so **start a session** and watch chat: a banner appears with a lock icon, the
+server's name, and an **Authorize** link. The authorization URL is never printed into
+the transcript as text, so a session that mentions nothing is not a silent failure —
+the banner is where it lives.
+
+Follow the link, and on the consent screen **pick the right workspace or tenant
+before approving**. Most workspace products scope a grant to one of them, and a grant
+approved under the wrong one authenticates cleanly while seeing none of your data,
+which reads exactly like a broken connection.
+
+Curated catalogue rows get a second route: a per-row **Sign in** control, and the
+provider's own card. Minting is deliberately fenced to catalogue providers, so a
+hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
+to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
+harness, a row at the url of a vendor that admits clients by allowlist or waitlist
+reads **Sign-in unavailable** instead, unless its `oauth` block names a public client
+of your own (see [The vendor catalogue](#the-vendor-catalogue)).
+
+Two other ways to authorize a remote server:
+
+- **A static token instead of OAuth.** Put `"headers": {"Authorization": "Bearer ${TOKEN}"}`
+  on the entry and no browser flow happens at all. A `${VAR}` reference is resolved
+  when the handshake is sent; an unresolved one stays literal, which then reads as a
+  server asking for a sign-in.
+- **An operator-registered OAuth app**, for the vendors that refuse runtime
+  registration. See [credentials](#credentials-and-what-kiro-crew-can-see) below.
+
+### The tools appear in the next *cold* session
+
+A running `kiro-cli` process caches its token and its tool list in memory, so a file
+on disk changing does not reach a session that is already alive. Kiro Crew also keeps
+a warm pool of pre-spawned processes, and a new chat claims one of those whenever it
+can — which means **a new chat alone is often not enough**, and this is the step that
+looks like the sign-in failed.
+
+After authorizing: drain the warm pool (or restart the gateway) **first**, then start
+a fresh session.
+
+### Render: an API key instead of a sign-in
+
+Render hosts an MCP server at `https://mcp.render.com/mcp`. It is not in the
+catalogue: Render's sign-in refuses apps it has not registered itself and documents
+no way to register one, so a sign-in started from Kiro Crew cannot complete. It
+takes a Render API key instead.
+
+Before you connect it:
+
+- **Some tools change your account.** They create services and databases that
+  Render bills for, overwrite all of a service's environment variables (any left
+  out are deleted), and start deploys. Rollback is not one of the server's tools;
+  roll back in the Render Dashboard.
+- **The agent holds the key.** A `.env` value reaches the agent's shell, so the
+  agent can also use the key through Render's own API, which can delete services and
+  databases. Picking a workspace in step 4 does not limit the key. Use one you are
+  willing to hand to the agent.
+- **Removing the server does not revoke the key.** Revoke it on Render's Account
+  Settings page.
+
+To connect it:
+
+1. Create an API key on your Render **Account Settings** page.
+2. Add `RENDER_API_KEY=<your key>` to `~/.kiro/crew/.env`, then stop and start the
+   gateway ([Credentials](configuration.md#credentials)).
+3. Add a [remote server](#adding-your-own-mcp-server) named `render`:
+
+   ```json
+   { "url": "https://mcp.render.com/mcp", "headers": { "Authorization": "Bearer ${RENDER_API_KEY}" } }
+   ```
+
+4. In a [cold session](#the-tools-appear-in-the-next-cold-session), tell the agent
+   which Render workspace to use. Every Render tool acts on the workspace it selects.
+
+### Bland.ai: an API key instead of a sign-in
+
+Bland.ai is not in the catalogue. Its hosted MCP server, `https://api.bland.ai/v1/mcp`,
+has no runtime client registration for OAuth, so the chat **Authorize** link cannot
+finish. Connect it with an API key instead.
+
+**Know what the key can do first.** Restricted keys cannot connect, so the key has
+full access to one Bland organization. Through it the agent can place real phone
+calls and send texts billed to that organization, spend and buy credits, buy phone
+numbers and plans, deploy agent versions to production, and create more API keys;
+`call_bland_api` reaches any write endpoint of the Bland API. Bland's
+[tool reference](https://docs.bland.ai/integrations/mcp/tools) marks each tool that
+does. Bland's server never asks before running one. Kiro Crew does not ask either in
+a scheduled job set to `approval_mode: "auto"`, or wherever `agent.approval_mode`
+applies while it is at its default, `"auto"`, messaging-channel sessions included.
+
+1. Set `agent.approval_mode` to `"interactive"`, then restart the gateway: the
+   setting applies only at a restart.
+2. Create a full-access API key in the Bland dashboard, and add
+   `BLAND_API_KEY=<your key>` to `~/.kiro/crew/.env`.
+3. Add the server on **MCP Servers**, and enable it:
+
+   ```json
+   { "mcpServers": { "bland": {
+       "url": "https://api.bland.ai/v1/mcp",
+       "headers": { "Authorization": "Bearer ${env:BLAND_API_KEY}" } } } }
+   ```
+
+4. Start a fresh session, as described above.
+
+An unrecognised `.env` line reaches every process the gateway starts, the agent's
+own shell included, so the agent can read this key. When you stop using it, delete
+it in Bland, along with any key you did not create yourself: removing the server
+from MCP Servers revokes nothing.
+
+### Redmine: a local server and an API key
+
+Redmine has no hosted MCP server, and every Redmine is its own site, so it has no
+catalogue card. A community server,
+[`redmine-mcp-server`](https://github.com/jztan/redmine-mcp-server) (MIT), runs on
+your machine and calls your Redmine's REST API with your API key. Kiro Crew does not
+maintain or review it. These steps were checked against its version 2.20.0 and
+Redmine 7.0.
+
+Before you connect it:
+
+- **The agent holds the key, and the key acts as you.** It carries every permission
+  your Redmine account has, and a `.env` value reaches the agent's shell, so the
+  agent can call Redmine's API with it directly, deleting included. The tool list in
+  step 4 does not limit the key.
+- **Removing the server does not revoke the key.** Reset it on your Redmine
+  **My account** page.
+
+To connect it:
+
+1. Have a Redmine administrator tick **Enable REST web service** (Administration →
+   Settings → API). Then copy your **API access key** from **My account**.
+2. Add `REDMINE_API_KEY=<your key>` to `~/.kiro/crew/.env`, and install
+   [uv](https://docs.astral.sh/uv/), which provides `uvx`.
+3. Run `kirocrew config set hooks.confirm_tools '["@redmine/manage_time_entry"]'`,
+   keeping any patterns you already list there. A server added on MCP Servers is
+   otherwise approved for every tool, so not even a time entry would ask first.
+4. Choose **Add Custom**, paste this block, and enable it. Do not install it from
+   **Add Server**: the registry's entry leaves out `REDMINE_MCP_TRANSPORT`, and
+   without it the server opens a network port on every interface instead of talking
+   to Kiro Crew. Set `REDMINE_URL` to your Redmine, and `ATTACHMENTS_DIR` to an
+   absolute path of an empty folder; otherwise the server makes an `attachments`
+   folder in the session's project.
+
+   ```json
+   { "mcpServers": { "redmine": {
+       "command": "uvx",
+       "args": ["redmine-mcp-server@2.20.0"],
+       "env": {
+         "REDMINE_URL": "https://redmine.example.com",
+         "REDMINE_API_KEY": "${env:REDMINE_API_KEY}",
+         "REDMINE_MCP_TRANSPORT": "stdio",
+         "ATTACHMENTS_DIR": "/home/you/redmine-mcp",
+         "REDMINE_MCP_ALLOW_TOOLS": "list_redmine_projects,list_redmine_issues,get_redmine_issue,create_redmine_issue,update_redmine_issue,list_time_entry_activities,manage_time_entry" } } } }
+   ```
+
+5. Stop and start the gateway, then start a
+   [cold session](#the-tools-appear-in-the-next-cold-session).
+
+Then ask in chat: list the issues assigned to you, explain one, update one, or
+create one in a project you name.
+
+**Logging time, with your approval.** Kiro Crew has no timer, so nothing measures
+the agent's own working time. Instead, in one chat, tell the agent when you start on
+an issue and when you stop, and ask it to note the time at each. It then proposes a
+time entry with the hours in between, an activity and a comment, and writes it with
+`manage_time_entry` only after you approve that call, while the chat's approval mode
+is **Normal** or **Reads**. **Trust** and **YOLO** approve it without asking. A
+messaging-channel session asks only while `agent.approval_mode` is `"interactive"`.
+
+## Credentials, and what Kiro Crew can see
+
+Who runs the OAuth chain depends on the backend and one preview:
+
+- **kiro-cli** runs it end to end on the Kiro CLI backend, and on KAS for any
+  server Kiro Crew does not sign in itself.
+- **The KAS engine** runs it on the KAS backend, and hands the result to Kiro
+  Crew to keep (below).
+- **The gateway itself** runs it for a Connections card while the **MCP sign-in
+  by Kiro Crew** preview (`dashboard.feature_previews.crew_oauth`, off by default)
+  is on and chats run on a harness that reaches it through the gateway bridge (KAS,
+  Claude Code and the other bridged harnesses): it opens the consent page, swaps the
+  code for tokens, keeps the pair in your Settings → Secrets vault, refreshes it
+  before it expires, and serves the access token to those chats. **Disconnect**
+  revokes it upstream and deletes the vault entry.
+
+On a harness other than Kiro CLI and KAS, a sign-in from the Connections page or
+the MCP Servers table that Kiro Crew does not hold runs on kiro-cli, and those
+chats do not read its grant.
+Claude Code's own MCP sign-in cannot open a browser in a session Kiro Crew starts,
+so with the preview off a Claude Code chat gets an OAuth server's tools only from a
+sign-in you made in Claude Code itself. The MCP Servers row says so beside its
+sign-in control, naming the harness. Where the harness reaches the preview, the row
+also links to it, unless the bridge cannot serve that server (a legacy SSE server you
+added, or one that sends its own credential header, for example). A DCR card such as
+Atlassian carries the "Some chats can't use this kind of sign-in yet" caveat.
+
+On the Kiro CLI backend, a successful sign-in writes two
+files into kiro-cli's own cache directory, keyed by a hash of the server's URL — one holding
+the bearer and refresh token, one holding the client registration. Both survive a
+restart.
+
+On the KAS backend (`agent.acp_backend = kas`) `kiro-cli`'s cache is not written.
+With `agent.kas_persist_mcp_sign_in` on (the default), the engine hands its tokens and
+client registration to Kiro Crew, which keeps them in a dedicated encrypted vault
+under `<data home>/kas/mcp-grants/`, apart from your Settings → Secrets vault. With it
+off, the engine holds the sign-in in memory and loses it when it exits.
+With this setting off, the badge ignores any entries left in the vault.
+
+**For kiro-cli and KAS grants, Kiro Crew checks whether those files exist and never
+opens them.** For the KAS
+vault it checks whether the server's entry name is listed; it opens no key file and
+decrypts nothing. That is what the "Signed in" badge reports: a sign-in happened, not
+that the token is still valid. It also means Kiro Crew can tell you neither the
+granted scope nor the expiry, and there is no place in the product where a provider
+token can be printed.
+
+One consequence worth knowing: **removing a server's config entry does not revoke its
+grant.** The token files are keyed on the URL, not on the entry, so a later reconnect
+silently resumes the old grant. Use the card's **Disconnect**, or the vendor's own
+revoke page, when you mean to end access.
+
+For the vendors needing an operator-registered app (GitHub, Asana, the six Google
+cards and Slack), the split is:
+
+| Half | Where it goes |
+|---|---|
+| Client ID | `config.json`, under `connections.oauth_clients.<slug>.client_id` |
+| Client secret | the encrypted vault, as `CONNECTIONS_<SLUG>_CLIENT_SECRET` |
+
+Enter both under **Settings → Connections**, which also shows the exact redirect URI
+to register in the vendor console. The panel is write-only for the secret: it never
+reads one back, so a screenshot of it leaks nothing. An environment pair
+(`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
+containers and CI. Only the gateway reads that environment secret: agent processes
+and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
+every operator who followed the runbook registered that exact string.
+
+Do not hand-write a client secret into a server entry instead. A secret there sits in
+plaintext in a file the agent can read. See [Secrets vault](secrets-vault.md) for what
+the vault refuses the agent, and [Blocked commands](blocked-commands.md) for what
+happens when the agent tries to read one anyway.
+
+## Atlassian organization admin checklist
+
+An Atlassian organization admin can limit which apps may sign in to Atlassian's
+MCP server and what they may do there. With those limits on, an Atlassian
+sign-in from Kiro Crew, or its tool calls, fail until the admin allows this
+install. This section is the list to hand that admin. It mixes two sources, and
+each part says which: what Kiro Crew does (from its source), and what Atlassian
+Administration offers (from Atlassian's docs, not walked by Kiro Crew on a real
+organization).
+
+**1. The redirect address (Kiro Crew).** The Atlassian card shows the address
+this install signs in with, under the warning triangle beside **Connect**. Copy
+it from there. Which address applies depends on what runs the sign-in:
+
+| What runs the sign-in | When | Redirect address | Domain entry the admin needs |
+|---|---|---|---|
+| Kiro Crew itself, local | The **MCP sign-in by Kiro Crew** feature preview (`dashboard.feature_previews.crew_oauth`, which also covers the Atlassian card) is on, chats run on a backend Kiro Crew bridges such as Kiro Agent, and `dashboard.url` is not a public HTTPS address | `http://127.0.0.1:48100/callback` | `http://127.0.0.1:*/**` covers it |
+| Kiro Crew itself, on a gateway with a public HTTPS `dashboard.url` | As above, with `dashboard.url` set to `https://<dashboard host>` | `https://<dashboard host>/api/connections/oauth/callback` | `https://<dashboard host>/**`, its own entry |
+| Kiro CLI or the KAS engine | Every other case | A loopback address whose port that runtime picks at each sign-in | `http://127.0.0.1:*/**` and `http://localhost:*/**` |
+
+**2. What to allow in Atlassian Administration (Atlassian's docs).** Everything
+below lives at [admin.atlassian.com](https://admin.atlassian.com): pick the
+organization, then **Connectors → Atlassian MCP server**.
+
+- **Domains.** The list of redirect patterns allowed to sign in. Atlassian
+  describes `http://localhost:*/**` and `http://127.0.0.1:*/**` as the entries
+  that let local clients finish an OAuth sign-in, which an admin may keep or
+  remove, and an **Allow Atlassian supported domains** switch an admin may turn
+  off. If the entry from the table is missing, the admin adds it with **Add
+  domain**. An `https://` address always needs its own entry; `http://` is
+  accepted only for `localhost` and `127.0.0.1`.
+- **Permissions.** Read, Write and Search, each allowed or blocked per app
+  (Jira, Confluence and others). Allow the ones the agent should use.
+- **Authentication.** OAuth 2.1 is the default and is what Kiro Crew uses. The
+  API token switch does not affect it.
+- **IP allowlist.** Managed elsewhere in Atlassian Administration, not on the MCP
+  server page. If the organization uses one, MCP requests must come from an
+  allowed address. Kiro Crew's requests to Atlassian leave from the machine that
+  runs the gateway, so that machine's public address is the one to allow.
+  Atlassian notes the consent page can still appear from a blocked address; the
+  tool calls then fail.
+
+**3. What the sign-in asks for (Kiro Crew).** The Atlassian card asks for
+every scope Atlassian's server advertises, whether Kiro Crew, Kiro CLI or the
+KAS engine runs the sign-in. That is 40 scopes, each shaped
+`<verb>:<product>:agent-interface`, for example `read:jira:agent-interface`,
+`write:jira:agent-interface`, `delete:jira:agent-interface` and
+`manage:jira:agent-interface`, plus scopes for Confluence, Jira Service
+Management, Bitbucket, Loom, Talent, Assets and more, and `offline_access`. The
+card carries the `scopes_supported` list of
+[Atlassian's resource document](https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp)
+as read on 2026-12-01. A connection made before the card named these keeps its
+grant, which may lack Bitbucket: press **Disconnect**, then **Connect**, to get
+a new one. Disconnect keeps a sign-in that another server entry for the same
+address shares (the card says so), so sign that entry out as well. The scope verbs do not map one to one onto the Permissions tab: the
+tab has Read, Write and Search, while the scopes also say `delete` and `manage`,
+and Atlassian's docs do not say which permission governs those.
+
+**4. When Atlassian refuses.** If Atlassian sends the sign-in back refused with
+`access_denied`, the card says that either the consent was declined or the
+organization's admin does not allow the connection, because that answer means
+either. Whether an admin block arrives that way or on a page of Atlassian's own
+has not been checked on a real organization. The exact messages Atlassian shows,
+and what the admin changes for each, are in
+[Troubleshooting](troubleshooting.md#atlassian-says-access-denied-your-organization-admin).
+
+Atlassian's own pages: [Control Atlassian MCP server settings](https://support.atlassian.com/security-and-access-policies/docs/control-atlassian-rovo-mcp-server-settings/),
+[Configure Atlassian MCP server permissions](https://support.atlassian.com/security-and-access-policies/docs/configure-atlassian-mcp-server-permissions/)
+and [Available Atlassian MCP server domains](https://support.atlassian.com/security-and-access-policies/docs/available-atlassian-rovo-mcp-server-domains/).
+
+## Health: what a row's badge means
+
+Each row carries the result of a real handshake — Kiro Crew launches the stdio
+command or calls the URL and sends an MCP `initialize`.
+
+| Badge | Meaning | What to do |
+|---|---|---|
+| `ok` | The server answered and listed its tools | nothing |
+| `needs_auth` | The server is working correctly and asking for a token | authorize it; this is **not** a failure |
+| `error` | Reached and wrong: a bad command, a crash, a refused credential, a broken tool list | read the row's error text |
+| `timeout` | No answer inside the budget | usually a cold package cache on first launch; re-probe once |
+| `disabled` | You turned it off | nothing; it is never probed |
+| `unknown` / `outdated` | No fresh reading yet | re-probe |
+
+Results are cached, so a row you just fixed can keep reading stale until you re-probe
+it. The panel names that step.
+
+A remote server that answers with a challenge gets a second, separate badge about the
+sign-in: **Sign-in required** (a challenge was seen and neither `kiro-cli`'s cache
+nor the KAS vault holds a grant), **Signed in** (either one holds it), or **Not
+verified** (the check could not tell). A server entry with `headers` reads **Not
+verified** unless `kiro-cli` holds its grant: Kiro Crew does not send those headers
+to the KAS engine as configured, so the vault entry's name cannot be worked out from
+the entry. The KAS vault name follows the engine's own key format; if a KAS upgrade
+changes that format, a signed-in server can read **Sign-in required** until Kiro Crew
+catches up.
+
+### Test
+
+A curated provider's card has an owner-only **Test** action, which is the only path
+that asks the live runtime what the agent can actually see. It starts a promptless
+session under the real agent, reads the MCP manager's status and the final tool
+inventory, and answers one of three verdicts: **usable** (tools are exposed),
+**no tools** (the server is up and the agent sees nothing from it — usually a server
+that is configured but not mounted), or **failed**. It never invokes a tool, so it
+cannot have a side effect on your account.
+
+### The launch gates behind a curated card, L0 and L1
+
+Two scheduled jobs are why a curated card claims to work. Neither runs on your
+machine; both are why an entry got a card in the first place.
+
+| Gate | Needs an account? | Asserts |
+|---|---|---|
+| **L0** | no | the vendor's published OAuth metadata still matches the baseline committed with the entry |
+| **L1** | yes, one human consent click per provider, once | a grant that exists still works against the live endpoint |
+
+L1's vocabulary is shaped by Kiro Crew holding no token: a tokenless request to a
+healthy authorized server *correctly* gets a challenge, so that is its own verdict
+rather than a failure. `PASS` and `GRANT_HELD` are green, `NEEDS_RECONSENT` means a
+credential was actually refused and a human must re-approve, `FAIL` means reached and
+wrong or unreachable, and `SKIPPED` means there was nothing to exercise — L1 never
+starts a consent flow of its own. It also stops at listing tools and never calls one,
+so no provider dispatch happens outside the governed, audited agent path.
+
+## Tool aliases: why a tool's name may differ
+
+Two MCP servers can ship the same tool name. Linear, Vercel and TickTick all expose
+`list_projects`; Linear, GitHub and GitLab all expose `list_issues`; Atlassian,
+Todoist and TickTick all expose `search` and `fetch`; Sentry, Figma and Railway all
+expose `whoami`. An agent calls a tool by bare name, so the second server to mount
+would shadow the first — one provider's tool becomes unreachable and the agent
+silently calls the other one's.
+
+Kiro Crew renames the collision instead. The pattern is always
+`<provider>_<tool>`, and **every** claimant is renamed — none keeps the bare name, so
+there is no "first one wins" to reason about:
+
+```text
+list_projects  →  linear_list_projects, ticktick_list_projects, vercel_list_projects
+list_issues    →  github_list_issues, gitlab_list_issues, linear_list_issues
+search         →  atlassian_search, gitlab_search, neon_search, ticktick_search, todoist_search
+whoami         →  figma_whoami, railway_whoami, sentry_whoami
+```
+
+Renames are declared in the catalogue for these providers today — GitHub, Linear,
+Vercel, GitLab, Atlassian, Neon, Todoist, TickTick, Sentry, Figma and Railway — and
+only for the tools that actually collide. A server that is not the catalogue provider
+gets no renames, whatever it calls itself.
+
+**If you are an agent:** when a tool you expected is absent, check for the
+`<provider>_<tool>` spelling before reporting the server broken, and call the tool
+the inventory actually lists rather than the name the vendor's own documentation uses.
+
+## Quarantine: a server that keeps failing
+
+A single failed probe is routine — a cold package cache, a laptop that just woke, a
+registry blip. So Kiro Crew counts **consecutive** failures instead, durably, and the
+row reports the count. After **3** in a row the server is marked quarantined; change
+the threshold with `agent.mcp_quarantine_after_failures`, and set it to `0` to turn
+the feature off entirely.
+
+Only `error` and `timeout` count. A status carrying no verdict is ignored rather than
+counted either way — including `needs_auth`, because counting that would quarantine
+every OAuth server you have not signed into yet. An `error` from a server that
+started and answered its handshake with an error (an expired upstream sign-in, say)
+is not counted either: the server is refusing, not hanging, so its row shows the
+error and the next probe tries it again.
+
+**Quarantine reports; it does not unmount.** The server stays configured and stays
+mounted, and nothing writes `disabled` on your behalf — that key is your choice, and
+a counter that flipped it would be indistinguishable from you having switched the
+server off by hand.
+
+To clear one: fix the underlying problem. If the fix changes how the server starts
+(its command, arguments, environment or URL, as an update to a new version path
+does), nothing else is needed: the next check tries the new setup, and one success
+clears the quarantine. If you fixed it some other way, use the row's reset control.
+It clears the counter as well as the flag, so a reset server does not sit one failure
+away from crossing again. Resetting a server with nothing on file reports that rather
+than claiming success.
+
+**If you are an agent:** a quarantined server means the tool you want has been
+unreachable for several consecutive checks, so retrying the same call is unlikely to
+help. Say which server is quarantined and what its last error was, and offer the
+reset control — do not edit the user's MCP config to work around it.
+
+## Sharing MCP servers across chats
+
+Each chat normally launches its own MCP server for every stdio server. **MCP
+Management**, at the top of **MCP Servers** above the server list,
+lets all your chats use one copy of a server instead, which saves memory when many
+chats are open. A shared copy runs outside each chat's sandbox, with your access, so
+share a server only if you added it yourself and its command is what you expect.
+
+A shared copy still works in each chat's own folder. A relative folder argument,
+such as `repo_path`, points into the calling chat's folder, and a required one left
+out is filled with it. When the server asks for its roots, Kiro Crew answers with the
+folders of the dashboard chats using it. A browser server that can open a tab per
+caller gives each chat its own tab; one that drives a single page keeps one copy
+per chat. All these chats are yours, so a shared server that reads files can read
+any of their folders. With Shared Crew on, or when a messaging, cron or terminal
+chat uses the server, a server that asks for its roots keeps one copy per chat.
+
+**Turn on MCP server sharing** is the switch on the
+**Share MCP servers across chats** card at the top of the page
+(`mcp_gateway.enabled`). The card's diagram
+shows the difference: off, each chat launches its own MCP server; on, all chats
+use one. A link can open the card directly at
+`/capabilities?tab=mcp-servers&view=sharing#mcp-sharing`. Turning it on asks first and lists every server it will
+share: the ones you turned on by hand, plus the shareable ones nobody chose for. It
+never turns on a server you turned off by hand, a server that hands out
+credentials, or one that still needs your approval. **Memory now** and **Memory with
+sharing** show what the MCP servers use, to the crew owner only. Chats that are
+already open keep their own copies until you reload them: the banner under the
+switch offers to reload them, and skips a chat that is busy.
+
+When servers need your approval, the card **Share N MCP servers across chats?**
+counts them: until you approve, each chat launches its own MCP server.
+**Review and approve** opens them in a dialog, each with **Share across chats**
+(one server runs for all chats, outside their sandbox) and **Don't share** (it
+keeps running inside each chat). There is no approve-all. Check **Always trust
+changes to this server** before approving to keep it shared when its command,
+arguments or environment change later; unchecked, any such change asks again.
+The choice is per server and shows on its row in the **Sharing** view while
+the row's launch is approved: unchecking it there takes it off, and checking it
+again turns it back on. Stopping sharing, or removing the server, drops it.
+
+The **Sharing** view, beside **Servers** under the card, holds the rest. In
+**Per-server sharing**, each row has a switch in
+the **Share** column, named **Enable MCP sharing** (`mcp_gateway.stub_servers`,
+which [MCP Apps](mcp-apps.md) calls routing). Turning it on reads the command the
+server runs and approves exactly that launch; the row's **Details** shows it, with
+env names only, never a secret value. A row's switch takes effect at the next
+Kiro Crew restart, and the page says so. Until then the server keeps running the
+way it did, even when you turn sharing on at the top. When a server's PATH
+changes, Details names the folders added and removed. A row's state is one of:
+
+| State | Meaning |
+|---|---|
+| **shared** | All new chats use one copy |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
+| **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
+| **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
+| **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |
+
+A paused row has no switch. It offers its approve button and **Don't share this
+server**, which takes the mark off and approves nothing. A row that cannot share
+but still carries a mark has **Remove** in place of a switch, which takes the mark
+off. **Enable all shareable** lists the servers it would share by name, and shares
+them only when you confirm.
+
+**Pre-install npm servers** installs each server started with `npx` (or
+`npm exec`) that has Share on and is not paused, ahead of time, so a chat starts it
+without a download or a registry lookup. A server whose version is not pinned to an
+exact number is checked for a newer one every
+`mcp_gateway.resolve_once_refresh_hours` (24 by default). **Update now** checks all
+of them immediately, pinned or not. A server that fails to pre-install starts the
+way it always did.
+
+**Sharing assessment** is read-only: what Kiro Crew observed about each server, and
+whether that argues for or against sharing it. Nothing on it changes anything; the
+switches are under **Per-server sharing**.
+
+## Behind enterprise MCP governance
+
+If your organization runs an enterprise MCP registry, a server can be configured
+correctly here and still refuse to connect, because the registry — not Kiro Crew —
+decides which servers a host may launch. That needs two halves, and both are
+required: declaring registry mode on the Kiro Crew side, and having an administrator
+allow-list the servers. The walkthrough, including central policy distribution across
+hosts, is in
+[Kiro Crew behind enterprise MCP governance](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/enterprise-mcp-governance.md)
+— a contributor document in the repository, not part of this installed package.
+
+The longer walkthrough for one stubborn remote OAuth server, including the operator
+keystone for an identity provider Kiro Crew does not recognize, is in
+[Connecting a remote / OAuth MCP server](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/connecting-remote-oauth-mcp-server.md).
+
+## Related docs
+
+- [MCP Apps](mcp-apps.md): rendering an MCP tool's interactive output in chat instead
+  of a wall of JSON
+- [Secrets vault](secrets-vault.md): credentials encrypted on disk and refused to the
+  agent
+- [Blocked commands](blocked-commands.md): why a read or a command was refused, and
+  what the agent is told to do instead
+- [Troubleshooting](troubleshooting.md): the shorter "MCP tools not working" checklist
+- [Configuration](configuration.md): the config file, the warm pool, and environment
+  variables

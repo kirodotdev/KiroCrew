@@ -1,0 +1,166 @@
+# Mochi (desktop windows; the app ships from its own repository)
+
+A desktop pet companion: an always-on-top animated character plus a chat panel,
+a watch list, an appearance gallery, and an autonomous "owner loop" that plans
+moves/moods, checks watched items, and delivers notifications. The app itself (its
+manifest, its owner loop and routes, its two agents and their skills, its stdio MCP
+server and its dashboard page) ships from
+[KiroCrewCaptain/kirocrew-app-mochi](https://github.com/KiroCrewCaptain/kirocrew-app-mochi),
+pinned in `apps/adoption-pins.json` (§ Adoption below); the wheel ships no copy of it.
+What this tree keeps is what draws the pet: the window pages under
+`website/src/apps/mochi/` and the desktop shell's code in `website/electron/mochi/`.
+They render only in the Kiro Crew desktop (Electron) shell.
+
+The app is `defaultEnabled: false` and `platform.requiresDesktopApp: true`: it appears in
+the App Store, is opt-in, and its window surfaces need the Electron shell. Its
+`permissions` are `api`, `storage`, `events`, `cron`, `spawn`, `mcpInventory` and
+`desktopCapabilities` (`screenCapture`, `localFiles`, `gatewayChoice`): the shell
+features its windows use today (the snip surface, reveal-file and open-image, the
+instance switcher), declared so they are disclosed and approved like any app's
+(app-kit-platform §35). Its own main-process windows do not read that grant; they are
+the §9 exception until Mochi moves onto the window host. `mcpInventory`
+(app-kit-platform §49) is the MCP server and tool names and the consent-checked probe its
+Settings > MCP panel and its reach policy read. The pin row's `deletedCopy` keeps the
+deleted wheel copy's permissions, grants, `mcpServers` and agent names, so adoption
+compares against them. The reveal-file and open-image handlers run the shell's shared
+`website/electron/app-local-files.js`.
+
+Its global shortcuts (toggle the panel, hide all, screen capture; defaults
+`CommandOrControl+Shift+M/H/X` on macOS, `Alt+Shift+M/H/X` elsewhere, rebindable in
+Settings > Shortcuts) and the crew the pet shows live in the shell's
+`mochi-machine.json` (`machineStore.js`). At every start `mochi/hostHandOff.js` copies the crew and
+the rebinds into the host's gateway choice and bindings for `mochi`, never over a choice
+the user made through the host; an adopted Mochi declares the defaults above as each
+shortcut's `platformAccelerators` (app-kit-platform §35, "What still runs in the shell").
+`shortcuts.js` reserves the configured chords as a plain shell owner, so the host refuses
+them to any app, an adopted Mochi included, until the built-in steps aside for it
+and can hand them over with `{ app: true }`.
+
+The desktop pet keeps polling the gateway while disabled so enabling Mochi in
+the App Store takes effect without restarting the shell. Probe diagnostics are
+deduplicated per outcome for one minute, including alternating HTTP errors and
+disabled responses; actual enabled-state changes still log immediately, and an
+unchanged known state (installed, disabled, enabled) is logged once, when it
+becomes current, not again once the minute lapses.
+The probe re-resolves a cached link token once it is 240 s old, or when the wall
+clock moved backwards (`website/electron/link-token-age.js`), so it never sends one
+the gateway's 300 s link window refuses. That refusal would be a `denied` security
+event, and its 403 would reset the reconcile to its 5 s base cadence
+(`MOCHI_PET_RECONCILE_MS`). Without that reset, a disabled pet's reconcile settles at
+its 300 s ceiling (`MOCHI_PET_RECONCILE_MAX_MS`). A borrowed session cookie is never aged out, and a
+401/403 still re-resolves the credential. Crew Companion, the app window host and the
+update lane's gateway arm (`runtime/update/gateway-arm.js`) use the same rule.
+
+**A non-answer never creates a pet.** Every probe the reconcile tick makes is
+tri-state (`enabled` / `disabled` / `unknown`), including the remote instance's
+own Mochi flag (`instanceGate.remoteEnabledState`). `unknown` means keep
+whatever is on screen: it never tears a pet down, and it never opens one. With
+the host's Mochi disabled, a pet is created only on a definite `enabled` from
+the remote named by the shell's `petInstance` pointer; on a non-answer it is
+kept only if a pet window already exists, and a teardown resets the shown
+pointer to `self`. The pet overlay is a full-display window pinned at the
+`screen-saver` level on every Space, so an opaque page in it covers the whole
+machine with nothing to dismiss: a main-frame `did-fail-load` (gateway
+unreachable) and any `>=400` navigation both hide and latch the overlay, and
+the reconcile tick re-arms it once a target answers.
+
+**The pet stands down for a record the window host serves.** The host probe has a
+fourth, definite answer, `hosted`: this computer's Mochi record declares a manifest
+`desktop` block (`hostOwnsAppWindows`, app-kit-platform §35), so the desktop window
+host serves Mochi here, from whichever crew it chose. The reconcile then takes the
+full teardown whatever the pet shows, a remote's pet included, and backs off like the
+settled disabled state. The probe's answer is `instanceGate.localMochiState`. A
+remote whose Mochi record declares one reads as a definite
+`disabled` for the built-in pet (`instanceGate.parseMochiEnabled`), so the pet shows
+this computer's Mochi. The built-in record declares no block, so neither answer occurs
+until a record that declares one replaces it.
+
+## Adoption
+
+The wheel pins Mochi for adoption (`apps/adoption-pins.json`; app-kit-platform §35,
+"Mochi is adopted onto its own repository"): at a restart a host whose record is
+builtin-owned moves onto `KiroCrewCaptain/kirocrew-app-mochi`, keeping `data/`, the
+approved grants and `enabled`. The pin needs App Kit level 28: the release reaches the
+gateway only through the backend SDK and the app context (`ctx.mcp_inventory`,
+`ctx.refresh_agents`, `ctx.skills_dir`, `serve_mcp_tools`, `neutralizeAmbient`), listed
+in that repository's `PORTING.md`. The adopted record declares no `desktop` block, so on
+every desktop shell `localMochiState` answers `enabled` or `disabled` as for the built-in
+record, and the shell code in `website/electron/mochi/` keeps drawing the pet, the panel
+and the shortcuts from the window pages under `website/src/apps/mochi/`, over the
+adopted copy's routes (the deleted wheel copy's table, served by the gateway's route
+registry). Both stay in this tree until the windows move onto the window host. A host
+that has not adopted yet has no Mochi backend until STAGE fetches the pin and the next
+restart applies it; meanwhile the app's routes answer 404 to the windows. A fix to the
+app lands in its repository; a change to the windows here that needs a matching app
+change names its `App repo:` line (PR Hygiene).
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `website/src/apps/mochi/{pet,panel,settings,avatar,snip}.html` | the five window pages the shell loads from `/app-windows/mochi/` |
+| `website/src/apps/mochi/` | vendored renderer (`ChatPanel`, `WatchlistPanel`, `GalleryPanel`, `SettingsPanel`, pet overlay), the `mochiApi` seam and the shared modules the windows use (`api.ts`, `builtinPacks.ts`, `i18nKeys.ts`, `src/shared/`) |
+| `website/electron/mochi/` | the Electron main-process shell (pet overlay windows, panel/settings/avatar windows, global shortcuts, multi-instance) |
+
+### Chat panel files
+
+`website/src/apps/mochi/src/renderer/ChatPanel.tsx` is the chat panel's one import
+path: `ChatApp.tsx`, the capture harnesses and the specs import from it, and it
+re-exports `PinnedSidePanel`, `Bubble`, `fixStreamingFences`, `parseApproval` and
+`externalApprovalApproved` from the owners that define them. It keeps the panel
+component (header, transcript, composer, slash commands, the send-failure line and
+the context ring). Owners never import it, and nothing outside the panel's own
+files, bar its specs, imports an owner.
+
+| Owner | Holds |
+|---|---|
+| `ChatPanelPinnedFiles.tsx` | the pinned-files side panel (`PinnedSidePanel`) and its file chips |
+| `ChatPanelMarkdown.tsx` | message markdown: the remark and rehype chains, the element overrides (inline file chips, local images) and the streaming renderer (`StreamingMarkdown`, `fixStreamingFences`) |
+| `ChatPanelBubble.tsx` | one transcript message (`Bubble`): the approval card and its scoped-trust rows, `parseApproval`, `externalApprovalApproved` and the relative timestamp |
+
+New work for a responsibility in the table goes to its owner; anything else starts
+in `ChatPanel.tsx`. A fix ported from upstream Mochi's `ChatPanel.tsx` lands in
+whichever of the four files holds that code. `ChatPanel.owners.test.tsx` pins the
+owner set, the re-exports and the import direction.
+
+## Load-bearing contracts
+
+The desktop shell rate-limits repeated instance-resolution diagnostics per
+outcome for one minute. Alternating unanswered and resolved polls do not flood
+the log, while a confirmed target change (including a new port) logs immediately.
+
+- **Reserved `mochi` chat slot.** The chat panel is backed by a dedicated core
+  chat slot keyed `mochi`. It is the app's identity for streaming/approvals; do
+  not repurpose it.
+- **The app's own contracts live with it.** The owner loop, the behaviour queue, the
+  watch list, the MCP reach policy (grants plus `neutralizeAmbient`), the redaction of
+  agent-authored data at every browser sink and the owner gate on every mutating route
+  are the app repository's, pinned by its own suites.
+
+## Deliberate divergences (do NOT "fix" in an upstream sync)
+
+- **The vendored `ChatPanel`/`panelBridge` are a deliberately owned fork, not a
+  convergence-pending copy.** The product intentionally keeps Mochi's original
+  chat surface rather than adopting the dashboard's `ChatEmbed`. Consequence,
+  accepted: an approval-flow or widget-protocol change made in the dashboard
+  chat must be ported to Mochi's panel too — the two surfaces are maintained in
+  parallel on purpose. Do not replace `ChatPanel` with `ChatEmbed`.
+- **The Electron main-process code under `website/electron/mochi/` is a
+  first-party exception**, not a precedent that third-party builtins may ship
+  main-process code. App Kit apps are renderer + backend only; Mochi's shell
+  windows exist because it is a first-party desktop pet.
+
+## Cross-platform
+
+Pending dropped attachments display the basename of Windows drive and UNC
+producer paths in the chip, tooltip and accessible labels. Display calculation
+uses `pathBasename` (the shared separator-aware basename helper); the staged
+attachment path stays unchanged for removal and send serialization. POSIX
+filenames containing a literal backslash retain that character.
+
+Shortcut hints resolve `CommandOrControl` for the current platform via
+`website/src/apps/mochi/src/shared/shortcut.ts` (⌘ on macOS, `Ctrl` on
+Windows/Linux) — the pet's Hide hint is the only recovery path once hidden, so a
+wrong glyph there strands the user. Route/pageUrl and window discovery are
+generic App Kit mechanisms (`/app-windows/<app>/<name>.html`), carrying no
+mochi-specific branching in core.

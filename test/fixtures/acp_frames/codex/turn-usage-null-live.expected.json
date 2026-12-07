@@ -1,0 +1,234 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "authStatus": {}
+      },
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "acp": true,
+        "http": true,
+        "sse": false
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "providers": {},
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "options": {},
+        "resume": {},
+        "systemPrompt": {},
+        "title": {}
+      }
+    },
+    "agent_version": "2.12.1",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "action": "skip",
+    "frame": "_auth/status_update",
+    "params": {
+      "authStatus": {
+        "detail": "stub",
+        "kind": "gateway",
+        "label": "Custom model gateway"
+      }
+    }
+  },
+  {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "active": true,
+          "description": "stub",
+          "label": "Custom model gateway"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "agent",
+        "description": "Approval and sandboxing preset for the session",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Only ask for actions detected as potentially unsafe",
+            "name": "Auto review",
+            "value": "agent"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "collaboration_mode",
+        "currentValue": "default",
+        "description": "How Codex collaborates for subsequent turns",
+        "id": "collaboration_mode",
+        "name": "Collaboration mode",
+        "options": [
+          {
+            "name": "Default",
+            "value": "default"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "modes": {
+      "advertised": true,
+      "current": "agent",
+      "ids": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ]
+    },
+    "session_id": "codex-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "gpt-5-codex",
+        "description": "Model Codex uses for the session",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": null,
+            "name": "5 Codex",
+            "value": "gpt-5-codex"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "read-only",
+        "description": "Approval and sandboxing preset for the session",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Requires approval to edit files and access the internet.",
+            "name": "Read-only",
+            "value": "read-only"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "collaboration_mode",
+        "currentValue": "default",
+        "description": "How Codex collaborates for subsequent turns",
+        "id": "collaboration_mode",
+        "name": "Collaboration mode",
+        "options": [
+          {
+            "name": "Default",
+            "value": "default"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 3
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "Warning: Model metadata for `gpt-5-codex` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\n\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Warning: Model metadata for `gpt-5-codex` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\n\n",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "unexpected status 503 Service Unavailable: stub refuses, url: <model-stub>/v1/responses\n\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "unexpected status 503 Service Unavailable: stub refuses, url: <model-stub>/v1/responses\n\n",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "stop_reason": "end_turn"
+  }
+]

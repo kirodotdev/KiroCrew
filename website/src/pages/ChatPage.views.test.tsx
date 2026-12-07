@@ -1,0 +1,418 @@
+/**
+ * The page's view components (pages/chat/page/*.tsx), rendered directly. Each
+ * is a pure function of the props ChatPage hands it, so the branches the page
+ * suites rarely reach (a crew window over an embedded pane, the recents flyout,
+ * the header's reveal and rename actions, a popped-out or split-anchored
+ * session, the pinned prompt) are driven here with the children stubbed and
+ * their props captured.
+ */
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { forwardRef, type ReactNode } from 'react'
+
+const seen = vi.hoisted(() => ({
+  crewWindow: null as null | { onClose?: () => void; target: unknown },
+  crewGuard: null as null | { onClose?: () => void },
+  flyout: null as null | { onExpand: () => void; onDismiss: () => void; slots: { key: string }[] },
+  headerMenu: null as null | { onReveal?: () => void; onRename?: () => void },
+  pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
+  toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
+  welcome: null as null | { agentWelcome?: string },
+}))
+
+vi.mock('./chat/crew-window/CrewChatWindow', () => ({
+  default: (p: { onClose?: () => void; target: unknown }) => { seen.crewWindow = p; return <div data-testid="crew-window" /> },
+}))
+vi.mock('./chat/crew-window/CrewWindowGuard', () => ({ default: (p: { onClose?: () => void }) => { seen.crewGuard = p; return null } }))
+vi.mock('../components/SnipOverlay', () => ({ default: () => null }))
+vi.mock('./chat/page/ChatPaneNotices', () => ({ default: () => null }))
+vi.mock('../components/SessionTabStrip', () => ({ default: () => null }))
+vi.mock('./chat/SessionFlyout', () => ({
+  default: forwardRef((p: { onExpand: () => void; onDismiss: () => void; slots: { key: string }[] }, _ref) => { seen.flyout = p; return <div data-testid="flyout" /> }),
+  TOGGLE_RECT: { x: 8, y: 9, size: 28 },
+}))
+vi.mock('./ChatSidebar', () => ({ default: () => null }))
+vi.mock('../components/OverlayDrawer', () => ({ default: () => null }))
+vi.mock('../components/SlotTagPopover', () => ({ default: () => null }))
+vi.mock('./chat/page/MobileTopBar', () => ({ default: () => null }))
+vi.mock('../guide/GuideRevealScope', () => ({ GuideRevealScope: ({ children }: { children: ReactNode }) => <>{children}</> }))
+vi.mock('./chat/ChatHeaderMenu', () => ({
+  ChatHeaderMenu: (p: { onReveal?: () => void; onRename?: () => void }) => { seen.headerMenu = p; return null },
+}))
+vi.mock('./chat/SessionTitleControl', () => ({ default: () => null }))
+vi.mock('../components/InboundLinkChip', () => ({ default: () => null }))
+vi.mock('../components/ChatHeaderChips', () => ({ default: () => null }))
+vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb: () => null }))
+vi.mock('./chat', async (orig) => ({
+  ...(await orig<typeof import('./chat')>()),
+  PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
+  ChatFooter: () => null,
+}))
+vi.mock('./chat/TranscriptScrollShell', () => ({ default: ({ children, belowRows }: { children: ReactNode; belowRows?: ReactNode }) => <div data-testid="shell">{children}{belowRows}</div> }))
+vi.mock('./chat/CollapsibleToolGroup', () => ({
+  default: (p: { onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number; children: ReactNode }) => {
+    seen.toolGroups.push(p); return <div data-testid="tool-group">{p.children}</div>
+  },
+}))
+vi.mock('./chat/TurnBlock', () => ({ default: () => null }))
+vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
+vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
+vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
+vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
+vi.mock('../components/ChatTranscriptSkeleton', () => ({ ChatTranscriptSkeleton: () => null }))
+vi.mock('../hooks/virtualizer/MeasureFarm', () => ({ MeasureFarm: () => null }))
+vi.mock('../api/client', () => ({ api: {} }))
+
+import ChatPaneChrome from './chat/page/ChatPaneChrome'
+import SessionsSidebarChrome from './chat/page/SessionsSidebarChrome'
+import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
+import { registeredCopies } from '../uiLocations/targetRegistry'
+import ChatTranscriptView from './chat/page/ChatTranscriptView'
+import { requestSlotReveal } from '../store/chatSlice'
+import { transcriptShownFor } from '../hooks/useAckCronNotesInView'
+
+// Placeholder Slack thread timestamps (the link builder needs ``\d{10}.\d{6}``);
+// expected permalinks are built from them, never written out.
+const TS1 = '1700000000.000001'
+const threadUrl = (channel: string, ts: string) =>
+  `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`
+
+/** A view's props: the fields a case sets, the rest left undefined (each view reads only what its branch needs). */
+const props = <T,>(over: Partial<T>) => over as T
+/** How long a test waits for ChatPaneChrome's lazy CrewChatWindow chunk to resolve and render. */
+const CREW_WINDOW_CHUNK_TIMEOUT_MS = 5000
+// ChatTranscriptView -> PreparingReplyBubble -> React.lazy(PreparingReplyBubbleView):
+// the first wait on the bubble includes that chunk's import.
+const LAZY_BUBBLE_TIMEOUT_MS = 5000
+type PaneProps = Parameters<typeof ChatPaneChrome>[0]
+type SidebarProps = Parameters<typeof SessionsSidebarChrome>[0]
+type TitleProps = Parameters<typeof ChatTitleOverlay>[0]
+type TranscriptProps = Parameters<typeof ChatTranscriptView>[0]
+
+beforeEach(() => {
+  seen.crewWindow = null
+  seen.crewGuard = null
+  seen.flyout = null
+  seen.headerMenu = null
+  seen.pinnedPrompt = null
+  seen.toolGroups = []
+  seen.welcome = null
+})
+
+describe('ChatPaneChrome', () => {
+  const base = (over: Partial<PaneProps>): PaneProps => props<PaneProps>({
+    messages: [], sessionTabs: { tabs: [], cue: null } as never, isMobile: false, ...over,
+  })
+
+  it('covers the pane with the crew window, closing back to the sessions list when embedded', async () => {
+    // A fresh module, so its lazy CrewChatWindow chunk starts unloaded whichever test ran first, and
+    // the Suspense fallback (the guard) is what renders before the chunk resolves.
+    vi.resetModules()
+    const { default: FreshPaneChrome } = await import('./chat/page/ChatPaneChrome')
+    const navigate = vi.fn()
+    render(<FreshPaneChrome {...base({ crewWindow: { instanceId: 'i1', key: 'k1' }, embedded: true, navigate })} />)
+    // While the window's chunk loads, its guard already offers the same way out.
+    seen.crewGuard!.onClose!()
+    expect(navigate).toHaveBeenCalledWith('/embed/sessions')
+    navigate.mockClear()
+    expect(await screen.findByTestId('crew-window', {}, { timeout: CREW_WINDOW_CHUNK_TIMEOUT_MS })).toBeInTheDocument()
+    expect(seen.crewWindow!.target).toEqual({ instanceId: 'i1', key: 'k1' })
+    seen.crewWindow!.onClose!()
+    expect(navigate).toHaveBeenCalledWith('/embed/sessions')
+  })
+
+  it('gives the crew window no close action on the full page', async () => {
+    render(<ChatPaneChrome {...base({ crewWindow: { instanceId: 'i1', key: 'k1' }, embedded: false, navigate: vi.fn() })} />)
+    await screen.findByTestId('crew-window', {}, { timeout: CREW_WINDOW_CHUNK_TIMEOUT_MS })
+    expect(seen.crewWindow!.onClose).toBeUndefined()
+  })
+})
+
+describe('SessionsSidebarChrome', () => {
+  it('expands the sidebar from the recents flyout, and returns focus to the toggle when it is dismissed', () => {
+    const expandSidebar = vi.fn()
+    const close = vi.fn()
+    const focus = vi.fn()
+    render(<SessionsSidebarChrome {...props<SidebarProps>({
+      embedMode: 'chat', isMobile: false, filteredSlots: [], effectiveSidebarWidth: 280, containerH: 600,
+      flyoutEligible: true, expandSidebar, flyoutTriggerRef: { current: { focus } as unknown as HTMLButtonElement },
+      flyoutSurfaceRef: { current: null },
+      flyout: { open: true, openedBy: 'pointer', close, surfaceProps: {} } as never,
+    })} />)
+    expect(screen.getByTestId('flyout')).toBeInTheDocument()
+    act(() => { seen.flyout!.onExpand() })
+    expect(expandSidebar).toHaveBeenCalledWith(true)
+    act(() => { seen.flyout!.onDismiss() })
+    expect(close).toHaveBeenCalled()
+    expect(focus).toHaveBeenCalled()
+  })
+
+  it('hands the flyout the person\'s rows, not the page\'s list that keeps a crew member', () => {
+    const root = { key: 'root', title: 'Crew chat', messages: 1, running: false, crew_mode_root: true }
+    const member = { key: 'member', title: 'A crew member', messages: 1, running: false, crew_root: 'root' }
+    render(<SessionsSidebarChrome {...props<SidebarProps>({
+      embedMode: 'chat', isMobile: false,
+      // The page keeps the crew member (its active slot must stay listed)...
+      filteredSlots: [root, member] as never,
+      // ...and the flyout gets the person's rows, which `pageEnvironment` derives with `crewModeView`.
+      personSlots: [root] as never,
+      effectiveSidebarWidth: 280, containerH: 600,
+      flyoutEligible: true, expandSidebar: vi.fn(), flyoutTriggerRef: { current: null },
+      flyoutSurfaceRef: { current: null },
+      flyout: { open: true, openedBy: 'pointer', close: vi.fn(), surfaceProps: {} } as never,
+    })} />)
+    expect(seen.flyout!.slots.map(s => s.key)).toEqual(['root'])
+  })
+})
+
+describe('ChatTitleOverlay', () => {
+  const base = (over: Partial<TitleProps>): TitleProps => props<TitleProps>({
+    isMobile: false, titleInTopbar: false, filteredSlots: [], activeSlot: 'slot-a', pinned: null,
+    sidebarAutoHidden: { current: 'focus' as never }, dispatch: vi.fn() as never,
+    ...over,
+  })
+
+  it('reveals the session in the sidebar: pins the desktop sidebar, or opens the phone drawer', () => {
+    const setSidebarPinned = vi.fn()
+    const desktop = base({ sidebarPinned: false, setSidebarPinned, openSidebar: vi.fn() })
+    render(<ChatTitleOverlay {...desktop} />)
+    act(() => { seen.headerMenu!.onReveal!() })
+    expect(desktop.sidebarAutoHidden.current).toBeNull()
+    expect(setSidebarPinned).toHaveBeenCalledWith(true)
+    expect(desktop.dispatch).toHaveBeenCalledWith(requestSlotReveal('slot-a'))
+
+    const openSidebar = vi.fn()
+    const phone = base({ isMobile: true, openSidebar, setSidebarPinned: vi.fn() })
+    render(<ChatTitleOverlay {...phone} />)
+    act(() => { seen.headerMenu!.onReveal!() })
+    expect(openSidebar).toHaveBeenCalled()
+    expect(phone.setSidebarPinned).not.toHaveBeenCalled()
+  })
+
+  it('names the split chord the keyboard has in the enter-split hover text', () => {
+    render(<ChatTitleOverlay {...base({ splitFeatureEnabled: true, enterSplit: vi.fn() })} />)
+    expect(screen.getByRole('button', { name: 'Enter split view' }).getAttribute('title')).toBe('Split view (Ctrl+D)')
+  })
+
+  it('names ⌘D in the enter-split hover text on a Mac', async () => {
+    const prev = navigator.platform
+    onTestFinished(() => Object.defineProperty(navigator, 'platform', { value: prev, configurable: true }))
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
+    // A fresh module graph, so utils/platform reads the Mac platform at import.
+    vi.resetModules()
+    const { default: MacTitleOverlay } = await import('./chat/page/ChatTitleOverlay')
+    render(<MacTitleOverlay {...base({ splitFeatureEnabled: true, enterSplit: vi.fn() })} />)
+    expect(screen.getByRole('button', { name: 'Enter split view' }).getAttribute('title')).toBe('Split view (⌘D)')
+  })
+
+  it('marks a Slack code channel session in the header, and nothing else', () => {
+    const codeChannel = {
+      channel_name: 'fix-login', status: 'active' as const,
+      web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1',
+    }
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: { key: 'slot-a', messages: 0, running: false } as never })} />)
+    expect(screen.queryByTestId('code-channel-badge-header')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', messages: 0, running: false, code_channel: codeChannel,
+      // A bound session is also Slack-linked (its anchor thread): the code
+      // channel's own link must win over the thread link.
+      slack_linked: true, slack_channel: 'C0CODE1', slack_thread_ts: '1700000000.000001',
+    } as never })} />)
+    expect(screen.getByTestId('code-channel-badge-header')).toHaveAttribute('href', codeChannel.web_url)
+    expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
+  })
+
+  it('tints the title row for a coloured session unless the header band is off, and keeps the dot either way', () => {
+    const colored = { '--session-color': '#e11d48' }
+    const { container, unmount } = render(<ChatTitleOverlay {...base({ headerColorStyle: colored })} />)
+    expect(container.querySelector('.chat-header-colored')).not.toBeNull()
+    expect(container.querySelector('.chat-header-dot')).not.toBeNull()
+    unmount()
+    const off = render(<ChatTitleOverlay {...base({ headerColorStyle: colored, headerBand: false })} />)
+    expect(off.container.querySelector('.chat-header-colored')).toBeNull()
+    expect(off.container.querySelector('.chat-header-dot')).not.toBeNull()
+  })
+
+  it('links a session mirrored to a Slack thread to that thread in the header', () => {
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: { key: 'slot-a', messages: 0, running: false, slack_linked: false } as never })} />)
+    expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', messages: 0, running: false, slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts: '1700000000.000001',
+    } as never })} />)
+    expect(screen.getByTestId('slack-thread-link-header')).toHaveAttribute('href', threadUrl('C0THREAD1', TS1))
+    expect(screen.queryByTestId('code-channel-badge-header')).toBeNull()
+  })
+
+  it('puts the session\'s Slack link at the trailing edge, right before Pop out or, in a pop-out window, Return', () => {
+    // The box that grows into the row's free space holds the link, and the
+    // controls' group follows it directly, led by Pop out / Return.
+    const leadsControls = (chip: HTMLElement, control: HTMLElement) => {
+      expect(chip.parentElement).toHaveClass('grow', 'justify-end')
+      expect(chip.parentElement!.nextElementSibling).toBe(control.parentElement)
+      expect(control.parentElement!.firstElementChild).toBe(control)
+    }
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false, slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts: TS1,
+    } as never })} />)
+    leadsControls(screen.getByTestId('slack-thread-link-header'), screen.getByRole('button', { name: /pop out/i }))
+    unmount()
+    render(<ChatTitleOverlay {...base({ popout: true, embedMode: 'chat', currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false,
+      code_channel: { channel_name: 'fix-login', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' },
+    } as never })} />)
+    leadsControls(screen.getByTestId('code-channel-badge-header'), screen.getByRole('button', { name: 'Return to main window' }))
+  })
+
+  it('offers no reveal on an embedded chat, and renames the active session', () => {
+    const setEditingTitleSlot = vi.fn()
+    render(<ChatTitleOverlay {...base({ embedMode: 'chat', setEditingTitleSlot })} />)
+    expect(seen.headerMenu!.onReveal).toBeUndefined()
+    act(() => { seen.headerMenu!.onRename!() })
+    expect(setEditingTitleSlot).toHaveBeenCalledWith('slot-a')
+  })
+
+  it('marks a popped-out session and a session another pane anchors in split view, and acts on both', () => {
+    const focusActivePopout = vi.fn()
+    const enterSplit = vi.fn()
+    render(<ChatTitleOverlay {...base({
+      activePoppedOut: true, splitFeatureEnabled: true, splitAnchorForActive: 'slot-b', activeIsSplitAnchor: false,
+      focusActivePopout, enterSplit,
+    })} />)
+    fireEvent.click(screen.getByText(/popped out/i))
+    expect(focusActivePopout).toHaveBeenCalledWith('slot-a')
+    fireEvent.click(screen.getByText(/in split/i))
+    expect(enterSplit).toHaveBeenCalledWith('slot-b')
+  })
+
+  it('pops the session out to its own window', () => {
+    const openActivePopout = vi.fn()
+    render(<ChatTitleOverlay {...base({ activePoppedOut: false, openActivePopout, currentSlot: { key: 'slot-a', title: 'Alpha' } as never })} />)
+    fireEvent.click(screen.getByRole('button', { name: /pop out/i }))
+    expect(openActivePopout).toHaveBeenCalledWith('slot-a', 'Alpha')
+  })
+
+  it('the pop-out control\'s tip does not come back stale after the session pops out and returns', async () => {
+    const over = { activePoppedOut: false, currentSlot: { key: 'slot-a', title: 'Alpha' } as never }
+    const { rerender } = render(<ChatTitleOverlay {...base(over)} />)
+    const btn = screen.getByRole('button', { name: /pop out/i })
+    fireEvent.mouseEnter(btn)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(btn.getAttribute('aria-label')!)
+    // Popping out swaps the control for the "Popped out" chip under the
+    // pointer; returning brings it back with no tip up.
+    rerender(<ChatTitleOverlay {...base({ ...over, activePoppedOut: true })} />)
+    rerender(<ChatTitleOverlay {...base(over)} />)
+    expect(screen.getByRole('button', { name: /pop out/i })).toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('the side-panel toggle registers itself as the chat.side-panel-open location', () => {
+    render(<ChatTitleOverlay {...base({ activityOpen: false, embedMode: undefined, popout: false })} />)
+    const btn = screen.getByRole('button', { name: 'Open activity panel' })
+    expect(registeredCopies('location', 'chat.side-panel-open')).toEqual([btn])
+  })
+
+  it('offers the side-panel toggle in a pop-out window, on the title row and the Crew-worker breadcrumb, and not in an embedded chat', () => {
+    const toggleAct = vi.fn()
+    const worker = { key: 'slot-a', crew_root: 'root-1' } as never
+    const { unmount } = render(<ChatTitleOverlay {...base({ embedMode: 'chat', popout: true, activityOpen: false, toggleAct })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open activity panel' }))
+    expect(toggleAct).toHaveBeenCalledTimes(1)
+    unmount()
+    const popoutWorker = render(<ChatTitleOverlay {...base({ embedMode: 'chat', popout: true, activityOpen: false, toggleAct, currentSlot: worker })} />)
+    fireEvent.click(screen.getByTestId('crew-worker-open-panel'))
+    expect(toggleAct).toHaveBeenCalledTimes(2)
+    popoutWorker.unmount()
+    const embedded = render(<ChatTitleOverlay {...base({ embedMode: 'chat', popout: false, activityOpen: false, toggleAct })} />)
+    expect(screen.queryByRole('button', { name: 'Open activity panel' })).toBeNull()
+    embedded.unmount()
+    render(<ChatTitleOverlay {...base({ embedMode: 'chat', popout: false, activityOpen: false, toggleAct, currentSlot: worker })} />)
+    expect(screen.getByTestId('crew-worker-header')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-worker-open-panel')).toBeNull()
+  })
+
+  it('toggles and jumps to the pinned prompt', () => {
+    const setPinExpanded = vi.fn()
+    const scrollToPinnedPrompt = vi.fn()
+    render(<ChatTitleOverlay {...base({
+      pinned: { idx: 7, bannerH: 32 } as never, pinExpanded: false, setPinExpanded, scrollToPinnedPrompt,
+      pinCardRef: { current: null }, pinFoldRef: { current: null }, onPinCollapsedHeight: vi.fn(),
+    })} />)
+    act(() => { seen.pinnedPrompt!.onToggleExpanded() })
+    const toggle = setPinExpanded.mock.calls[0][0] as (p: boolean) => boolean
+    expect(toggle(false)).toBe(true)
+    act(() => { seen.pinnedPrompt!.onJump() })
+    expect(scrollToPinnedPrompt).toHaveBeenCalledWith(7)
+  })
+})
+
+describe('ChatTranscriptView', () => {
+  // The footer's exploratory tip reads the tips queries (ThinkingTip.tsx).
+  const renderView = (ui: React.ReactElement) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    return render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> })
+  }
+  const msg = (role: string, ts: string, meta?: Record<string, unknown>) => ({ role, content: role, ts, cls: '', ...(meta ? { meta } : {}) }) as never
+  const row = (data: unknown, index: number) => ({ mounted: true, data, index, key: `k${index}` })
+  const base = (items: unknown[], over: Partial<TranscriptProps> = {}): TranscriptProps => props<TranscriptProps>({
+    isWelcomeState: false, visibleDisplayItems: items.map(row) as never, renderedDisplayItems: items as never,
+    virt: { measureRef: () => undefined, restoreGate: false } as never, chatConfig: {} as never, pinned: null, chatNav: { sections: [] } as never,
+    renderMessage: (_i: number, m: { ts: string }) => <span>{m.ts}</span>, stableMsgKey: (m: { ts: string }) => m.ts,
+    decideRow: vi.fn(async () => undefined), toggleAct: vi.fn(), activityOpen: false, slotRunning: false,
+    ...over,
+  } as never)
+
+  it('draws nothing for a permissions-only tool group', () => {
+    renderView(<ChatTranscriptView {...base([{ kind: 'group', startIdx: 0, msgs: [msg('permission', 'p1')] }])} />)
+    expect(seen.toolGroups).toHaveLength(0)
+  })
+
+  it("names what the warm catch-up checks inside a reply bubble while the gateway prepares it, and nothing once it is done", async () => {
+    const caption = 'Checking 2 PRs on GitHub for “Ship the fix”.'
+    const slot = (preparing: boolean) => ({ key: 'crew-a', messages: 1, running: false, preparing, preparing_text: preparing ? caption : '', preparing_lang: preparing ? 'en' : '' }) as never
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { currentSlot: slot(true) })} />)
+    expect((await screen.findByTestId('chat-preparing-catch-up', undefined, { timeout: LAZY_BUBBLE_TIMEOUT_MS })).querySelector('.message-bubble')).toHaveTextContent(caption)
+    rerender(<ChatTranscriptView {...base([], { currentSlot: slot(false) })} />)
+    await waitFor(() => expect(screen.queryByTestId('chat-preparing-catch-up')).toBeNull())
+  })
+
+  it("hands the welcome page the chat's agent greeting from the slot", () => {
+    // An unstarted chat writes no row, so the greeting rides the slot summary.
+    const slot = { key: 'slot-a', messages: 0, running: false, welcome_message: 'Drop a URL and I will draft slides.' } as never
+    renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, currentSlot: slot })} />)
+    expect(seen.welcome?.agentWelcome).toBe('Drop a URL and I will draft slides.')
+  })
+
+  it('decides a group approval through the newest unresolved permission row, and a group with none names no row', async () => {
+    const pending = { approval_id: 'ap-1', mid: 'm-1' }
+    const p = base([
+      { kind: 'group', startIdx: 0, msgs: [msg('tool', 't1'), msg('permission', 'p1', pending)] },
+      { kind: 'group', startIdx: 2, msgs: [msg('tool', 't2')] },
+    ])
+    renderView(<ChatTranscriptView {...p} />)
+    const [withId, noId] = seen.toolGroups
+    expect(withId.pendingPermCount).toBe(1)
+    expect(withId.count).toBe(1)
+    await act(async () => { await withId.onApprove('approve') })
+    // Bound to the row the group shows, never a bare id or a bare slot.
+    expect(p.decideRow).toHaveBeenCalledWith(pending, 'approve')
+    await act(async () => { await noId.onApprove('approve') })
+    expect(p.decideRow).toHaveBeenLastCalledWith(undefined, 'approve')
+  })
+
+  // #23564: a cron note is read against a transcript the user can see. While the
+  // restore gate hides the loaded rows behind the skeleton, the pane is not
+  // showing the chat yet.
+  it('counts its chat shown only once the restore gate lifts', () => {
+    const items = [{ kind: 'msg', idx: 0, msg: msg('assistant', 'a1') }]
+    const gated = base(items, { activeSlot: 'cron-a', slotLoading: false, virt: { measureRef: () => undefined, restoreGate: true } as never })
+    const { rerender, unmount } = renderView(<ChatTranscriptView {...gated} />)
+    expect(transcriptShownFor('cron-a')).toBe(false)
+    rerender(<ChatTranscriptView {...base(items, { activeSlot: 'cron-a', slotLoading: false })} />)
+    expect(transcriptShownFor('cron-a')).toBe(true)
+    unmount()
+    expect(transcriptShownFor('cron-a')).toBe(false)
+  })
+})

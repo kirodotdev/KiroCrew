@@ -1,0 +1,506 @@
+"""One session-side entry point for text a non-human sender delivers to a slot.
+
+The sender names WHO it is (:class:`Origin`); this module decides HOW the text
+lands. An idle slot gets the origin's row and a turn; a running slot gets the
+origin's running-path delivery (a steer for an automation wake, the queue for a
+cron notification or an app message). An automation sender that brings its own
+turn starter has it run on an idle slot and declined on a running one. The row's
+role and meta come from the origin alone (:func:`origin_row`), so the same
+sender never draws as two different rows depending on whether the slot happened
+to be busy. A peer
+session's ``session_send`` is a ``user`` row on both paths: a steer when it asks
+for one and the slot is running, else the queue-or-run path.
+
+Callers keep their own authorization, redaction and audit: everything here runs
+after the caller's gate has cleared the delivery. The person's own typing does
+not come through here; it has its own composer path.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Awaitable, Callable
+
+    from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+logger = logging.getLogger(__name__)
+
+#: Who sent the text. ``automation`` is a monitor loop's wake, ``cron`` a cron
+#: job's notification, ``app`` an embedded MCP App's message, ``resource`` a
+#: wake for an MCP resource subscription (rfc-mcp-resource-subscriptions §4.9.2).
+ORIGIN_AUTOMATION = "automation"
+ORIGIN_CRON = "cron"
+ORIGIN_APP = "app"
+ORIGIN_RESOURCE = "resource"
+#: Another session's ``session_send``: its row is a ``user`` row, written by the
+#: steer or the queue-or-run path like a typed message, and never the human stamp.
+ORIGIN_PEER = "peer"
+
+#: What :func:`deliver` did with the text.
+DELIVERED_TURN = "turn"
+DELIVERED_QUEUED = "queued"
+DELIVERED_STEERED = "steered"
+DELIVERED_REQUEUED = "requeued"
+NOT_DELIVERED = "unavailable"
+QUEUE_FULL = "queue_full"
+
+
+@dataclass(frozen=True)
+class Origin:
+    """The sender of a delivery and what its row names.
+
+    ``label`` is the cron job, app or MCP server label the row shows; ``nudge``
+    is the ``meta.nudge`` (``{"cycle", "loop_id"}``) an automation wake's row
+    carries, plus, for a steered wake, the loop's config generation under
+    :data:`WAKE_GENERATION`, which no row carries; ``subscription`` is the
+    resource subscription a ``resource`` wake is for. Build one with
+    :func:`cron`, :func:`app`, :func:`resource` or :func:`automation`.
+    """
+
+    kind: str
+    label: str = ""
+    nudge: dict | None = None
+    steer: bool = False
+    #: A peer's own Crew session key, for the trace link its delivery carries.
+    sender: str = ""
+    subscription: str = ""
+    #: The steer id of a peer steer held for a tool boundary
+    #: (``dashboard.deferred_steer``); it becomes the steer's delivery id.
+    held: str = ""
+    #: That steer's id in the held list; the steer RPC marks it delivered by this key.
+    mark: str = ""
+    #: That steer's held entry itself: the RPC re-checks it by identity, so a later
+    #: re-send of the same text (same id) is never mistaken for it.
+    entry: object = field(default=None, compare=False, repr=False)
+    #: A peer's queue-or-run delivery of a held steer its turn outlived: a queue
+    #: entry goes to the HEAD, ahead of messages queued meanwhile.
+    at_head: bool = False
+
+
+def cron(label: str) -> Origin:
+    return Origin(ORIGIN_CRON, label=label)
+
+
+def peer(
+    *,
+    steer: bool,
+    sender: str = "",
+    held: str = "",
+    mark: str = "",
+    entry: object = None,
+    at_head: bool = False,
+) -> Origin:
+    """A peer session's text.
+
+    ``steer=True`` is the steer arm only: it never queues or starts a turn, so a
+    caller whose turn ended before the steer ran gets :data:`NOT_DELIVERED` and
+    makes the one queue-or-run delivery itself (``steer=False``). *sender* is the
+    peer's session key, read only to link the turn the text starts to the sender's.
+    *at_head* (``steer=False`` only) queues the entry at the head of the queue.
+    """
+    return Origin(
+        ORIGIN_PEER, steer=steer, sender=sender, held=held, mark=mark, entry=entry, at_head=at_head
+    )
+
+
+def app(label: str) -> Origin:
+    return Origin(ORIGIN_APP, label=label)
+
+
+def resource(server: str, subscription_id: str) -> Origin:
+    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id)
+
+
+#: The key a steered wake's ``nudge`` holds its loop's config generation under. The
+#: steer keeps it so the turn that carries the wake can charge that loop's cycle
+#: (``steer_queue``); the steer's row and a requeued entry's meta drop it.
+WAKE_GENERATION = "generation"
+
+
+def automation(cycle: int, loop_id: str, *, generation: int | None = None) -> Origin:
+    nudge: dict[str, Any] = {"cycle": cycle, "loop_id": loop_id}
+    if generation is not None:
+        nudge[WAKE_GENERATION] = generation
+    return Origin(ORIGIN_AUTOMATION, nudge=nudge)
+
+
+def origin_row(origin: Origin) -> tuple[str, str, dict[str, Any]]:
+    """The ``(role, cls, meta)`` of the row *origin*'s text is drawn as.
+
+    The one place a sender maps to a row. A cron row's ``cls`` is the JSON the
+    frontend reads its label from, and the label also rides in ``meta`` because
+    ``cls`` is not persisted for an ``inject`` row. An app row comes from
+    ``app_inject_row``, the builder its queued twin's drain uses too. An
+    automation row is the nudge chip the idle autonudge fire writes.
+    """
+    if origin.kind == ORIGIN_CRON:
+        return (
+            "inject",
+            json.dumps({"cronLabel": origin.label}),
+            {"injectKind": "cron", "cronLabel": origin.label},
+        )
+    if origin.kind == ORIGIN_APP:
+        from kiro_crew.dashboard.chat_utils import app_inject_row
+
+        return app_inject_row(origin.label)
+    if origin.kind == ORIGIN_AUTOMATION:
+        return ("nudge", "msg msg-nudge", {"nudge": dict(origin.nudge or {})})
+    raise ValueError(f"unknown delivery origin: {origin.kind!r}")
+
+
+def write_origin_row(
+    slot: "_ChatSlot", text: str, origin: Origin, *, extra_meta: dict | None = None
+) -> dict[str, Any]:
+    """Append *origin*'s row (:func:`origin_row`) with *text*; return the row.
+
+    Its one caller is the autonudge fire's turn starter, which :func:`deliver`
+    runs on an idle slot and which writes the nudge row when its turn is
+    accepted.
+    *extra_meta* adds sender facts the origin does not carry (a monitor
+    wake's ``monitor`` record) and never replaces the origin's own keys.
+    """
+    role, cls, meta = origin_row(origin)
+    return slot.append(role, text, cls, meta={**(extra_meta or {}), **meta})
+
+
+async def deliver(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    *,
+    admission: dict | None = None,
+    queue_meta: dict | None = None,
+    relay_meta: dict | None = None,
+    evict_oldest: bool = False,
+    start_turn: "Callable[[], Awaitable[str]] | None" = None,
+) -> str:
+    """Deliver *text* from *origin* into *slot*; return a ``DELIVERED_*`` outcome.
+
+    Idle slot: a cron, app or resource message is queued and the queue drain
+    starts it (:func:`_deliver_idle`); a slot that is closing or the gateway is shutting
+    down answers :data:`NOT_DELIVERED` and the caller falls back. Running slot: an
+    automation wake is steered into the turn (its row is the same nudge row,
+    written by ``steer_into_running_turn``), and a cron, app or resource message is queued
+    behind it with a ``queued`` card, so an injection never starts a second
+    turn.
+
+    An automation wake that brings *start_turn* starts its own turn: an idle slot
+    returns ``await start_turn()`` as is (the starter's own answer, not a
+    ``DELIVERED_*`` value; *text* is unused), and a running slot returns
+    :data:`NOT_DELIVERED` with nothing written, so the sender may steer it instead.
+    An idle automation wake without one returns :data:`NOT_DELIVERED`.
+
+    *admission* is the containment snapshot the caller's gate held: the steer
+    records it for a requeue, and an app message's queue entry carries it so the
+    drain re-checks it. :data:`QUEUE_FULL` means the live queue had no room and
+    nothing was written. *evict_oldest* makes a cron notification on a full live
+    queue drop the oldest queued cron notification no person edited, and its card,
+    so the newest report waits; with none, nothing else gives way, nothing is
+    written and the answer is :data:`QUEUE_FULL`, which each cron caller turns into
+    its out-of-session fallback.
+    """
+    if origin.kind == ORIGIN_PEER:
+        return await _deliver_peer(state, slot, text, origin, admission, queue_meta, relay_meta)
+    if origin.kind == ORIGIN_AUTOMATION and start_turn is not None:
+        return NOT_DELIVERED if slot.running else await start_turn()
+    if slot.running:
+        return await _deliver_running(state, slot, text, origin, admission, evict_oldest)
+    if origin.kind == ORIGIN_AUTOMATION:
+        return NOT_DELIVERED
+    return await _deliver_idle(state, slot, text, origin, admission, evict_oldest)
+
+
+async def _deliver_idle(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    admission: dict | None,
+    evict_oldest: bool,
+) -> str:
+    """The idle-slot half of :func:`deliver` for a cron, app or resource message.
+
+    The message is queued as the running-slot half queues it, then the queue
+    drain starts it, so it takes the checks every queued message takes before
+    its turn: memory preparation still running, a Stop being resolved, a sign-in
+    hold and an entry already waiting ahead of it. When one of them refuses, the
+    card waits for the next drain. When a sweep drops this message's entry while
+    another entry starts, the answer is :data:`DELIVERED_QUEUED`, so the caller
+    finds the entry gone from the queue as when nothing started. A slot that is
+    closing, was replaced while this waited for its lock, or receives the message
+    during gateway shutdown takes nothing: its queued card would not survive this
+    process, so the caller falls back as for a gone session.
+    """
+    from kiro_crew.dashboard.chat_runner import (
+        _STARTED_QUEUE_IDS,
+        _gateway_shutdown_requested,
+        _start_next_queued_turn,
+        idle_slot_admits_drain,
+    )
+
+    async with slot._lock:
+        if (
+            slot.is_closing
+            or state.get_slot(slot.key) is not slot
+            or _gateway_shutdown_requested(state)
+        ):
+            return NOT_DELIVERED
+        ids_before = {item["id"] for item in slot._queue}
+        outcome = _queue_entry(state, slot, text, origin, admission, evict_oldest)
+        if outcome != DELIVERED_QUEUED or not idle_slot_admits_drain(state, slot):
+            return outcome
+        own_ids = {item["id"] for item in slot._queue} - ids_before
+        started_ids: list[str] = []
+        collecting = _STARTED_QUEUE_IDS.set(started_ids)
+        slot._turn_admission_reserved = True
+        try:
+            started = await _start_next_queued_turn(state, slot)
+        finally:
+            slot._turn_admission_reserved = False
+            _STARTED_QUEUE_IDS.reset(collecting)
+            # The slot list read the reservation as running; a drain that
+            # started nothing has no task to publish the idle slot.
+            state.push_slots_update()
+        own_entry_dropped = own_ids.isdisjoint(started_ids) and own_ids.isdisjoint(
+            item["id"] for item in slot._queue
+        )
+    return DELIVERED_TURN if started and not own_entry_dropped else DELIVERED_QUEUED
+
+
+async def _deliver_running(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    admission: dict | None,
+    evict_oldest: bool = False,
+) -> str:
+    """The running-slot half of :func:`deliver`."""
+    if origin.kind == ORIGIN_AUTOMATION:
+        from kiro_crew.dashboard.chat_delivery import (
+            STEER_REQUEUED,
+            STEER_STEERED,
+            steer_into_running_turn,
+        )
+
+        outcome = await steer_into_running_turn(
+            state,
+            slot,
+            text,
+            user_origin=False,
+            admission=admission,
+            nudge_meta=dict(origin.nudge or {}),
+        )
+        if outcome == STEER_STEERED:
+            return DELIVERED_STEERED
+        if outcome == STEER_REQUEUED:
+            return DELIVERED_REQUEUED
+        return NOT_DELIVERED
+    return _queue_entry(state, slot, text, origin, admission, evict_oldest)
+
+
+def _queue_entry(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    admission: dict | None,
+    evict_oldest: bool,
+) -> str:
+    """Queue a cron, app or resource message as a card and return the delivery outcome."""
+    if origin.kind == ORIGIN_CRON:
+        from kiro_crew.dashboard.cron_inject import queue_cron_notification
+
+        if evict_oldest:
+            from kiro_crew.dashboard.chat_utils import (
+                CRON_NOTIFICATION_KIND,
+                _remove_queued_by_id,
+            )
+            from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+
+            if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
+                # Only another cron notification gives way: a person's prompt, an
+                # app's message or a peer's send is never dropped by automation,
+                # and neither is a cron card a person edited (its words are theirs
+                # now, though it keeps the cron kind).
+                index = next(
+                    (
+                        i
+                        for i, entry in enumerate(slot._queue)
+                        if entry.get("kind") == CRON_NOTIFICATION_KIND
+                        and not entry.get("_directive_user_origin")
+                        and not entry.get("_directive_channel_origin")
+                    ),
+                    None,
+                )
+                if index is None:
+                    logger.warning(
+                        "Queue full for slot %s with no cron notification to evict: "
+                        "dropping this one",
+                        slot.key,
+                    )
+                    return QUEUE_FULL
+                evicted = slot.queue_pop(index)
+                logger.warning(
+                    "Queue full for slot %s: evicting the oldest cron notification", slot.key
+                )
+                _remove_queued_by_id(slot.messages, evicted["id"])
+                # Open dashboards render queue cards from WebSocket frames, not
+                # from this slot's message list.
+                state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": evicted["id"]})
+        _broadcast_queue_push(state, slot, queue_cron_notification(slot, text, origin.label))
+        return DELIVERED_QUEUED
+    if origin.kind == ORIGIN_APP:
+        from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
+        from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+
+        if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
+            return QUEUE_FULL
+        # The label rides the entry meta beside the containment stamp: the drain
+        # builds the inject row from it. The card's cls is plain CSS, because a
+        # JSON cls replaces the stored meta on an HTTP rebuild.
+        qid = slot.queue_append(
+            text,
+            kind=MCP_APP_MESSAGE_KIND,
+            meta={"appLabel": origin.label, **(admission or {})},
+        )
+        slot.append(
+            "queued",
+            text,
+            "msg msg-queued",
+            meta={"kind": MCP_APP_MESSAGE_KIND, "appLabel": origin.label, "queueId": qid},
+        )
+        _broadcast_queue_push(state, slot, qid)
+        return DELIVERED_QUEUED
+    if origin.kind == ORIGIN_RESOURCE:
+        from kiro_crew.dashboard.chat_utils_injected_rows import (
+            RESOURCE_WAKE_KIND,
+            resource_inject_row,
+        )
+        from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+
+        if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
+            return QUEUE_FULL
+        # As an app message: the identity rides the entry meta beside the
+        # containment stamp, so the drain can build the row and re-check the stamp.
+        identity = resource_inject_row(origin.label, origin.subscription)[2]
+        identity.pop("injectKind")
+        qid = slot.queue_append(
+            text, kind=RESOURCE_WAKE_KIND, meta={**identity, **(admission or {})}
+        )
+        slot.append(
+            "queued",
+            text,
+            "msg msg-queued",
+            meta={"kind": RESOURCE_WAKE_KIND, **identity, "queueId": qid},
+        )
+        _broadcast_queue_push(state, slot, qid)
+        return DELIVERED_QUEUED
+    raise ValueError(f"unknown delivery origin: {origin.kind!r}")
+
+
+def _broadcast_queue_push(state: "DashboardState", slot: "_ChatSlot", queue_id: str) -> None:
+    """Draw the new entry's card on open dashboards, which render from WS frames.
+
+    The frame carries the entry's wire view (``queue_entry_view``), the same
+    content and meta a slot-detail fetch would list for it.
+    """
+    from datetime import datetime, timezone
+
+    from kiro_crew.dashboard.chat_delivery import queue_entry_view
+
+    entry = next((e for e in slot._queue if e.get("id") == queue_id), None)
+    if entry is None:
+        return
+    view = queue_entry_view(entry)
+    push: dict[str, Any] = {
+        "slot": slot.key,
+        "content": view["content"],
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "queue_id": queue_id,
+    }
+    if view.get("meta"):
+        push["meta"] = view["meta"]
+    from kiro_crew.dashboard import responsive_chat as _rc
+
+    _rc.mark_written_on_push(slot, queue_id, push)
+    state.broadcast_ws("queue_push", push)
+
+
+async def _deliver_peer(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    text: str,
+    origin: Origin,
+    admission: dict | None,
+    queue_meta: dict | None,
+    relay_meta: dict | None = None,
+) -> str:
+    """A peer's text: the steer arm when asked, else queue or run it.
+
+    The steer writes the ``user`` steer row; the queue-or-run path writes the
+    ``user`` row a queued or started send gets. ``user_origin=False`` on both, so
+    a peer never inherits the person's exemption from the drain's linked drop.
+    *queue_meta* rides the queue entry only (``enqueue_or_run_prompt``'s
+    ``extra_meta``), and *admission* is the steer's requeue baseline. This server
+    adds :data:`SOUND_AUTOMATION_META_KEY` after the caller's metadata, so request
+    input cannot choose the sound verdict.
+    """
+    if origin.steer:
+        if not slot.running:
+            # The turn ended before this ran. Never fall through to queue-or-run
+            # here: the caller's fallback delivers it, and two arms would run it twice.
+            return NOT_DELIVERED
+        from kiro_crew.dashboard.chat_delivery import (
+            STEER_REQUEUED,
+            STEER_STEERED,
+            steer_into_running_turn,
+        )
+
+        outcome = await steer_into_running_turn(
+            state,
+            slot,
+            text,
+            user_origin=False,
+            automation_origin=True,
+            admission=admission,
+            relay_meta=relay_meta,
+            held_peer=bool(origin.held),
+            delivery_id=origin.held or None,
+            held_key=origin.mark,
+            held_entry=origin.entry,
+        )
+        if outcome == STEER_STEERED:
+            return DELIVERED_STEERED
+        if outcome == STEER_REQUEUED:
+            return DELIVERED_REQUEUED
+        return NOT_DELIVERED
+    from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.tracing import steps as trace_steps
+
+    async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
+        await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+
+    # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
+    with trace_steps.sending(origin.sender) as sender_meta:
+        started = slot.enqueue_or_run_prompt(
+            text,
+            _run_peer_chat,
+            state,
+            extra_meta={
+                **(queue_meta or {}),
+                **sender_meta,
+                SOUND_AUTOMATION_META_KEY: True,
+            },
+            relay_meta=relay_meta,
+            at_head=origin.at_head,
+        )
+    return DELIVERED_TURN if started else DELIVERED_QUEUED

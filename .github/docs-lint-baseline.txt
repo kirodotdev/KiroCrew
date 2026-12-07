@@ -1,0 +1,17 @@
+# docs-lint fact-check baseline: the (check-id, path, token) triples that were
+# already present when each fact check shipped. A triple listed here passes; a
+# triple that is NOT listed fails the gate.
+#
+# Do NOT hand-edit a line in to make a red gate green. A new triple means the doc
+# needs the fix the check names -- cite a symbol instead of a line, correct the
+# path, split the glued row, record the coupling.
+#
+# Refresh (after fixing something listed here). Prune-only: it intersects, so it
+# cannot record a triple, and it refuses to run if this file is missing.
+#   python3 scripts/docs_lint.py --update-baseline
+#
+# Adding is a separate, louder verb. It prints every triple it accepts, because
+# each one is an exemption a reviewer has to agree with:
+#   python3 scripts/docs_lint.py --accept-new
+#
+# Format: <check-id>\t<path>\t<token>

@@ -1,0 +1,181 @@
+# goose frame corpus
+
+Eight files, all live. Read `../README.md` first for what a fixture is and what the
+corpus does and does not prove.
+
+| File | Frame classes it carries |
+|---|---|
+| `handshake-live.jsonl` | `initialize` response with `agentInfo.version`, `session/new` response with a `sessionId` and its `modes` block, the `session/load` answer for an absent id, and the `session/list` result |
+| `turn-live.jsonl` | `session/new` response, `usage_update`, `agent_message_chunk`, `tool_call`, `session/request_permission`, `tool_call_update` (`in_progress` then `completed`), and the `session/prompt` result carrying `stopReason` |
+| `mcp-stdio-mount-live.jsonl` | a stdio MCP mount completing a ROUND TRIP: `tool_call` / `session/request_permission` / `tool_call_update` for `crew-probe__crew_probe_echo` |
+| `mcp-stdio-dropped-live.jsonl` | the same mount with an unstartable command: `session/new` succeeds and drops the element, which only the result's `_meta.extensionResults` names |
+| `session-load-live.jsonl` | `current_mode_update`, the `session/load` result for a live id, and the `session/resume` rejection |
+| `compact-live.jsonl` | four ordinary turns with their `usage_update` frames, a `/compact` turn (the `Compaction complete` chunk, its `usage_update` frames, `end_turn`), and one ordinary turn after it |
+| `effort-live.jsonl` | the `thinking_effort` select on a thinking model (off through max) in `session/new`, the `config_option_update` and `session/set_config_option` result reading a write of `high` back, then a model switch narrowing the select to `off` alone, with a second write that still reads `off` |
+| `crew-oauth-bridge-args-live.jsonl` | `approve` mode: a stdio MCP `tool_call` and its `session/request_permission`, both carrying `rawInput` equal to the arguments the stub server's `tools/call` received; the evidence goose joins `ACP_BACKENDS_CREW_OAUTH_BRIDGE` on |
+
+**Nothing here is synthesized.** This harness produced all seven required classes on
+its own wire, including the permission request, so there is no class written from a
+declared shape.
+
+Captured off `goose acp` 1.61.1, the release `test/real_adapters/goose.json` pins,
+driven over stdio by a scratch client against a scripted model stub on loopback: a
+fake model, not a real one, with a throwaway `HOME` and a placeholder key, so no real
+model and no provider credential was involved. The stub answers from a fixed script
+(a few words, or one tool call), and reports `prompt_tokens` as a quarter of the bytes
+of the messages goose sent it. The recording host is aarch64, so the drives ran the
+aarch64 linux gnu build of that release from a scratch folder, its archive checked
+against the release's own sha256; `goose.json` names the x86_64 build, which CI runs.
+`test/test_real_adapter_fixture_pins.py` holds every file to that pin.
+
+Four things this release sends that 1.50.1 did not:
+a `usage_update` after each model response as well as at the end of the turn;
+`_meta.goose.inference` (the provider and model) on message chunks and `tool_call`
+frames; a `session_info_update` carrying `_meta.goose.queuedSteer` when a steer is
+accepted; and, to an MCP server, a `server/discover` request before `initialize`.
+And it no longer lists `chat` among its modes.
+
+## What the permission capture establishes
+
+`session/request_permission` fires PER TOOL CALL, and it fires for both kinds of
+tool: `turn-live.jsonl` carries one for a builtin `shell` command and
+`mcp-stdio-mount-live.jsonl` carries one for an MCP tool, so the host gate covers
+Crew's own tools and not only the harness's. All four ACP option kinds are offered —
+`allow_always`, `allow_once`, `reject_once`, `reject_always` — which is the fullest
+set in this corpus.
+
+What makes it fire is the session's mode. This harness asks only in `approve`, and
+its own default is `auto`, which auto-approves. Crew supplies `GOOSE_MODE=approve` in
+the child's ENVIRONMENT, which this harness resolves above its own config file, and
+the mode it resolved is reported in `modes.currentModeId` on the `session/new`
+response — visible in both files. So the route is established before the first prompt
+is sent rather than applied to a session that already exists, and the read-back needs
+no second child.
+
+## What the compact capture establishes
+
+goose serves a manual `/compact` and finishes it inside the `session/prompt` turn.
+`compact-live.jsonl` was written by `scripts/capture_acp_compaction.py`, and its
+`_meta.note` carries the series:
+
+```
+ordinary turns   used 1172 -> 1248 -> 1324 -> 1400
+/compact turn    used 69, "Compaction complete", stopReason end_turn
+next turn        used 1274
+```
+
+The turn after `/compact` reads below the pre-compact peak, so the context really
+shrank. Nothing arrives after the `/compact` turn's `end_turn`, so that terminal is the
+only done signal. Those two facts are the memberships in `ACP_BACKENDS_COMPACT` and
+`ACP_BACKENDS_INLINE_COMPACTION`.
+
+The numbers are the stub's, and they count what goose sent: the last ordinary request
+before `/compact` carried eight messages (5599 bytes), and the one after it carried
+four (5092 bytes), a summary in place of the earlier turns. So the series measures
+goose's conversation history, not a model's tokenizer, and the fall is small because
+goose's own system prompt is most of every request. The first `usage_update` of the
+`/compact` turn (2352) is the summarising request itself. The drive ran with goose's
+default extensions.
+
+## What the load capture establishes, and why it is the security-relevant one
+
+The environment seed governs a session this harness CREATES. It does not govern one
+it RESTORES.
+
+`session-load-live.jsonl` carries `session/set_mode` being accepted on a live session
+— including for `auto` — and then a `session/load` for that id returning the mode the
+session was LEFT in. Driven a second time across processes: a session created in
+`approve`, moved to `auto`, then loaded from a FRESH process whose environment still
+said `approve`, came back `auto`.
+
+So the read-back runs on the load path as well as on `session/new`. Without it a
+resumed session would come back permissive and nothing would say so. This is the real
+form of the ungated interval this harness has been described as having at session
+start — which it does not have, because the mode is settled in the response that
+opens the session.
+
+The drive ends on `smart_approve` because this release no longer lists `chat`. It
+still accepts `session/set_mode` for `chat` and acknowledges it with a
+`current_mode_update`, and a session left there loads as `approve`.
+
+`session/resume` answers `-32601 Method not found` while `session/load` is served and
+`initialize` advertises `loadSession: true`; an absent id answers `-32002 Resource not
+found` rather than `-32601`. That is the inverse of a harness that serves resume
+without load, and it is why this backend needs no resume-without-load membership.
+
+## What the MCP captures establish
+
+`initialize` advertises `mcpCapabilities: {"http": true, "sse": false}` with no stdio
+flag, which reads like a refusal and is not one: ACP v1's `McpCapabilities` names only
+the OPTIONAL transports, and stdio is the baseline every v1 agent may serve. So the
+premise is captured rather than declared.
+
+`mcp-stdio-mount-live.jsonl` settles it end to end. `session/new` is sent one element
+shaped exactly as `acp.session_mcp.acp_server_element` emits — name, command, args,
+env — pointing at a minimal stdio MCP server whose one tool returns a fixed marker.
+The turn then carries:
+
+```
+tool_call         title=crew-probe: crew probe echo   toolName=crew-probe__crew_probe_echo
+tool_call_update  status=completed  content=[… "crew-stdio-mount-proved" …]
+```
+
+The server's own side agrees: it was asked `server/discover` (which it answered
+`-32601`), then `initialize`, `notifications/initialized`,
+`tools/list` and `tools/call`. So the transport is mounted, the tools are enumerated,
+and the tool is REACHABLE — not merely that an element was accepted.
+
+Two things ride along. The tool grammar is `<serverName>__<toolName>` — a DOUBLE
+underscore and no `mcp__` prefix — and the pair is carried BOTH in the human-readable
+title and, separately, as `toolName` and `extensionName` under `_meta.goose.toolCall`.
+That second channel is why this harness's `whole-server` per-tool-deny verdict is a
+missing reader rather than a missing channel.
+
+`mcp-stdio-dropped-live.jsonl` is the other half, and it is a hazard. The same element
+with a command that cannot start does not fail `session/new`: the session is created
+normally, in the required mode, with that element dropped. The only trace is the
+result's `_meta.extensionResults`, which names the element with `success: false` and
+the operating system's error. One pooled broker stub that
+cannot start therefore costs no session here — and leaves a healthy-looking session
+carrying none of Crew's tools, which is the state an outright failure never produces.
+
+## What was pruned, and by what
+
+A live frame is host data until proved otherwise, so each frame was rebuilt field by
+field rather than copied, and these reductions were made:
+
+- the provider and model CATALOG on every `session/new` and `session/load` result and
+  every `config_option_update`, cut to the one option naming the select's current
+  value — a catalog is an inventory of what the recording host could reach, and a corpus
+  pins frame shapes. The mode and `thinking_effort` selects and `modes.availableModes`
+  are goose's own lists and are kept whole (`compact-live.jsonl`, written by
+  `scripts/capture_acp_compaction.py`, cuts every select);
+- `session_info_update` and `available_commands_update` frames dropped whole: no
+  required class needs them, and they carry a run id, wall-clock timestamps and the
+  harness's own command inventory;
+- `_meta.goose` pruned from the `tool_call` frame to the `toolName` and `extensionName`
+  pair, and `_meta` dropped from each `agent_message_chunk`: what goes is a wall-clock
+  time, a repeat of the message id and the `inference` pair (`compact-live.jsonl`
+  keeps the chunk's `_meta`, as its script writes it);
+- the `_meta` of a `session/new` or `session/load` result (the working directory and
+  the extension load list) dropped, except in the two MCP mount files and
+  `crew-oauth-bridge-args-live.jsonl`, where the load list is evidence and the
+  working directory reads `~/work`, and in `compact-live.jsonl`, whose script keeps
+  it with the working directory reading `<cwd>`.
+
+No message chunk is cut: the stub's replies are a few words. Session ids and
+permission ids are replaced with fixed synthetic values. Every reduction is named in
+the file's own `_meta.note`.
+
+The prune is enforced rather than remembered: the reduction step sweeps what it wrote
+against the patterns of `scripts/check_acp_frame_host_data.py` and against that run's
+own values — the user name, the scratch root, goose's own session and run ids, the
+stub's port, the placeholder key — and refuses to finish if any survives. Re-record
+through such a sweep rather
+than editing a committed frame by hand: an edited frame is no longer evidence of what
+the wire carried, and the `_meta` header claims it is.
+
+These eight files carry none of those markers, which is a property worth stating because
+it is not true of the corpus as a whole. A repository gate holding every fixture to it
+is a change to the SHARED corpus with its own revert path, so it lands separately from
+this harness.

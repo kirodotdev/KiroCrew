@@ -1,0 +1,4 @@
++4
+The rm floor reads a Git Bash drive root (`/c`, `/c/`, `/c/*`: one letter right under
+`/`) as a filesystem root on Windows only (`rm_floor._target_kind`), so a recursive-force
+delete of it is refused like `/`. One import and a three-line early return.

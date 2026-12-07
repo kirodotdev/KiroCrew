@@ -1,0 +1,297 @@
+"""Versioned retrieval policy for private member memory, never global V1.
+
+The cosine cuts are precision-first operating points from the committed
+50-topic Qwen3 admission experiment. They are provisional and model-dependent,
+not universal semantic boundaries. Lexical recovery and age-neutral ranking
+are explicit policies, not claimed measurements from that experiment.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import threading
+import unicodedata
+from collections import OrderedDict
+from collections.abc import Iterable
+from typing import Final
+
+ALGORITHM_VERSION: Final = "member-v2"
+SHORT_COSINE_FLOOR: Final = 0.62
+LONG_COSINE_FLOOR: Final = 0.57
+# A query embedded with the model's query instruction (Qwen3-Embedding) lands on
+# a lower cosine scale, so it has its own floors: on the memory recall dev set,
+# each keeps the plain floor's recall with higher precision (short 0.471 -> 0.508,
+# long 0.589 -> 0.739). Evidence: docs/system-specs/modules/memory-skills-hooks.md.
+INSTRUCTED_SHORT_COSINE_FLOOR: Final = 0.55
+INSTRUCTED_LONG_COSINE_FLOOR: Final = 0.57
+LONG_TEXT_CHARS: Final = 300
+
+# Function words do not constitute evidence about a task. CJK text is also
+# segmented into adjacent pairs: Python's \w otherwise treats a whole Chinese
+# sentence as one word, defeating keyword recovery when the model is absent.
+_STOP_WORDS = frozenset(
+    "a an and are as at be been but by can could did do does for from had has "
+    "have how i if in into is it its me my of on or our please should that the "
+    "their them there these they this to us was we were what when where which "
+    "who why will with would you your about tell use using used".split()
+)
+_CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def terms(text: str) -> frozenset[str]:
+    """Return normalized task terms, including CJK pairs and identifier parts."""
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    result: set[str] = set()
+    for run in _CJK.findall(normalized):
+        result.update(run[i : i + 2] for i in range(len(run) - 1))
+        if len(run) == 1:
+            result.add(run)
+    without_cjk = _CJK.sub(" ", normalized)
+    result.update(
+        token
+        for token in _WORD.findall(without_cjk)
+        if token not in _STOP_WORDS and (len(token) > 1 or token.isdigit())
+    )
+    return frozenset(result)
+
+
+#: How many terms the row-terms cache holds, over every store in the process (each
+#: entry counts its terms plus ROW_TERMS_ENTRY_COST for the entry itself). Recall
+#: checks every live row of a store against the query, so without the cache each
+#: call tokenizes the whole store again (about a second for 20,000 rows) while
+#: holding the interpreter lock, and parallel recalls queue behind each other. The
+#: bound is a term count, not bytes: a store of 20,525 rows (about 37 terms a row)
+#: holds about 10 MB, and 6 million is about 110,000 such rows. A term no other row
+#: shares costs its own string, so rows full of long unique tokens cost more per
+#: term. Past the bound the least recently used rows are tokenized again on their
+#: next scan.
+ROW_TERMS_BUDGET: Final = 6_000_000
+#: Distinct terms the cache's own vocabulary shares between rows (36,522 for the
+#: 20,525-row store). Past this it starts again empty: rows cached before keep their
+#: strings, and later rows share among themselves, so memory stays bounded either way.
+ROW_TERMS_VOCAB_MAX: Final = 500_000
+#: An entry's own cost in terms: its key, tuple and order node are about 150 bytes.
+ROW_TERMS_ENTRY_COST: Final = 16
+_RowTerms = OrderedDict[bytes, tuple[str, ...]]
+_row_terms_cache: _RowTerms = OrderedDict()  # process-cache-ok: pure terms() memo by digest
+_row_terms_vocab: dict[str, str] = {}  # process-cache-ok: shares the memo's strings
+_row_terms_size = 0
+_row_terms_lock = threading.Lock()
+
+
+def _row_terms(text: str) -> tuple[str, ...]:
+    """:func:`terms` of a stored row's text, kept by a digest of that text.
+
+    Keyed by content, so a row whose text changes is a miss and its old entry ages
+    out. The key is a 16-byte digest rather than the text, so the row text itself is
+    not kept. The value is a tuple whose strings come from the cache's own
+    vocabulary, so a term many rows share is stored once (11 MB instead of 45 MB for
+    20,525 rows). Not ``sys.intern``: on some CPython 3.12 builds an interned string is
+    immortal, so evicting a row would free none of its terms.
+    """
+    global _row_terms_size
+    digest = hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+    with _row_terms_lock:
+        found = _row_terms_cache.get(digest)
+        if found is not None:
+            _row_terms_cache.move_to_end(digest)
+            return found
+    fresh = terms(text)
+    with _row_terms_lock:
+        if len(_row_terms_vocab) > ROW_TERMS_VOCAB_MAX:
+            _row_terms_vocab.clear()
+        found = tuple(_row_terms_vocab.setdefault(term, term) for term in fresh)
+        if digest not in _row_terms_cache:
+            _row_terms_cache[digest] = found
+            _row_terms_size += len(found) + ROW_TERMS_ENTRY_COST
+        while _row_terms_size > ROW_TERMS_BUDGET and _row_terms_cache:
+            _row_terms_size -= len(_row_terms_cache.popitem(last=False)[1]) + ROW_TERMS_ENTRY_COST
+    return found
+
+
+def visible_json(value_json: str) -> str:
+    """Decode storage escapes before lexical retrieval and bounded prompt rendering."""
+    try:
+        return json.dumps(json.loads(value_json), ensure_ascii=False)
+    except (ValueError, TypeError, RecursionError):
+        return str(value_json)
+
+
+def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], float, bool]:
+    """Admit a majority of meaningful query terms, requiring two when possible."""
+    wanted = frozenset(query_terms)
+    matched = sorted(wanted.intersection(_row_terms(text)))
+    coverage = len(matched) / len(wanted) if wanted else 0.0
+    enough = bool(wanted) and len(matched) >= min(2, len(wanted)) and coverage >= 0.5
+    return matched, coverage, enough
+
+
+def term_weights(
+    query_terms: Iterable[str], matched_per_row: Iterable[Iterable[str]]
+) -> dict[str, float]:
+    """BM25's inverse document frequency of each query term over the rows being ranked.
+
+    A term most of those rows hold (``bug`` in a store of bug reports) weighs little,
+    and one few hold (a person's handle, a ticket id) weighs a lot, so the word that
+    says which row is meant decides the lexical rank. Counted over the admitted rows
+    only, so an index that names exactly those rows ranks them as the full scan does.
+    """
+    from kiro_crew.history_search import inverse_document_frequency
+
+    wanted = frozenset(query_terms)
+    rows = [frozenset(matched) for matched in matched_per_row]
+    total = len(rows)
+    weights = {}
+    for term in wanted:
+        held = sum(1 for matched in rows if term in matched)
+        weights[term] = inverse_document_frequency(held, total)
+    return weights
+
+
+def weighted_coverage(weights: dict[str, float], matched: Iterable[str]) -> float:
+    """The share of the query's :func:`term_weights` that a row's matched terms hold."""
+    whole = sum(weights.values())
+    if whole <= 0:
+        return 0.0
+    return round(sum(weights.get(term, 0.0) for term in set(matched)) / whole, 4)
+
+
+def cosine_floor(text: str, *, instructed: bool = False) -> float:
+    if instructed:
+        long_text = len(text) > LONG_TEXT_CHARS
+        return INSTRUCTED_LONG_COSINE_FLOOR if long_text else INSTRUCTED_SHORT_COSINE_FLOOR
+    return LONG_COSINE_FLOOR if len(text) > LONG_TEXT_CHARS else SHORT_COSINE_FLOOR
+
+
+def lowest_cosine_floor(*, instructed: bool = False) -> float:
+    """The lowest cosine any row is admitted on for a query embedded this way,
+    over every text length: what a candidate search must reach."""
+    if instructed:
+        return min(INSTRUCTED_SHORT_COSINE_FLOOR, INSTRUCTED_LONG_COSINE_FLOOR)
+    return min(SHORT_COSINE_FLOOR, LONG_COSINE_FLOOR)
+
+
+def relevance_evidence(
+    query_terms: Iterable[str], text: str, cosine: float | None, *, instructed: bool = False
+) -> dict:
+    """A serializable explanation for both admission and rejection.
+
+    *instructed* says the query was embedded with the model's query instruction,
+    which selects that scale's floors.
+    """
+    matched, coverage, keyword_match = lexical_evidence(query_terms, text)
+    floor = cosine_floor(text, instructed=instructed)
+    semantic_match = cosine is not None and math.isfinite(cosine) and cosine >= floor
+    if semantic_match and keyword_match:
+        reason = "semantic_and_keyword"
+    elif semantic_match:
+        reason = "semantic_match"
+    elif keyword_match:
+        reason = "keyword_match"
+    else:
+        reason = "insufficient_relevance"
+    return {
+        "algorithm": ALGORITHM_VERSION,
+        "admitted": semantic_match or keyword_match,
+        "reason": reason,
+        "cosine": round(cosine, 4) if cosine is not None and math.isfinite(cosine) else None,
+        "cosine_floor": floor,
+        "query_instructed": instructed,
+        "matched_terms": matched,
+        "query_coverage": round(coverage, 4),
+    }
+
+
+SESSION_AFFINITY_BOOST: Final = 0.10
+# Same hyperbolic shape as history_search.py, but 7 days, not 30: that boost ranks
+# whole past sessions, while this one ranks individual memories within a recall.
+RECENCY_HALF_WEIGHT_DAYS: Final = 7.0
+
+
+def rank_score(
+    evidence: dict,
+    *,
+    importance: float,
+    same_session: bool = False,
+    session_affinity: float = 0.0,
+    recency_boost: float = 0.0,
+    age_days: float | None = None,
+) -> float:
+    """Rank member memory by relevance, importance, and optional boosts.
+
+    Session affinity (opt-in via config ``memory.session_affinity``): when
+    ``same_session`` is True the entry originated in the current conversation,
+    so it receives a small additive boost capped at ``SESSION_AFFINITY_BOOST``.
+    This makes "rerun the report" in a trading session prefer the
+    trading-report memory over an identically-worded project-status memory.
+    The boost is a flat lift, not a tie-break: it can rank a same-session
+    entry above one from another session that scores up to the boost higher.
+    Disabled by default (``session_affinity=0``).
+
+    Recency (opt-in via config ``memory.recency_boost``): a bounded
+    multiplicative boost (max ``recency_boost``, falling off hyperbolically:
+    half at ``RECENCY_HALF_WEIGHT_DAYS``, a third at twice that). Disabled by default (``recency_boost=0``),
+    respecting the deliberate age-neutral design. Enable it for workflows
+    where recent context matters more than historical accuracy. When enabled,
+    a recent entry can outrank an older one that scores up to
+    ``1 + recency_boost`` times higher.
+    """
+    cosine = max(0.0, evidence["cosine"] or 0.0)
+    lexical = evidence.get("weighted_coverage", evidence["query_coverage"])
+    # A row awaiting embedding still competes through the lexical channel, but
+    # it cannot claim the semantic channel it has not been measured on. Applying
+    # the same weights to both populations prevents missing-vector state alone
+    # from promoting a weaker lexical match over stronger cosine evidence.
+    relevance = 0.7 * cosine + 0.3 * lexical
+    base = relevance * (0.85 + 0.15 * importance)
+    # Recency: opt-in multiplicative boost, bounded to (1.0, 1.0 + recency_boost].
+    # Applied to relevance*importance BEFORE affinity so the setting cannot
+    # amplify the affinity lift (the Opus 5.5 review caught the original order).
+    if recency_boost > 0 and age_days is not None and age_days >= 0:
+        base *= 1.0 + recency_boost / (1.0 + age_days / RECENCY_HALF_WEIGHT_DAYS)
+    # Session affinity: flat additive AFTER recency so it is truly independent
+    # of the recency knob — it adds exactly the configured amount regardless.
+    if same_session and session_affinity > 0:
+        base += min(session_affinity, SESSION_AFFINITY_BOOST)
+    return round(base, 4)
+
+
+def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
+    """Conservative literal evidence; topic similarity alone never retires a row.
+
+    Require an assignment naming the full semantic key at the start of a
+    clause. A shared attribute ("color") does not identify the subject of
+    pref.color: Bob's color can remain red after the owner's changes. Without
+    this explicit key linkage, uncertain prose is deliberately retained.
+    """
+    needle = unicodedata.normalize("NFKC", old_value).strip().strip('"').casefold()
+    subject = unicodedata.normalize("NFKC", key).strip().casefold()
+    if not needle or "." not in subject or needle == subject:
+        return False
+    # The value must end where it is written, not merely at the next word char.
+    # ``(?!\w)`` alone let a longer value that CONTINUES through a dot or hyphen
+    # match its own prefix: old "3.11" matched an episode asserting "3.11.4",
+    # retiring the row that states the NEW value. Reject a trailing word char
+    # (the "redwood" case) and also a ``.``/``-`` that itself leads into an
+    # alphanumeric (a version or identifier continuation), while still allowing a
+    # sentence-ending ``.`` ("pref.color: red.").
+    assignment = (
+        r"^\s*"
+        + re.escape(subject)
+        + r"\s*(?::|=|\bis\b)\s*"
+        + re.escape(needle)
+        + r"(?![\w]|[.\-]\w)"
+    )
+    # A dot within pref.color is part of the subject, not a sentence boundary.
+    for clause in re.split(
+        r"[!?;\n。！？；]|\.\s+", unicodedata.normalize("NFKC", text).casefold()
+    ):
+        if re.search(r"\b(?:not|never|previously|formerly|old|historical|used to)\b", clause):
+            continue
+        if re.search(assignment, clause):
+            return True
+    return False

@@ -1,0 +1,417 @@
+# Cron Jobs & Scheduling
+
+Kiro Crew can run tasks on a schedule — recurring checks, daily briefings, periodic monitoring, or one-shot reminders.
+
+## Creating Cron Jobs
+
+### Via Chat (Natural Language)
+
+Just ask naturally:
+- "Check my pipeline health every 30 minutes"
+- "Remind me to review CRs every day at 9am"
+- "Run a status check every 5 minutes"
+- "Send me a briefing tomorrow at 8am"
+- "Check that the build log has no errors every hour. Schedule this as a script job" (runs a Python script without the model; see [Script and Command Crons](#script-and-command-crons))
+
+Kiro Crew uses the `cron_add` MCP tool to create the job.
+
+### Via Dashboard
+
+Schedule page → fill in the form:
+- **Name**: descriptive label
+- **Message**: the prompt the agent will execute
+- **Schedule**: interval in seconds, or cron expression
+- **Agent**: optionally pick a specific agent for this job
+
+### Via CLI
+
+```bash
+kirocrew cron add "pipeline-check" "check pipeline health" --every 1800
+kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode auto
+kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"          # one-shot, deletes itself after firing
+kirocrew cron add "version-check" "" --every 3600 \
+  --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
+kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:run \
+  --agent <bot-name> --no-persistent-session --minimal-context   # script job bound to a Bot
+kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
+kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
+kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
+kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
+kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
+kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
+kirocrew cron list
+kirocrew cron list --folder "Veille"                # only that folder; --folder - lists ungrouped jobs
+kirocrew cron remove <id>
+```
+
+`--folder` takes a Schedule-page folder name or id, as the `cron_add` and `cron_update` tools do. A missing name is created, then the job is filed in it; an unknown id and a name several folders share are refused. The folder is created through the running gateway (the dashboard owns the folder list), so with no gateway running only an existing folder can be named. `cron list` shows each job's folder, and its `--folder` filter only reads: it never creates one. A job whose run is still going shows `[running since HH:MM UTC]`, because its last run time and status are written only when the run ends; the `cron_list` tool's default listing and a channel's `cron list` show it too. The `cron_list` tool's `json` output carries the same `folder` field (`{id, name}`, or `null` when ungrouped).
+
+With `--script`, `--agent` must name a Bot. The job is then bound to that Bot, as a `cron_add` call with `member_id` binds one, so each `ctx.crew_log_append()` record lands on the Bot's Dashboard page with no model turn. A template name is refused with `--script`, and `--agent` is refused with `--command`. `cron list` shows the binding as `bot: <id>`.
+
+A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registers it, it does not copy it. `--script` and `--command` are mutually exclusive, as are `--every`/`--cron`/`--at`; `--agent` goes with `--script` only as a Bot name (above). Every refusal prints on stderr and exits non-zero with nothing written (2 for a flag-combination error, 1 for a validation, security or store refusal), so an installer can register a job headlessly.
+
+`cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
+
+`--header "<text>"` on `cron add` or `cron update` sets the caption a job's result post starts with, in Slack or the chat channel it posts to, in place of `⏰ *Cron: <name>*`: for example `--header "📋 Daily brief"`, so several reports in one conversation read apart. It is posted as typed (Slack formatting such as `*bold*` included), followed by a blank line. `--no-header` posts results with no caption, for a report whose first line already says what it is; `cron update --header=` goes back to the default caption, and an empty `--header` on `cron add` keeps the default. Failure messages, reminders and the dashboard notification keep their own titles. `cron list` shows a caption that is set as `caption: <text>` or `caption: none`.
+
+### Via Slack
+
+```
+cron list
+cron remove <id>
+cron pause <id>
+cron resume <id>
+```
+
+## Schedule Types
+
+| Type | Syntax | Example |
+|------|--------|---------|
+| Interval | MCP `every=<seconds>` or CLI `--every <seconds>` | `every=300` (5 min, minimum 60s) |
+| One-shot | MCP or `POST /api/crons` `at=<Unix timestamp>`, `delay=<seconds>`, or `at_time=<human time>`; CLI `--at <timestamp or time string>` | `at_time="tomorrow 9am"` |
+| Cron expression | MCP `cron_expr=<5-field expression>` or CLI `--cron <expression>` | `cron_expr="0 9 * * 1-5"` (weekdays 9am) |
+
+`cron_expr` uses five fields: `min hour dom month dow`; the MCP schema documents numeric day-of-week values `0=Sun` through `6=Sat`.
+
+Once a one-shot has run, its dashboard notification offers **Done** instead of Acknowledge: the job is not run again, and Done dismisses the notification. A one-shot whose run had already failed when its notification was raised is kept and paused, and its notification keeps Acknowledge. A run that fails after its notification, such as a reminder only (`notify_only`) whose Slack message then fails, is kept and paused too, but its notification already offers Done; Done only clears the notification, and the paused job stays on the Schedule page.
+
+A job's `timezone` (CLI `--timezone`) is the zone its wall clock is read in: a `cron_expr`'s hour and minute fields, and a clock time given as `at_time` / `--at` such as `"9am"` or `"tomorrow 17:30"`. Without one, both are read in the global config timezone, and with no config timezone in `local`. `cron_add(at_time="9am", timezone="America/Los_Angeles")` therefore fires at 9am in Los Angeles even on a gateway whose config timezone is UTC.
+
+`local` is the time zone of the computer Kiro Crew runs on, as it is now. A laptop that travels switches its system zone, and a `local` job follows it: a daily `0 9 * * *` job runs at 09:00 in Shanghai, and at 09:00 in San Francisco after the flight. The gateway re-reads the zone at least every 30 seconds while it runs; `TZ` in the gateway's environment wins over the system setting. Two rules cover the trip itself. Flying west, a time that already ran is not run again on the same date: 09:00 on the 3rd in Shanghai is not followed by 09:00 on the 3rd in San Francisco. Flying east, a time the clock jumped over is not caught up, as a time the laptop slept through for more than about 10 minutes is not. A one-shot `at_time` in `local` is read in the zone you are in when you create it and then stays at that instant. Pick a named zone instead when a job belongs to a place rather than to you, such as a report for an office.
+
+Jobs saved by an earlier version without a timezone, on an install with no config timezone, ran in UTC. On the first load after the upgrade those jobs are given the timezone `UTC`, so they keep running when they did; edit one to `local` to have it follow you. A clock time the zone skips (such as the hour lost when daylight saving time starts) is refused rather than moved. A relative `at_time` in seconds, minutes or hours (`"in 2 hours"`, `"in 90 mins"`), an ISO 8601 time with its own zone (`"2026-10-01T09:00:00Z"`, `"2026-10-01T09:00+02:00"`), a Unix `at` and a `delay` name an instant already, so the timezone only changes how the job is displayed. A relative day or week count (`"in 3 days"`, `"in 1 week"`, `"in 2d"`) is counted in calendar days in that zone, so it keeps the clock time across a daylight saving change, like `"tomorrow"`.
+
+A zone's rules come from the timezone data the gateway's Python finds: the operating system's zoneinfo where it has one (macOS and most Linux hosts), otherwise the `tzdata` package Kiro Crew installs (Windows, and Linux hosts without the system `tzdata` package). Out-of-date data still resolves every zone name, so a job in a zone whose rules changed runs at the old rule's hour (with data older than IANA tzdb 2026b, a 9am job in `America/Vancouver` runs at 10am from 2026-11-01). `kirocrew doctor` reports such data on its `tz data` row and names the update; restart the gateway afterwards, since it keeps every zone it already loaded.
+
+## How It Works
+
+1. The cron timer fires at the scheduled time.
+2. An agent cron sends its message to an LLM session; by default, that session is reused across runs.
+3. A script or command cron bypasses the LLM and executes its configured callable or shell command.
+4. Results follow the job's delivery and `silent` settings.
+
+The default per-wake execution budget is 30 minutes. Script and command subprocesses have separate defaults of 30 seconds and 300 seconds respectively.
+
+## The Chat Tab a Cron Writes Into
+
+A `persistent_session` job (the default) has ONE dashboard chat tab, `Cron: <name>`, for its whole life — every run appends to the same conversation rather than opening a new tab per run. Replying in that tab is a normal follow-up turn against the job's accumulated session.
+
+Each run appends a pair of rows so the runs stay distinguishable inside that one tab:
+
+| Row | Header | Content |
+|-----|--------|---------|
+| `user` | `# Cron Run: <name> \| <date time tz>` | the job's `message` — what this run was asked to do, or, for a long unchanged instruction, a reference to the row that holds it (below) |
+| `assistant` | `# Cron Job Result: <name> \| <date time tz>` | what the run produced |
+
+The timestamp is the moment the run produced its result, to the second, rendered in the job's `timezone` (then the config timezone, then `local`). It is what lets a follow-up turn tell which run it is answering, so when you reply to a daily job, answer the newest pair. Rows written before this behaviour shipped carry no timestamp.
+
+The stamp is rendered ONCE, when the result is recorded, and stored with it — later edits to the job's `timezone` do not respell an existing row. That matters because a row is recognised as already-written by its exact text, so a re-render under changed settings would append a second copy of a run instead of recognising the first.
+
+Each row's header also carries an invisible identity marker, `<!-- cron-run:<job-id>:<epoch> -->`, holding the run's timestamp at full precision. It does not render, and it is what keeps two runs distinct: the visible stamp is written for a person to read, so its resolution must not decide whether two fast runs collapse into one row. It sits ahead of the body rather than after it because a prompt or result can end inside an unclosed code fence, and everything after such a fence renders as code — which would print the marker instead of hiding it.
+
+### A repeated instruction is referenced, not stored again
+
+A persistent job runs the same `message` every time, and each row carries a per-run marker that deliberately stops runs collapsing — so writing the instruction verbatim on every run would store one unchanged text once per run. For a job with a large prompt that is self-defeating: the transcript rotates (10MB, ~200 lines) and the replay a follow-up turn reads is character-budgeted, so copies of one instruction crowd out the distinct runs the pair exists to separate.
+
+So a **long** instruction is written verbatim only when it is new to the run above it — the first run, the first run after someone edits the message on a live job, and periodically thereafter. Otherwise the row still appears, with the same header, stamp and marker, and its body says the instruction is unchanged and points at the nearest `# Cron Run` row above that carries the text.
+
+Four consequences worth knowing:
+
+- **Short instructions are never referenced.** The row keeps its header, stamp and marker either way, so replacing the text costs the length of the placeholder and saves the length of the prompt — below break-even that makes the transcript *bigger* and loses the instruction. Anything under 500 characters, which is most crons in the wild ("check pipeline health"), is stored verbatim every run exactly as before.
+- **"Unchanged" is decided by reading the rows**, not by tracking edits on the job, and it is the *latest* instruction-bearing row that is compared rather than any row in reach. Runs that write no row at all — `hide_in_chat`, or `persistent_session: false` — therefore cannot affect it; a remembered "the message changed" signal would be spent by such a run, and the next visible run would reference a surviving row still holding the previous instruction. Comparing the latest row also means an edit that is later reverted (A, then B, then A again) stores A again rather than pointing past B at the older copy.
+- **The reference points into the transcript**, never at the job's current `message`. A pointer to live configuration would resolve to whatever the instruction is now, which is the same misattribution that makes `/to-chat` omit the prompt row entirely.
+- **A reference reaches back at most 40 rows (~20 runs), so the text re-anchors periodically.** Three windows disagree about what "still here" means: the tab's live window holds 10,000 rows, the durable transcript keeps ~200 lines, and the replay a follow-up turn reads is character-budgeted and tail-heavy. An unbounded search would read the largest of the three and keep matching a copy that rotation has already dropped from disk — the instruction stored once and referenced forever, with the text nowhere a reader can reach. Bounding it re-writes the instruction in full every ~20 runs instead, which is inside the two windows counted in ROWS. It does not promise the same for the replay, which is counted in characters: ~20 runs whose results are long can exhaust that budget before it reaches the antecedent, so the text is still on disk but may sit outside what a single replay shows. No write-time row count can close that, because the replay budget is scaled at read time by the active model's context window — closing it belongs on the reading side. A referenced row does **not** count as a copy: it shares the `# Cron Run:` header because it is still a run boundary, but holds no instruction text, so treating it as one would let references chain off each other with nothing at the end. Which rows are references is marked by an invisible tag in the header, not inferred from the body wording — so a job whose message is *itself* the "unchanged" sentence is still stored and compared as an ordinary instruction, never mistaken for a pointer.
+
+Re-opening the last result from the Schedule page (`/to-chat`) reuses that stored stamp, so it never duplicates a run the executor already wrote. It shows the result row only: the prompt behind a stored result is not recoverable from the job's current `message`, which may have been edited since, so only the run that produced a result writes the `user` row.
+
+## Per-Agent Cron
+
+Jobs can specify an agent — useful for running specialized agents on a schedule (e.g., a code-reviewer agent checking for open CRs).
+
+## Script and Command Crons
+
+`cron_add` supports three execution modes:
+- **Agent cron**: omit `script` and `command`; the message is sent to the selected LLM agent.
+- **Script cron**: set `script` to `~/.kiro/crew/crons/file.py:function`; it bypasses the LLM and cannot be combined with `command`.
+- **Command cron**: set `command` to a shell command; it bypasses the LLM and cannot be combined with `script`.
+
+A command cron runs under `sh -c` and is vetted when it is added and again each time it fires. The vet refuses:
+
+- command substitution: `$(...)`, backticks, `$((...))`;
+- any `${...}` other than a plain `${NAME}` (no `${X:-default}`, `${X#prefix}`, `${#X}`);
+- `$'...'` ANSI-C quoting;
+- brace expansion such as `{a,b}` or `{1..9}`, including a quoted regex interval like `'[0-9]{1,3}'`. A spaceless jq object such as `jq '{id,name}'` is accepted once a plain space follows the comma inside the same quotes (`jq '{id, name}'`). For a basic-regex tool, escape the braces inside double quotes (`grep "[0-9]\{1,3\}"`);
+- positional and special parameters: `$1`, `$@`, `$*`, `$#`;
+- loops and compound commands: `for`, `while`, `until`, `case`;
+- a variable reference (`A=x; cmd $A`, `A=x cmd $A`, `A=x && cmd $A`): the check does not model how the shell scopes or rewrites a value, so any `$NAME` or `${NAME}` read anywhere in the text is refused, comments, quoted values and nested shells included, assigned or not. Only `$HOME` may be read, and `HOME` may appear only as `$HOME` or `${HOME}` (so `read HOME`, `HOME=x` and `export HOME` are refused);
+- a `$` followed by a quote, a backslash or another character that is not an expansion: allowed only at the end of the command or before whitespace or one of `/ | . , : )`, so `sed 's/x$/y/'` passes and `grep "x$" f` does not; `$!`, `$-`, `$?` and `$$` are refused too, because `$!` is empty before a background job and no other rule owns them.
+
+The `command` field is capped at 5000 characters. A command cron needs a working POSIX `/bin/sh` that passes the gateway's probe, so it never runs on Windows. For any of these, use a script cron instead: its body is scanned in full.
+
+A command cron runs in the same sandbox as a script body, which hides credential directories such as `~/.aws`, `~/.kube` and an SSO cookie directory from the command and from every process it starts. So a command that reads its credential from a file there fails in a command cron even though it works in your terminal, and a script cron fails the same way. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
+
+For script crons, `message` is available as `ctx.message`. Import the context helpers and flow-control exceptions from `kiro_crew.cron_script`:
+
+```python
+from kiro_crew.cron_script import Done, Report, Skip
+
+def run(ctx):
+    result = ctx.call_tool("server-name", "tool-name", {"key": "value"})
+    ctx.notify(result)
+    raise Report("Result recorded; keep this cron scheduled")
+```
+
+The function must be a plain `def`. An `async def` is refused before it runs: the run is recorded as failed with `Function is async def; use a plain def`, and `kirocrew cron preview` refuses it too.
+
+`ctx.notify(text, **kwargs)` sends a gateway message and `ctx.call_tool(server, tool, args)` invokes an MCP tool and returns every text block of its result, in order, joined by newlines (a tool that puts a notice ahead of its JSON returns both, the notice first). `call_tool` keeps one server per name for the whole run: a call the server answers, with a result or a tool error, leaves it running for the next call; a call that fails any other way stops it, and the next call starts a fresh one. A call to a local server that is still unanswered near the end of the job's `timeout` raises `TimeoutError`, and that server is stopped. The call gives up a quarter of the timeout early, at most 10 seconds, so a `try`/`except` around `ctx.call_tool` has time to save its state and end the run normally. A call to a local server made in that last part is not sent and raises `TimeoutError` at once. `kirocrew cron preview` uses the same lifecycle. The run's servers stop when the run ends, and a server you [stubbed and shared](configuration.md#a-server-that-signs-in-again-and-again) is no exception: the run starts its own copy instead of reaching the shared backend. So a server that keeps its sign-in only in memory signs in again on every run. To sign in less often, make all of its calls in one run, run the job less often, or use an agent cron, which spends a model turn on each run. Arguments are scanned for credentials before they are sent, and a call is sent exactly as written or not at all: when any argument holds text that reads as a credential, the call is not sent and raises `ValueError` naming the argument's path, never its value. A web address whose query is long (200 characters or more) or holds a long run of encoded characters (`%41%42...`) is refused the same way, because such an address could carry data out; its error says the argument holds a web address that could carry data out, not a credential, and the fix is a shorter query, for example fewer ids per call. A Microsoft Graph item id (`AAMk...`) or a `b!` drive id is an identifier when it is the whole value under an id-named key (`id`, `message_id`, `driveId`, `itemIds`), and so is a resource name after a 12-digit account id that is PascalCase words (`123456789012:MyServiceLambda:prod`) or a CodeDeploy target's CloudFormation names (`eu-west-1:123456789012:MyStack-CodeDeployApp-1ABCDEF2GHIJK:MyStack-DeploymentGroup1-2KLMNOP3QRSTU:CD`), so these are sent unchanged. An opaque id of any other shape, or a Graph or drive id inside a longer string, can still read as a credential, and any other name of 30 or more characters right after an account id reads as a bot token; either call is refused. `kirocrew cron preview` scans and refuses the same way. `raise Skip()` ends this tick silently, `raise Done()` completes and removes the job, and `raise Report(message)` delivers a message while keeping the job scheduled. A `Done` or `Report` message also goes to the job's `--channel` under the same rules as a command job's output (see [Silent Mode](#silent-mode)); a job `cron_add` made in a Slack chat carries that chat's channel and thread, so its `Report` posts there.
+
+A tick that ends in `Skip()` still gets a row in the job's **Logs** tab. A job that polls often can turn on **Hide idle runs** there to see only the runs that acted, failed or were started by hand; the tab says how many it hid. Idle runs still count toward the runs a job keeps (`cron_history.cron_max_records_per_job`, 100 by default).
+
+Each run of a script cron starts a new Python process that boots Kiro Crew before your function runs. To see where a run's time goes, set `agent.log_level` to `INFO`. Then a run whose function returned or raised writes one line to the gateway log, such as `Cron script <job id> child process ran 3.91s: process start and exit 0.40s, imports 1.20s, config load and platform boot 1.80s, script setup 0.45s, script body 0.06s`; a run that timed out or whose process exited with an error writes none. Script setup includes running your file's top level, its own imports included.
+
+`call_tool` starts a local server that is switched on in **MCP Servers**, or calls a remote (URL) server that speaks streamable HTTP, sending its `headers` (`${VAR}` in a header is filled in the same way as in `env`). A disabled server, a remote server whose url is not `http` or `https` or that is of the older `sse` type, a header holding a `secret://` reference or a tool you switched off raises an error that names it instead of running. A remote server that needs an OAuth sign-in answers 401, and the call raises an error naming that answer; a static header such as an API token is the way to reach it from a script. `${VAR}` in a local server's `env` is filled in from the environment as kiro-cli fills it in for a chat session. A vault secret granted to the job is never filled in, so it stays as written, and neither are a few cloud and SSH credential variables (`AWS_SECRET*`, `AWS_SESSION*`, `AWS_ACCESS*`, `OAUTH*`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GIT_ASKPASS`). Any other variable in Kiro Crew's environment, a `GITHUB_TOKEN` say, is filled in, so reference only what you mean the server to have.
+
+On Linux and macOS the script body runs in a sandbox that hides credential directories such as `~/.aws` and `~/.kube`, and every process it starts runs inside that same sandbox, including a local MCP server it calls with `ctx.call_tool`. A remote (URL) server is called from the script's own process, inside the same sandbox; `kirocrew cron preview` calls it the same way, outside the sandbox like the rest of a preview. A vault secret granted to the job (`secret_env`) reaches the script as an environment variable, never as a file. So a program that reads its credential from a file the sandbox hides cannot read it from a script cron. `kirocrew cron preview` runs the script outside this sandbox, so a preview can read a file the scheduled run cannot. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
+
+A script can also drive dashboard sessions. Each method raises `RuntimeError` carrying the gateway's reason when the gateway refuses or cannot be reached:
+
+- `ctx.list_session_folders()` returns the dashboard's session folders. Each folder carries its `id` and `parent_id` (empty for a top-level folder), so a script can find an existing child folder before creating one.
+- `ctx.create_session_folder(name, parent_id=...)` creates a folder and returns it. With a non-empty `parent_id` the folder is created inside that folder, so a script can build a nested layout such as `Project/<run>`; without it the folder is created at the top level. A name already used under the same parent is refused with `folder_name_exists`, so reuse the existing folder from `list_session_folders()` instead.
+- `ctx.open_session(name, folder_id=..., agent=..., model=...)` opens a session and returns its slot key. Omitted arguments take the gateway's defaults. A non-empty `name` is also the session's title, so the sidebar shows it instead of an auto-generated one. The title is set only when the session is created; reopening the same name keeps its current title, including one you renamed.
+- `ctx.send_to_session(slot, message)` queues the message as that slot's next turn and returns at once: `{"ok": True, "slot": <key>}` when the slot was idle, or `{"ok": True, "queued": True, "queue_id": <id>}` when it was busy.
+- `ctx.set_session_mode(slot, mode)` sets that session's tool approval mode to `trust` or `trust_reads` and returns `{"ok": True, "mode": <mode>}`. Any other mode is refused with `mode_not_allowed` and an unnamed slot with `slot_required`.
+- `ctx.close_session(slot)` closes a session this job opened, the way closing its tab does, and returns `{"ok": True}`. The session moves to History, where you can reopen it, and its agent session ends instead of idling until `session.timeout_secs`, which frees the agent process that session held. Nothing is deleted. A turn still running on it is stopped, so close a session once its work is done. It also closes a session you have since typed in; your messages are archived with it.
+
+One run opens a session and hands it its work. `send_to_session` returns at once and the turn runs on the gateway, so this run does not close it:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.send_to_session(slot, "Check the queue and report.")
+```
+
+A later run of the same job closes it, once that work is done. `open_session` with the same name returns the same session while it is open:
+
+```python
+def run(ctx):
+    slot = ctx.open_session("On-shift check 09:15")
+    ctx.close_session(slot)
+```
+
+A job that opens a session on every run and never closes it leaves each one idle, with its agent process, for `session.timeout_secs` (an hour by default). Close them as above. To end them sooner without changing the script, set [`session.automated_idle_timeout_secs`](configuration.md): it is the idle timeout of a session whose last turn a job sent, and it is off by default.
+
+Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+
+Preview a script cron locally with real MCP tools. Notifications are printed instead of delivered. The session calls above and `ctx.crew_log_append()` are printed instead of made, and each returns a stand-in of the shape the real call returns: `list_session_folders()` returns no folders, and the gateway's refusals are not simulated:
+
+```bash
+kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.message"
+```
+
+### A long job that must outlive the chat
+
+A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` included, belongs to the agent's runtime. That runtime can be recycled between turns while nobody is watching, and the process stops with it without any notice. A job that fits in an hour can run as a one-shot command cron instead:
+
+```bash
+kirocrew cron add "train" "" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
+```
+
+It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
+
+## Approval Mode
+
+Jobs can override the global tool approval mode. Set `approval_mode` to `"auto"` to auto-approve all tools without prompting, or leave empty to use the default hook-based approval.
+
+```bash
+kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode auto
+```
+
+Or turn it on for a job from the Schedule page: open the job and set its Approval field to Auto-approve. Only the owner can turn `"auto"` on: the MCP tools `cron_add` and `cron_update` refuse `approval_mode="auto"` (they still accept `""`, which turns it off), so an agent creates the job and the user switches it to auto on the Schedule page or with `kirocrew cron update <job-id> --approval-mode auto`; the refusal names both. If `cron_update` later changes what an auto job does (message, agent, model, schedule, channel or thread), auto-approve turns off and the user turns it back on there; a rename keeps it.
+
+A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
+
+## Next Run Display
+
+The dashboard and Slack `cron list` command show the next scheduled run time for each job, making it easy to see when jobs will fire next.
+
+## Silent Mode
+
+Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.
+
+A command job delivers what it printed when it exits 0 with output: a notification in the bell and, when the job has a `channel_type`/`target_id` destination, a message there, to the one set when the run started. It adds no message to the dashboard chat that scheduled it, because a message there would start an agent turn and a command job runs no model. When the run started with no `channel_type`/`target_id` destination, the output also goes to the job's Slack channel set with `--channel` (in its thread when it has one), to the channel the run started with, but only while the job's own cron governance profile permits Slack under `channels` (the policy and the profile both apply, the tighter wins) and, for a job an app created, while that app may still send messages. A mention such as `<!channel>` in the output or the job's name is shown as text and notifies no one. A denied post sends nothing more to the channel and is recorded in the audit log; the bell notification still arrives. A failed run's alert is delivered as before. A command that prints nothing delivers nothing, and `silent: true` keeps its output in the job's last result only.
+
+## Stateless Cron (Ephemeral Sessions)
+
+By default, each agent cron reuses the same session across runs — context accumulates and the agent can reference previous results. For polling or scanner-style jobs where context accumulation causes OOM or LLM slowdown, set `persistent_session: false`:
+
+```
+cron_add(
+    name="pipeline-scanner",
+    message="check pipeline health",
+    every=300,
+    persistent_session=false
+)
+```
+
+| Mode | Session Key | Context | Use Case |
+|------|-------------|---------|----------|
+| `persistent_session: true` (default) | `cron:{id}` (stable) | Accumulates across runs; `last_result` is carried as fenced reference data ahead of the request | Digests, trend tracking |
+| `persistent_session: false` | `cron:{id}:{uuid}` (fresh each run) | Clean slate, no `last_result` | Polling, scanners, alerting |
+
+A multi-agent job (an app cron's `agent_sequence`) gives each agent its own session: `cron:{id}:{agent}` when persistent, and a fresh `cron:{id}:{uuid}` for each agent on every run when `persistent_session` is false.
+
+The reaper tracks per-run session keys so it can still SIGKILL stuck ephemeral sessions.
+
+### A Reminder Only (`notify_only`)
+
+A job's `message` is a prompt: at each run an agent reads it and acts on it, with its tools. For "remind me to X", set `notify_only: true`. Each run then delivers the message to you as written (the dashboard bell, plus the job's channel or Slack) and starts no agent turn, so no tool runs. It cannot be combined with `command` or `script`.
+
+### A New Chat per Run (`new_chat_per_run`)
+
+A stateless job has no chat tab: its result reaches the bell, Slack and the job's History, but there is no conversation to reply in. Reopened from History, such a run's transcript is read-only: it can be read but not replied to, so start a new chat to follow up on it. Set `new_chat_per_run: true` to give every run its own tab, `Cron: <name> | <run time>`, on that run's own fresh session. Open it and reply like any other chat, for example to approve a draft the run wrote; the next run starts clean in a tab of its own.
+
+```
+cron_add(
+    name="monthly-status",
+    message="draft this month's status update; do not post it",
+    cron_expr="0 9 8 * *",
+    new_chat_per_run=true
+)
+```
+
+It implies `persistent_session: false` when that is omitted, and `persistent_session: true` turns it off. It applies to a single-agent (message) job; a script, command or multi-agent job refuses it. `hide_in_chat` still wins, and a run whose result is a duplicate or that is `silent` opens no tab. A run's tab is kept like any other chat; a run that opened none is removed with the other stateless run transcripts after 7 days. It is for infrequent jobs, because every run keeps a tab: a schedule that can run twice within 24 hours is refused, on create and on an update that turns the switch on or changes the schedule.
+
+On the Schedule page the switch is **Start each run in a new chat** in the job form. Turn it on when you create the job. A job that already starts a fresh session every run can turn it on or off when you edit it; a job that keeps one session cannot, so create a new job for it.
+
+### A Fresh Tab After You Close It (`on_tab_close`)
+
+A job's tab, `Cron: <name>`, keeps the job's conversation. Close it and, by default (`on_tab_close: "resume"`), the next run reopens it with that history. Set `on_tab_close: "fresh"` for a report-style job whose tab you close because it grew too long: the next run reopens the tab empty and keeps posting there until you close it again.
+
+```
+cron_update(job_id="<id>", on_tab_close="fresh")
+kirocrew cron update <job-id> --on-tab-close fresh
+```
+
+It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab: History lists them as a chat of their own, titled like the tab, which you can open and reply in. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
+
+## Skipping Dates
+
+Jobs can skip specific dates — useful for holidays, vacation, or one-off exceptions. Two optional fields control this:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `skip_dates` | `list[str]` | ISO dates to skip: `["2026-04-06", "2026-12-25"]` |
+| `timezone` | `str` | IANA timezone for date evaluation (e.g. `"Europe/Luxembourg"`) |
+
+When a job is due but the current local date is in `skip_dates`, the job is silently not fired. `last_run_ts` is not updated, so the next run naturally covers the skipped period — agents using "since last run" logic handle gaps automatically.
+
+The `timezone` field determines what "today" means. Without it, the global config timezone is used, falling back to `local` (this computer's zone). This matters when a UTC date boundary differs from the user's local date.
+
+### Examples
+
+Skip Luxembourg holidays on a morning digest:
+
+```
+cron_add(
+    name="morning-digest",
+    message="Summarize what happened since your last run",
+    cron_expr="0 7 * * 1-5",
+    timezone="Europe/Luxembourg",
+    skip_dates=["2026-04-06", "2026-05-01", "2026-05-14"]
+)
+```
+
+Add skip dates to an existing job:
+
+```
+cron_update(job_id="abc123", skip_dates=["2026-12-25", "2026-12-26"])
+```
+
+Remove every skip date, so the job fires on all its scheduled days again:
+
+```
+cron_update(job_id="abc123", clear_skip_dates=true)
+```
+
+`skip_dates=[]` means the same, but some clients drop an empty list before it reaches the server, and then the skip dates stay. `clear_skip_dates` is refused beside a non-empty `skip_dates`.
+
+## Execution Jitter
+
+To avoid traffic spikes from thousands of users' jobs all firing at the same instant, Kiro Crew adds a small random delay before executing scheduled jobs:
+
+| Schedule frequency | Jitter range |
+|--------------------|-------------|
+| Hourly (every 1–23h, or hourly cron) | 0–5 minutes |
+| Daily/weekly (every ≥24h, or daily cron like `0 9 * * *`) | 0–59 minutes |
+| Sub-hourly (every <1h, or `*/5 * * * *`) | None |
+| One-shot (`at`) | None |
+| Reminder (`notify_only`) | None: it runs no agent, so it rings at its time |
+
+While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts.
+
+### Opting out: strict schedule
+
+If your workflow requires exact timing or depends on job ordering, set `strict_schedule: true` to disable jitter entirely.
+
+Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", strict_schedule=true)`
+
+Via Dashboard: toggle "Strict schedule" when creating or editing a job.
+
+The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+
+## Managing Jobs
+
+| Action | Dashboard | Slack | CLI |
+|--------|-----------|-------|-----|
+| List | Schedule page | `cron list` | `kirocrew cron list` |
+| Pause | Pause button | `cron pause <id>` | `kirocrew cron pause <id>` |
+| Resume | Resume button | `cron resume <id>` | `kirocrew cron resume <id>` |
+| Run now | Run button | — | `kirocrew cron trigger <id>` |
+| Past runs | Executions view | — | `kirocrew cron history <id>` / `--all` |
+| Delete | Delete button | `cron remove <id>` | `kirocrew cron remove <id>` |
+| Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
+| Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
+
+`kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
+
+`kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that did not succeed, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
+
+`kirocrew cron add --managed-by <key>` registers a job for an external installer. The key is unique across the store: a second add with the same key is refused, so a re-install runs `kirocrew cron remove --managed-by <key>` first and then adds again. `kirocrew cron list` prints the key as `managed by: <key>`.
+
+### Which chat session owns a job
+
+A job's `session_key` names the chat session it belongs to, and that one field carries one meaning: it is also where the job's output is delivered (`session="origin"` sends and script results both resolve a slot from it). A job created outside a chat — `kirocrew cron add`, the dashboard Schedule page, an onboarding import — therefore has no owning session, which is truthful rather than a defect: there is no chat to deliver into.
+
+The consequence is worth stating plainly, because it is easy to read as a job that disappeared. A job with no owning session is outside every chat session's scope: `cron_list` from chat does not list it, and the mutating cron tools answer a deliberately vague `job not found` so the reply cannot be used to enumerate jobs the caller may not see. Those jobs are managed from the operator surfaces instead: `kirocrew cron list` and the dashboard Schedule page. Both list and manage every job regardless of owner and show who owns it: the Schedule page prints the owning `session_key` under the job's name, or says the job has no owning session. The exceptions are the jobs the Schedule page leaves out because another switch controls them: a Bot's goal check-ins and its Heartbeat (their switches in the Proactive section of its Schedules tab) and the stale-wake job (the **Wake bots to update out-of-date fields** feature preview). For those, `kirocrew cron list` names that switch instead of the Schedule page.
+
+A job a Bot's helper chat creates belongs to the Bot. When a chat that a Bot's thread started (directly, or through a chat it started) and that works as that Bot calls `cron_add`, the job's owning session is the Bot's thread, the same owner the Bot's own `cron_add` records. A chat the Bot started as another Bot keeps its own jobs. The Bot's chat lists it and can pause, trigger or remove it, and its results go to the Bot's chat, after the helper chat is closed too. The helper chat does not list it, and the `cron_add` reply says so. An incognito or temporary helper chat still cannot schedule a job.
+
+`kirocrew cron adopt` is the way across that line, in both directions:
+
+```
+kirocrew cron adopt <id> --session-of chat-3-1712793600   # hand it to a session
+kirocrew cron adopt <id> --session-of dashboard:chat-3-1712793600
+kirocrew cron adopt <id> --release                        # back to operator-only
+```
+
+`--session-of` takes either a bare dashboard slot name or a fully-qualified session key; a bare name gets the `dashboard:` namespace added. There is no separate flag for the qualified form, because a key carrying no namespace at all could never match any session's own key and so could only ever produce a job nobody can own.
+
+Adopting makes that session able to manage the job **and** the destination for its results — for this field those are the same fact. Ownership is asserted by the operator, so the CLI is deliberately the only surface that can write it: the MCP `cron_update` tool and the dashboard `PATCH` cannot, or a session could repoint where another job's output lands.
+
+Because an agent can reach the CLI through bash, that restriction is enforced rather than assumed: `cron adopt` is covered by the `self-protection-cron-adopt` denied-command rule, so a session cannot claim a job for itself by shelling out. Like every built-in rule it is default-ON and can be turned off in Settings → Security.
+
+That rule is **best-effort against a shell-capable agent, not an invariant**. It guards the command. The store itself, `~/.kiro/crew/cron-store/crons.json`, is read-only to the agent's sandbox; outside a sandbox a direct edit of the file sets the same field without the rule ever matching, and the regex tier cannot see a spelling the shell has yet to expand (`$K cron adopt`) any more than it can for the rest of the catalog. The control that does not depend on spelling is the structural one: `session_key` is not writable through MCP `cron_update` or the dashboard `PATCH` at all.
+
+An agent's shell is refused `kirocrew cron remove` as well, in every form (`--managed-by` included), and so is a `--command` job that runs it: the CLI removes any job on the machine, whichever chat owns it. A chat removes its own jobs with the `cron_remove` and `cron_remove_all` tools, and the operator's own terminal and the Schedule page remove any job, as before. Unlike the adopt rule, this refusal has no switch in Settings → Security: a switch belongs to a catalog row, which matches the command's text, while this check reads the command's words the way the shell runs them.
+
+Ownership and delivery do not have the same reach. A job can be owned by any session namespace -- a Slack or Telegram session can own and manage one -- but only a `dashboard:` key resolves to a slot results are injected into, so adopting into another namespace transfers management without delivery, and the command says so.
+
+If the key names no recorded session the command still succeeds but warns: a brand-new tab that has logged nothing yet is a legitimate target (delivery resolves a live slot first), so the unknown case cannot be refused — but a typo would otherwise leave the job delivering to nobody, which is the state this command exists to undo.
+
+## Reliability
+
+- **Failure alerts** — a failed run delivers its REASON to the dashboard bell and (when Slack is configured) to the job's channel or the owner's DM, not only to the gateway log. Covers all three job kinds and a fire-time policy denial, which is otherwise invisible.
+- **Failure dedup** — a repeat of the same reason withholds the Slack DM and marks the bell as suppressed; a different reason alerts in full, and the DM returns after an hour. A `silent: true` job alerts nowhere. Both still count toward auto-pause: dedup silences the DM, never the evidence. Success clears the failure state, so a relapse alerts fresh.
+- **Host sign-in wait** — on an edition whose tools sign in with the host's own credential, a scheduled agent turn does not start while that sign-in has expired. The run is held, not counted as a failure, and the owner is told once per wait how to sign in again, even for a `silent: true` job. A manual **Run** still starts, and command and script jobs do not wait.
+- **Alert threshold** — `alert_after_failures` (default 1) is how many failed runs in a row it takes before the failure message is sent; earlier failures only ring the dashboard bell. A policy denial and the run that auto-pauses the job always alert. Set to 2, a 10-minute watcher with a one-off failure pages nobody; `silent` is not the tool for that, since it also hides the job's results.
+- **Zombie reaper** — a periodic sweep (every 60s) force-kills a cron execution that runs past its deadline. The deadline is per job: its `timeout_secs`, capped at 24 hours and never below 30 minutes, and for a `script` or `command` job also the time it may spend in the run queue, the fire-time gate and the claim-time vet before its own code starts. Prevents resource leaks from stuck jobs. When the kill cannot be delivered or confirmed, the run's `last_error` ends `; kill failed: <reason>` and its audit outcome is `failed`. Cancelling a run behaves the same, except that an agent starting up at that moment, which the cancel refuses and stops as it comes up, is not shown as a failed kill. The Schedule page shows a cleanly cancelled run as **Cancelled**, not **Error**, and a cancelled run sends no failure alert.

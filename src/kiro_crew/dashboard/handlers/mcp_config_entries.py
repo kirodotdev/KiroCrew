@@ -1,0 +1,670 @@
+"""Reading and editing one server's entry in each config scope.
+
+Finding a server's spec in any scope, and setting, replacing or removing its entry in the
+Kiro Crew file, a provider global file or an agent file, plus its per-tool overrides.
+
+Part of the ``kiro_crew.dashboard.handlers.mcp`` family: callers and tests reach every
+name here as ``kiro_crew.dashboard.handlers.mcp.<name>``, and a patch there reaches this
+module too (:mod:`kiro_crew._facade_mirror`). This module never imports the facade.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.agent import _declares_server
+from kiro_crew.agent_discovery import _read_agent_spec
+from kiro_crew.config.paths import kiro_agents_dir
+from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
+    _atomic_write,
+    _config_entry_for,
+    _config_key_for,
+    _extra_mcp_scopes,
+    _global_mcp_json,
+    _kirocrew_mcp_json,
+    _load_config_for_update,
+    _load_config_or_reason,
+    _load_json_or_empty,
+    _resolve_key_from_read,
+)
+from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+from kiro_crew.mcp_utils import mcp_server_alias
+
+logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
+
+#: The Kiro Crew store's record, beside ``mcpServers``, of each server the list's Apply
+#: switched off while it ran: row name -> that entry's launch digest
+#: (:func:`_switched_off_digest`, the entry together with every shared declaration under a
+#: key for the row, so an edit in a shared file changes it too). All on turns a row back on
+#: only while its entry keeps that launch. Outside the entries, so no rebuild, copy or
+#: launch comparison ever reads it.
+_SWITCHED_OFF_KEY = "x-kirocrew-switched-off"
+
+
+def _shared_mcp_servers() -> list[Any]:
+    """Each shared scope's ``mcpServers``: the provider globals, then the Kiro global."""
+    paths = (*[s.global_json for s in _extra_mcp_scopes()], _global_mcp_json())
+    return [_load_json_or_empty(path).get("mcpServers") for path in paths]
+
+
+def _switched_off_digest(name: str, entry: dict, shared: list[Any]) -> str:
+    """The launch All on compares: the store *entry* and, per shared scope, every entry
+    under a key that names the row, since the rebuild merges the store entry onto one."""
+    from kiro_crew.project_mcp_approvals import fingerprint
+
+    alias = mcp_server_alias(name)
+    declared = [
+        sorted(
+            (key, fingerprint(spec))
+            for key, spec in (servers if isinstance(servers, dict) else {}).items()
+            if isinstance(spec, dict) and mcp_server_alias(key) == alias
+        )
+        for servers in shared
+    ]
+    return fingerprint({"entry": fingerprint(entry), "shared": declared})
+
+
+def _find_server_spec_anywhere(name: str) -> dict | None:
+    """Locate a server's full spec from any known source.
+
+    Search order matches the Kiro Crew merge: agent config → <data home>/mcp.json
+    (``config_dir()/mcp.json``, i.e. ~/.kiro/crew/mcp.json) → kiro global →
+    edition-contributed provider scopes.  Returns a shallow copy with
+    ``disabled`` stripped (the caller decides whether to disable in its target
+    scope), and with the rendered spec's ``x-kirocrew-derived``,
+    ``x-kirocrew-withheld``, ``x-kirocrew-app-source`` and ``x-kirocrew-copied``
+    records stripped too: they hold only in the file the rebuild wrote them into (a
+    copy is not app-sourced), and a record of additions refuses them as unknown keys.
+
+    The agents-dir candidate is an AGENT SPEC and is read through the hardened
+    reader (size cap, sensitive-symlink screen, non-object rejection, SEL denial
+    event) rather than the plain loader. It is statically first in merge order,
+    so it is read before the loop instead of being tagged inside one -- a
+    refused spec then degrades exactly as ``_load_json_or_empty``'s ``{}`` did,
+    contributing nothing and falling through to the next scope. The remaining
+    candidates are provider ``mcp.json`` files, not agent specs, so the
+    agent-spec reader does not describe them.
+    """
+
+    from kiro_crew.mcp_provenance import (  # noqa: PLC0415
+        COPIED_KEY,
+        DERIVED_KEY,
+        SOURCE_KEY,
+        WITHHELD_KEY,
+    )
+
+    # ``disabled`` is the target scope's to decide; the provenance records
+    # describe the rendered agent spec they were written into.
+    not_copied = {"disabled", DERIVED_KEY, WITHHELD_KEY, SOURCE_KEY, COPIED_KEY}
+
+    def _usable(data: dict[str, Any]) -> dict | None:
+        # By raw key or alias: a slash-named entry serves its canonical row.
+        spec = _config_entry_for(data.get("mcpServers", {}), name)
+        if isinstance(spec, dict) and (spec.get("command") or spec.get("url")):
+            return {k: v for k, v in spec.items() if k not in not_copied}
+        return None
+
+    found = _usable(
+        _read_agent_spec(
+            kiro_agents_dir() / "kirocrew.json",
+            operation="mcp_find_server_spec",
+            source="dashboard",
+        )
+        or {}
+    )
+    if found is not None:
+        # The rendered spec is a PROJECTION: for a pre-registered Connections
+        # provider it carries the operator's OAuth client (secret included),
+        # bound there at write time from the vault. A copy taken from it for a
+        # source scope would be a second, unmanaged home for that secret --
+        # one the client's removal or rotation never reaches. Strip the three
+        # owned keys so the scope copy holds only what the sources hold; the
+        # next rebuild re-projects the live client into the spec regardless.
+        from kiro_crew.connections.oauth_clients import (  # noqa: PLC0415
+            projected_provider_for_server,
+            strip_preregistered_oauth_client,
+        )
+
+        if projected_provider_for_server(name, found) is not None:
+            found = strip_preregistered_oauth_client(found)
+        return found
+    for path in (
+        _kirocrew_mcp_json(),
+        _global_mcp_json(),
+        *[s.global_json for s in _extra_mcp_scopes()],
+    ):
+        found = _usable(_load_json_or_empty(path))
+        if found is not None:
+            return found
+    return None
+
+
+def _scope_has_entry(name: str, path: Path) -> bool:
+    """Whether *path* holds an entry for the row *name* -- by the ONE key the row
+    stands for (:func:`_config_entry_for`), so a raw ``npm:@...`` entry counts
+    for its canonical row and an ambiguous name counts as absent."""
+    return _config_entry_for(_load_json_or_empty(path).get("mcpServers", {}), name) is not None
+
+
+def _kirocrew_entry_is_muted(name: str) -> bool:
+    """Whether an enable of *name* would rewrite ``<data home>/mcp.json``.
+
+    Read-only: True only when the store holds a mapping entry for the row that
+    :func:`mcp_entry_is_muted` reads as muted, the one case
+    :func:`_set_kirocrew_entry` writes on an enable. A missing, unreadable or
+    ambiguous store answers False.
+    """
+    data = _load_config_for_update(_kirocrew_mcp_json())
+    if data is None:
+        return False
+    servers = data["mcpServers"]
+    try:
+        key = _config_key_for(servers, name)
+    except AmbiguousServerKey:
+        return False
+    if key is None:
+        return False
+    if _another_scope_declares(name):
+        if _muted_raw_keys(servers, name):
+            return True
+        key = name
+    entry = servers.get(key)
+    return isinstance(entry, dict) and mcp_entry_is_muted(entry)
+
+
+def _muted_raw_keys(servers: dict, name: str) -> list[str]:
+    """The muted store entries under a raw key that aliases onto *name*.
+
+    When another scope declares *name*, the row still folds these into itself, so
+    a mute on any of them (an earlier switch-off wrote one there) reads the row
+    Disabled: an enable of the row lifts them alongside the exact-name stub.
+    """
+    return [
+        k
+        for k, v in servers.items()
+        if k != name
+        and mcp_server_alias(k) == name
+        and isinstance(v, dict)
+        and mcp_entry_is_muted(v)
+    ]
+
+
+def _another_scope_declares(name: str) -> bool:
+    """Whether the Kiro global or a provider global holds *name* as an exact key.
+
+    A store entry under a raw key (``npm:@playwright/mcp``) aliases onto
+    ``playwright-mcp``, but when another scope declares ``playwright-mcp`` itself
+    the rebuild mounts that one under the name and the raw entry beside it as
+    ``playwright-mcp-2``: a store write for the row must then name the row exactly.
+
+    Only an entry that launches something (the rebuild's own test,
+    ``kiro_crew.agent._declares_server``) declares a server. A modifier-only stub,
+    such as the ``disabledTools`` one a tool toggle writes, adjusts whatever server
+    mounts under the name and declares nothing.
+    """
+    for path in (_global_mcp_json(), *[s.global_json for s in _extra_mcp_scopes()]):
+        servers = _load_json_or_empty(path).get("mcpServers")
+        entry = servers.get(name) if isinstance(servers, dict) else None
+        if isinstance(entry, dict) and _declares_server(entry):
+            return True
+    return False
+
+
+def _name_held_elsewhere(name: str) -> bool:
+    """Whether the Kiro Crew store or a provider global holds *name* as a key.
+
+    The rebuild then mounts that entry under *name*, and a Kiro global raw key whose
+    alias is *name* beside it as ``<name>-2``
+    (``mcp_aliases.raw_tools_project_onto_alias``), so the tool-off route keeps the
+    row's list under *name* instead of putting it on that raw key.
+    """
+    for path in (_kirocrew_mcp_json(), *[s.global_json for s in _extra_mcp_scopes()]):
+        servers = _load_json_or_empty(path).get("mcpServers")
+        if isinstance(servers, dict) and name in servers:
+            return True
+    return False
+
+
+def _set_kirocrew_entry(
+    name: str,
+    *,
+    enabled: bool,
+    spec: dict | None = None,
+    preferred: str | None = None,
+    existing_only: bool = False,
+    record_switch_off: bool = False,
+) -> str:
+    """Set the server's ``disabled`` state in ``<data home>/mcp.json``.
+
+    ``existing_only`` flips only an entry the store already holds as a mapping
+    and never adds one: no mapping entry answers ``"absent"`` with nothing
+    written. The toggle uses it to tell a store-held server from one held
+    elsewhere.
+
+    A store that exists but cannot be read answers ``"unreadable"``, and one
+    that does not parse as an MCP config answers ``"corrupt"``, in either mode;
+    its bytes stay as they are. Read as empty, it would be written back holding
+    this one entry, and every other server in it would be gone.
+
+    When ``enabled`` is True and ``spec`` is provided, upserts the full spec
+    (used for preservation copies).  When enabled is False, adds/updates the
+    entry to carry ``disabled: true`` — preserves existing command/args/env
+    if already present; otherwise uses ``spec`` as the seed.
+
+    ONE read-modify-write: the entry acted on is resolved from the read this
+    call is about to write back (:func:`_resolve_key_from_read`), never from an
+    earlier look at the file; *preferred* is the preflight's key and only breaks
+    a tie the read itself cannot. The consent step the table offers on a
+    ``disabledIn: "kirocrew"`` row sends the canonical ``playwright-mcp`` while
+    the store may hold ``npm:@playwright/mcp`` -- lifting that entry in place is
+    the consent; a canonical twin beside it would leave the muted raw entry
+    standing and the row Disabled. A read that stays ambiguous writes nothing and
+    answers ``"ambiguous"``.
+
+    Returns a short label describing what happened: ``"added"``, ``"enabled"``,
+    ``"disabled"``, ``"ambiguous"``, ``"noop"``, ``"unreadable"`` or
+    ``"corrupt"``, and with ``existing_only`` also ``"absent"``. A spec aimed at
+    a ``"type": "registry"`` pointer writes nothing and answers ``"registry"``.
+
+    ``record_switch_off`` (the list's Apply) also records, under
+    :data:`_SWITCHED_OFF_KEY`, the launch of a server this call switches off while the
+    store did not mute it, together with every shared declaration under a key for the row;
+    an install passes a spec instead and is never recorded.
+    Switching the server on drops its record.
+    """
+    data = _load_config_or_reason(_kirocrew_mcp_json())
+    if not isinstance(data, dict):
+        return data
+    servers = data.setdefault("mcpServers", {})
+    try:
+        key = _resolve_key_from_read(servers, name, preferred)
+    except AmbiguousServerKey:
+        return "ambiguous"
+    elsewhere = key is not None and (enabled or key != name) and _another_scope_declares(name)
+    declared_elsewhere = elsewhere and key != name
+    raw_lifted = False
+    if elsewhere and enabled:
+        for raw_key in _muted_raw_keys(servers, name):
+            servers[raw_key].pop("disabled", None)
+            raw_lifted = True
+    if declared_elsewhere:
+        # The row is the server another scope declares under this exact name; the
+        # raw store key only aliases onto it and mounts as a separate server, so a
+        # switch-off leaves it alone and a stub under the exact name carries the
+        # switch.
+        key = None
+    existing = servers.get(key) if key is not None else None
+    existing = existing if isinstance(existing, dict) else None
+    if existing_only and existing is None:
+        if raw_lifted:
+            _atomic_write(_kirocrew_mcp_json(), data)
+            return "enabled"
+        return "absent"
+    # A stub entry (``{"disabled": true}``, ``{"disabledTools": [...]}``, ``{}``)
+    # has no command or url, so the spec lookup cannot see it and a caller with a
+    # spec (a registry install) means to put one there. The spec owns how the
+    # server is launched (the plan the user consented to); the stub keeps only its
+    # own overrides. Otherwise the noop below kept the stub and the install
+    # answered ok for a server that could never launch.
+    # A registry pointer has no command either, but it is a whole entry the
+    # admin's catalog launches, not a stub: a spec must not replace it.
+    from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
+
+    if existing is not None and spec and mcp_entry_is_registry_governed(existing):
+        return "registry"
+    filled = False
+    if existing is not None and spec and not (existing.get("command") or existing.get("url")):
+        # The launch keys come from the spec as a set: one the spec leaves out
+        # (a stale ``type: "sse"`` under a URL-only spec) would pick the wrong
+        # transport, so it goes.
+        launch_keys = ("command", "args", "url", "type")
+        for k in launch_keys:
+            existing.pop(k, None)
+        for k, v in spec.items():
+            if k in launch_keys:
+                existing[k] = v
+            elif k != "disabled":
+                existing.setdefault(k, v)
+        filled = True
+
+    if enabled:
+        if existing is None and spec is None:
+            if not raw_lifted:
+                return "noop"
+            action = "enabled"
+        elif existing is None:
+            servers[name] = {k: v for k, v in (spec or {}).items() if k != "disabled"}
+            action = "added"
+        else:
+            # Lift whatever MUTES the entry -- ``true`` or a non-boolean the
+            # launch predicate reads fail-closed. Testing for the literal
+            # ``True`` alone left ``"disabled": "false"`` in place as a "noop",
+            # so the row stayed Disabled and the consent step could never land.
+            if mcp_entry_is_muted(existing):
+                existing.pop("disabled", None)
+                action = "enabled"
+            elif filled:
+                action = "added"
+            elif raw_lifted:
+                action = "enabled"
+            else:
+                return "noop"
+    else:
+        if existing is None:
+            # A seed copied from "anywhere" would read the raw store entry, which
+            # is another server's launch spec; the declaring scope launches this one.
+            base = spec or (None if declared_elsewhere else _find_server_spec_anywhere(name)) or {}
+            entry = {k: v for k, v in base.items() if k != "disabled"}
+            entry["disabled"] = True
+            servers[name] = entry
+            was_on = True
+            action = "disabled"
+        elif existing.get("disabled") is True and not filled:
+            # The literal, not the predicate: a non-boolean already mutes the
+            # entry, but the write below repairs it into the boolean the schema
+            # wants, so only a real ``true`` is a no-op.
+            return "noop"
+        else:
+            # A non-boolean ``disabled`` repaired to ``true`` was already off.
+            was_on = not mcp_entry_is_muted(existing)
+            existing["disabled"] = True
+            entry = existing
+            action = "disabled"
+        if record_switch_off and spec is None and was_on:
+            record = data.get(_SWITCHED_OFF_KEY)
+            record = record if isinstance(record, dict) else {}
+            digest = _switched_off_digest(name, entry, _shared_mcp_servers())
+            data[_SWITCHED_OFF_KEY] = {**record, name: digest}
+
+    if enabled and isinstance(data.get(_SWITCHED_OFF_KEY), dict):
+        data[_SWITCHED_OFF_KEY].pop(name, None)
+    _atomic_write(_kirocrew_mcp_json(), data)
+    return action
+
+
+def _kirocrew_switched_off_names() -> frozenset[str]:
+    """The rows All on may switch back on, from the record :func:`_set_kirocrew_entry` keeps.
+
+    A name counts while the store still mutes its entry and the entry's launch digest is
+    the one recorded when it was switched off: an edited command, arguments, env or URL,
+    in the store or any shared declaration under a key for the row, or a later install
+    under the name, needs the row's own switch again. Blocking file I/O.
+    """
+    data = _load_json_or_empty(_kirocrew_mcp_json())
+    record = data.get(_SWITCHED_OFF_KEY)
+    servers = data.get("mcpServers")
+    if not isinstance(record, dict) or not isinstance(servers, dict):
+        return frozenset()
+    shared = _shared_mcp_servers()
+    return frozenset(
+        name
+        for name, digest in record.items()
+        if isinstance(entry := _config_entry_for(servers, name), dict)
+        and mcp_entry_is_muted(entry)
+        and _switched_off_digest(name, entry, shared) == digest
+    )
+
+
+def _get_kirocrew_entry(name: str) -> dict | None:
+    """The raw entry for ``name`` from ``<data home>/mcp.json`` (or None).
+
+    By the ONE key the row stands for (:func:`_config_key_for`): the table's
+    Edit action sends the canonical ``playwright-mcp`` while the store may hold
+    ``npm:@playwright/mcp`` -- the same entry ``kirocrewManaged`` was stamped
+    from, so the action it advertises resolves. An ambiguous name reads as
+    absent, like an unknown one.
+    """
+    data = _load_json_or_empty(_kirocrew_mcp_json())
+    entry = _config_entry_for(data.get("mcpServers", {}), name)
+    return dict(entry) if isinstance(entry, dict) else None
+
+
+def _replace_kirocrew_spec(name: str, spec: dict) -> bool:
+    """Replace the full spec of an existing Kiro Crew-managed entry.
+
+    Preserves the entry's ``disabled`` state -- editing a spec is not
+    consent to run it (mirrors the discover-install consent stance).
+    Returns False when the name is not in ``<data home>/mcp.json`` (the
+    caller decides how to report servers managed elsewhere). The entry is
+    replaced under its OWN key (:func:`_config_key_for`), so a raw-keyed
+    ``npm:@...`` entry edited through its canonical row stays one entry.
+    """
+    data = _load_json_or_empty(_kirocrew_mcp_json())
+    servers = data.setdefault("mcpServers", {})
+    try:
+        key = _config_key_for(servers, name)
+    except AmbiguousServerKey:
+        return False
+    existing = servers.get(key) if key is not None else None
+    if key is None or not isinstance(existing, dict):
+        return False
+    entry = {k: v for k, v in spec.items() if k != "disabled"}
+    # The launch predicate: an entry a non-boolean mutes stays muted through an
+    # edit -- and comes out as the boolean the schema wants. Keeping only a
+    # literal ``True`` would have dropped ``"disabled": "false"`` and turned a
+    # spec edit into the consent it is not.
+    if mcp_entry_is_muted(existing):
+        entry["disabled"] = True
+    servers[key] = entry
+    _atomic_write(_kirocrew_mcp_json(), data)
+    return True
+
+
+def _rmw_remove_entry(
+    path: Path, name: str, *, preferred: str | None = None, record_key: str | None = None
+) -> str:
+    """Remove the server *name* from the ``mcpServers`` map at *path* in ONE
+    read-modify-write, and say what happened.
+
+    Read the file, compute the exact raw key to remove from THAT read
+    (:func:`_resolve_key_from_read`), remove it, write -- one read and one write
+    per store, nothing decided from an earlier look. Run under the MCP
+    transaction lock (every uninstall caller holds it), so no dashboard writer
+    can add, remove or re-alias an entry between the read and the write; the
+    file's other entries go back exactly as read. ``"removed"`` on change,
+    ``"noop"`` when the read holds nothing for the name, ``"ambiguous"`` when
+    the read holds several raw keys for it and *preferred* is not one of them --
+    then nothing is written, because one of them may be a distinct server.
+    With *record_key*, the same write also drops *name* from that top-level map.
+    """
+    data = _load_json_or_empty(path)
+    servers = data.get("mcpServers", {})
+    try:
+        key = _resolve_key_from_read(servers, name, preferred)
+    except AmbiguousServerKey:
+        return "ambiguous"
+    if key is None or not isinstance(servers, dict) or key not in servers:
+        return "noop"
+    del servers[key]
+    if record_key is not None and isinstance(data.get(record_key), dict):
+        data[record_key].pop(name, None)
+    _atomic_write(path, data)
+    return "removed"
+
+
+def _remove_kirocrew_entry(name: str, *, preferred: str | None = None) -> str:
+    """Delete the server from ``<data home>/mcp.json`` -- :func:`_rmw_remove_entry`
+    on the store. The row asks by its canonical alias, the file may hold the raw
+    ``npm:@...`` spelling; the key comes from the read this call writes back.
+
+    Its :data:`_SWITCHED_OFF_KEY` record goes with it, in the same write: a later
+    install under the name is confirmed by its own switch, even with the same launch."""
+    return _rmw_remove_entry(
+        _kirocrew_mcp_json(), name, preferred=preferred, record_key=_SWITCHED_OFF_KEY
+    )
+
+
+def _remove_from_agent_file(path: Path, name: str, *, preferred: str | None = None) -> bool:
+    """Delete a server entry from a rendered agent file.
+
+    Used by the uninstall path so the entry doesn't linger in
+    ``~/.kiro/agents/kirocrew.json`` / ``~/.claude/agents/kirocrew.mcp.json``
+    — the rebuild uses the existing agent file as its merge base, so without
+    this targeted delete, additive merging would keep the entry alive.
+    Returns True when the file was modified.
+
+    Read AND write under THIS FILE's own sidecar lock (``bridges._mcp_lock``,
+    ``<path>.lock``), which the MCP transaction lock every caller already holds
+    does NOT cover: that one guards ``~/.kiro/settings/mcp.lock``, while
+    ``apps/bridges_mcp.py`` does whole-file read-modify-writes of this same rendered
+    file under ``~/.kiro/agents/kirocrew.lock`` (app enable/disable, MCP
+    (de)registration). Unlocked, an app registration that read the file BEFORE
+    this delete and wrote its whole map back AFTER resurrects the entry — and a
+    caller that pairs the purge with a grant revoke (Disconnect) has by then
+    unlinked the artifacts, leaving a configured provider with a dead
+    credential. Nothing heals it: ``rebuild_agent_config`` takes this same file
+    as its merge base and reconciles only ``app:server`` keys under that lock.
+
+    Order is transaction-lock-then-file-lock, the same order every other
+    settings-lock holder uses when it reaches a kirocrew.json writer, and no
+    path in the tree takes the file lock first — so there is no ABBA cycle. The
+    flock is blocking, which is legal here because every caller of
+    :func:`_purge_server_config` runs it in a worker thread
+    (``_offload_config_write``, or the sweep's executor), never on the event loop.
+
+    ``bridges._mcp_lock`` is imported lazily: ``apps.bridges`` imports back into
+    the dashboard handlers, so a module-level import is circular.
+    """
+    if not path.is_file():
+        return False
+    from kiro_crew.apps.bridges import _mcp_lock as _agent_file_lock
+
+    with _agent_file_lock(target=path):
+        return _rmw_remove_entry(path, name, preferred=preferred) == "removed"
+
+
+def _set_scope_entry(
+    path: Path,
+    name: str,
+    *,
+    enabled: bool,
+    spec: dict | None = None,
+    preferred: str | None = None,
+) -> str:
+    """Add/remove a server from a provider global file (kiro or CC).
+
+    When enabled=True and the server is absent, adds the spec.  When
+    enabled=False, removes the entry entirely (NOT soft-disable — the
+    dashboard badge treats absent and disabled identically).
+
+    ONE read-modify-write: "the server" is the key :func:`_resolve_key_from_read`
+    computes from the read this call writes back -- the caller passes the row's
+    canonical alias, the file may hold the raw slash-named key -- and *preferred*
+    (the preflight's key) only breaks a tie the read itself cannot. Enabling
+    clears the mute on that entry; removing deletes it; neither adds a second,
+    alias-keyed copy beside a raw-keyed one. A read that stays ambiguous returns
+    ``"ambiguous"`` and writes nothing: one of those keys may be a distinct
+    server. A file that is not an MCP config document returns ``"corrupt"`` and
+    writes nothing: treating it as empty would replace every server in it.
+    """
+    data = _load_config_for_update(path)
+    if data is None:
+        return "corrupt"
+    servers = data["mcpServers"]
+    try:
+        key = _resolve_key_from_read(servers, name, preferred)
+    except AmbiguousServerKey:
+        return "ambiguous"
+    entry = servers.get(key) if key is not None and isinstance(servers, dict) else None
+
+    if enabled:
+        if isinstance(entry, dict):
+            # Already enabled; if the entry is muted (``true`` or a non-boolean
+            # the launch predicate reads fail-closed), clear it.
+            if mcp_entry_is_muted(entry):
+                entry.pop("disabled", None)
+                _atomic_write(path, data)
+                return "enabled"
+            return "noop"
+        if spec is None:
+            spec = _find_server_spec_anywhere(name)
+        if spec is None:
+            return "missing_spec"
+        servers[name] = {k: v for k, v in spec.items() if k != "disabled"}
+        _atomic_write(path, data)
+        return "added"
+    # enabled=False — hard remove.
+    if key is None or not isinstance(entry, dict):
+        return "noop"
+    del servers[key]
+    _atomic_write(path, data)
+    return "removed"
+
+
+def _set_tool_overrides(name: str, tool_overrides: dict[str, bool]) -> list[str]:
+    """Apply per-tool enable/disable overrides to a server's entry in
+    ``<data home>/mcp.json``.
+
+    ``tool_overrides`` maps tool name → desired enabled state.  Disabled
+    tools are added to the entry's ``disabledTools`` list; re-enabling
+    removes them.  Creates the entry if absent (sourcing full spec from
+    any scope so the server keeps loading).
+
+    The entry is the one key :func:`_resolve_key_from_read` resolves from this
+    call's own read, so the ``playwright-mcp`` row edits a raw
+    ``npm:@playwright/mcp`` entry in place; a name that is the alias of several
+    entries changes nothing. The raw entry is edited only while it is what the
+    rebuild mounts under the row's name: when the Kiro global or a provider global
+    declares ``playwright-mcp`` itself, that declaration is the mounted server and
+    the raw key mounts beside it as ``playwright-mcp-2``, so the overrides go on a
+    ``playwright-mcp`` store entry, seeded from that declaration, which the rebuild
+    merges onto that mount.
+
+    Returns a list of tool names whose state changed. A store that exists but is
+    not a readable MCP config changes nothing and is not written, since writing
+    back an empty read would drop every other server in it.
+    """
+    if not tool_overrides:
+        return []
+    data = _load_config_for_update(_kirocrew_mcp_json())
+    if data is None:
+        logger.warning("tool overrides for %r not applied: store mcp.json unreadable", name)
+        return []
+    servers = data.setdefault("mcpServers", {})
+    try:
+        key = _resolve_key_from_read(servers, name)
+    except AmbiguousServerKey:
+        return []
+    declared: Any = None
+    if key is not None and key != name:
+        # The rebuild projects a raw key's list onto its alias only when no scope
+        # declares the alias itself (``mcp_aliases.raw_tools_project_onto_alias``).
+        shared = (_global_mcp_json(), *[s.global_json for s in _extra_mcp_scopes()])
+        scopes = (_load_json_or_empty(path).get("mcpServers") for path in shared)
+        declaring = [scope[name] for scope in scopes if isinstance(scope, dict) and name in scope]
+        if declaring:
+            key, declared = None, declaring[0]
+    entry = servers.get(key) if key is not None else None
+    if not isinstance(entry, dict):
+        # Seed from the best-available spec so the server keeps its config. A
+        # declaration the redirect above found is read from its own scope: until
+        # the next rebuild the rendered spec may still mount the raw key's program
+        # under the alias, and a store copy of that would outrank the declaration.
+        if isinstance(declared, dict) and (declared.get("command") or declared.get("url")):
+            base = declared
+        else:
+            base = _find_server_spec_anywhere(name) or {}
+        entry = {k: v for k, v in base.items() if k != "disabled"}
+        servers[name] = entry
+
+    disabled = list(entry.get("disabledTools") or [])
+    changed: list[str] = []
+    for tool, tool_enabled in tool_overrides.items():
+        if tool_enabled and tool in disabled:
+            disabled.remove(tool)
+            changed.append(tool)
+        elif (not tool_enabled) and tool not in disabled:
+            disabled.append(tool)
+            changed.append(tool)
+
+    if disabled:
+        entry["disabledTools"] = disabled
+    else:
+        entry.pop("disabledTools", None)
+
+    if changed:
+        _atomic_write(_kirocrew_mcp_json(), data)
+    return changed

@@ -1,0 +1,337 @@
+import type { ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
+import { ArrowLeft, ArrowRight, BarChart3 } from 'lucide-react'
+import { isOverviewDrillView, type OverviewDrillView } from './overviewDrillViews'
+import { useAppSelector } from '../store'
+import { useUptime } from '../hooks/useUptime'
+import { Uptime } from '../components/Uptime'
+import { api } from '../api/client'
+import type { KasBundleStatus, KasLoginStatus } from '../api/client'
+import { ACP_BACKEND_KAS, configuredAcpBackend, reportsDollars } from '../api/acpBackend'
+import type { AcpBackendConfig } from '../api/acpBackend'
+import { KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
+import { signInLapsed } from './developer/kiroSignInState'
+import type { RootState } from '../store'
+import { Card, CardTitle, StatCard, Btn } from '../components/ui'
+import { TunnelStatus } from '../components/TunnelStatus'
+import { TailnetMobileCard } from '../components/TailnetMobileCard'
+import ErrorBoundary from '../components/ErrorBoundary'
+import ErrorNotice from '../components/ErrorNotice'
+import { useGuardedLeave } from '../components/NavigationLeaveGuard'
+import { getOverviewStatCards } from './overviewStatCards'
+import { getOverviewPanel } from './overviewPanel'
+import { isOverviewBuiltinSuppressed } from './overviewBuiltins'
+import { UsageTab, WakaTimeTab } from './overview'
+import { useProvider } from '../providers'
+import { providerUsageQuery } from '../api/providerUsageQuery'
+import { failedWithNoData } from '../api/queryState'
+import { reportForError } from '../utils/errorReport'
+
+import { i18nT } from '../i18n/t'
+import { compactPluralCount, fmtCompact, fmtNumber, fmtPercentFloor } from '../i18n/format'
+import { formatCost } from '../utils/formatCost'
+
+// The record editor and recovery tools are needed only inside this drill-in.
+// Keep them out of the dashboard shell's initial bundle.
+/**
+ * Settings > Overview — mission control.
+ *
+ * One scrollable dashboard, no nested tab bar: a health hero, the stat-tile
+ * grid, and a summary card that drills into the usage report via a URL-backed
+ * `?view=` param — the same list-detail pattern as the Channels tab. The
+ * WakaTime report is a second `?view=` drill-in with no card on this page. KiroCrew/agent config viewers and
+ * the memory graph live in Settings > Developer; configuration import/export is
+ * on the Import tab.
+ */
+
+type DrillView = OverviewDrillView
+
+/** A Today-line count: `amount` is the locale's compact number, and `count`, the
+ *  quantity it shows, picks the plural form that agrees with it. */
+function todayCount(n: number | undefined | null): { count: number; amount: string } {
+  return { count: compactPluralCount(n ?? 0), amount: fmtCompact(n ?? Number.NaN) }
+}
+
+/** The Today line: sessions and messages, then tokens and cost when known. */
+function todayLine(sessions: number | undefined, messages: number | undefined, tokens: number | null | undefined, cost: number | null | undefined): string {
+  const parts = [
+    i18nT('pages.overviewPage.today_sessions', todayCount(sessions)),
+    i18nT('pages.overviewPage.today_messages', todayCount(messages)),
+  ]
+  if (tokens != null) parts.push(i18nT('pages.overviewPage.today_tokens', todayCount(tokens)))
+  if (cost != null) parts.push(formatCost(cost))
+  return i18nT('pages.overviewPage.today_line', { summary: parts.join(' · ') })
+}
+
+/** Back link + drill-in content, mirroring the Channels back affordance. */
+function DrillIn({ title, onBack, children, hideTitle = false }: { title: string; onBack: () => void; children: ReactNode; hideTitle?: boolean }) {
+  const leave = useGuardedLeave()
+  return (
+    <div>
+      <Btn
+        onClick={() => leave(onBack)}
+        aria-label={i18nT('pages.overviewPage.back_to_overview')}
+        className="flex items-center gap-1.5 text-[13px] font-medium text-accent bg-transparent border-none cursor-pointer px-0 py-1 mb-2 hover:underline"
+      >
+        <ArrowLeft className="lucide-inline" />
+        {i18nT('pages.overviewPage.overview')}
+      </Btn>
+      {!hideTitle && <div className="text-xl font-bold tracking-tight text-text-strong mb-3">{title}</div>}
+      {children}
+    </div>
+  )
+}
+
+/** Usage summary card — shares the query cache with the Usage drill-in. */
+function UsageSummaryCard({ onOpen }: { onOpen: () => void }) {
+  const provider = useProvider()
+  const { data, isError, error } = useQuery(providerUsageQuery(provider))
+  const cfgQuery = useQuery<AcpBackendConfig>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+  })
+  const b = data?.billing
+  const today = data?.sessions.today
+  // Today's tokens and cost, from the bucket of the gateway's own local day
+  // (the token history's totals cover 30 days, and the browser may sit in
+  // another zone), and only on a harness that bills in dollars: a credit-billed
+  // install's Today line stays sessions and messages.
+  // With no config ever read, the harness is unknown and the Today line drops
+  // its tokens and cost; the notice says so instead of leaving them silently off.
+  const harnessUnread = failedWithNoData(cfgQuery)
+  const todayTokens = reportsDollars(cfgQuery.data) && data?.localDay
+    ? data.tokenDailyHistory?.find(d => d.date === data.localDay)
+    : undefined
+  return (
+    <Card>
+      <CardTitle>
+        <BarChart3 className="lucide-inline" /> {i18nT('pages.overviewPage.usage')}
+        <button onClick={onOpen} className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-accent bg-transparent border-none cursor-pointer hover:underline">
+          {i18nT('pages.overviewPage.view_details')} <ArrowRight size={12} />
+        </button>
+      </CardTitle>
+      {provider.capabilities.usageBilling && isError && (
+        <ErrorNotice title={data ? i18nT('pages.sessionsTab.could_not_refresh') : undefined} message={error?.message} askAgent testId="overview-usage-error" />
+      )}
+      {provider.capabilities.usageBilling && harnessUnread && (
+        <ErrorNotice message={i18nT('pages.overviewPage.today_harness_unread')} report={reportForError(cfgQuery.error)} askAgent testId="overview-usage-harness-unread" />
+      )}
+      {!provider.capabilities.usageBilling ? (
+        <div className="text-[13px] text-muted">{i18nT('pages.overview.usageTab.usage_tracking_is_not_available_for', { provider: provider.displayName })}</div>
+      ) : !data ? (
+        !isError && <div className="skeleton h-14 rounded" />
+      ) : (
+        <div className="flex flex-col gap-2">
+          {data.refreshing ? (
+            <div data-testid="overview-usage-refreshing" className="skeleton h-4 rounded max-w-[320px]" />
+          ) : (
+            <div className="text-[13px] text-muted">
+              {todayLine(
+                today?.sessions,
+                today?.messages,
+                todayTokens && todayTokens.input + todayTokens.output + todayTokens.cacheCreate + todayTokens.cacheRead,
+                todayTokens?.costUsd,
+              )}
+            </div>
+          )}
+          {b?.plan && (
+            <div className="flex items-center gap-2 text-[12px] text-muted">
+              <span>{b.plan}</span>
+              {typeof b.percentUsed === 'number' && (
+                <>
+                  <div className="flex-1 h-1.5 rounded-full bg-bg-elevated overflow-hidden max-w-[220px]">
+                    <div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, b.percentUsed))}%` }} />
+                  </div>
+                  <span>{fmtPercentFloor(b.percentUsed / 100)}</span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  )
+}
+
+/** The uptime tile. Its own component so the 1 Hz uptime tick re-renders this
+ *  card, not the whole Overview page. */
+function UptimeStatCard(props: { label: string; accent?: boolean; delay?: number }) {
+  return <StatCard {...props} value={useUptime()} />
+}
+
+type StatId = 'uptime' | 'cronJobs'
+/**
+ * Catalog key per status tile. A flat `Record` of full literal keys, indexed
+ * inline at the `i18nT()` call — the shape `scripts/check-i18n-keys.mjs` can
+ * resolve. A raw English label here would render `UPTIME` above translated copy
+ * in every locale.
+ */
+export const STAT_LABEL_KEY: Record<StatId, string> = {
+  uptime: 'pages.overviewPage.stat_uptime',
+  cronJobs: 'pages.overviewPage.stat_cron_jobs',
+}
+
+/**
+ * Whether KAS agents cannot reply for want of a working Kiro sign-in. A stored
+ * sign-in `signInLapsed` calls lapsed (not `usable`, or Kiro refused its
+ * renewal, expired or not) stops every KAS spawn on either engine. An empty
+ * store counts only where the gateway says a new chat needs Kiro Crew's own
+ * sign-in (`chat_needs_sign_in` on `GET /api/kas-bundle`): a relay spawn with
+ * an empty vault runs on kiro-cli's own login.
+ */
+export function kasAgentsSignedOut(login: KasLoginStatus, chatNeedsSignIn: boolean | undefined): boolean {
+  if (login.authenticated) return signInLapsed(login)
+  return chatNeedsSignIn === true
+}
+
+/** `kasAgentsSignedOut` for the main agent, false off KAS. Reads the cache
+ *  entries the app-level sign-in and engine notices poll, fresh on each visit. */
+function useKasAgentsSignedOut(): boolean {
+  const cfgQuery = useQuery<AcpBackendConfig>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+  })
+  const kas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
+  const login = useQuery<KasLoginStatus>({
+    queryKey: ['kas-login'],
+    queryFn: () => api.kasLoginStatus(),
+    enabled: kas,
+    refetchOnMount: 'always',
+  }).data
+  const chatNeedsSignIn = useQuery<KasBundleStatus>({
+    queryKey: ['kas-bundle'],
+    queryFn: () => api.kasBundleStatus(),
+    enabled: kas && login?.authenticated === false,
+    retry: false,
+    refetchOnMount: 'always',
+  }).data?.chat_needs_sign_in
+  return kas && login !== undefined && kasAgentsSignedOut(login, chatNeedsSignIn)
+}
+
+/** The health hero: the gateway connection first, then whether the agents can sign in. */
+function HealthHero({ connected, status }: { connected: boolean; status: RootState['dashboard']['status'] }) {
+  const signedOut = useKasAgentsSignedOut()
+  const up = connected && !!status
+  return (
+    <div className="flex items-center gap-4 mb-5">
+      <div>
+        <div className="text-lg font-bold text-text-strong flex items-center gap-2">
+          <span data-testid="overview-health-dot" className={`w-2 h-2 rounded-full shrink-0 ${up && !signedOut ? 'bg-ok' : 'bg-warn'}`} />
+          {!up
+            ? (status ? i18nT('pages.overviewPage.reconnecting') : i18nT('pages.overviewPage.connecting'))
+            : signedOut ? i18nT('pages.overviewPage.kiro_sign_in_needed') : i18nT('pages.overviewPage.all_systems_running')}
+        </div>
+        {up && signedOut && (
+          <Link to={KIRO_SIGN_IN_PATH} className="text-[12.5px] text-accent hover:underline" data-testid="overview-kiro-sign-in">
+            {i18nT('pages.overviewPage.open_kiro_sign_in')} <ArrowRight size={12} className="lucide-inline" />
+          </Link>
+        )}
+        <div className="text-[12.5px] text-muted mt-0.5">
+          {status?.version
+            ? <Trans i18nKey="pages.overviewPage.uptime_line_version" values={{ version: status.version }} components={{ uptime: <Uptime /> }} />
+            : <Trans i18nKey="pages.overviewPage.uptime_line" components={{ uptime: <Uptime /> }} />}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default function OverviewPage() {
+  const status = useAppSelector(s => s.dashboard.status)
+  const connected = useAppSelector(s => s.dashboard.connected)
+  const [params, setParams] = useSearchParams()
+
+  const rawView = params.get('view')
+  const view: DrillView | null = isOverviewDrillView(rawView) ? rawView : null
+  const setView = (v: DrillView | null) => setParams(prev => {
+    const next = new URLSearchParams(prev)
+    if (v) next.set('view', v)
+    else next.delete('view')
+    return next
+  }, { replace: true })
+
+  if (view === 'usage') {
+    return <DrillIn title={i18nT('pages.overviewPage.usage')} onBack={() => setView(null)}><UsageTab /></DrillIn>
+  }
+  if (view === 'wakatime') {
+    return <DrillIn title={i18nT('pages.overviewPage.wakatime')} onBack={() => setView(null)}><WakaTimeTab /></DrillIn>
+  }
+
+  // Resolved once per render, and bound to a capitalized local so JSX treats it
+  // as a component rather than an intrinsic element.
+  const overviewPanel = getOverviewPanel()
+  const OverviewPanelComp = overviewPanel?.component
+
+  return (
+    <>
+      {/* Health hero. Status only — Overview edits no config, so it hosts no
+          apply/restart action. Restarting sessions to pick up config changes
+          lives with the surfaces that edit it (Capabilities header). */}
+      <HealthHero connected={connected} status={status} />
+
+      {/* Stat tiles */}
+      <div className="grid gap-3.5 grid-cols-[repeat(auto-fit,minmax(150px,1fr))] mb-6">
+        {([
+          { id: 'uptime', accent: true },
+          { id: 'cronJobs', value: status?.cron_jobs },
+        ] as { id: StatId; value?: number | null; accent?: boolean }[]).map((s, i) => (
+          // Keyed on the stable id, not the label: a language switch changes the
+          // label, which would remount every tile and replay the stagger animation.
+          s.id === 'uptime'
+            ? <UptimeStatCard key={s.id} label={i18nT(STAT_LABEL_KEY[s.id])} accent={s.accent} delay={i * 60} />
+            : <StatCard key={s.id} label={i18nT(STAT_LABEL_KEY[s.id])} value={s.value == null ? s.value : fmtNumber(s.value)} accent={s.accent} delay={i * 60} />
+        ))}
+        <TunnelStatus delay={2 * 60} />
+        {/* Extension slot: downstream-registered status cards (e.g. an edition
+            credential-TTL card). Empty in the stock build. Each is isolated in
+            its own ErrorBoundary so a throwing card disables only itself. */}
+        {getOverviewStatCards().map((c, i) => {
+          const CardComp = c.component
+          return (
+            <ErrorBoundary key={c.id} scope={`overview-stat-card:${c.id}`} fallback={null}>
+              <CardComp delay={(3 + i) * 60} />
+            </ErrorBoundary>
+          )
+        })}
+      </div>
+
+      {/* Mobile access. Above the summary cards and full width, because it is a
+          guided sequence rather than a metric: it owns the one next action, and
+          in its terminal state it renders a QR the operator scans off the screen.
+          Isolated so a throwing card cannot take the Overview down with it.
+
+          Suppressible downstream: a distribution that disables tailnet outright
+          can remove this surface via `suppressOverviewBuiltin('tailnet-mobile')`
+          rather than patching this file on every sync. Gated OUTSIDE the
+          ErrorBoundary and the spacing wrapper so a suppressed build renders no
+          element at all — leaving the `mb-6` div behind would keep a 24px gap
+          where the card used to be. The core suppresses nothing. */}
+      {!isOverviewBuiltinSuppressed('tailnet-mobile') && (
+        <ErrorBoundary scope="overview-tailnet-mobile" fallback={null}>
+          <div className="mb-6">
+            <TailnetMobileCard />
+          </div>
+        </ErrorBoundary>
+      )}
+
+      {/* Deep-surface summary card. The WakaTime report has no card here: its
+          `?view=wakatime` drill-in is reached from Settings > Secrets. */}
+      <UsageSummaryCard onOpen={() => setView('usage')} />
+
+      {/* Extension slot: the single downstream-owned panel for the region below
+          the summary cards. One surface, one owner — a second registration
+          fails loud at the seam rather than negotiating layout here. Absent in
+          the stock build, and isolated so a throwing panel takes only itself
+          down, not the whole Overview. */}
+      {overviewPanel && OverviewPanelComp ? (
+        <ErrorBoundary scope={`overview-panel:${overviewPanel.id}`} fallback={null}>
+          <div className="mt-6">
+            <OverviewPanelComp />
+          </div>
+        </ErrorBoundary>
+      ) : null}
+    </>
+  )
+}

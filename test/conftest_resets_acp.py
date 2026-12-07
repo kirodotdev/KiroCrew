@@ -1,0 +1,390 @@
+"""Per-test resets and pins of process-global ``kiro_crew.acp`` state.
+
+Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
+each fixture as the suite conftest's own; see the import block there. Plain module,
+never collected.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import weakref
+
+from conftest_guards import per_test_guard
+
+#: The modules that hold the native skill projections and run their ends.
+_NATIVE_PROJECTION = "kiro_crew.acp.skill_projection_parts.native_projection"
+_ALIAS_RECLAIM = "kiro_crew.acp.skill_projection_parts.alias_reclaim"
+#: The name of the threads a projection end prunes on.
+_PRUNE_THREAD = "kirocrew-skill-view-prune"
+
+
+@per_test_guard
+def _reset_kas_agent_config_error_reports():
+    """No agent config error reported yet: ``kas_agent_config_error.report`` warns
+    once per report and once at its cap, so leftover state silences the next WARNING."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.kas_agent_config_error")
+        if module is not None:
+            module._reported.clear()
+            module._cap_warned = False
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _isolate_kas_model_catalog_recording():
+    """Start each test with no recorded KAS catalog and no recorded hidden models.
+
+    ``agent_sdk.kas_model_catalog`` keeps the last ``model`` select and the
+    account's hidden-model row as module values stamped with a vault identity;
+    the bundle-route picker serves whatever they hold. Left set, a test that
+    recorded them would mark rows ``hidden_by_account`` in whichever bundle-route
+    test runs next on the worker. Only a module already imported can hold them.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.agent_sdk.kas_model_catalog")
+        if module is not None:
+            module._recorded = None
+            module._recorded_identity = ""
+            module._recorded_hidden = None
+            module._recorded_hidden_identity = ""
+            module._hidden_models_changed = None
+            module._recorded_hidden_seq = 0
+            module._hidden_models_seq = 0
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_kas_secret_storage_unknown_kind_warnings():
+    """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
+    per kind per process, so leftover state silences the next test's WARNING."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.kas_secret_storage")
+        if module is not None:
+            module._WARNED_UNKNOWN_KINDS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_kas_skill_facts():
+    """No skill file's facts kept yet: ``kas_skill_scope._skill_facts`` keeps them
+    across session starts by path, so a test's files must not answer a later test's."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.kas_skill_scope")
+        if module is not None:
+            module._SKILL_FACTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+_ACP = "kiro_crew.acp."
+
+#: Module -> the dicts production code only fills in place (other modules import them by name,
+#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+_CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
+    _ACP + "launch": ("_self_served_bin_caches",),
+    _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
+    _ACP + "skill_projection_parts.view_ownership": ("_PROVED_CURRENT",),
+    _ACP + "skill_projection_parts.view_sources": ("_VIEW_SOURCES",),
+}
+
+#: Module -> the single values production code rebinds to what it just resolved or noted.
+_CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.antigravity": ("_cache",),
+    _ACP + "harness.kas": ("_DRIFT_WARNED_VERSION",),
+    _ACP + "kas_extract_repair": ("_BLOCKED",),
+    _ACP + "runtime_process_tree": ("_CHILDREN_INTERFACE", "_ps_table_cache"),
+}
+
+
+@per_test_guard
+def _forget_acp_plain_caches():
+    """Start and end each test with these ACP memos empty.
+
+    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
+    proof of a published view or a name map, keyed by a backend, a directory or a view name
+    that tests reuse under a fresh home, so a value one test filled would be answered to the
+    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    stand-down latch (the module's own ``_reset_for_tests`` stops and clears them together),
+    the resolution generation that fences resolutions still in flight, and the futures a
+    running close awaits.
+    Cleared without each module's lock, since a test may hold a replacement lock that refuses
+    entry when this guard tears down. Read from ``sys.modules`` so a test that never imports a
+    module pays nothing.
+    """
+
+    def clear():
+        for name, attrs in _CLEARED_IN_PLACE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                cache = getattr(module, attr)
+                # A test may stand a non-mapping in (a fail-safe case); only a dict is emptied.
+                if isinstance(cache, dict):
+                    cache.clear()
+        for name, attrs in _CLEARED_TO_NONE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                setattr(module, attr, None)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _isolate_kas_approve_for_me():
+    """Drop the approve-for-me owner check and engine answer a test left behind.
+
+    A gateway boot registers an owner check bound to its own ``DashboardState``
+    and may cache the engine's answer; both are process state. Only a module
+    already imported can hold them, so a run that never imports it pays nothing.
+    """
+    module = sys.modules.get("kiro_crew.acp.kas_approve_for_me")
+    if module is not None:
+        module.reset_owner_check()
+    yield
+    module = sys.modules.get("kiro_crew.acp.kas_approve_for_me")
+    if module is not None:
+        module.reset_owner_check()
+
+
+@per_test_guard
+def _reset_kas_parent_notes():
+    """Start each test with no noted sub-agent run parents.
+
+    Every manager run notes the session that started it, keyed by run key. Tests
+    reuse run keys, so a parent one test noted would join the next test's run and
+    hold it to an unrelated agent's denies. The directory noted for a parent goes
+    with it: it would anchor the next test's limits in a folder of this one.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.kas_parent_limits")
+        if module is not None:
+            module._NOTED.clear()
+            module._NOTED_DIRS.clear()
+            module._INCOMPLETE.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _kas_projection_relays_no_runner_auth_env(_floor_monkeypatch):
+    """Project KAS agents without the runner's own ssh-agent socket or Kerberos cache.
+
+    The projection hands every stdio server the gateway's ``SSH_AUTH_SOCK`` and
+    ``KRB5CCNAME`` through Crew's launcher (``kas_env_launch.inherited_auth_env``).
+    Read from the host, that would route a projected server through the launcher
+    on any runner with an ssh-agent or a ``/tmp/krb5cc_<uid>`` file, and leave it
+    bare everywhere else. The tests of the relay put the real one back with
+    ``monkeypatch``.
+    """
+    from kiro_crew.acp import kas_env_launch
+
+    _floor_monkeypatch.setattr(kas_env_launch, "inherited_auth_env", lambda _forward: {})
+
+
+@per_test_guard
+def _end_skill_projections_a_test_left():
+    """End every native skill projection the test prepared and left running.
+
+    A test that starts a spawn on its own (``AcpClient._spawn``, ``AcpRuntime.spawn``, a
+    stand-in client whose ``shutdown`` is a mock) skips the cleanup that ends the
+    projection the spawn prepared. Left to its lease finalizer, that projection ends
+    whenever a later collection frees it, on the reaper or a prune thread, during some
+    later test, and the prune's sensitive-path check reads that test's ``config.json``.
+    Ended here, the work finishes inside the test that started it, while its data home
+    is still pinned. A projection registered before the test, such as a wider-scoped
+    fixture's, is left alone. Only a module already imported can hold one. This
+    teardown runs after the test's ``tmp_path`` is torn down, so a test whose
+    projection lives under ``tmp_path`` ends it before then, as the projection suites
+    do through ``native_skill_projection_helpers``.
+
+    The teardown fails the test when a projection it prepared is still running after
+    the ends: something the test left going prepared it while they ran. It runs while
+    the test's own patches still hold, so the wait helpers are bound before the
+    ``yield``: an import here would build a second copy of a module the test evicted.
+    """
+    from kiro_crew.testing.wait import default_timeout, wait_until
+
+    before = _skill_projections_now()
+    queue_at_setup = _collected_ends_queue()
+    yield
+    _end_skill_projections_since(before, queue_at_setup, default_timeout, wait_until)
+
+
+def _collected_ends_queue():
+    """The queue the reaper drains, read before the test can swap in one of its own."""
+    reclaim = sys.modules.get(_ALIAS_RECLAIM)
+    return None if reclaim is None else reclaim._COLLECTED_ENDS
+
+
+def _skill_projections_now() -> dict[int, weakref.ref]:
+    """The projections registered right now, by identity, held only weakly."""
+    module = sys.modules.get(_NATIVE_PROJECTION)
+    if module is None:
+        return {}
+    with module._ACTIVE_PROJECTIONS_LOCK:
+        return {key: weakref.ref(each) for key, each in module._ACTIVE_PROJECTIONS.items()}
+
+
+def _registered_since(module, before: dict[int, weakref.ref]) -> list:
+    """The projections registered now that were not registered in *before*."""
+    with module._ACTIVE_PROJECTIONS_LOCK:
+        live = list(module._ACTIVE_PROJECTIONS.items())
+    return [each for key, each in live if key not in before or before[key]() is not each]
+
+
+def _end_skill_projections_since(
+    before: dict[int, weakref.ref], queue_at_setup, default_timeout, wait_until
+) -> None:
+    """Release every projection registered since *before*, then wait for each end under way."""
+    module = sys.modules.get(_NATIVE_PROJECTION)
+    if module is None:
+        return
+    for each in _registered_since(module, before):
+        # Off the event loop, so the end runs here, not on a thread of its own. Its
+        # prune can still fall to a pass already running for the same home, which
+        # the wait below covers.
+        each.release()
+    _wait_for_projection_ends(queue_at_setup, default_timeout, wait_until)
+    left = _registered_since(module, before)
+    if left:
+        raise AssertionError(
+            f"{len(left)} native skill projection(s) were prepared while this test's "
+            "teardown ended the ones it left; work the test started is still preparing them"
+        )
+
+
+def _wait_for_projection_ends(queue_at_setup, default_timeout, wait_until) -> None:
+    """Wait for the ends a finalizer queued for the reaper, then for the prunes they owe.
+
+    The reaper runs queued ends in order, so a marker queued behind them is reached only
+    once they are done. A test that swapped in a queue of its own still has it in place
+    here, since its monkeypatch is undone after this teardown, and the reaper still waits
+    on the queue it read before. A marker on the test's queue would never be reached, and
+    one on the earlier queue would wake the reaper into the test's queue for the rest of
+    the run, so the reaper is waited for only on the queue the test started with, or on
+    the one the module holds when the test was the first to import it.
+
+    An end on the event loop prunes on a thread of its own, and an end that arrives while
+    another end's prune runs leaves its pass to a follow-up thread that prune starts, so
+    the wait lasts until no prune thread is alive and no end prune is running or asked for.
+    It starts only when one is: a test that fakes a running loop or the wait helpers'
+    clock still has the fake in place here, and ``wait_until`` refuses to block under a
+    running loop.
+    """
+    reclaim = sys.modules.get(_ALIAS_RECLAIM)
+    if reclaim is None:
+        return
+    queue = reclaim._COLLECTED_ENDS
+    reaper = reclaim._REAPER
+    unswapped = queue_at_setup is None or queue_at_setup is queue
+    if unswapped and reaper is not None and reaper.is_alive():
+        reached = threading.Event()
+        queue.put(reached.set)
+        if not reached.wait(default_timeout()):
+            raise AssertionError("the skill projection reaper did not reach this test's ends")
+
+    def prunes_left() -> list[str]:
+        with reclaim._END_PRUNE_GUARD:
+            owed = [*reclaim._END_PRUNE_RUNNING, *reclaim._END_PRUNE_REQUESTED]
+        alive = [t.name for t in threading.enumerate() if t.name == _PRUNE_THREAD and t.is_alive()]
+        return [*map(repr, owed), *alive]
+
+    if not prunes_left():
+        return
+    wait_until(
+        lambda: not prunes_left(),
+        describe=lambda: f"skill projection prunes still running after the test: {prunes_left()}",
+    )
+
+
+@per_test_guard
+def _reset_user_rate_limit_pause():
+    """No per-user rate-limit frame recorded yet: ``user_rate_limit_errors`` keeps the
+    last one's time, and a test that raised one would pause the background titles,
+    tips and suggestions of the tests after it on the worker."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.user_rate_limit_errors")
+        if module is not None:
+            module._last_user_rate_limit_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_seed_provenance():
+    """No claude settings seed recorded, owned or shared yet: ``seed_provenance`` keeps
+    ``_RECORDS``, ``_LIVE`` and ``_SHARERS`` for the process, so a seed one test's session
+    left behind would make a later test's seed on the worker read as not Crew's, and the
+    later test would pass or fail by which worker ran it. Cleared without ``_LOCK``, as
+    the module's own ``release_local`` and ``unshare_local`` do: a test may still hold a
+    replacement lock that refuses entry when this guard tears down."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.seed_provenance")
+        if module is not None:
+            module._RECORDS.clear()
+            module._LIVE.clear()
+            module._SHARERS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_live_requested_auto_clients():
+    """No requested-auto client watched yet: ``client_claude_mode`` keeps them in a weak
+    registry that a trust-denying ceiling reads, so a client one test left uncollected
+    must not be stopped or recorded by a later test's policy install."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.client_claude_mode")
+        if module is not None:
+            module._live_requested_auto_clients.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

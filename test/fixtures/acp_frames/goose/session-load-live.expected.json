@@ -1,0 +1,106 @@
+[
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "current_mode_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "current_mode_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "current_mode_update"
+  },
+  {
+    "config_options": [
+      {
+        "currentValue": "openai",
+        "id": "provider",
+        "name": "Provider",
+        "options": [
+          {
+            "name": "OpenAI",
+            "value": "openai"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "smart_approve",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Automatically approve tool calls",
+            "name": "auto",
+            "value": "auto"
+          },
+          {
+            "description": "Ask before every tool call",
+            "name": "approve",
+            "value": "approve"
+          },
+          {
+            "description": "Ask only for sensitive tool calls",
+            "name": "smart_approve",
+            "value": "smart_approve"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model",
+        "currentValue": "stub-model",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "stub-model",
+            "value": "stub-model"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "off",
+        "description": "Controls reasoning effort for models that support extended thinking.",
+        "id": "thinking_effort",
+        "name": "Thinking effort",
+        "options": [
+          {
+            "name": "off",
+            "value": "off"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 6,
+    "modes": {
+      "advertised": true,
+      "current": "smart_approve",
+      "ids": [
+        "auto",
+        "approve",
+        "smart_approve"
+      ]
+    }
+  },
+  {
+    "error": {
+      "code": -32601,
+      "message": "Method not found"
+    },
+    "frame": "response",
+    "id": 7
+  }
+]

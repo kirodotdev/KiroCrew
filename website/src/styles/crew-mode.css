@@ -1,0 +1,204 @@
+/* ── Conductor mode surfaces (code name: Crew Mode) ──
+   One solid accent from the theme, `--conductor-mode-accent`, colours every
+   Conductor mode bolt. It is the theme's `--aim` pulled toward the strongest
+   text colour, so it holds contrast on idle, hover and selected rows in light
+   and dark. The welcome title and the pressed setup chip keep the approved
+   purple-to-blue text gradient. */
+
+:root {
+  --conductor-mode-accent: color-mix(in srgb, var(--aim) 72%, var(--text-strong, var(--text)));
+}
+
+/* The ghost badge: a solid accent disc. */
+.crew-grad {
+  background-color: var(--aim);
+  color: var(--aim-fg);
+}
+
+/* The remaining Conductor mode words keep the approved purple-to-blue
+   gradient. Both stops hold WCAG AA contrast in shipped light and dark themes. */
+.conductor-mode-title-text,
+html:root .liquid-glass.crew-chip[aria-pressed="true"] .crew-chip-text {
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--aim) 85%, var(--text-strong, var(--text))),
+    color-mix(in srgb, var(--info) 60%, var(--text-strong, var(--text)))
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Forced colours drop background images: fall back to the solid text colour. */
+@media (forced-colors: active) {
+  .conductor-mode-title-text,
+  html:root .liquid-glass.crew-chip[aria-pressed="true"] .crew-chip-text {
+    background-image: none;
+    color: CanvasText;
+  }
+}
+
+.conductor-mode-accent {
+  color: var(--conductor-mode-accent);
+}
+
+/* The current worker in a list: a flat accent tint with an accent border. */
+.crew-card {
+  background-color: color-mix(in srgb, var(--aim) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--aim) 45%, var(--border));
+  border-radius: var(--radius-lg, 12px);
+}
+
+/* The composer's conductor mode chip. Off and on must differ in the edge and the
+   fill, not only in the label, so a glance tells them apart.
+   Off: an untinted glass chip with the app's plain 1px edge and a grey bolt
+   and label, like any other composer chip.
+   Pressed (`aria-pressed="true"`): an accent tint, a 2px solid accent edge
+   (the edge plus an inset ring), a filled bolt and the gradient label.
+   Panes are solid by default (liquid-glass.css forces fill and outline with
+   `!important`), so the fill and edge here are too. That outline is the chip's
+   only edge: the host's own border is transparent, and `--crew-chip-edge`
+   colours the outline, so one line is drawn. With translucent panels there is
+   no outline and the glass draws the edge; the fill stops at the padding box so
+   it cannot show through the transparent border as a second ring. The keyboard
+   ring is left alone. */
+html:root .liquid-glass.crew-chip {
+  --crew-chip-mix: 0%;
+  --crew-chip-edge: var(--border);
+  background: color-mix(in srgb, var(--aim) var(--crew-chip-mix), var(--bg-elevated)) !important;
+  background-clip: padding-box !important;
+}
+
+html:root .liquid-glass.crew-chip:not(:focus-visible) {
+  outline-color: var(--crew-chip-edge) !important;
+}
+
+html:root .liquid-glass.crew-chip[aria-pressed="true"] {
+  --glass-band: color-mix(in srgb, var(--aim) 30%, var(--glass-band-plain));
+  --glass-edge: color-mix(in srgb, var(--aim) 55%, transparent);
+  --crew-chip-mix: 12%;
+  --crew-chip-edge: var(--aim);
+  box-shadow: inset 0 0 0 1px var(--aim);
+}
+
+html:root .liquid-glass.crew-chip[aria-disabled="true"] {
+  --crew-chip-mix: 4%;
+  --glass-edge: var(--border);
+  --crew-chip-edge: var(--border);
+  box-shadow: none;
+}
+
+/* Hover on the off chip hints at the accent but stays lighter than pressed:
+   a faint tint and a half-accent edge, never the solid edge. */
+html:root .liquid-glass.crew-chip:not(:disabled):not([aria-disabled="true"]):hover {
+  --crew-chip-mix: 6%;
+  --crew-chip-edge: color-mix(in srgb, var(--aim) 50%, var(--border));
+}
+
+html:root .liquid-glass.crew-chip:not(:disabled):not([aria-disabled="true"]):active {
+  --crew-chip-mix: 20%;
+}
+
+/* Pressed stays light on hover and press too, so its gradient label keeps
+   its contrast (see the "Conductor mode" words above). */
+html:root .liquid-glass.crew-chip[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):hover,
+html:root .liquid-glass.crew-chip[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):active {
+  --crew-chip-mix: 16%;
+  --crew-chip-edge: var(--aim);
+}
+
+/* Status text on a card or row: the state's hue mixed toward the theme's
+   strongest text colour, so 12px labels stay at or above 4.5:1. */
+.crew-tone-warn {
+  color: color-mix(in srgb, var(--warn) 45%, var(--text-strong, var(--text)));
+}
+
+.crew-tone-ok {
+  color: color-mix(in srgb, var(--ok) 45%, var(--text-strong, var(--text)));
+}
+
+.crew-tone-aim {
+  color: var(--conductor-mode-accent);
+}
+
+.crew-tone-muted {
+  color: color-mix(in srgb, var(--muted) 50%, var(--text-strong, var(--text)));
+}
+
+/* "Paused" (Pause all): the theme's blue, mixed like the other tones. */
+.crew-tone-paused {
+  color: color-mix(in srgb, var(--info) 45%, var(--text-strong, var(--text)));
+}
+
+/* The Board's control row while the crew is paused: a blue edge and tint. */
+.crew-paused-row {
+  border-color: color-mix(in srgb, var(--info) 55%, var(--border));
+  background-color: color-mix(in srgb, var(--info) 8%, transparent);
+}
+
+/* The session list's conductor mode root row while the chat pane shows one of its
+   crew members. They are not listed, so the root stays marked as the member's
+   parent: a light tint and an accent edge, weaker than the active row's fill.
+   No glow, no shadow. */
+.session-row.session-crew-parent {
+  background-color: color-mix(in srgb, var(--aim) 10%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--aim) 45%, var(--border));
+  outline-offset: -1px;
+}
+
+/* Progress bars (conductor mode panel and V3 row): a flat track and fill. */
+.conductor-mode-track {
+  background-color: color-mix(in srgb, var(--text) 12%, transparent);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.conductor-mode-fill {
+  background-color: var(--aim);
+  height: 100%;
+  border-radius: 999px;
+}
+
+.conductor-mode-fill-running {
+  background-color: color-mix(in srgb, var(--aim) 40%, transparent);
+  height: 100%;
+}
+
+/* The conductor mode turn-on effect (components/crew/ConductorModeEffect.tsx): a
+   transient, pointer-events-none overlay. The band of light that sweeps the
+   chat, the flash at the switch, the Board tab's one glow, and the
+   reduced-motion tint. */
+.conductor-mode-fx-band {
+  background-image: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--aim) 32%, transparent),
+    color-mix(in srgb, var(--info) 28%, transparent),
+    transparent
+  );
+}
+
+.conductor-mode-fx-flash {
+  background-image: radial-gradient(
+    circle,
+    var(--aim) 0%,
+    color-mix(in srgb, var(--aim) 70%, transparent) 20%,
+    color-mix(in srgb, var(--info) 45%, transparent) 42%,
+    transparent 70%
+  );
+}
+
+/* The flash's bolt: the solid accent with a light halo, so it reads on any chat. */
+.conductor-mode-fx-bolt {
+  color: var(--aim);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--aim) 80%, transparent))
+    drop-shadow(0 0 2px var(--bg));
+}
+
+.conductor-mode-fx-glow {
+  box-shadow: 0 0 0 2px var(--aim), 0 0 14px 2px color-mix(in srgb, var(--info) 70%, transparent);
+}
+
+.conductor-mode-fx-fade {
+  background-color: color-mix(in srgb, var(--aim) 10%, transparent);
+}

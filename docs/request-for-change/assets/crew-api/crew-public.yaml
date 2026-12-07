@@ -1,0 +1,4133 @@
+openapi: 3.1.0
+info:
+  title: Crew API · Public
+  version: 1.0.0-draft
+  description: |
+    Public tier of the Crew API: third-party apps call it with a delegated credential. 49 operations:
+    18 in phase 1a, 14 in phase 1b, 14 in phase 2 and 3 in phase 3.
+    Design and rationale: docs/request-for-change/rfc-crew-api.md.
+
+    - Versioning: the major version is in the path (/v1). The minor version is the Crew-API-Version
+      request header and is only a declaration. Inside /v1 the server only adds and never refuses a
+      request because the minor version is old; without the header it answers with 1.0 behaviour.
+    - Errors: one error body, Error in components.yaml. Every refusal under /v1/ uses it, including
+      refusals from middleware.
+    - Permissions: a delegated credential holds only the scopes listed under security; when security
+      lists several groups, holding any one of them is enough. A list in x-crew-scope means the same.
+      Calling an Owner operation under /v1/crew/owner/ always returns 403 owner_only.
+      firstPartySession (the user) may call every Public operation and holds every scope.
+    - Ownership: a delegated credential sees and changes only the conversations, artifacts, files,
+      schedules and workflow runs tagged with its own grant. Anything else is 404, so the app cannot
+      learn that it exists. Two scopes read something of the user's that no grant created: bots:read
+      reads the Bots the user ticked, and chats:list lists the user's chats as metadata.
+    - Quota: every response to a delegated-credential request, success or failure, carries
+      X-Crew-Quota-*. Operations that spend credits share one grant quota and are watched by the
+      gateway's monitor. The embed-only /v1/crew/approvals/{id}/decision carries no quota headers.
+    - Idempotency: every POST accepts Idempotency-Key, for 24 hours within one grant.
+    - Vocabulary: approval answers are allow and deny; approval states are pending, allowed,
+      denied and expired.
+    - Webhooks: the address comes only from the manifest. The webhooks section below gives the
+      callback body and signature headers.
+    - Extensions: x-crew-tier, x-crew-scope, x-crew-entitlement, x-crew-phase (1a / 1b / 2 / 3),
+      x-crew-status (available: the gateway serves the operation; an operation without it is
+      planned), x-crew-available-to (on an available operation: the callers the gateway serves
+      it to, owner alone or owner and app; both are used in crew-owner.yaml too),
+      x-crew-not-served-yet (on an available operation: the request-body fields, by path, the
+      request-headers and the response-headers described here that the gateway does not serve
+      yet), x-crew-stability (preview: a phase 1b operation whose shape may still change, with notice for
+      the preview deprecation period before it does), x-crew-reuses (existing code that can be built
+      on, at commit 8da9c340eb), x-crew-coverage (done/partial), x-crew-depends-on (open questions
+      in the RFC).
+    - Streaming: for text/event-stream, x-crew-sse-data gives the shape of each data line and
+      x-crew-sse-events lists the event types (OpenAPI 3.1 has no item schema for SSE).
+    - Gateway routes outside these 49 (control plane, embed page, site connection, approval page,
+      local authorization) are listed in the RFC.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+- url: https://{crew_endpoint}
+  description: The user's crew gateway
+  variables:
+    crew_endpoint:
+      default: crew.example.invalid
+      description: The address the app was given for this crew. Placeholder.
+- url: http://127.0.0.1:{port}
+  description: Local
+  variables:
+    port:
+      default: '5476'
+tags:
+- name: approvals
+  description: Approvals
+- name: artifacts
+  description: Artifacts
+- name: conversations
+  description: Conversations
+- name: crew
+  description: Crew extensions
+- name: events
+  description: Event stream
+- name: knowledge
+  description: Knowledge base
+- name: bots
+  description: Bot
+- name: chats
+  description: The user's chats
+- name: memory
+  description: Memory
+- name: models
+  description: Models
+- name: notifications
+  description: Notifications
+- name: responses
+  description: Responses compatible
+- name: schedules
+  description: Schedules
+- name: webhooks
+  description: Webhooks
+- name: workflows
+  description: Workflows
+- name: files
+  description: Files
+paths:
+  /v1/responses:
+    post:
+      operationId: post_v1_responses
+      summary: Run a turn
+      tags:
+      - responses
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Response
+              example:
+                id: resp_01JBX9
+                object: response
+                created_at: 1761822000
+                status: completed
+                model: agent_writer
+                conversation:
+                  id: conv_01JBX8
+                output:
+                - type: message
+                  id: msg_01
+                  role: assistant
+                  status: completed
+                  content:
+                  - type: output_text
+                    text: Done.
+                    annotations: []
+                usage: null
+                metadata: {}
+                crew:
+                  ignored_parameters:
+                  - temperature
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE. Each data: line is one ResponseStreamEvent JSON object.'
+              x-crew-sse-data:
+                $ref: ./components.yaml#/components/schemas/ResponseStreamEvent
+              x-crew-sse-events:
+              - response.created
+              - response.queued
+              - response.in_progress
+              - response.completed
+              - response.failed
+              - response.incomplete
+              - response.output_item.added
+              - response.output_item.done
+              - response.content_part.added
+              - response.content_part.done
+              - response.output_text.delta
+              - response.output_text.done
+              - response.function_call_arguments.delta
+              - response.function_call_arguments.done
+              - response.mcp_call.in_progress
+              - response.mcp_call.completed
+              - response.mcp_call.failed
+              - error
+              - crew.notice
+              example: |
+                event: response.created
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_01JBX9","object":"response","status":"in_progress"}}
+
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Done"}
+
+                event: response.completed
+                data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_01JBX9","object":"response","status":"completed"}}
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-body:
+        - background
+        - input[].content[].type=input_file
+        - input[].content[].type=input_image
+        - input[].type=function_call_output
+        - input[].type=mcp_approval_response
+        - reasoning.summary
+        - text.format.type=json_schema
+        - tool_choice=none
+        - tools
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_runner.py:765 (_run_chat)
+      - src/kiro_crew/dashboard/openai_compat.py:757 (how _stream_response reads the queue)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'stream=true returns text/event-stream; background=true returns queued at once. Delegated credential:
+        model must be the template id of the app''s capability bundle, <client_id>/<bundle.agent.id>, or a Bot the
+        grant allows, and conversation must be one opened under this grant. Spends credits against the grant quota;
+        a retry with the same Idempotency-Key is not charged again. Phase 1 accepts text only; `input_image`, `input_file`,
+        `text.format: json_schema` and `reasoning.summary` are phase 2 and open per agent as capabilities reports;
+        when the agent does not support one, 422 capability_unavailable. When json_schema validation fails the whole
+        turn is failed with error.code structured_output_invalid. In the preview, a turn that fair admission refuses
+        answers 200 with status failed and the capacity message. Amendments, 2026-11-26, accepted by a
+        maintainer on 2026-12-02: (1) A turn that continues a conversation is given the conversation''s earlier
+        turns as context ahead of its input: the turns that completed and are stored, with their texts as stored
+        (redacted), and without the `instructions` of an earlier turn. A turn that failed, was cancelled, was cut
+        short or was not stored is not given. (2) The earlier turns and the new input together must fit one
+        prompt, 100 KiB (UTF-8), the limit one request''s input already has; past it the turn is 413 payload_too_large
+        and the conversation cannot be continued. (3) The stored response of a turn that ran in a conversation is
+        kept as long as that conversation is: 30 days after the conversation''s latest turn ended, not 30 days after
+        the turn itself. So a conversation in use keeps every turn it gives. What it gives a later turn is bounded by the
+        100 KiB of (2). What it keeps is not: each stored turn stays within the limits a stored response already
+        has (1 MiB of request, 1 MiB of reply), and a turn that did not complete is stored with the conversation
+        although it is not given.
+        (4) `previous_response_id` continues the conversation that response ran in, at its end; it does not branch
+        from that response. A response stored before conversations were served ran in none, and naming it is
+        400 invalid_request. (5) The turns of one conversation may name different models; each turn''s `model`
+        is judged on its own. (6) In a conversation, a request whose input texts and ignored field names together
+        are larger than 1 MiB is 413 payload_too_large and is not run: it could not be stored, so no later turn
+        could be given it. A request that large which names no conversation is run as before and starts none:
+        its Response carries no `conversation`.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateResponseRequest
+            example:
+              model: agent_writer
+              conversation: conv_01JBX8
+              input: Make the second paragraph shorter
+              stream: true
+      x-crew-phase-parts:
+        input_image: '2'
+        input_file: '2'
+        text.format.json_schema: '2'
+        reasoning.summary: '2'
+  /v1/responses/{response_id}:
+    get:
+      operationId: get_v1_responses_response_id
+      summary: Read a turn; can resume its stream
+      tags:
+      - responses
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: response_id
+        in: path
+        required: true
+        description: resp_ id
+        schema:
+          type: string
+      - name: stream
+        in: query
+        required: false
+        description: true resumes the stream as SSE.
+        schema:
+          type: boolean
+      - name: starting_after
+        in: query
+        required: false
+        description: Resume after the Nth stream event (sequence_number).
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Response
+              example:
+                id: resp_01JBX9
+                object: response
+                created_at: 1761822000
+                status: completed
+                model: agent_writer
+                conversation:
+                  id: conv_01JBX8
+                output:
+                - type: message
+                  id: msg_01
+                  role: assistant
+                  status: completed
+                  content:
+                  - type: output_text
+                    text: Done.
+                    annotations: []
+                usage: null
+                metadata: {}
+                crew:
+                  ignored_parameters:
+                  - temperature
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE. Each data: line is one ResponseStreamEvent JSON object.'
+              x-crew-sse-data:
+                $ref: ./components.yaml#/components/schemas/ResponseStreamEvent
+              x-crew-sse-events:
+              - response.created
+              - response.queued
+              - response.in_progress
+              - response.completed
+              - response.failed
+              - response.incomplete
+              - response.output_item.added
+              - response.output_item.done
+              - response.content_part.added
+              - response.content_part.done
+              - response.output_text.delta
+              - response.output_text.done
+              - response.function_call_arguments.delta
+              - response.function_call_arguments.done
+              - response.mcp_call.in_progress
+              - response.mcp_call.completed
+              - response.mcp_call.failed
+              - error
+              - crew.notice
+              example: |
+                event: response.created
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_01JBX9","object":"response","status":"in_progress"}}
+
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_01","output_index":0,"content_index":0,"delta":"Done"}
+
+                event: response.completed
+                data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_01JBX9","object":"response","status":"completed"}}
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope:
+      - conversations:read
+      - responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Holding either conversations:read or responses:write is enough; with only responses:write, only
+        responses this grant created can be read. Stream events are stored with the response, so the stream can
+        be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved
+        approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
+        in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
+        retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on
+        2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of
+        each of its deltas is stored and the same events are made from it again when the stream is read. A turn
+        that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A
+        turn that is still running reads in_progress with no output, and with stream=true its two opening events
+        are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The
+        `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the
+        parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than
+        1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered
+        as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered
+        as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02:
+        (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
+        latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
+        the same rule.'
+  /v1/responses/{response_id}/cancel:
+    post:
+      operationId: post_v1_responses_response_id_cancel
+      summary: Cancel a running turn
+      tags:
+      - responses
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: response_id
+        in: path
+        required: true
+        description: resp_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Response
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/turn_stop.py:822 (api_chat_slot_stop)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'An already finished turn returns its current state without error. A cancelled turn has status=cancelled.
+        A tool approval the turn was waiting on reads expired with reason turn_cancelled and can no longer be answered.
+        Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The answer waits until the turn
+        has ended and is kept. The wait lasts at most the engine''s stop limit (`agent.soft_stop_budget_secs`, 10
+        seconds unless set) after the stop was sent. A turn that has not ended by then answers 200 with status
+        in_progress; the stop was sent, and the caller reads the turn again. (2) A turn that ended by itself while
+        the stop was on its way answers the state it reached, completed or failed. An approval the cancel had already
+        refused still reads expired with reason turn_cancelled; its tool did not run. The approval is refused before
+        the stop is sent, and its record is written to disk after that, no later than when the stop returns. A
+        gateway process that ends before that write reads the approval expired with reason gateway_restart after
+        the restart. A turn that runs in a conversation writes approval.decided for it, with state expired and
+        expired_reason turn_cancelled, ahead of its turn.completed. (3) A turn that is not kept
+        (see GET /v1/responses/{response_id}) cannot be named, running or not; cancelling it is 404 not_found.
+        (4) A turn answered as JSON gives its id only when it ends; the id of a running turn comes from the first
+        event of a streamed answer, or from turn.started on its conversation''s event stream. (5) Idempotency-Key
+        is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.'
+  /v1/responses/{response_id}/input_items:
+    get:
+      operationId: get_v1_responses_response_id_input_items
+      summary: Read this turn's input
+      tags:
+      - responses
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: response_id
+        in: path
+        required: true
+        description: resp_ id
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/InputItemList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (the slot window)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) `instructions` is not
+        an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
+        included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
+        is 400 invalid_request.'
+  /v1/files:
+    post:
+      operationId: post_v1_files
+      summary: Upload a file for input_image / input_file
+      tags:
+      - files
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateFileRequest
+      responses:
+        '201':
+          description: Stored
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/File
+              example:
+                id: file_01JBXA
+                object: file
+                bytes: 48213
+                created_at: 1761822000
+                expires_at: 1764414000
+                filename: mockup.png
+                mime_type: image/png
+                purpose: user_data
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/routes/taskrunner.py:70 (handlers.api_upload_file)
+      x-crew-coverage: done
+      description: 'The file is stored in the user''s crew and belongs to this grant: only this grant can reference
+        it in input_image / input_file, and a reference from another grant is 404. At most 20 MB. Only types the
+        agent''s input_modalities can use are accepted (images: png, jpeg, webp, gif; files: pdf, txt, md, csv,
+        json); anything else is 422 capability_unavailable. Spends no credits but counts against the rate limit.
+        When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream
+        events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
+        the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
+        deletes its responses and events.'
+  /v1/conversations:
+    post:
+      operationId: post_v1_conversations
+      summary: Create a conversation
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Conversation
+              example:
+                id: conv_01JBX8
+                object: conversation
+                created_at: 1761822000
+                metadata:
+                  doc_id: d42
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_create.py:212 (api_chat_slot_create)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'The conversation is tagged with the grant id. The external id is conv_, never the internal session
+        key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept
+        30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the
+        retention a stored response already has. Admitting a continuation checks that it has not expired,
+        then renews retention for the conversation and its listed turns before reading history; completion
+        renews retention again. This keeps them through a turn shorter than the 30-day retention period.
+        After retention expires, reading it or naming it in a turn is 404 not_found,
+        and so is reading a turn that ran in it: the stored responses of a conversation''s turns are kept exactly
+        as long as the conversation.
+        (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and
+        a dashboard chat has no conv_ id.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateConversationRequest
+    get:
+      operationId: get_v1_conversations
+      summary: List this grant's conversations
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ConversationList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:52 (api_chat_slots)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'OpenAI has no such endpoint; Crew adds it. A delegated credential lists only conversations opened
+        under its grant. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The list
+        holds every conversation of the caller that is still kept, the ones a turn started for itself included
+        (a POST /v1/responses that named no conversation). (2) The order is by `created_at`, then by id; `desc`,
+        the default, is newest first. A conversation keeps its place while turns run in it. (3) `after` is a
+        conversation id of the caller''s own list; any other value is 400 invalid_request, whether or not a
+        conversation of that id exists. A `limit` or `order` outside what the parameters allow is 400
+        invalid_request too; the 400 response is part of this amendment.'
+  /v1/conversations/{conversation_id}:
+    get:
+      operationId: get_v1_conversations_conversation_id
+      summary: Read a conversation
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conv_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Conversation
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (api_chat_slot_detail)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `crew.title` is
+        null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent
+        before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise;
+        needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq`
+        is absent. (2) A conversation whose retention is over, and an id that
+        names none, are the same 404 not_found.'
+    post:
+      operationId: post_v1_conversations_conversation_id
+      summary: Update conversation metadata
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: conversation_id
+        in: path
+        required: true
+        description: conv_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Conversation
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) `metadata` replaces
+        the conversation''s metadata whole: a pair the request does not send is removed, and `{}` removes them
+        all. (2) An update is not a turn: it does not renew the conversation''s retention, which still counts
+        from its latest turn. (3) A conversation can be updated while a turn runs in it.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/UpdateConversationRequest
+    delete:
+      operationId: delete_v1_conversations_conversation_id
+      summary: Delete a conversation opened under this grant
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conv_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+              example:
+                id: conv_01JBX8
+                object: conversation.deleted
+                deleted: true
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_lifecycle.py:1303 (api_chat_slot_delete)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'A delegated credential can delete only conversations opened under its grant; others get 404.
+        409 response_in_progress while a turn is running. Amendments, 2026-11-26, accepted by a
+        maintainer on 2026-12-02: (1) Deleting a conversation deletes the stored responses of the turns that ran
+        in it. Afterwards the conversation, each of those responses and their input items read 404 not_found,
+        and a turn that names the conversation or one of those responses is 404 not_found. (2) A turn asked
+        for in the conversation while the delete is in progress is 409 response_in_progress.'
+  /v1/conversations/{conversation_id}/items:
+    get:
+      operationId: get_v1_conversations_conversation_id_items
+      summary: Read history, paged
+      tags:
+      - conversations
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation_id
+        in: path
+        required: true
+        description: conv_ id
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ConversationItemList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:803 (the slot window)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) The history is
+        the conversation''s stored turns in the order they ran: for each turn its input items, then its reply.
+        `asc` is that order and `desc`, the default, is its reverse. The texts are the stored ones, which are
+        redacted. (2) A turn that failed, was cancelled or was cut short is listed too, and each of its items
+        has `status: incomplete`. (3) A turn still running is not listed until it ends. (4) Every item is a
+        `message`: tool call and approval items are not served yet. (5) `after` is an item id of this history;
+        any other value is 400 invalid_request, as is a `limit` or `order` outside what the parameters allow;
+        the 400 response is part of this amendment.'
+  /v1/models:
+    get:
+      operationId: get_v1_models
+      summary: List the agents and Bots the caller can use
+      tags:
+      - models
+      security:
+      - delegatedCredential: []
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ModelList
+              example:
+                object: list
+                data:
+                - id: agent_writer
+                  object: model
+                  owned_by: app_7Hk
+                  crew:
+                    kind: connector
+                    name: Writing assistant
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: any
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/agents.py:1388 (api_models)
+      - src/kiro_crew/dashboard/handlers/members_roster.py:331 (api_members)
+      x-crew-coverage: done
+      description: 'Lists only what the current credential can use: for a delegated credential, the template id
+        of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.
+        Served so far: the owner gets every Bot and agent template a turn can name; an app credential gets an
+        empty list, because no route lets an app run a Bot or an agent yet.'
+  /v1/crew/capabilities:
+    get:
+      operationId: get_v1_crew_capabilities
+      summary: Capability negotiation
+      tags:
+      - crew
+      security:
+      - delegatedCredential: []
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Capabilities
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: any
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: Call this first. The result is what the engine reports, filtered by the gateway for the current
+        API version and the caller's grant; a capability the gateway cannot confirm is not reported as available.
+        Using a feature reported as false returns 422 capability_unavailable.
+  /v1/crew/info:
+    get:
+      operationId: get_v1_crew_info
+      summary: Instance information
+      tags:
+      - crew
+      security:
+      - delegatedCredential: []
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/InstanceInfo
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: any
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers_system.py:228 (api_status)
+      x-crew-coverage: done
+      x-crew-stability: preview
+  /v1/crew/events:
+    get:
+      operationId: get_v1_crew_events
+      summary: In-instance event stream (conversation stream or instance stream)
+      tags:
+      - events
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - delegatedCredential:
+        - instance:read
+      - delegatedCredential:
+        - bots:wake
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: conversation
+        in: query
+        required: false
+        description: With it, a conversation stream; without it, the instance stream.
+        schema:
+          type: string
+          pattern: ^conv_
+      - name: bot
+        in: query
+        required: false
+        description: 'Instance stream only: receive bot.reply and bot.turn.completed for these Bots only; may be
+          repeated. Needs bots:wake; each one must be in the grant''s Bot range, else 404. Only turns this grant
+          woke are sent.'
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      - name: since
+        in: query
+        required: false
+        description: 'Cursor: the last seq the client processed. Without it, only new events are sent.'
+        schema:
+          type: integer
+          minimum: 0
+      - name: limit
+        in: query
+        required: false
+        description: Page size for paged JSON; 0 returns only latest_seq.
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 1000
+          default: 100
+      - name: wait
+        in: query
+        required: false
+        description: Long-poll seconds for paged JSON.
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 30
+      - name: Last-Event-ID
+        in: header
+        required: false
+        schema:
+          type: string
+        description: Sent by the browser on SSE reconnect; same as since.
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/EventPage
+            text/event-stream:
+              schema:
+                type: string
+                description: 'SSE. Each data: line is one Event JSON object.'
+              x-crew-sse-data:
+                $ref: ./components.yaml#/components/schemas/Event
+              x-crew-sse-events:
+              - conversation.created
+              - conversation.deleted
+              - conversation.updated
+              - turn.started
+              - message.created
+              - tool.called
+              - tool.completed
+              - plan.updated
+              - approval.requested
+              - approval.decided
+              - turn.completed
+              - grant.revoked
+              - notice
+              - bot.reply
+              - bot.turn.completed
+              example: |
+                id: 43
+                event: approval.requested
+                data: {"seq":43,"event_id":"evt_01JBX","type":"approval.requested","conversation":"conv_01JBX8","response":"resp_01JBX9","created_at":1761822000,"data":{"approval_id":"apr_9f3c","tool":"docs.publish","reason":"Publish the document","answerable_by_you":false}}
+
+                : keepalive
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '410':
+          $ref: ./components.yaml#/components/responses/ResyncRequired
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+      x-crew-tier: public
+      x-crew-scope:
+      - conversations:read
+      - instance:read
+      - bots:wake
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/crew_log/read.py:559 (read_page)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Filtered by the scopes held: conversations:read receives events of this grant''s conversations;
+        instance:read receives instance-level notices sent to this grant that belong to no conversation; bots:wake
+        receives the Bot events of the turns this grant woke. A credential receives each class it holds a scope
+        for; with none of them, 403 insufficient_scope. With Accept: text/event-stream the answer is SSE: each message''s
+        id: is the seq and event: is the type, and a comment line every 15 seconds keeps an idle connection alive.
+        Otherwise the answer is paged JSON. An event is stored before it is sent; a slow client is disconnected
+        instead of losing events. One user, one crew and one grant may hold at most 10 concurrent streams in total,
+        and refreshing the access token does not reset the count; the whole crew also has a ceiling, crew_api.max_event_streams
+        (configurable, default 100). Past either, 429 concurrency_limit. Retention: stored responses (with the stream
+        events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
+        the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
+        deletes its responses and events. When since is older than the oldest retained event, 410 resync_required
+        with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.
+        Served so far, to the machine owner: the conversation stream as paged JSON, with `since`, `limit` and
+        `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
+        approval.requested, approval.decided and turn.completed; and the instance stream, in both forms, with
+        the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
+        instance stream; the `bot` parameter is not read; the other event types are not sent; the event
+        retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
+        accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
+        `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
+        kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
+        conversation made before the gateway served this operation has no earlier events. (3) message.created is
+        sent when its turn ends, for each item of the turn
+        that the history then lists, because a running turn is not in the history. (4) approval.requested and
+        approval.decided are sent for a tool approval that a turn `POST /v1/responses` runs in the conversation
+        waits on, not for one a background run asks for. approval.requested carries `approval_id` and no `tool`
+        or `reason`: the gateway keeps neither on disk, and an event is stored before it is sent. It is sent
+        once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be
+        stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`,
+        `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while
+        it waited reads denied, a turn cancelled while it waited reads expired with timeout, turn_cancelled is
+        never sent, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
+        ending that cannot be stored is not announced and leaves the stream broken, as in (5). No
+        approval.decided is sent after its turn''s turn.completed, nor for an approval the
+        gateway''s stop cut, which also reads expired with reason gateway_restart after the restart.
+        (5) An event that cannot be stored never changes its turn. The
+        stream is then broken: every request that names `since` is 410 resync_required, with the newest `seq`
+        that is stored as `latest_seq`, until the stream can be read and written whole again. The gateway then
+        stores a gap in the stream, numbered one above its newest `seq`, and a `since` below a gap is 410
+        resync_required; no number is given to a gap from memory. A stream that cannot be read is 503
+        instance_unavailable. A stream file that cannot be believed is replaced by one gap above the highest
+        `seq` it names, wherever in the file. A gateway that stops while a turn of a conversation is running
+        leaves that stream broken for the gateway that starts next, because the end of the turn was not stored. When no
+        note that a stream is broken can be stored, it is held in memory and a gateway restart forgets it.
+        A stream that has reached its size limit drops its oldest events to store a new one, and a `since` that
+        would pass over a dropped event is 410 resync_required, with the oldest kept `seq` as `oldest_seq`; a
+        `since` of the newest dropped `seq` passes over no dropped event. (6) A `since` past the newest `seq` is
+        410 resync_required. (7) A `since`, `limit` or `wait` outside what the parameters
+        allow is 400 invalid_request; the 400 and 422 responses are part of this amendment. (8) At most 10
+        requests wait (`wait`) at once, the number this operation proposes for one user''s streams; one more is
+        429 concurrency_limit with `limit: event_streams`. Amendments, 2026-12-04, proposed: (1) The answer is SSE
+        when the `Accept` request header names `text/event-stream`, whatever else it names; there is no query
+        parameter for it. On SSE, `limit` and `wait` are checked as for paged JSON and not used. A browser''s
+        `EventSource` cannot send an `Authorization` header; a client that holds a bearer credential reads the
+        stream with `fetch`, which can, and sends `Last-Event-ID` itself on reconnect. (2) The
+        `Last-Event-ID` request header is read on SSE alone. When it is sent and not empty it is the cursor, in
+        place of `since`; an empty one counts as not sent. A value that is not a whole number of 0 or more is 400
+        invalid_request; a value that cannot be continued from is 410 resync_required, as for `since`. (3) An SSE
+        stream opens with one frame that holds only `id:`, the cursor it starts from: the one sent, or the newest
+        `seq` when none was sent. It sets the client''s last event id and is no event. (4) When an open SSE stream
+        can no longer be continued from the last `seq` it sent (the stream broke, or a full stream dropped events
+        not yet sent), it sends one `event: error` frame with no `id:`, whose `data:` is the error body of 410
+        resync_required with `oldest_seq` and `latest_seq`, and closes. A reconnect is then answered 410. In a
+        browser, `EventSource` also fires its own `error` event, with no `data`, on the same listener when a
+        connection drops or a reconnect is refused; a client tells this frame from it by `data` being present.
+        After the 410, `EventSource` stops reconnecting. (5) An
+        SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a
+        reconnect is then 404), when the client stops reading for 120 seconds (the gateway''s deadline for any
+        SSE write), and when the credential it was opened with is no longer valid (signed out, expired or
+        revoked). That credential is checked again no later than 15 seconds (the keepalive interval) after the
+        last check, except while one write is blocked on a client that reads slowly, which can last up to 120
+        seconds, or one read of the stream''s record is in progress; so such a stream ends at most 15 seconds after
+        the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A
+        request admitted without
+        a credential of its own (the owner''s implicit local session, and an admission that publishes none, such
+        as the tailnet direct listener and the Kiro relay) has nothing to check again, and its stream keeps the
+        behaviour that admission has on every other route: it ends when the client leaves or stops reading for 120
+        seconds, when the gateway stops, and when its conversation is deleted. (6) SSE streams and `wait`
+        requests are counted together: at most 10 at once, the number (8) applies to waits; one more is 429
+        concurrency_limit with `limit: event_streams` and `Retry-After: 1`, before any frame is sent. The instance
+        ceiling `crew_api.max_event_streams` is not built. (7) Each event is one `data:` line of JSON in which
+        every control character and every character outside ASCII is escaped, so no text an event carries can end
+        its line or start another frame; `id:` and `event:` hold only the `seq` and the event type. Instance stream
+        amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to
+        the machine owner alone. The owner''s instance stream is numbered from 1 on its own and holds every
+        instance event of this Kiro Crew, whichever grant or conversation it is about. A grant''s own instance
+        stream, numbered for that grant alone, is not served yet: an app credential is refused on this operation
+        as before. (2) The instance stream holds conversation.created when a conversation is made, by `POST
+        /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when
+        `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through
+        local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an
+        authorization code or a rotated-out refresh token is used again. A conversation removed because its
+        retention is over and a grant that expires send no event. grant.revoked follows the stored record: it
+        is sent when a call stores the grant as revoked, and not when the call stores nothing, because the
+        grant was already revoked or is past its expiry (the owner''s revoke of a grant past its expiry is
+        404, and a token the app presents for one drops the grant from the record). conversation.updated,
+        notice, bot.reply and bot.turn.completed are not sent.
+        (3) conversation.created and conversation.deleted carry the
+        conversation''s id as `conversation` and an empty `data`: no title, model or metadata; read the
+        conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no
+        reason and not the app''s name. `response` is null on every instance event. (4) An instance event is
+        stored after the change it reports is stored, and never for a change that was not stored. Revoking a
+        grant that is already revoked sends none, and a retried `POST /v1/conversations` answered from its
+        `Idempotency-Key` sends none. When the event cannot be stored the change stands and the instance
+        stream is broken, as (5) of the amendments of 2026-11-27 says for a conversation stream; a change that
+        fails after its record may already be stored breaks the stream too. A gateway that stops between a
+        change and its event, with or without its shutdown step, leaves the instance stream broken for the
+        gateway that starts next. The limit: when the stream''s open marker cannot be stored, a gateway that
+        stops between a change and its event forgets the event, and a loss that cannot be stored either is
+        held in memory at most, until the stream is next written whole or the gateway stops. A power loss can
+        also undo a conversation''s creation or deletion whose directory could not be synced, while its event
+        stays.
+        (5) The instance stream is kept with no time limit and holds
+        at most 8 MiB, the limit of a conversation stream; when full it drops its oldest events as a full
+        conversation stream does, and a `since` that would pass over a dropped event is 410 resync_required.
+        After a 410 on the instance stream, read `GET /v1/conversations` and `GET /v1/crew/owner/grants`, then
+        continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same
+        parameters, cursor rules and ending as a conversation stream, except that no conversation can be
+        deleted under it. Instance streams count toward the same 10 as conversation streams and `wait`
+        requests.'
+  /v1/crew/approvals:
+    get:
+      operationId: get_v1_crew_approvals
+      summary: List approvals (read only)
+      tags:
+      - approvals
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: state
+        in: query
+        required: false
+        description: Filter by status.
+        schema:
+          $ref: ./components.yaml#/components/schemas/ApprovalState
+      - name: conversation
+        in: query
+        required: false
+        description: Filter by conversation.
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ApprovalList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/state_parts/dashboard_state.py:762 (_pending_approvals)
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Read only: no route of this pair answers an approval. With no state, the pending ones are listed,
+        oldest first. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The list holds the
+        tool approvals that turns in a conversation of this API raised themselves. An approval raised anywhere
+        else on this Kiro Crew, a subagent''s included, is not in it; the owner reads those from GET
+        /v1/crew/owner/approvals. (2) An approval is listed only while its turn is running or has a kept
+        record, and only until the gateway process ends. The approval of a turn that is not kept, and every
+        approval from before a gateway restart, is not listed. Its record is not lost: GET
+        /v1/crew/owner/approvals/{approval_id} still reads it, and one that was pending at the restart reads
+        expired with reason gateway_restart there. (3) expires_at is not given. An approval nobody answers is
+        refused after the approval window, at most agent.tool_approval_timeout_secs (600 seconds unless set),
+        and then reads expired with reason timeout. (4) approval_url is not given: there is no approval page.
+        (5) decided_by holds kind alone.
+        (6) A query value the parameters do not allow, or an after that names no approval of the list, is 400
+        invalid_request.'
+  /v1/crew/approvals/{approval_id}:
+    get:
+      operationId: get_v1_crew_approvals_approval_id
+      summary: Read one approval
+      tags:
+      - approvals
+      security:
+      - delegatedCredential:
+        - conversations:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: approval_id
+        in: path
+        required: true
+        description: apr_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Approval
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: conversations:read
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) An approval that GET
+        /v1/crew/approvals would not list is 404 not_found here: one that no turn in a conversation of this
+        API raised itself, one whose turn is not kept, and one from before a gateway restart. Its record is
+        not lost: GET /v1/crew/owner/approvals/{approval_id} still reads it. (2) expires_at and approval_url are
+        not given, and decided_by holds kind alone, as in the list.'
+  /v1/crew/approvals/{approval_id}/decision:
+    post:
+      operationId: post_v1_crew_approvals_approval_id_decision
+      summary: Answer an approval (embed credential only)
+      tags:
+      - approvals
+      security:
+      - embedCredential: []
+      - embedCredentialHeader: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: approval_id
+        in: path
+        required: true
+        description: apr_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Approval
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          $ref: ./components.yaml#/components/responses/ForbiddenNoQuota
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: public
+      x-crew-scope: embed
+      x-crew-phase: 1a
+      x-crew-reuses:
+      - src/kiro_crew/shared_crew/decisions.py:592 (resolve_approval_by_id, first answer wins)
+      x-crew-coverage: done
+      description: 'Public, embed credential only: accepts only the embed credential, and only for the connector
+        conversation it is bound to. A delegated credential gets 403 approval_requires_first_party. Spends no quota
+        and returns no quota headers. The first answer wins; later ones get 409 approval_already_resolved. The owner
+        answers (including allow_always) through the Owner approval endpoint.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/ApprovalDecisionRequest
+            example:
+              decision: allow
+  /v1/crew/bots:
+    get:
+      operationId: get_v1_crew_bots
+      summary: List Bots and their status
+      tags:
+      - bots
+      security:
+      - delegatedCredential:
+        - bots:chat
+      - delegatedCredential:
+        - bots:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/BotList
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope:
+      - bots:chat
+      - bots:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/members_roster.py:331 (api_members; it produces the full Owner roster,
+        and Public projects only the fields of the Bot schema)
+      x-crew-coverage: done
+      description: 'A delegated credential lists only the grant''s Bot range (bots.mode is selected, app_created
+        or all); an empty range is an empty list. Only the roster and status: no private chat, briefing or rules.'
+      x-crew-stability: preview
+    post:
+      operationId: post_v1_crew_bots
+      summary: Create a helper Bot
+      tags:
+      - bots
+      security:
+      - delegatedCredential:
+        - bots:create
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: The Bot that was created; it joins this grant's app_created range automatically
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Bot
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+      x-crew-tier: public
+      x-crew-scope: bots:create
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-entitlement: bots.create
+      description: 'For apps built around Bot collaboration: creates a Bot that does one small job, such as a secretary
+        or a reviewer. Needs the restricted entitlement bots.create and the scope bots:create. The prompt and tools
+        come only from a template in the manifest''s bundle.bot_templates that the user consented to; a template
+        name not in the manifest is 404. The request cannot carry prompt text or choose a model: the model is the
+        helper-Bot tier the owner picked in the Kiro Crew settings. At most 16 per grant (a proposal); past that,
+        422 capability_unavailable. The created Bot has its own private memory, which the app cannot read.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateBotRequest
+            example:
+              template: secretary
+              name: Secretary of the API group
+      x-crew-depends-on:
+      - Q9 helper Bot templates and the per-grant cap
+  /v1/crew/bots/{bot_id}/goals:
+    get:
+      operationId: get_v1_crew_bots_bot_id_goals
+      summary: Read a Bot's goals, key results and readings
+      tags:
+      - bots
+      security:
+      - delegatedCredential:
+        - bots:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: bot_id
+        in: path
+        required: true
+        description: bot id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/BotGoals
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: bots:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py:177 (api_member_goals_get)
+      x-crew-coverage: done
+      description: 'A Bot outside the grant''s bots is 404. bot_id is the Bot''s id in GET /v1/crew/bots. Amendment,
+        2026-12-01, accepted by a maintainer on 2026-12-02: for an app credential, a goal''s text and a
+        key result''s text, target, current and history values that hold something shaped like a credential are
+        each replaced by a fixed mask. The owner is sent them with that part cut out.'
+      x-crew-stability: preview
+  /v1/crew/bots/{bot_id}/reports:
+    get:
+      operationId: get_v1_crew_bots_bot_id_reports
+      summary: List a Bot's weekly and monthly reports
+      tags:
+      - bots
+      security:
+      - delegatedCredential:
+        - bots:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: bot_id
+        in: path
+        required: true
+        description: bot id
+        schema:
+          type: string
+      - name: include
+        in: query
+        required: false
+        description: With content, the body is included.
+        schema:
+          enum:
+          - content
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/BotReportList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: bots:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/member_goals.py:648 (where reports are written; the read side is new work)
+      x-crew-coverage: done
+      description: 'Read only; bots:read includes the report body. A Bot outside the grant''s bots is 404. bot_id is
+        the Bot''s id in GET /v1/crew/bots. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02:
+        (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a
+        string in the JSON body, for an html report too. (4) For an app credential, a title or a content that
+        holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that
+        part cut out. (5) A query value the parameters do not allow, or an after that names no report of the
+        list, is 400 invalid_request. (6) Read only describes the Bot''s goals and reports: opening a saved
+        report can write to that page''s own record. The reports the call opens are those of the Bot the
+        caller named.'
+      x-crew-stability: preview
+  /v1/crew/bots/{bot_id}/wake:
+    post:
+      operationId: post_v1_crew_bots_bot_id_wake
+      summary: Wake a Bot
+      tags:
+      - bots
+      security:
+      - delegatedCredential:
+        - bots:wake
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: bot_id
+        in: path
+        required: true
+        description: Bot id; must be in the grant's Bot range.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/BotWakeRequest
+            example:
+              ref: msg_8121
+      responses:
+        '202':
+          description: Accepted. status says whether the turn already started, a new turn was queued, the wake was
+            merged into a turn already queued, or it waits until the Bot is back
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/BotWake
+              example:
+                object: bot.wake
+                id: wake_01JC2
+                bot: bot_lead_api
+                ref: msg_8121
+                status: queued
+                usage:
+                  bot_wakes_this_hour: 7
+                  bot_wake_limit_per_hour: 20
+                  grant_wakes_this_hour: 31
+                  grant_wake_limit_per_hour: 120
+                  credits_used_today: 12.5
+                  daily_credits: 50
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: bots:wake
+      x-crew-phase: 1b
+      x-crew-phase-parts:
+        usage.credits_used_today: '2'
+        usage.daily_credits: '2'
+      x-crew-reuses:
+      - None; new work (the Bot's app-room conversation, merging and rate limits are all new).
+      x-crew-coverage: done
+      description: 'The gateway sends the Bot only a fixed reminder it writes itself ("You have a new message from
+        <app name>, number <ref>"), with the app name taken from the app''s registration record. The request body
+        has nothing but ref, so no text can ride along. The turn runs in an app-room conversation dedicated to this
+        (Bot x grant) pair, with only the tools listed in the manifest''s bundle.wake_tools; it reads the Bot''s
+        own memory and writes none. One (Bot x grant) pair has at most one queued wake; later ones are merged (coalesced).
+        When the Bot is not online the wake is deferred and runs when it is back. Limits: 20 per hour for each (grant
+        x Bot) pair and 120 per hour for each grant, both proposals. Past them, 429 rate_limited with limit bot_wakes
+        or grant_wakes in the error body. A Bot outside the grant''s Bot range is 404. The turn''s usage is in the
+        bot.turn.completed event.'
+      x-crew-stability: preview
+  /v1/crew/chats:
+    get:
+      operationId: get_v1_crew_chats
+      summary: List the user's chats, metadata only
+      tags:
+      - chats
+      security:
+      - delegatedCredential:
+        - chats:list
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: after
+        in: query
+        required: false
+        description: Not supported in this version. Supplying after returns 400 invalid_request.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: Not supported in this version. The whole list is returned; supplying limit returns 400
+          invalid_request.
+        schema:
+          type: integer
+      - name: order
+        in: query
+        required: false
+        description: 'desc (default): newest first by created_at, then id. asc: oldest first.'
+        schema:
+          enum:
+          - asc
+          - desc
+      - name: instance
+        in: query
+        required: false
+        description: Only the chats of these Kiro Crews, each an id from the answer's instances. May repeat. An id
+          outside the list is 404 instance_not_found.
+        schema:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        style: form
+        explode: true
+      - name: If-None-Match
+        in: header
+        required: false
+        description: The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            ETag:
+              description: A weak validator of the whole list the caller may see, after every filter.
+              schema:
+                type: string
+            Cache-Control:
+              description: private, no-cache
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatList
+        '304':
+          description: Not modified. The If-None-Match header names this answer's ETag; no body.
+          headers:
+            ETag:
+              description: The same validator.
+              schema:
+                type: string
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          description: '403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified
+            app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard
+            caller. Carries X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                insufficient_scope:
+                  summary: Missing scope; the message names it.
+                  value:
+                    error:
+                      type: permission_error
+                      code: insufficient_scope
+                      message: Missing scope; the message names it.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                grant_paused:
+                  summary: This grant is paused and the user has to resume it; do not retry automatically.
+                  value:
+                    error:
+                      type: permission_error
+                      code: grant_paused
+                      message: This grant is paused and the user has to resume it; do not retry automatically.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                owner_only:
+                  summary: The caller is neither an app credential that holds chats:list nor the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is neither an app credential that holds chats:list nor the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          description: '404: instance_not_found, an instance value that names no Kiro Crew of this list. Carries
+            X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                instance_not_found:
+                  summary: No Kiro Crew of this list has that id.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: instance_not_found
+                      message: No Kiro Crew of this list has that id.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: chats:list
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/slot_list_pass.py (shared_slot_list; the sidebar's slot rows, of which a row keeps only
+        the ChatSummary fields)
+      x-crew-coverage: done
+      description: 'The user''s live dashboard chats as metadata: never a message, a preview, an option, a tool''s
+        label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user''s
+        live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or
+        temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a
+        POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed
+        chat''s transcript are never listed. On a Kiro Crew where Shared Crew runs, only
+        the chats whose recorded creator is the person who approved the grant. (3) A chat''s title is written from
+        its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while
+        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) The whole
+        list is returned, newest first by default, by created_at, then id; has_more is always false. Paging is not
+        supported in this version: after and limit return 400 invalid_request. (5) One weak ETag covers the whole
+        list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant.
+        (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET
+        /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope''s terms
+        were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403
+        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app.'
+      x-crew-stability: preview
+  /v1/crew/artifacts:
+    get:
+      operationId: get_v1_crew_artifacts
+      summary: List this grant's artifacts
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: tag
+        in: query
+        required: false
+        description: Filter by tag.
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      - $ref: ./components.yaml#/components/parameters/Order
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ArtifactList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/artifacts_parts/library_reads.py:291 (api_artifacts_list)
+      x-crew-coverage: done
+      description: 'An app credential lists only the artifacts its own grant created. The machine owner lists
+        every artifact whose kind is an ArtifactKind. The list is ordered by creation time, then by id; desc,
+        the default, is newest first. after must name an id of this caller''s own list, else 400
+        invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
+      x-crew-stability: preview
+    post:
+      operationId: post_v1_crew_artifacts
+      summary: Create an artifact
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Artifact
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:write
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/artifacts_parts/create_update.py:77
+      x-crew-coverage: done
+      description: 'The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text
+        and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is
+        stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own
+        page, and runs a widget block inside markdown in such a frame. The machine owner may create every
+        ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an
+        id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind,
+        description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8,
+        the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
+        invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
+        name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateArtifactRequest
+            example:
+              name: Weekly report draft
+              kind: markdown
+              content: |-
+                # This week
+                ...
+      x-crew-stability: preview
+  /v1/crew/artifacts/{artifact_id}:
+    get:
+      operationId: get_v1_crew_artifacts_artifact_id
+      summary: Read an artifact (with body)
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      - name: version
+        in: query
+        required: false
+        description: Read a given version.
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Artifact
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:759
+      x-crew-coverage: done
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the
+        owner or an agent created, and an id no artifact has are the same 404 not_found. An artifact stays in the
+        user''s Kiro Crew when its grant is revoked or runs out, and no other grant reads it. (2) A version that
+        is not a whole number from 1 is 400 invalid_request; a version the artifact does not keep is 404
+        not_found.'
+      x-crew-stability: preview
+    patch:
+      operationId: patch_v1_crew_artifacts_artifact_id
+      summary: Update an artifact
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Artifact
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:write
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:761
+      x-crew-coverage: done
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/UpdateArtifactRequest
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The body takes name, content,
+        description and tags only, at least one of them; any other field, kind included, is 400 invalid_request.
+        The limits are the create''s: content at most 25 MiB in UTF-8 (413 payload_too_large), a body without a
+        Content-Length 400 invalid_request, a body over the content limit plus 1 MiB 413 payload_too_large before
+        it is read. (3) An app credential changes only an artifact whose kind is text or json; one whose kind is
+        now another is 400 invalid_request and is not changed. A change never changes the kind. (4) A change of
+        content is a new version, and the store keeps the 50 newest. The answer carries no content.'
+      x-crew-stability: preview
+    delete:
+      operationId: delete_v1_crew_artifacts_artifact_id
+      summary: Delete an artifact this grant created
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+              example:
+                id: art_01JBX
+                object: artifact.deleted
+                deleted: true
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          description: '409: artifact_published. Carries X-Crew-Quota-* on delegated-credential requests.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                artifact_published:
+                  summary: The artifact is published; the owner withdraws the published copy first.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: artifact_published
+                      message: The artifact is published; the owner withdraws the published copy first.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:write
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      description: 'Only an artifact this grant created can be deleted, together with its versions and comments; the user''s
+        own artifacts are 404. The deletion is recorded in the user''s "capabilities from apps" panel. Amendments,
+        accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an agent created,
+        and an id no artifact has are the same 404 not_found, answered before the published check below. (2) A
+        published artifact is 409 artifact_published and is not deleted, for every caller: its publication record
+        is the only handle that can withdraw the published copy, and the owner withdraws it first. (3) The
+        "capabilities from apps" panel is not built, so the deletion is recorded in the gateway''s audit log only.'
+      x-crew-stability: preview
+  /v1/crew/artifacts/{artifact_id}/versions:
+    get:
+      operationId: get_v1_crew_artifacts_artifact_id_versions
+      summary: List versions
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ArtifactVersionList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:764
+      x-crew-coverage: done
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the versions the
+        store keeps, its 50 newest, oldest first. created_at and source come from the version''s own entry in the
+        artifact''s history; a version whose entry the history no longer keeps reads created_at 0 and no source,
+        and an app''s own change reads source app. after names a version number of this list, else 400
+        invalid_request.'
+      x-crew-stability: preview
+  /v1/crew/artifacts/{artifact_id}/comments:
+    get:
+      operationId: get_v1_crew_artifacts_artifact_id_comments
+      summary: List comments
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/CommentList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:read
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:830
+      x-crew-coverage: done
+      description: 'Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an artifact another grant created, one the owner or an
+        agent created, and an id no artifact has are the same 404 not_found. (2) The list holds the artifact''s comments
+        oldest first, paged with after and limit; after names a comment id of this list, else 400 invalid_request.
+        An app credential reads its own comments and the ones the user and agents wrote on its artifact and kept
+        local. It never reads a comment that is on the published copy (one a publish provider mirrored in, or one
+        the user shared to it), nor a reply in a thread whose first comment is such a one. (3) author.kind is app for a comment an app
+        credential wrote, agent for an agent''s and user for the rest; author.name is given to the machine owner
+        alone. (4) text is redacted of credentials and outbound URLs, as the dashboard shows it.'
+      x-crew-stability: preview
+    post:
+      operationId: post_v1_crew_artifacts_artifact_id_comments
+      summary: Post a comment or reply
+      tags:
+      - artifacts
+      security:
+      - delegatedCredential:
+        - artifacts:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: artifact_id
+        in: path
+        required: true
+        description: Artifact id
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Comment
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLarge
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: artifacts:write
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:831
+      x-crew-coverage: done
+      description: 'Cannot resolve: only a person resolves comments. Amendments, accepted by a maintainer on 2026-12-03: (1) For an app credential, an
+        artifact another grant created, one the owner or an agent created, and an id no artifact has are the same 404
+        not_found, answered before the body is read. (2) The body takes text and parent_id only; any other field
+        (author, status, anchor, scope among them) is 400 invalid_request, and so is text that is empty or longer than
+        10000 characters. A body without a Content-Length is 400 invalid_request, and one over the artifact content
+        limit plus 1 MiB is 413 payload_too_large before it is read. (3) A comment an app credential adds
+        is stored with its grant and the fixed author app; no request field sets the author, the agent flag or the
+        grant. The dashboard labels it as from an app and never sends it to a chat as the user''s feedback, and the
+        agent''s comment tool marks it as data an app wrote. (4) A reply names a comment the caller can read in
+        parent_id, else 404 not_found. Threads are one level deep: the reply hangs on that comment''s thread root,
+        which the caller must read too, and takes its id as parent_id and its status. (5) The comment stays local: it is
+        never pushed to a publish provider. (6) A comment an app credential adds never pushes out one it did not write.
+        When the artifact holds the most comments it can, the oldest of this grant''s own goes, with its replies
+        only when they are all its own too; when none can go, the request is 403 permission_error comment_limit_reached,
+        carries no Retry-After, and nothing is written: waiting does not help, so it is not 409 or 429, which SDKs
+        retry by themselves. This is judged after (1), so a full artifact of another is still
+        404.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateCommentRequest
+      x-crew-stability: preview
+  /v1/crew/notifications:
+    post:
+      operationId: post_v1_crew_notifications
+      summary: Send the user a notification
+      tags:
+      - notifications
+      security:
+      - delegatedCredential:
+        - notifications:send
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Notification
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: notifications:send
+      x-crew-phase: 1b
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/notification_coordinator.py:175
+      x-crew-coverage: done
+      x-crew-entitlement: notifications.send
+      description: Needs the entitlement notifications.send; in phase 1 a local-development entitlement is enough.
+        Each grant sends at most 10 per hour by default, and the user can change it through notify_per_hour of PATCH
+        /v1/crew/owner/grants/{id}. Past the limit, 429 notification_limited with Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateNotificationRequest
+      x-crew-stability: preview
+  /v1/crew/schedules:
+    get:
+      operationId: get_v1_crew_schedules
+      summary: List this grant's schedules
+      tags:
+      - schedules
+      security:
+      - delegatedCredential:
+        - schedules:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ScheduleList
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: schedules:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:457
+      - src/kiro_crew/dashboard/handlers/cron_shared.py:125 (_app_caller)
+      x-crew-coverage: done
+      x-crew-entitlement: schedules.manage
+    post:
+      operationId: post_v1_crew_schedules
+      summary: Create a schedule
+      tags:
+      - schedules
+      security:
+      - delegatedCredential:
+        - schedules:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Schedule
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: schedules:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/cron_jobs.py:450
+      x-crew-coverage: done
+      x-crew-entitlement: schedules.manage
+      description: Each run spends credits against the same grant quota; when quota is short the run is skipped
+        and last_run.status=skipped_quota.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateScheduleRequest
+            example:
+              name: Morning summary
+              model: agent_writer
+              message: Summarize yesterday's changes
+              schedule:
+                cron: 0 9 * * 1-5
+                timezone: Asia/Shanghai
+  /v1/crew/schedules/{schedule_id}:
+    patch:
+      operationId: patch_v1_crew_schedules_schedule_id
+      summary: Change, pause or resume
+      tags:
+      - schedules
+      security:
+      - delegatedCredential:
+        - schedules:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: schedule_id
+        in: path
+        required: true
+        description: sch_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Schedule
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: schedules:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:463
+      x-crew-coverage: done
+      x-crew-entitlement: schedules.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/UpdateScheduleRequest
+    delete:
+      operationId: delete_v1_crew_schedules_schedule_id
+      summary: Delete a schedule
+      tags:
+      - schedules
+      security:
+      - delegatedCredential:
+        - schedules:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: schedule_id
+        in: path
+        required: true
+        description: sch_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: schedules:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:462
+      x-crew-coverage: done
+      x-crew-entitlement: schedules.manage
+  /v1/crew/schedules/{schedule_id}/run:
+    post:
+      operationId: post_v1_crew_schedules_schedule_id_run
+      summary: Trigger once now
+      tags:
+      - schedules
+      security:
+      - delegatedCredential:
+        - schedules:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: schedule_id
+        in: path
+        required: true
+        description: sch_ id
+        schema:
+          type: string
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '202':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ScheduleRun
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: schedules:manage
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/cron_runs.py:46 (api_cron_run)
+      x-crew-coverage: done
+      x-crew-entitlement: schedules.manage
+      description: Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged
+        again.
+  /v1/crew/workflows/runs:
+    get:
+      operationId: get_v1_crew_workflows_runs
+      summary: List workflow runs started by this grant
+      tags:
+      - workflows
+      security:
+      - delegatedCredential:
+        - workflows:run
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WorkflowRunList
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: workflows:run
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/workflows.py:568
+      x-crew-coverage: done
+      x-crew-entitlement: workflows.run
+    post:
+      operationId: post_v1_crew_workflows_runs
+      summary: Start a workflow run
+      tags:
+      - workflows
+      security:
+      - delegatedCredential:
+        - workflows:run
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '202':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WorkflowRun
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: workflows:run
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/workflows.py:637
+      x-crew-coverage: done
+      x-crew-entitlement: workflows.run
+      description: Only saved workflows the user marked "allow third parties". Spends credits and runs several agents
+        in parallel; counted against the grant quota and watched by the gateway's monitor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateWorkflowRunRequest
+  /v1/crew/workflows/runs/{run_id}:
+    get:
+      operationId: get_v1_crew_workflows_runs_run_id
+      summary: Read status and result
+      tags:
+      - workflows
+      security:
+      - delegatedCredential:
+        - workflows:run
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: run_id
+        in: path
+        required: true
+        description: wfr_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WorkflowRun
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: workflows:run
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:733
+      x-crew-coverage: done
+      x-crew-entitlement: workflows.run
+  /v1/crew/workflows/runs/{run_id}/cancel:
+    post:
+      operationId: post_v1_crew_workflows_runs_run_id_cancel
+      summary: Cancel a workflow run
+      tags:
+      - workflows
+      security:
+      - delegatedCredential:
+        - workflows:run
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: run_id
+        in: path
+        required: true
+        description: wfr_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WorkflowRun
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: workflows:run
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:735
+      x-crew-coverage: done
+      x-crew-entitlement: workflows.run
+  /v1/crew/memory/recall:
+    post:
+      operationId: post_v1_crew_memory_recall
+      summary: Memory recall (off by default)
+      tags:
+      - memory
+      security:
+      - delegatedCredential:
+        - memory:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/RecallResult
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: memory:read
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/memory_member.py:165 (api_memory_recall)
+      x-crew-coverage: done
+      x-crew-entitlement:
+      - memory.read
+      - memory.global
+      description: 'Needs the entitlements memory.read and memory.global, the scope memory:read and the grant''s
+        memory_global=true. Recall reads only Global memory, so without memory.global the answer is 403
+        entitlement_required with entitlement memory.global in the error body; with both entitlements but memory_global
+        off on the grant, 403 insufficient_scope. Recall never reads a Bot''s private memory. This is a POST with
+        the query in the body: the query is the user''s private content, and in a URL it would land in the access
+        logs of everything between the app and the gateway.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/RecallRequest
+  /v1/crew/knowledge/search:
+    post:
+      operationId: post_v1_crew_knowledge_search
+      summary: Knowledge base search (off by default)
+      tags:
+      - knowledge
+      security:
+      - delegatedCredential:
+        - knowledge:read
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/KnowledgeResult
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: knowledge:read
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/knowledge_agent_context.py:92 (search_for_context)
+      x-crew-coverage: done
+      x-crew-entitlement: knowledge.read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/KnowledgeSearchRequest
+      description: 'Search the user''s knowledge base. This is a POST with the query in the body: the query is the
+        user''s private content, and in a URL it would land in the access logs of everything between the app and
+        the gateway.'
+  /v1/crew/webhooks:
+    get:
+      operationId: get_v1_crew_webhooks
+      summary: List this grant's webhook subscriptions
+      tags:
+      - webhooks
+      security:
+      - delegatedCredential:
+        - webhooks:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/After
+      - $ref: ./components.yaml#/components/parameters/Limit
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/WebhookList
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: webhooks:manage
+      x-crew-phase: '3'
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+    post:
+      operationId: post_v1_crew_webhooks
+      summary: Subscribe to webhook events
+      tags:
+      - webhooks
+      security:
+      - delegatedCredential:
+        - webhooks:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '201':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Webhook
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: webhooks:manage
+      x-crew-phase: '3'
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      description: Selects event types only; the address comes from the manifest. If the manifest has no webhook_url,
+        422 capability_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/CreateWebhookRequest
+  /v1/crew/webhooks/{webhook_id}:
+    delete:
+      operationId: delete_v1_crew_webhooks_webhook_id
+      summary: Delete a webhook subscription
+      tags:
+      - webhooks
+      security:
+      - delegatedCredential:
+        - webhooks:manage
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: webhook_id
+        in: path
+        required: true
+        description: whk_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: webhooks:manage
+      x-crew-phase: '3'
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      description: Subscriptions are deleted with the grant and never retried.
+  /v1/files/{file_id}:
+    delete:
+      operationId: delete_v1_files_file_id
+      summary: Delete a file this grant uploaded
+      tags:
+      - files
+      security:
+      - delegatedCredential:
+        - responses:write
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: file_id
+        in: path
+        required: true
+        description: file_ id
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Success
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Deleted
+              example:
+                id: file_01JBX
+                object: file.deleted
+                deleted: true
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+      x-crew-tier: public
+      x-crew-scope: responses:write
+      x-crew-phase: '2'
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      description: Only a file this grant uploaded can be deleted; others are 404. A later request that references
+        it gets 404. An app that uploaded the wrong file of a user does not have to wait for the retention period.
+  /v1/crew/grant:
+    get:
+      operationId: get_v1_crew_grant
+      summary: Read the app's own grant
+      tags:
+      - crew
+      security:
+      - delegatedCredential: []
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      responses:
+        '200':
+          description: This grant's scopes, Bot range, quota, status and pause reason
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            X-Crew-Quota-Limit:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Limit
+            X-Crew-Quota-Remaining:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Remaining
+            X-Crew-Quota-Reset:
+              $ref: ./components.yaml#/components/headers/X-Crew-Quota-Reset
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/GrantSelf
+        '401':
+          $ref: ./components.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/Forbidden
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequests
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalError
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailable
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFound
+      x-crew-tier: public
+      x-crew-scope: any
+      x-crew-phase: 1a
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-reuses:
+      - None; new work.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: Any delegated credential may call it; no extra scope is needed. It keeps answering while the
+        grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped.
+        The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation
+        GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused,
+        and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
+        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
+components:
+  securitySchemes:
+    delegatedCredential:
+      type: http
+      scheme: bearer
+      description: 'A bearer credential an app holds on the user''s behalf. Two issuers produce it with the same
+        claims: (1) the Kiro authorization service, for apps that reach the crew from another machine; (2) local
+        authorization, where a client on the same machine runs authorization code + PKCE against this gateway on
+        a loopback redirect and the gateway signs the token with a local key. The token carries the claims scope
+        (what the user consented to) and ent (the app''s entitlements, an array of strings, see x-crew-entitlements;
+        a grant from local authorization starts with only the scopes that need no entitlement). The gateway checks
+        ent before scope: a missing entitlement is 403 entitlement_required, an entitlement without the scope is
+        403 insufficient_scope. How credentials are issued, refreshed and revoked is out of scope for this API.'
+    firstPartySession:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The user's own first-party sign-in (owner, official app, control panel, CLI). Holds every scope.
+    embedCredential:
+      type: apiKey
+      in: cookie
+      name: crew_embed
+      description: 'The embed credential: a partitioned cookie inside the embedded frame (Partitioned; Secure; SameSite=None;
+        HttpOnly). It represents the user and can only answer approvals in the connector conversation it is bound
+        to. The cookie name is a placeholder.'
+    embedCredentialHeader:
+      type: apiKey
+      in: header
+      name: X-Crew-Embed-Credential
+      description: Fallback when the browser refuses the partitioned cookie; the gateway accepts this header only
+        on the approval endpoint.
+x-crew-scopes:
+  responses:write: Open conversations, run a turn, cancel its own turns, delete the conversations it opened; read
+    the responses it created
+  conversations:read: Read the conversations this grant opened, their events and approvals (read only)
+  instance:read: Receive instance-level notices sent to this grant that belong to no conversation
+  webhooks:manage: Choose the event types to be called back for; the address comes from the manifest (phase 3)
+  bots:chat: Give work to the Bots in the grant's range and read their answers (unchecked on the consent page). In such a
+    conversation the Bot uses its own tools under its own permissions, its rules apply, and it reads its memory as the grant's
+    memory setting says. A grant issued to a third party's product can hold a Bot only while every tool that Bot runs without
+    asking is read-only.
+  bots:read: 'Read only: the roster and status of the Bots in the grant''s range, and their goals, key results,
+    progress and reports (with body). No private chat, briefing or rules.'
+  bots:wake: Wake a Bot in the grant's range, passing only a reference number ref; the gateway writes a fixed reminder;
+    rate limited per Bot and per grant (unchecked by default)
+  bots:create: Create helper Bots such as a secretary or a reviewer (POST /v1/crew/bots). The prompt and tools come
+    from a template in the manifest and the owner picks the model; needs the entitlement bots.create (unchecked
+    by default)
+  chats:list: List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps'
+    chats and channel chats are never listed (unchecked by default)
+  artifacts:read: Read this grant's artifacts and comments
+  artifacts:write: Write this grant's artifacts and comments
+  notifications:send: Notify the user (dashboard bell only; 10 per hour per grant by default)
+  schedules:manage: This grant's schedules (unchecked by default)
+  workflows:run: Start saved workflows the user marked "allow third parties" (unchecked by default)
+  memory:read: Memory recall; Global memory is readable only with the grant's Global switch on as well (unchecked
+    by default, and shown prominently on the consent page)
+  knowledge:read: Knowledge base search (unchecked by default, and shown prominently on the consent page)
+x-crew-owner-only-scopes:
+- approvals:answer
+- grants:manage
+- instance:manage
+- bots:manage
+- memory:write
+- knowledge:write
+x-crew-entitlements:
+  memory.read: May request the scope memory:read
+  memory.global: May let the user set the grant's memory_global to true (memory.read and memory:read are also needed)
+  knowledge.read: May request the scope knowledge:read
+  workflows.run: May request the scope workflows:run
+  schedules.manage: May request the scope schedules:manage
+  notifications.send: May request the scope notifications:send (push notifications)
+  quota.elevated: The elevated tier, at most 500 credits a day (the manifest's requested_quota)
+  bots.create: The bundle may have kind bot and create a Bot with private memory in the user's crew; also gates
+    the scope bots:create (creating helper Bots at run time)
+x-crew-entitlement-for-scope:
+  memory:read: memory.read
+  knowledge:read: knowledge.read
+  workflows:run: workflows.run
+  schedules:manage: schedules.manage
+  notifications:send: notifications.send
+  bots:create: bots.create
+webhooks:
+  crewEvent:
+    post:
+      operationId: crew_event_webhook
+      summary: Callback the crew sends to the app's backend
+      description: Sent to the manifest's callbacks.webhook_url. Carries ids only, never content. Signed with HMAC-SHA256
+        over timestamp + "." + raw_body under the webhook secret issued when the app is registered (it can be rotated);
+        see X-Crew-Signature. Receivers reject an X-Crew-Timestamp older than 5 minutes. The address is checked
+        on every connection and must be public; redirects are not followed. Phase 3.
+      security: []
+      x-crew-phase: 3
+      x-crew-coverage: done
+      parameters:
+      - name: X-Crew-Signature
+        in: header
+        required: true
+        description: 'sha256=<hex>: HMAC-SHA256(webhook secret, timestamp + "." + raw_body), lowercase hex.'
+        schema:
+          type: string
+          pattern: ^sha256=[0-9a-f]{64}$
+      - name: X-Crew-Timestamp
+        in: header
+        required: true
+        description: Unix seconds.
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./components.yaml#/components/schemas/WebhookDelivery
+            example:
+              id: evt_01JBX
+              type: turn.completed
+              created_at: 1761822000
+              grant_id: grt_8Kd
+              conversation: conv_01JBX8
+              response: resp_01JBX9
+      responses:
+        2XX:
+          description: Received. Any other status counts as one failed delivery.

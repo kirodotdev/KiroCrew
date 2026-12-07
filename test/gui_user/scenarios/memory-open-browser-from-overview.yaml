@@ -1,0 +1,45 @@
+# Smoke: reaching the memory settings. Memory is its own Settings page, the
+# "Memory" entry in the Settings navigation (/settings/memory), not a card on
+# the Overview grid. The page has a row of tabs (Memories, Graph and others,
+# "Settings" last); the "Settings" tab holds a "Store" card and the "Memory
+# Settings" card. The `rich` seed's config leaves the memory settings at their
+# defaults, so its "Summarize after idle (hours)" field reads 3 on every run.
+#
+# What the fake target cannot show, and what this scenario therefore does not
+# judge: the gateway's boot-time memory migration flips `memory.migrated` in
+# the background, and that flag hides the "History retention (days)" field and
+# adds a "Semantic memory active" note, so neither is asserted -- the tester
+# may or may not see them. The memory list, the graph and the vector /
+# embedding-model status depend on a model the runner never downloads, so they
+# are not judged either. The assertions are the navigation and the one
+# settings field that renders regardless, all in the frame the Settings tab
+# lands on, with no scrolling. Nothing is saved or summarized, so a retry meets
+# the same page.
+name: memory-open-browser-from-overview
+tier: smoke
+feature: memory
+user_story: >-
+  As a user, I want to browse preferences, projects, history, lessons and the
+  vector store, so that I know what the agent remembers about me.
+docs_url: docs/feature-map/README.md
+summary: Open the Memory page from the Settings navigation and read the memory settings on its Settings tab
+preconditions:
+  seed: rich
+  members: [nova-sky]
+  start_url: /settings/overview
+steps:
+  - You are on the Settings page with its "Overview" tab selected. In the Settings navigation on the left, click the entry named "Memory" (brain icon), just under "Overview".
+  - The Memory page opens, with a row of tabs under its header (Memories, Graph and others; the last one is named "Settings"). Click the tab named "Settings". Do not scroll.
+  - >-
+    A "Store" card may come first; leave it alone. Read the card titled "Memory Settings".
+    It holds a number field labelled "Summarize after idle (hours)", a "Save" button and a
+    "Summarize now" button; it may also show a "History retention (days)" field or a note
+    that semantic memory is active -- either is fine. Do not press any button and do not
+    change the number.
+expectations:
+  - The "Memory" entry is highlighted in the Settings navigation and the page's "Settings" tab is the selected tab.
+  - The "Memory Settings" card is visible and its "Summarize after idle (hours)" field reads 3.
+  - The card's "Save" and "Summarize now" buttons are visible and no confirmation or error text is shown next to them.
+  - No red error banner is visible on the page.
+max_steps: 8
+max_seconds: 240

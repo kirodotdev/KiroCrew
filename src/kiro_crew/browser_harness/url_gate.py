@@ -1,0 +1,221 @@
+"""The ``browser`` tool's URL gate: public http(s), or a loopback origin the operator listed.
+
+One module, two callers. The ``browser`` MCP tool (``mcp_tools/browser.py``, the
+stdio shim) applies :func:`url_allowed` to the URL an op is ASKED to open, before
+the op leaves the shim. The gateway (``browser_harness/ops.py``, through
+``OpContext.url_allowed``) applies the same predicate to the URL the navigation
+actually COMMITTED on, after every redirect: a public page that answers 302 to
+``http://127.0.0.1:<port>/`` or a link-local address would otherwise be read back
+through a browser that may be the person's logged-in Chrome, one hop past the
+gate. The gateway also judges the URL an op asks to open, with one input only it
+has: the origins it trusts as itself (a tunnel, a tailnet name, ``dashboard.url``),
+so this dashboard is refused under those names as under its loopback port. This
+module judges a host by how it is written; the gateway resolves a public NAME the
+gate admitted (:func:`public_dns_name`) in ``browser_harness.host_vet``.
+
+Imports nothing from the dashboard or ``mcp_core``, so the shim can import it
+without pulling the gateway in; the gateway's own port and origins are parameters.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from collections.abc import Iterable
+from typing import Any
+from urllib.parse import unquote_to_bytes, urlsplit
+
+from kiro_crew.security import canonicalize_ip
+
+_LOOPBACK_HOST_NAMES = {"localhost", "ip6-localhost", "ip6-loopback"}
+
+# Code points a browser refuses in a host once it is percent-decoded.
+_FORBIDDEN_DECODED_HOST_CHARS = frozenset("%/@?#[]:\\<>^| ")
+
+
+def _percent_decoded_host(host: str) -> str | None:
+    """Decode ``host`` once, as the browser's URL parser does.
+
+    ``urlsplit`` keeps ``%31%32%37.0.0.1`` encoded, but the browser decodes it
+    to ``127.0.0.1``. Returns None when the browser would reject the decoded
+    host (invalid UTF-8, or a char a host may not carry).
+    """
+    try:
+        decoded = unquote_to_bytes(host).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(
+        ch in _FORBIDDEN_DECODED_HOST_CHARS or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in decoded
+    ):
+        return None
+    return decoded
+
+
+def target_is_public(url: str) -> bool:
+    """True iff ``url`` is an ordinary public http(s) page, judged by how its host is written.
+
+    The browser accepts ANY http(s) URL, so without this a ``navigate`` op could
+    drive a loopback control plane (this dashboard included) or the
+    ``169.254.169.254`` metadata endpoint. Kept LOCAL (not imported from the
+    dashboard) so the ``kirocrew-core`` shim stays free of dashboard deps.
+
+    ``is_global`` subsumes loopback/link-local/private/CGNAT/reserved in one
+    predicate, applied to the address and any embedded IPv4 (``ipv4_mapped`` /
+    ``sixtofour``). The host is first run through ``security.canonicalize_ip`` so
+    an alternate IPv4 encoding the browser would still normalize -- decimal
+    (``2852039166``), hex (``0x...``), octal, short/mixed, IPv6-mapped -- is
+    resolved to dotted-quad and caught rather than mistaken for a DNS name. DNS
+    names are NOT resolved here (the shim calls this on its hot path); the gateway
+    resolves the name this admits (:func:`public_dns_name`) before the browser
+    opens it and on every landing (``browser_harness.host_vet``).
+
+    A percent-encoded host (``%31%32%37.0.0.1``, ``loc%61lhost``) is decoded
+    first, as the browser does, so every check below sees the browser's host.
+    """
+    return _judge(url)[0]
+
+
+def public_dns_name(url: str) -> str | None:
+    """The host name :func:`target_is_public` admitted *url* on, or ``None``.
+
+    ``None`` for an IP literal in any encoding (already judged by address), for a
+    URL the gate refuses, and so for every loopback origin an operator lists
+    (``localhost``, ``127.0.0.1``, ``[::1]``): only a name that still has to be
+    resolved is returned, folded as the browser reads it.
+    """
+    public, name = _judge(url)
+    return name if public else None
+
+
+def _judge(url: str) -> tuple[bool, str | None]:
+    """``(public, dns_name)`` for :func:`target_is_public` and :func:`public_dns_name`."""
+    raw = url.strip()
+    # Parser-differential SSRF: reject backslash (Chromium treats it as '/'),
+    # and any control/whitespace char (tab/CR/LF and the rest), which browsers
+    # strip or normalize but urlsplit does not -- e.g.
+    # ``http://169.254.169.254\@example.com/`` parses to host ``example.com``
+    # here yet Chromium navigates to the metadata endpoint. A legitimate URL
+    # needs none of these (percent-encode instead), so refuse rather than parse.
+    if "\\" in raw or " " in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return False, None
+    parts = urlsplit(raw)
+    if parts.scheme.lower() not in ("http", "https"):
+        return False, None
+    host = parts.hostname or ""
+    if "%" in host and ":" not in host:  # bracketed IPv6 keeps its own path
+        decoded = _percent_decoded_host(host)
+        if decoded is None:
+            return False, None
+        host = decoded
+    host = host.lower().rstrip(".")
+    if not host or host in _LOOPBACK_HOST_NAMES or host.endswith(".localhost"):
+        return False, None
+    # Reject non-ASCII hosts: a fullwidth-digit / IDN form the browser may
+    # normalize toward a private IP would otherwise slip through the DNS branch
+    # below. Legitimate IDN sites are reached by their ASCII punycode (xn--...).
+    if any(ord(ch) > 0x7F for ch in host):
+        return False, None
+    try:
+        addr: Any = ipaddress.ip_address(canonicalize_ip(host))
+    except ValueError:
+        return True, host  # a DNS name (not an IP in any encoding): the gateway resolves it
+    candidates = [addr]
+    for embedding in ("ipv4_mapped", "sixtofour"):
+        embedded = getattr(addr, embedding, None)
+        if embedded is not None:
+            candidates.append(embedded)
+    return all(c.is_global for c in candidates), None
+
+
+def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int | None) -> bool:
+    """True iff ``url`` is a loopback origin the operator listed, exactly.
+
+    The exception to :func:`target_is_public`, never a relaxation of
+    it: the same parser-differential refusals run first, then the URL's own
+    ``host:port`` (default port filled in from the scheme) must equal an entry
+    byte for byte. Only the three spellings ``config.sections`` admits can ever
+    match, so an alternate IPv4 encoding (``0x7f000001``, ``2130706433``) or a
+    ``*.localhost`` name stays refused even when ``localhost:<port>`` is listed.
+    Userinfo is refused outright so ``http://localhost:5173@host/`` cannot be
+    read two ways. The gateway's own port (*gateway_port*) is refused even when
+    listed: it is the control plane this gate exists to keep the browser away
+    from; an unknown port refuses every local target.
+    """
+    if not allowed:
+        return False
+    raw = url.strip()
+    if "\\" in raw or " " in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return False
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or "@" in parts.netloc:
+        return False
+    host = (parts.hostname or "").lower()
+    if host == "::1":
+        host = "[::1]"
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if f"{host}:{port}" not in allowed:
+        return False
+    if gateway_port is None:
+        return False  # gateway port unknowable -> cannot prove this is not it
+    return port != gateway_port
+
+
+def _browser_origin(url: str) -> str:
+    """``scheme://host[:port]`` of *url* as the browser reads it, or ``""``.
+
+    The host is decoded and folded as :func:`target_is_public` folds it (an IP in
+    any encoding to its canonical form) and a default port is dropped, so
+    ``HTTPS://Dash.Example.com.:443/x`` and ``https://dash.example.com`` are one
+    origin, as are ``http://134744072/`` and ``http://8.8.8.8/``.
+    """
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:  # an unparsable entry or port names no origin
+        return ""
+    scheme = parts.scheme.lower()
+    host = parts.hostname or ""
+    if "%" in host and ":" not in host:
+        host = _percent_decoded_host(host) or ""
+    host = host.lower().rstrip(".")
+    try:
+        host = str(ipaddress.ip_address(canonicalize_ip(host)))
+    except ValueError:
+        pass  # a DNS name, compared as folded above
+    if scheme not in ("http", "https") or not host:
+        return ""
+    if ":" in host:
+        host = f"[{host}]"
+    if port is None or port == (443 if scheme == "https" else 80):
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def url_allowed(
+    url: Any,
+    allowed_local: frozenset[str],
+    gateway_port: int | None,
+    own_origins: Iterable[str] = (),
+) -> bool:
+    """The navigate gate: public, or an operator-listed loopback origin (never the gateway's).
+
+    *own_origins* are the origins the gateway trusts as itself (its live
+    ``allowed_origins``). A public URL on one of them is this dashboard under another
+    name, refused like its loopback port; only the gateway knows them.
+    """
+    if not isinstance(url, str):
+        return False
+    if target_is_allowed_local(url, allowed_local, gateway_port):
+        return True
+    if not target_is_public(url):
+        return False
+    origin = _browser_origin(url)
+    return all(_browser_origin(own) != origin for own in own_origins)
+
+
+__all__ = ["public_dns_name", "target_is_allowed_local", "target_is_public", "url_allowed"]

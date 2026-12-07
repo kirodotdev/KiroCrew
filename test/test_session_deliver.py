@@ -1,0 +1,677 @@
+"""The row a delivery writes follows its sender, on the idle and the running path.
+
+``session_deliver.deliver`` is the session-side entry point for cron, app and
+automation-wake text. The sender names its origin; the session picks idle (a row
+and a turn) or running (a queued card, or a steer for a wake). These tests pin
+the row each origin yields on both paths, and that each caller routes through it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from chat_test_helpers import _make_state
+from steer_requeue_helpers import _running_slot
+
+from kiro_crew.dashboard import resource_wakes as rw
+from kiro_crew.dashboard import session_control
+from kiro_crew.dashboard import session_deliver as sd
+from kiro_crew.dashboard.chat_utils import (
+    CRON_NOTIFICATION_KIND,
+    MCP_APP_MESSAGE_KIND,
+    effective_session_key,
+)
+from kiro_crew.dashboard.chat_utils_injected_rows import RESOURCE_WAKE_KIND, resource_inject_row
+from kiro_crew.dashboard.state_parts.slot_transcript import _MAX_SLOT_MESSAGES
+from kiro_crew.mcp_gateway import resource_subscriptions as rs
+from kiro_crew.testing.wait import await_until
+
+CRON_TEXT = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+APP_TEXT = '[MCP app message from "srv/tool"]\nhello\n[End of MCP app message]'
+WAKE_TEXT = "[work-ledger wake] item=it_1 status=done"
+RESOURCE_TEXT = "[Webhook wake]\nInstruction: use the queued instruction"
+RESOURCE_ID = "rsub_0000000000000007"
+RESOURCE_URI = "resource://current"
+RESOURCE_DAY = "2026-10-29"
+
+
+def _resource_service(session_key: str, current_id: str | None, pause: str = "") -> MagicMock:
+    subscription = SimpleNamespace(
+        id=current_id, instruction="current instruction", wake_day="", wakes=0
+    )
+    record = SimpleNamespace(
+        server="srv",
+        paused_reason="offline" if pause == "holder" else "",
+        paused_uris={RESOURCE_URI: "refused"} if pause == "uri" else {},
+        subscriptions={RESOURCE_URI: subscription},
+    )
+    service = MagicMock()
+
+    def find_subscription(candidate_session: str, subscription_id: str):
+        if candidate_session == session_key and subscription_id == subscription.id:
+            return record, RESOURCE_URI
+        return None
+
+    service.record = record
+    service.find_subscription.side_effect = find_subscription
+    service.paused.side_effect = lambda _session, _server, uri: bool(
+        record.paused_reason or uri in record.paused_uris
+    )
+    return service
+
+
+def _wake_dispatcher(state, slot) -> tuple[MagicMock, rw.ResourceWakeDispatcher, rw.Key]:
+    """A dispatcher owing *slot*'s session one wake, its charge and refund mocked."""
+    session_key = effective_session_key(slot)
+    service = _resource_service(session_key, RESOURCE_ID)
+    service.subscription.side_effect = lambda *_args: service.record.subscriptions.get(RESOURCE_URI)
+    service.charge_wake = AsyncMock(return_value=1)
+    service.refund_wake = AsyncMock()
+    dispatcher = rw.ResourceWakeDispatcher(service, lambda: state, today=lambda: RESOURCE_DAY)
+    key = (session_key, "srv", RESOURCE_URI)
+    dispatcher._pending[key] = rw._Pending()
+    return service, dispatcher, key
+
+
+def _resource_rows(slot) -> list[dict]:
+    """The resource inject rows *slot*'s transcript holds for the subscription."""
+    return [
+        row
+        for row in slot.messages
+        if row.get("role") == "inject"
+        and (row.get("meta") or {}).get("resourceSubscription") == RESOURCE_ID
+    ]
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    st = _make_state(tmp_path)
+    st.broadcast_ws = MagicMock()
+    return st
+
+
+class TestIdle:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "origin, text, role, injected",
+        [
+            (
+                sd.cron("nightly"),
+                CRON_TEXT,
+                "inject",
+                {"injectKind": "cron", "cronLabel": "nightly"},
+            ),
+            (sd.app("srv/tool"), APP_TEXT, "inject", {"injectKind": "mcp_app"}),
+        ],
+    )
+    async def test_an_idle_slot_gets_the_origins_row_and_a_turn(
+        self, state, origin, text, role, injected
+    ):
+        slot = state.get_or_create_slot("idle")
+        run_chat = MagicMock(return_value=MagicMock())
+        turn = MagicMock(name="turn")
+        with (
+            patch("kiro_crew.dashboard.chat_runner._run_chat", run_chat),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=turn),
+        ):
+            assert await sd.deliver(state, slot, text, origin) == sd.DELIVERED_TURN
+
+        # Queued, then drained into the turn: the card left the queue.
+        assert slot._queue == []
+
+        rows = [m for m in slot.messages if m.get("content") == text]
+        assert [r["role"] for r in rows] == [role]
+        assert injected.items() <= rows[0]["meta"].items()
+        assert slot.task is turn
+        kwargs = run_chat.call_args.kwargs
+        assert kwargs["_turn_actor"] == origin.kind
+        assert kwargs["_directive_user_origin"] is False
+        assert kwargs["_synthetic_payload"] is (origin.kind == sd.ORIGIN_APP)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("_stop_state", "soft_pending"),
+            ("_stopping", True),
+            ("_last_turn_auth_required", True),
+            ("_turn_admission_reserved", True),
+        ],
+    )
+    async def test_an_idle_slot_that_cannot_admit_a_turn_keeps_the_card_queued(
+        self, state, field, value
+    ):
+        """A Stop being resolved, a sign-in hold or a send's reservation: the
+        message waits as a card for the next drain instead of starting a turn."""
+        slot = state.get_or_create_slot("idle")
+        setattr(slot, field, value)
+        spawn = MagicMock()
+        with patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", spawn):
+            assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == (
+                sd.DELIVERED_QUEUED
+            )
+
+        spawn.assert_not_called()
+        assert [entry["kind"] for entry in slot._queue] == [CRON_NOTIFICATION_KIND]
+
+    @pytest.mark.asyncio
+    async def test_an_idle_resource_wake_that_lapses_before_the_next_drain_is_dropped(self, state):
+        from kiro_crew.dashboard import chat_runner
+
+        slot = state.get_or_create_slot("idle")
+        slot._stop_state = "soft_pending"
+        service = _resource_service(effective_session_key(slot), RESOURCE_ID)
+        with patch.object(rs, "active_service", return_value=service):
+            assert (
+                await sd.deliver(state, slot, RESOURCE_TEXT, sd.resource("srv", RESOURCE_ID))
+                == sd.DELIVERED_QUEUED
+            )
+            service.find_subscription.side_effect = lambda *_args: None
+            slot._stop_state = "idle"
+            spawn = MagicMock()
+            with patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", spawn):
+                assert await chat_runner._start_next_queued_turn(state, slot) is False
+
+        spawn.assert_not_called()
+        assert slot._queue == []
+        assert [row for row in slot.messages if row.get("role") == "queued"] == []
+
+    @pytest.mark.asyncio
+    async def test_an_entry_already_queued_runs_before_the_new_message(self, state):
+        """A message parked in the queue keeps its place ahead of the delivery."""
+        slot = state.get_or_create_slot("idle")
+        slot.queue_append("parked earlier")
+        run_chat = MagicMock(return_value=MagicMock())
+        with (
+            patch("kiro_crew.dashboard.chat_runner._run_chat", run_chat),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
+        ):
+            assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == (
+                sd.DELIVERED_TURN
+            )
+
+        assert run_chat.call_args.args[2] == "parked earlier"
+        assert [entry["kind"] for entry in slot._queue] == [CRON_NOTIFICATION_KIND]
+
+    @pytest.mark.asyncio
+    async def test_a_wake_delivered_into_a_full_transcript_keeps_its_charge(self, state):
+        """At the cap each append trims the oldest row, here this subscription's last
+        wake, so delivering the next one leaves its row count unchanged."""
+        slot = state.get_or_create_slot("idle")
+        service, dispatcher, key = _wake_dispatcher(state, slot)
+        role, cls, meta = resource_inject_row("srv", RESOURCE_ID)
+        earlier_wake = {"role": role, "content": "an earlier wake", "cls": cls, "meta": meta}
+        filler = [{"role": "assistant", "content": ""} for _ in range(_MAX_SLOT_MESSAGES - 1)]
+        slot.messages = [earlier_wake, *filler]
+        with (
+            patch.object(rs, "active_service", return_value=service),
+            patch("kiro_crew.dashboard.chat_runner._run_chat", MagicMock()),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
+        ):
+            await dispatcher._fire(key)
+
+        try:
+            wake = rw.build_wake_text("srv", RESOURCE_ID, RESOURCE_URI, "current instruction")
+            assert [row["content"] for row in _resource_rows(slot)] == [wake]
+            service.refund_wake.assert_not_awaited()
+            assert dispatcher._pending == {}
+        finally:
+            await dispatcher.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mutation", ["pause", "remove"])
+    @pytest.mark.parametrize("entry_ahead", [True, False])
+    async def test_a_gate_dropped_wake_is_refunded_even_when_an_entry_ahead_starts(
+        self, state, monkeypatch, mutation, entry_ahead
+    ):
+        slot = state.get_or_create_slot("idle")
+        service, dispatcher, key = _wake_dispatcher(state, slot)
+        if entry_ahead:
+            slot.queue_append("parked earlier")
+        state.notify = MagicMock()
+        reached_delivery = asyncio.Event()
+        real_deliver = rw.session_deliver.deliver
+
+        async def marked_deliver(*args, **kwargs):
+            reached_delivery.set()
+            return await real_deliver(*args, **kwargs)
+
+        monkeypatch.setattr(rw.session_deliver, "deliver", marked_deliver)
+        run_chat = MagicMock(return_value=MagicMock())
+        with (
+            patch.object(rs, "active_service", return_value=service),
+            patch("kiro_crew.dashboard.chat_runner._run_chat", run_chat),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
+        ):
+            await slot._lock.acquire()
+            fire = asyncio.create_task(dispatcher._fire(key))
+            try:
+                await await_until(reached_delivery, what="the wake reaching delivery")
+                if mutation == "pause":
+                    service.record.paused_reason = "offline"
+                    event_kind = rw.EVENT_PAUSED
+                else:
+                    service.record.subscriptions.clear()
+                    service.find_subscription.side_effect = lambda *_args: None
+                    event_kind = rw.EVENT_REMOVED
+                dispatcher.handle(rw.ResourceEvent(event_kind, *key, reason="offline"))
+            finally:
+                slot._lock.release()
+            await await_until(fire, what="the held wake finishing")
+
+        try:
+            assert _resource_rows(slot) == []
+            if entry_ahead:
+                assert run_chat.call_args.args[2] == "parked earlier"
+            else:
+                run_chat.assert_not_called()
+            service.refund_wake.assert_awaited_once_with(*key, RESOURCE_ID, day=RESOURCE_DAY)
+            assert (key in dispatcher._missed) is (mutation == "pause")
+        finally:
+            await dispatcher.close()
+
+    @pytest.mark.asyncio
+    async def test_a_closing_slot_takes_nothing(self, state):
+        """A card queued on a closing slot would be dropped with it, so the
+        caller is told nothing was delivered and falls back."""
+        slot = state.get_or_create_slot("idle")
+        slot._closing = 1
+        assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == sd.NOT_DELIVERED
+        assert slot._queue == [] and slot.messages == []
+
+    @pytest.mark.asyncio
+    async def test_an_idle_delivery_during_shutdown_queues_nothing(self, state, monkeypatch):
+        """An idle cron falls back because an in-memory queue cannot survive shutdown."""
+        shutdown = MagicMock()
+        shutdown.is_set.return_value = True
+        monkeypatch.setattr("kiro_crew.session.shutdown_event", shutdown)
+        slot = state.get_or_create_slot("idle")
+
+        assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == sd.NOT_DELIVERED
+        assert slot._queue == [] and slot.messages == []
+
+    @pytest.mark.asyncio
+    async def test_an_idle_wake_is_left_to_the_autonudge_fire(self, state):
+        slot = state.get_or_create_slot("idle")
+        assert await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1")) == sd.NOT_DELIVERED
+        assert slot.messages == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("running", [False, True])
+    async def test_a_wake_with_a_turn_starter_runs_it_only_on_an_idle_slot(self, state, running):
+        slot = _running_slot(state) if running else state.get_or_create_slot("idle")
+        start = AsyncMock(return_value="the starter's answer")
+        steer = AsyncMock()
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1"), start_turn=start)
+        assert out == (sd.NOT_DELIVERED if running else "the starter's answer")
+        assert start.await_count == (0 if running else 1)
+        steer.assert_not_awaited()
+        assert slot.messages == [] and slot._queue == []
+
+
+class TestRunning:
+    @pytest.mark.asyncio
+    async def test_a_running_slot_queues_a_cron_notification(self, state):
+        slot = _running_slot(state)
+        assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == sd.DELIVERED_QUEUED
+        assert [q["kind"] for q in slot._queue] == [CRON_NOTIFICATION_KIND]
+        assert [m["role"] for m in slot.messages] == ["queued"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("evict", [True, False])
+    async def test_a_full_queue_drops_its_oldest_entry_only_when_asked(self, state, evict):
+        slot = _running_slot(state)
+        await sd.deliver(state, slot, "old report", sd.cron("nightly"))
+        with patch("kiro_crew.dashboard.slot_queue_repository.MAX_LIVE_QUEUE_ENTRIES", 1):
+            out = await sd.deliver(
+                state, slot, "new report", sd.cron("nightly"), evict_oldest=evict
+            )
+        assert out == sd.DELIVERED_QUEUED
+        expected = ["new report"] if evict else ["old report", "new report"]
+        assert [q["content"] for q in slot._queue] == expected
+        cards = [m["content"] for m in slot.messages if m["role"] == "queued"]
+        assert cards == expected
+
+    @pytest.mark.asyncio
+    async def test_a_running_slot_queues_an_app_message_with_its_admission(self, state):
+        slot = _running_slot(state)
+        admission = {"queued_containment": {"x": 1}}
+        out = await sd.deliver(state, slot, APP_TEXT, sd.app("srv/tool"), admission=admission)
+        assert out == sd.DELIVERED_QUEUED
+        entry = slot._queue[0]
+        assert entry["kind"] == MCP_APP_MESSAGE_KIND
+        assert entry["meta"] == {"appLabel": "srv/tool", **admission}
+        assert slot.messages[0]["meta"]["kind"] == MCP_APP_MESSAGE_KIND
+
+    @pytest.mark.asyncio
+    async def test_a_queued_resource_wake_draws_its_card_live(self, state):
+        # Open dashboards draw queue cards from frames, not from the slot's rows.
+        slot = _running_slot(state)
+        out = await sd.deliver(state, slot, RESOURCE_TEXT, sd.resource("srv", RESOURCE_ID))
+        assert out == sd.DELIVERED_QUEUED
+        pushed = [c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "queue_push"]
+        assert [p["queue_id"] for p in pushed] == [slot._queue[0]["id"]]
+        assert pushed[0]["meta"]["kind"] == RESOURCE_WAKE_KIND
+
+    def test_a_queued_resource_wake_cannot_be_edited_into_the_persons_words(self, state):
+        slot = _running_slot(state)
+        qid = slot.queue_append("wake", kind=RESOURCE_WAKE_KIND, meta={"resourceServer": "srv"})
+        assert slot.queue_edit_by_id(qid, "my own words") is False
+        assert slot._queue[0]["content"] == "wake"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("case", "starts"),
+        [
+            ("current", True),
+            ("removed", False),
+            ("new_id", False),
+            ("uri_paused", False),
+            ("holder_paused", False),
+            ("slot_rebound", False),
+            ("no_service", False),
+            ("in_place_resubscribe", True),
+        ],
+    )
+    async def test_a_running_slot_revalidates_a_resource_wake_before_drain(
+        self, state, case, starts
+    ):
+        from kiro_crew.dashboard import chat_runner
+
+        slot = _running_slot(state)
+        if case == "slot_rebound":
+            slot.linked_session_key = "dashboard:original"
+        queued_session = effective_session_key(slot)
+        admission = session_control.containment_meta(state, slot)
+        assert (
+            await sd.deliver(
+                state,
+                slot,
+                RESOURCE_TEXT,
+                sd.resource("srv", RESOURCE_ID),
+                admission=admission,
+            )
+            == sd.DELIVERED_QUEUED
+        )
+        (entry,) = slot._queue
+        assert entry["kind"] == RESOURCE_WAKE_KIND
+        assert entry["meta"] == {
+            "resourceServer": "srv",
+            "resourceSubscription": RESOURCE_ID,
+            **admission,
+        }
+
+        current_id = None if case == "removed" else RESOURCE_ID
+        if case == "new_id":
+            current_id = "rsub_0000000000000008"
+        pause = "uri" if case == "uri_paused" else "holder" if case == "holder_paused" else ""
+        service = _resource_service(queued_session, current_id, pause)
+        if case == "in_place_resubscribe":
+            service.record.subscriptions[RESOURCE_URI].instruction = "replacement instruction"
+        if case == "slot_rebound":
+            slot.linked_session_key = "dashboard:replacement"
+        active_service = None if case == "no_service" else service
+        slot.task = None
+        run_chat = MagicMock(return_value=MagicMock())
+        with (
+            patch.object(rs, "active_service", return_value=active_service),
+            patch("kiro_crew.dashboard.chat_runner._run_chat", run_chat),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
+        ):
+            started = await chat_runner._start_next_queued_turn(state, slot)
+
+        assert started is starts
+        assert slot._queue == []
+        if starts:
+            assert run_chat.call_args.args[2] == RESOURCE_TEXT
+        else:
+            run_chat.assert_not_called()
+            assert [row for row in slot.messages if row.get("role") == "queued"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_subscription_removed_during_the_admission_awaits_drops_its_wake(self, state):
+        from kiro_crew.dashboard import chat_runner
+
+        slot = _running_slot(state)
+        admission = session_control.containment_meta(state, slot)
+        assert (
+            await sd.deliver(
+                state,
+                slot,
+                RESOURCE_TEXT,
+                sd.resource("srv", RESOURCE_ID),
+                admission=admission,
+            )
+            == sd.DELIVERED_QUEUED
+        )
+        service = _resource_service(effective_session_key(slot), RESOURCE_ID)
+
+        async def removal_commits_while_parked_work_is_read(_work_ids):
+            service.record.subscriptions[RESOURCE_URI].id = "rsub_0000000000000008"
+            return None
+
+        admission_service = MagicMock()
+        admission_service._cancelled_parked = removal_commits_while_parked_work_is_read
+        slot.task = None
+        run_chat = MagicMock(return_value=MagicMock())
+        with (
+            patch.object(rs, "active_service", return_value=service),
+            patch(
+                "kiro_crew.shared_crew.admission_gate.installed_service",
+                return_value=admission_service,
+            ),
+            patch(
+                "kiro_crew.shared_crew.admission_entry.queued_work_ids",
+                return_value=["work-1"],
+            ),
+            patch("kiro_crew.dashboard.chat_runner._run_chat", run_chat),
+            patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
+        ):
+            started = await chat_runner._start_next_queued_turn(state, slot)
+
+        assert started is False
+        run_chat.assert_not_called()
+        assert slot._queue == []
+
+    @pytest.mark.asyncio
+    async def test_a_full_queue_writes_nothing(self, state):
+        slot = _running_slot(state)
+        with patch("kiro_crew.dashboard.slot_queue_repository.MAX_LIVE_QUEUE_ENTRIES", 0):
+            assert await sd.deliver(state, slot, APP_TEXT, sd.app("srv/tool")) == sd.QUEUE_FULL
+        assert slot._queue == [] and slot.messages == []
+
+    @pytest.mark.asyncio
+    async def test_a_running_slot_steers_a_wake_as_a_nudge_row(self, state):
+        slot = _running_slot(state)
+        client = MagicMock()
+        client.supports_steer = True
+        client.steer = AsyncMock(return_value=True)
+        slot._acp_client = client
+
+        out = await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1"), admission={})
+
+        assert out == sd.DELIVERED_STEERED
+        rows = [m for m in slot.messages if m.get("content") == WAKE_TEXT]
+        assert [r["role"] for r in rows] == ["nudge"]
+        assert rows[0]["meta"]["nudge"] == {"cycle": 3, "loop_id": "l1"}
+        assert rows[0]["meta"]["steer"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "steer_outcome, expected",
+        [("requeued", sd.DELIVERED_REQUEUED), ("unavailable", sd.NOT_DELIVERED)],
+    )
+    async def test_a_wake_steer_outcome_maps_to_a_delivery(self, state, steer_outcome, expected):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=steer_outcome)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, WAKE_TEXT, sd.automation(3, "l1"))
+        assert out == expected
+        assert steer.await_args.kwargs["nudge_meta"] == {"cycle": 3, "loop_id": "l1"}
+        assert steer.await_args.kwargs["user_origin"] is False
+
+
+class TestPeer:
+    """A peer's text is a ``user`` row on both paths, never the human stamp."""
+
+    @pytest.mark.asyncio
+    async def test_an_idle_slot_runs_a_peer_send_as_a_user_row(self, state):
+        from kiro_crew.history import HUMAN_TURN_META_KEY
+
+        slot = state.get_or_create_slot("idle")
+        ran: list[tuple[str, bool]] = []
+
+        async def _fake_run_chat(_state, _slot, prompt, **kwargs):
+            ran.append((prompt, kwargs.get("_sound_automation") is True))
+
+        with patch("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat):
+            out = await sd.deliver(state, slot, "peer text", sd.peer(steer=False))
+            await slot.task
+        assert out == sd.DELIVERED_TURN
+        assert ran == [("peer text", True)]
+        rows = [m for m in slot.messages if m.get("content") == "peer text"]
+        assert [r["role"] for r in rows] == ["user"]
+        assert HUMAN_TURN_META_KEY not in (rows[0].get("meta") or {})
+
+    @pytest.mark.asyncio
+    async def test_a_steer_that_finds_the_turn_ended_delivers_nothing(self, state):
+        """The steer arm alone: the caller's fallback is the one delivery."""
+        slot = state.get_or_create_slot("idle")
+        steer = AsyncMock()
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, "late", sd.peer(steer=True), admission={})
+        assert out == sd.NOT_DELIVERED
+        steer.assert_not_awaited()
+        assert slot.messages == [] and slot._queue == [] and slot.task is None
+
+    @pytest.mark.asyncio
+    async def test_a_running_slot_queues_a_peer_send_that_did_not_ask_to_steer(self, state):
+        slot = _running_slot(state)
+        steer = AsyncMock()
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(
+                state, slot, "later", sd.peer(steer=False), queue_meta={"sendOrigin": "x"}
+            )
+        assert out == sd.DELIVERED_QUEUED
+        steer.assert_not_awaited()
+        assert slot._queue[0]["content"] == "later"
+        assert slot._queue[0]["meta"]["sendOrigin"] == "x"
+        assert slot._queue[0]["meta"][sd.SOUND_AUTOMATION_META_KEY] is True
+
+    @pytest.mark.asyncio
+    async def test_a_running_slot_steers_a_peer_send_as_a_user_row(self, state):
+        slot = _running_slot(state)
+        client = MagicMock()
+        client.supports_steer = True
+        client.steer = AsyncMock(return_value=True)
+        slot._acp_client = client
+
+        out = await sd.deliver(state, slot, "now", sd.peer(steer=True), admission={})
+
+        assert out == sd.DELIVERED_STEERED
+        rows = [m for m in slot.messages if m.get("content") == "now"]
+        assert [r["role"] for r in rows] == ["user"]
+        assert rows[0]["meta"]["steer"] is True
+        assert "nudge" not in rows[0]["meta"]
+        assert slot._run_automation_started is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "steer_outcome, expected",
+        [("requeued", sd.DELIVERED_REQUEUED), ("unavailable", sd.NOT_DELIVERED)],
+    )
+    async def test_a_peer_steer_outcome_maps_to_a_delivery(self, state, steer_outcome, expected):
+        slot = _running_slot(state)
+        steer = AsyncMock(return_value=steer_outcome)
+        with patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer):
+            out = await sd.deliver(state, slot, "now", sd.peer(steer=True), admission={"a": 1})
+        assert out == expected
+        assert steer.await_args.kwargs["user_origin"] is False
+        assert steer.await_args.kwargs["automation_origin"] is True
+        assert steer.await_args.kwargs["admission"] == {"a": 1}
+        assert "nudge_meta" not in steer.await_args.kwargs
+
+
+def test_origin_row_is_the_one_mapping():
+    assert sd.origin_row(sd.automation(2, "l"))[:2] == ("nudge", "msg msg-nudge")
+    assert sd.origin_row(sd.cron("c"))[0] == "inject"
+    assert sd.origin_row(sd.app("a"))[0] == "inject"
+    with pytest.raises(ValueError):
+        sd.origin_row(sd.Origin("person"))
+
+
+class TestCallersRouteThroughDeliver:
+    """Each sender names its origin and leaves idle-vs-running to the session."""
+
+    @pytest.mark.asyncio
+    async def test_a_script_cron_result_is_delivered_as_cron(self):
+        from test_slack_gateway_cron_exec_coverage import (
+            _cron_cb,
+            _job,
+            _make_orchestrator,
+            _mock_dashboard_state,
+            _mock_slot,
+        )
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        slot = _mock_slot(running=False)
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        job = _job(script="probes.py:check", session_key="dashboard:chat-1-2")
+        deliver = AsyncMock(return_value=sd.DELIVERED_TURN)
+        with patch.object(sd, "deliver", deliver):
+            async with _cron_cb(orch, script_result={"status": "report", "message": "ok"}) as cb:
+                await cb(job)
+        origin = deliver.await_args.args[3]
+        assert origin.kind == sd.ORIGIN_CRON
+        assert deliver.await_args.args[1] is slot
+
+    @pytest.mark.asyncio
+    async def test_a_work_ledger_wake_is_delivered_as_automation(self):
+        from test_work_ledger_wake_delivery import _ledger_loop, _orchestrator, _slot
+
+        orch = _orchestrator()
+        loop = _ledger_loop()
+        slot = _slot(running=True)
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        deliver = AsyncMock(side_effect=[sd.NOT_DELIVERED, sd.DELIVERED_STEERED])
+        with (
+            patch.object(sd, "deliver", deliver),
+            patch("kiro_crew.dashboard.session_control.containment_meta", return_value={}),
+            patch.object(orch, "_work_ledger_wake_text", AsyncMock(return_value=WAKE_TEXT)),
+        ):
+            assert await orch._fire_dashboard_nudge(loop) is True
+        # The running slot declines the fire's turn starter; the steer is a second
+        # delivery that brings none.
+        fire, steer = deliver.await_args_list
+        assert "start_turn" in fire.kwargs and "start_turn" not in steer.kwargs
+        origin = steer.args[3]
+        assert origin.kind == sd.ORIGIN_AUTOMATION
+        assert origin.nudge == {
+            "cycle": loop.cycle_count + 1,
+            "loop_id": loop.id,
+            sd.WAKE_GENERATION: loop.config_generation,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("running", [False, True])
+    async def test_the_session_picks_whether_a_nudge_fire_starts_its_turn(self, running):
+        from test_work_ledger_wake_delivery import _ledger_loop, _orchestrator, _slot
+
+        from kiro_crew.monitoring.models import MonitorDispatchResult
+
+        orch = _orchestrator()
+        loop = _ledger_loop()
+        orch.dashboard_state.get_slot = MagicMock(return_value=_slot(running=running))
+        start = AsyncMock(return_value=MonitorDispatchResult.DISPATCHED)
+        with (
+            patch.object(orch, "_start_dashboard_wake_turn", start),
+            patch.object(orch, "_work_ledger_wake_text", AsyncMock(return_value="")),
+        ):
+            assert await orch._fire_dashboard_nudge(loop) is not running
+        assert start.await_count == (0 if running else 1)

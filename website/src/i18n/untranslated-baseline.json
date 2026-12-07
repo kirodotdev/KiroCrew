@@ -1,0 +1,260 @@
+{
+  "_comment": "Untranslated user-visible strings, per file. Generated — re-snapshot with `node scripts/check-i18n-strings.mjs --update`. These are CEILINGS, not current counts: the gate fails only when a file gains strings, so a number here may sit above reality until someone re-snapshots. Also the Phase 1 worklist: drive files to zero, one PR per file or per directory.",
+  "files": {
+    "api/client.ts": {
+      "total": 5,
+      "prose": 4,
+      "template": 1
+    },
+    "api/helpers.ts": {
+      "total": 7,
+      "prose": 5,
+      "template": 2
+    },
+    "apps/dev-fleet/DevFleetPage.tsx": {
+      "total": 20,
+      "prose": 12,
+      "template": 8
+    },
+    "components/AppIcon.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/appstore/categories.ts": {
+      "total": 1,
+      "prose": 1
+    },
+    "components/appstore/gradient.ts": {
+      "total": 1,
+      "template": 1
+    },
+    "components/ArtifactFolderDeleteDialog.tsx": {
+      "total": 2,
+      "expression": 2
+    },
+    "components/ChatInput.tsx": {
+      "total": 2,
+      "expression": 1,
+      "prose": 1
+    },
+    "components/Clickable.tsx": {
+      "total": 1,
+      "prose": 1
+    },
+    "components/CliPanel.tsx": {
+      "total": 2,
+      "template": 2
+    },
+    "components/CommandPalette.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/commandPalette/providers/actionsProvider.ts": {
+      "total": 3,
+      "object-prop": 3
+    },
+    "components/commandPalette/providers/recentsProvider.ts": {
+      "total": 1,
+      "prose": 1
+    },
+    "components/CommentOverlay.tsx": {
+      "total": 4,
+      "prose": 1,
+      "template": 3
+    },
+    "components/InlineCommentOverlay.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/IssuePanel.tsx": {
+      "total": 10,
+      "expression": 2,
+      "prose": 2,
+      "template": 6
+    },
+    "components/MarkdownPanel.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/MarkdownRenderer.tsx": {
+      "total": 2,
+      "prose": 2
+    },
+    "components/McpBrowserModal.tsx": {
+      "total": 3,
+      "expression": 2,
+      "prose": 1
+    },
+    "components/McpCustomServerModal.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/OnboardingFlow.tsx": {
+      "total": 1,
+      "prose": 1
+    },
+    "components/PastedChip.tsx": {
+      "total": 2,
+      "expression": 2
+    },
+    "components/PublishHub.tsx": {
+      "total": 2,
+      "array": 1,
+      "prose": 1
+    },
+    "components/PullRequestPanel.tsx": {
+      "total": 8,
+      "prose": 3,
+      "template": 5
+    },
+    "components/RemoteArtifactCard.tsx": {
+      "total": 1,
+      "prose": 1
+    },
+    "components/SkillBrowserModal.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "components/SkillDirectoryBrowser.tsx": {
+      "total": 5,
+      "array": 1,
+      "expression": 2,
+      "prose": 2
+    },
+    "components/ui.tsx": {
+      "total": 5,
+      "expression": 2,
+      "prose": 1,
+      "template": 2
+    },
+    "components/WebAppArtifactCard.tsx": {
+      "total": 3,
+      "template": 3
+    },
+    "components/WidgetFrame.tsx": {
+      "total": 4,
+      "expression": 1,
+      "template": 3
+    },
+    "hooks/useBlockAssembler.ts": {
+      "total": 1,
+      "prose": 1
+    },
+    "hooks/usePanelTabs.ts": {
+      "total": 1,
+      "expression": 1
+    },
+    "hooks/useVoiceInput.ts": {
+      "total": 1,
+      "array": 1
+    },
+    "hooks/useWebSocket.ts": {
+      "total": 5,
+      "prose": 5
+    },
+    "lib/disintegrate.ts": {
+      "total": 7,
+      "expression": 2,
+      "prose": 2,
+      "template": 3
+    },
+    "pages/AppDetailPage.tsx": {
+      "total": 1,
+      "prose": 1
+    },
+    "pages/ArtifactDeployPage.tsx": {
+      "total": 3,
+      "template": 3
+    },
+    "pages/ArtifactDetailPage.tsx": {
+      "total": 9,
+      "expression": 1,
+      "prose": 1,
+      "template": 7
+    },
+    "pages/ChannelPage.tsx": {
+      "total": 2,
+      "prose": 2
+    },
+    "pages/chat/McpInfoButton.tsx": {
+      "total": 1,
+      "expression": 1
+    },
+    "pages/chat/SubagentProgressBar.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "pages/chat/ToolCallLine.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "pages/ChatPage.tsx": {
+      "total": 1,
+      "expression": 1
+    },
+    "pages/HooksPage.tsx": {
+      "total": 1,
+      "prose": 1
+    },
+    "pages/knowledge/index.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "pages/LocalStorageDebug.tsx": {
+      "total": 1,
+      "template": 1
+    },
+    "pages/SchedulePage.tsx": {
+      "total": 4,
+      "object-prop": 2,
+      "prose": 1,
+      "template": 1
+    },
+    "pages/settings/AboutPanel.tsx": {
+      "total": 2,
+      "prose": 2
+    },
+    "pages/settings/PostureDisclosure.tsx": {
+      "total": 3,
+      "expression": 2,
+      "template": 1
+    },
+    "providers/adapters/acp.ts": {
+      "total": 11,
+      "object-prop": 8,
+      "prose": 3
+    },
+    "store/chatSlice.ts": {
+      "total": 1,
+      "template": 1
+    },
+    "utils/extractChatLinks.ts": {
+      "total": 1,
+      "template": 1
+    },
+    "utils/platform.ts": {
+      "total": 1,
+      "prose": 1
+    },
+    "utils/popoutController.ts": {
+      "total": 1,
+      "template": 1
+    },
+    "utils/recencyTint.ts": {
+      "total": 1,
+      "template": 1
+    },
+    "utils/sanitize.ts": {
+      "total": 1,
+      "prose": 1
+    },
+    "utils/sessionColors.ts": {
+      "total": 12,
+      "array": 12
+    },
+    "utils/tz.ts": {
+      "total": 3,
+      "prose": 3
+    }
+  }
+}

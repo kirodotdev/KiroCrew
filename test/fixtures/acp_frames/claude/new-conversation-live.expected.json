@@ -1,0 +1,80 @@
+[
+  {
+    "agent_capabilities": {
+      "_meta": {
+        "authStatus": {},
+        "claudeCode": {
+          "promptQueueing": true
+        }
+      },
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "loadSession": true,
+      "mcpCapabilities": {
+        "acp": true,
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "providers": {},
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "options": {},
+        "resume": {},
+        "status": {},
+        "systemPrompt": {
+          "mode": {
+            "override": {}
+          }
+        },
+        "title": {}
+      }
+    },
+    "agent_version": "0.113.0",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "frame": "response",
+    "id": 2,
+    "session_id": "sess-1"
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "session_id": "sess-2"
+  },
+  {
+    "frame": "response",
+    "id": 4
+  },
+  {
+    "frame": "response",
+    "id": 5
+  },
+  {
+    "error": {
+      "code": -32002,
+      "data": {
+        "sessionId": "sess-1"
+      },
+      "message": "Resource not found"
+    },
+    "frame": "response",
+    "id": 6
+  },
+  {
+    "frame": "response",
+    "id": 7
+  }
+]

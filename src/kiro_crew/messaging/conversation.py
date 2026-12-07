@@ -1,0 +1,181 @@
+"""Layer 3 -- shared per-conversation state for DM channels.
+
+Every DM channel (Telegram, WeCom, ...) needs the same basic per-conversation
+bookkeeping: a rotating *generation* (advanced by ``/new`` and idle/daily reset)
+plus an awaiting-compact flag. This module holds the single shared
+implementation so channels do not each carry a divergent copy.
+
+The generation is seeded from the persisted session map on first access (via
+the injected ``seed_fn``) so it reflects the highest generation already on disk.
+Without seeding, an in-memory counter resets to 0 on gateway restart and a
+subsequent ``/new`` advances 0 -> 1, colliding with a stale ``:gen1`` still
+persisted on disk and resuming that old session instead of starting fresh.
+Seeding to the highest persisted generation makes the first message after a
+restart resume the latest conversation, and makes ``/new`` / idle / daily reset
+advance past every persisted generation -- always a genuinely fresh session.
+
+Stdlib-only apart from the sibling ``link`` helper; the seeding hook is injected
+(rather than importing the session map) to keep this module cycle-free.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Callable, Generic, Hashable, Optional, TypeVar
+
+from kiro_crew.messaging.link import should_rotate_generation
+
+logger = logging.getLogger(__name__)
+
+
+async def reserve_new_generation(
+    sessions: Any,
+    session_key: str,
+    *,
+    channel_type: str,
+) -> bool:
+    """Persist *session_key* before acknowledging an explicit ``/new``.
+
+    ``SessionMap.reserve_generation`` marks the stable bucket dirty without
+    blocking the event loop; ``aflush`` is the durability point whose disk write
+    runs in a worker thread. A failed write leaves the in-memory bump intact but
+    returns ``False`` so the channel can warn that restart safety was not saved.
+    """
+    try:
+        sessions.reserve_generation(session_key)
+        await sessions.aflush()
+    except Exception:
+        logger.warning(
+            "%s: could not reserve new generation session=%s",
+            channel_type,
+            session_key,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
+#: Conversation-identity key type. Channels key by whatever identifies a peer
+#: (Telegram ``user_id`` int, WeCom ``userid`` str).
+K = TypeVar("K", bound=Hashable)
+
+
+@dataclass
+class _ConvEntry:
+    gen: int = 0
+    awaiting_compact: bool = False
+    last_active: float = 0.0
+    bucket: Hashable = None
+
+
+@dataclass
+class ConversationState(Generic[K]):
+    """In-memory per-conversation generation counter + awaiting-compact flag,
+    shared by every DM channel.
+
+    ``seed_fn`` maps a conversation key to the highest generation already
+    persisted for its bucket (e.g. ``SessionMap.max_generation``); it is called
+    once when the key is first seen so the counter is restart-safe. When
+    omitted, the counter simply starts at 0 (used by tests / non-DM callers).
+
+    ``bucket_fn`` maps a conversation key to what its bucket depends on that can
+    change while the process runs (a channel passes the agent the conversation
+    runs, which is part of its session key). Every access compares it with the
+    value the counter was seeded under, and a move reseeds the counter from the
+    new bucket BEFORE the access applies, so a ``/new`` bump taken first after
+    the move lands past the new bucket's saved generations rather than on a
+    counter the move then discards.
+
+    :meth:`pinned` holds a value read once per conversation (a channel pins the
+    live default agent with it), so a route keeps the agent its conversation
+    started on while a turn is queued, admitted or running. A new conversation
+    (``/new``, an idle or daily rotation, a ``reseed``) drops the pin BEFORE it
+    applies, so the new conversation reads the value again and its counter is
+    seeded from that bucket.
+    """
+
+    seed_fn: Optional[Callable[[K], int]] = None
+    bucket_fn: Optional[Callable[[K], Hashable]] = None
+    _state: dict[K, _ConvEntry] = field(default_factory=dict)
+    _pins: dict[K, Any] = field(default_factory=dict)
+
+    def pinned(self, key: K, read: Callable[[], Any]) -> Any:
+        """*key*'s value for its current conversation, from *read* the first time."""
+        if key not in self._pins:
+            self._pins[key] = read()
+        return self._pins[key]
+
+    def repin(self, key: K, value: Any) -> None:
+        """Pin *value* for *key*'s current conversation, keeping its counter."""
+        self._pins[key] = value
+
+    def _get(self, key: K) -> _ConvEntry:
+        bucket = self.bucket_fn(key) if self.bucket_fn is not None else None
+        entry = self._state.get(key)
+        if entry is None:
+            entry = _ConvEntry(bucket=bucket)
+            if self.seed_fn is not None:
+                entry.gen = max(0, self.seed_fn(key))
+            self._state[key] = entry
+        elif entry.bucket != bucket:
+            entry.bucket = bucket
+            entry.gen = max(0, self.seed_fn(key)) if self.seed_fn is not None else 0
+            entry.awaiting_compact = False
+        return entry
+
+    def bump_gen(self, key: K) -> int:
+        """Advance to a fresh generation (``/new``) and return the new value."""
+        self._pins.pop(key, None)
+        s = self._get(key)
+        s.gen += 1
+        s.awaiting_compact = False
+        return s.gen
+
+    def maybe_rotate(
+        self, key: K, now: float, *, idle_minutes: int = 0, daily_reset_hour: int = -1
+    ) -> bool:
+        """Advance the generation on an idle/daily boundary, then record activity."""
+        s = self._get(key)
+        rotate = should_rotate_generation(
+            s.last_active, now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour
+        )
+        if rotate:
+            self._pins.pop(key, None)
+            s = self._get(key)
+            s.gen += 1
+            s.awaiting_compact = False
+        s.last_active = now
+        return rotate
+
+    def current_gen(self, key: K) -> int:
+        return self._get(key).gen
+
+    def last_active(self, key: K) -> float:
+        """The activity timestamp :meth:`maybe_rotate` last recorded, ``0.0`` if none."""
+        return self._get(key).last_active
+
+    def reseed(self, key: K) -> int:
+        """Re-read *key*'s generation from ``seed_fn`` and return it.
+
+        For a conversation whose bucket just changed (a channel ``/agent``
+        switch puts the agent in the key): the counter must follow the NEW
+        bucket's persisted generations, or a later ``/new`` could land on one
+        of that bucket's older conversations instead of a fresh one. With a
+        ``bucket_fn`` the access itself already does this, and the explicit
+        call re-reads the same seed.
+        """
+        self._pins.pop(key, None)
+        s = self._get(key)
+        s.gen = max(0, self.seed_fn(key)) if self.seed_fn is not None else 0
+        s.awaiting_compact = False
+        return s.gen
+
+    def set_awaiting(self, key: K) -> None:
+        self._get(key).awaiting_compact = True
+
+    def clear_awaiting(self, key: K) -> None:
+        self._get(key).awaiting_compact = False
+
+    def is_awaiting(self, key: K) -> bool:
+        return self._get(key).awaiting_compact

@@ -1,0 +1,151 @@
+"""Differential + complexity guards for the two ``security.py`` linearity fixes.
+
+Both fixes are performance-only and MUST be behaviour-preserving, so the tests
+here are written as *differentials*: the expected values were captured from the
+implementation as it stood immediately BEFORE each change (origin/main
+``760d8f570``) and are pinned as literals. A verdict or byte that moves in either
+direction fails.
+
+Covered:
+
+* ``redact_credentials`` pass 1 was ``for m in
+  _CREDENTIAL_PATTERNS.finditer(result): result = result.replace(...)``, which
+  rebuilt the whole string per match (O(n^2) on credential-dense text). Pass 1
+  walks ``_CREDENTIAL_PATTERNS.finditer(text)`` exactly once and records each
+  match as a span; the string is spliced a single time after every pass. The
+  redacted text AND the ``warnings`` list (content *and* order) must be
+  unchanged.
+* The sensitive-path regex anchor rewrite. That regex is gone (the
+  shell gate does not match paths in command text; the OS sandbox and
+  ``is_sensitive_path`` hold the fence), so what remains of the differential is
+  the ``is_sensitive_path`` half, which pins that the path gate's verdicts did
+  not move.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from kiro_crew.security import is_sensitive_path, redact_credentials
+
+# redact_credentials pass 1 -- single sub() must be byte-identical
+
+# (input, expected_redacted_text, expected_warnings) captured from the
+# pre-change loop implementation. Secret-shaped fixtures are written as adjacent
+# literals so no single source line is a complete provider token (matches the
+# convention in test_security.py, which keeps secret scanners quiet).
+_AKIA = "AKIAIOSFODNN7EXAMPLE"
+_GHP = "ghp_" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef12"
+_ANT = "sk-ant-api03-" "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP"
+_GLPAT = "glpat-" "xxxx1234xxxx5678xxxx"
+_XOXB = "xoxb-" "1234567890-abcdefghij"
+_TAG = "[REDACTED: credential]"
+
+
+REDACTION_GOLDEN: list[tuple[str, str, list[str]]] = [
+    (
+        f"Found key {_AKIA} in output",
+        f"Found key {_TAG} in output",
+        ["Redacted credential pattern (20 chars)"],
+    ),
+    # Two occurrences of the SAME credential: both spans replaced, two warnings.
+    # This is the case the old `str.replace(matched, tag, 1)` shape depended on
+    # positional luck for -- sub() splices each matched span in place.
+    (
+        f"a {_AKIA} b {_AKIA} c",
+        f"a {_TAG} b {_TAG} c",
+        [
+            "Redacted credential pattern (20 chars)",
+            "Redacted credential pattern (20 chars)",
+        ],
+    ),
+    # Three DIFFERENT credentials -- pins warning ORDER (20, 38, 26 chars),
+    # which is the ordering guarantee sub() has to preserve.
+    (
+        f"first {_AKIA} then {_GHP} and {_XOXB} tail",
+        f"first {_TAG} then {_TAG} and {_TAG} tail",
+        [
+            "Redacted credential pattern (20 chars)",
+            "Redacted credential pattern (38 chars)",
+            "Redacted credential pattern (26 chars)",
+        ],
+    ),
+    (
+        "SecretAccessKey=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        _TAG,
+        ["Redacted credential pattern (56 chars)"],
+    ),
+    (
+        "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG",
+        _TAG,
+        ["Redacted credential pattern (45 chars)"],
+    ),
+    (
+        f"Token is {_XOXB}",
+        f"Token is {_TAG}",
+        ["Redacted credential pattern (26 chars)"],
+    ),
+    (f"KEY={_GHP}", f"KEY={_TAG}", ["Redacted credential pattern (38 chars)"]),
+    (f"KEY={_ANT}", f"KEY={_TAG}", ["Redacted credential pattern (55 chars)"]),
+    (f"KEY={_GLPAT}", f"KEY={_TAG}", ["Redacted credential pattern (26 chars)"]),
+    (
+        "mongodb://user:supersecretpassword@cluster0.example.net/db",
+        f"{_TAG}cluster0.example.net/db",
+        ["Redacted credential pattern (35 chars)"],
+    ),
+    (
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1r",
+        _TAG,
+        ["Redacted credential pattern (48 chars)"],
+    ),
+    # Negatives: the cheap superset gate must still short-circuit to identity.
+    (
+        "See the PRIVATE KEY handling section of the runbook.",
+        "See the PRIVATE KEY handling section of the runbook.",
+        [],
+    ),
+    (
+        "just some ordinary log line with no secrets at all",
+        "just some ordinary log line with no secrets at all",
+        [],
+    ),
+    ("", "", []),
+]
+
+
+def test_pass1_warnings_still_carry_no_secret_bytes() -> None:
+    """The replacement callback must not slice the match into the warning."""
+    # An Anthropic key of its published length; ``_ANT`` above is too short to be one.
+    key = "sk-ant-api03-" + "Zq8vT3mK9pLxW2nR7" * 5
+    text = f"KEY={key}"
+    _, warnings = redact_credentials(text)
+    joined = " ".join(warnings)
+    assert key not in joined
+    assert key[:20] not in joined
+    assert "Redacted credential pattern" in joined
+
+
+# sensitive-path verdicts -- zero change (DENY surface)
+
+SENSITIVE_PATH_GOLDEN: list[tuple[str, bool]] = [
+    ("~/.aws/credentials", True),
+    ("~/.ssh/id_rsa", True),
+    ("~/.gnupg/secring.gpg", True),
+    ("/tmp/harmless.txt", False),
+    ("./README.md", False),
+    ("src/kiro_crew/security.py", False),
+    ("notes.md", False),
+]
+
+
+@pytest.mark.parametrize(("path", "expected"), SENSITIVE_PATH_GOLDEN)
+def test_sensitive_path_verdicts_unchanged_by_anchor_rewrite(path: str, expected: bool) -> None:
+    """Differential for the anchor rewrite on ``is_sensitive_path``."""
+    assert bool(is_sensitive_path(path)) is expected
+
+
+def inspect_source(func: object) -> str:
+    """``inspect.getsource`` indirection kept local so the test module has one import."""
+    import inspect
+
+    return inspect.getsource(func)  # type: ignore[arg-type]

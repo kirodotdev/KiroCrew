@@ -1,0 +1,322 @@
+/**
+ * A `refresh` frame refetches the caches its kinds name.
+ *
+ * The frame names what moved (`history`, `crons`, `agents`, ...). A cron
+ * kind refetches only its own caches, plus any listed cache whose last read
+ * failed; a rare, unknown or missing kind refetches every listed cache.
+ */
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { QueryClient, QueryObserver, focusManager } from '@tanstack/react-query'
+import { invalidateRefreshQueries, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+
+const KEYS = [
+  ['cron-jobs'], ['crons', 'crew-wake', 'ada'], ['cron-history-all'],
+  ['agents-installed'], ['kirocrew-agents'], ['kirocrew-agents', 'members-roster'],
+  ['default-agent'], ['agent-templates'], ['workspaces'], ['kirocrewConfig'], ['cloud', 'provisioners'],
+  ['resolved-model'], ['agent-resolved-model'], ['artifacts', 'all-tags'], ['artifact-folders'],
+]
+
+let qc: QueryClient
+let unsubscribe: Array<() => void> = []
+
+afterEach(() => {
+  __resetTurnEndCronRefreshForTests()
+  vi.useRealTimers()
+  for (const u of unsubscribe) u()
+  unsubscribe = []
+  qc.clear()
+})
+
+/** Observe every key with a counting fetcher; `failing` keys reject. */
+async function observeAll(failing: string[] = []) {
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const fetches: Record<string, number> = {}
+  for (const key of KEYS) {
+    const id = key.join('/')
+    fetches[id] = 0
+    const observer = new QueryObserver(qc, {
+      queryKey: key,
+      queryFn: async () => {
+        fetches[id] += 1
+        if (failing.includes(id)) throw new Error('offline')
+        return { id }
+      },
+    })
+    unsubscribe.push(observer.subscribe(() => {}))
+  }
+  await settle()
+  for (const id of Object.keys(fetches)) fetches[id] = 0
+  return fetches
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+const refetched = (fetches: Record<string, number>) => Object.keys(fetches).filter(id => fetches[id] > 0).sort()
+
+describe('invalidateRefreshQueries', () => {
+  it('refetches the cron caches and the template roster for a cron frame', async () => {
+    const fetches = await observeAll()
+    invalidateRefreshQueries(qc, ['crons'])
+    await settle()
+    // The roster's `used_by` names the schedules that reference each template.
+    expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
+  })
+
+  it('still refetches a listed cache whose last read failed', async () => {
+    const fetches = await observeAll(['artifacts/all-tags', 'kirocrewConfig'])
+    invalidateRefreshQueries(qc, ['cron_history'])
+    await settle()
+    expect(refetched(fetches)).toEqual([
+      'artifacts/all-tags', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada', 'kirocrewConfig',
+    ])
+  })
+
+  it.each([
+    ['a rare kind', ['agents']],
+    ['an unknown kind', ['something-new']],
+    ['a narrow kind beside a rare one', ['crons', 'config']],
+    ['a cron frame beside a history frame', ['crons', 'history']],
+    ['no kinds', []],
+    ['an older caller passing nothing', undefined],
+  ])('refetches every listed cache for %s', async (_label, kinds) => {
+    const fetches = await observeAll()
+    invalidateRefreshQueries(qc, kinds)
+    await settle()
+    expect(refetched(fetches)).toEqual(KEYS.map(k => k.join('/')).sort())
+  })
+
+  it.each([
+    ['a cron frame', ['crons']],
+    ['a rare kind', ['agents']],
+    ['no kinds', undefined],
+  ])('tells the caller the cron caches moved at once for %s', async (_label, kinds) => {
+    await observeAll()
+    const stale = vi.fn()
+    invalidateRefreshQueries(qc, kinds, stale)
+    expect(stale).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a turn-end history frame', () => {
+  const CRON_IDS = ['cron-history-all', 'cron-jobs', 'crons/crew-wake/ada']
+
+  it.each([['turn_end'], ['history']])('refetches everything but the cron caches at once for %s', async kind => {
+    const fetches = await observeAll()
+    const stale = vi.fn()
+    invalidateRefreshQueries(qc, [kind], stale)
+    await settle()
+    expect(refetched(fetches)).toEqual(KEYS.map(k => k.join('/')).filter(id => !CRON_IDS.includes(id)).sort())
+    expect(stale).not.toHaveBeenCalled()
+  })
+
+  it('re-reads the cron caches once per window however many turns end in it', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    const stale = vi.fn()
+    for (let i = 0; i < 5; i++) {
+      invalidateRefreshQueries(qc, ['history'], stale)
+      vi.advanceTimersByTime(TURN_END_CRON_REFRESH_MS / 10)
+    }
+    expect(fetches['cron-jobs']).toBe(0)
+    vi.advanceTimersByTime(TURN_END_CRON_REFRESH_MS)
+    vi.useRealTimers()
+    await settle()
+    for (const id of CRON_IDS) expect(fetches[id]).toBe(1)
+    expect(stale).toHaveBeenCalledTimes(1)
+  })
+
+  it('cannot be held off by a steady stream of turns', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    for (let t = 0; t < TURN_END_CRON_REFRESH_MS * 3; t += 1_000) {
+      invalidateRefreshQueries(qc, ['history'])
+      vi.advanceTimersByTime(1_000)
+    }
+    vi.useRealTimers()
+    await settle()
+    expect(fetches['cron-jobs']).toBe(3)
+  })
+
+  it('still refetches a cron cache whose last read failed at once', async () => {
+    const fetches = await observeAll(['cron-jobs'])
+    invalidateRefreshQueries(qc, ['history'])
+    await settle()
+    expect(fetches['cron-jobs']).toBe(1)
+    expect(fetches['cron-history-all']).toBe(0)
+  })
+
+  it('does not delay a cron frame that arrives inside the window', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    invalidateRefreshQueries(qc, ['history'])
+    invalidateRefreshQueries(qc, ['crons'])
+    vi.useRealTimers()
+    await settle()
+    expect(fetches['cron-jobs']).toBe(1)
+  })
+
+  it('re-reads the other caches once per window of steady turns, not once per frame', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    const others = vi.fn()
+    // The gateway sends at most one turn-end frame per 1.5 s; two windows of them.
+    for (let t = 0; t < TURN_END_CRON_REFRESH_MS * 2; t += 1_500) {
+      invalidateRefreshQueries(qc, ['turn_end'], undefined, others)
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+    vi.useRealTimers()
+    await settle()
+    // The first frame at once, then one re-read as each window ends.
+    for (const id of ['kirocrew-agents/members-roster', 'kirocrewConfig', 'agents-installed']) expect(fetches[id]).toBe(3)
+    expect(others).toHaveBeenCalledTimes(3)
+  })
+
+  it('starts no second roster read while one is out, and reads once more after it lands', async () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    let reads = 0
+    let land = () => {}
+    const observer = new QueryObserver(qc, {
+      queryKey: ['kirocrew-agents', 'members-roster'],
+      queryFn: () => new Promise(resolve => { reads += 1; land = () => resolve({ reads }) }),
+    })
+    unsubscribe.push(observer.subscribe(() => {}))
+    land()
+    await settle()
+    reads = 0
+    invalidateRefreshQueries(qc, ['agents'])
+    invalidateRefreshQueries(qc, ['agents'])
+    expect(reads).toBe(1)
+    land()
+    await settle()
+    await settle()
+    expect(reads).toBe(2)
+    land()
+    await settle()
+  })
+
+  it('does not hold a frame that names what changed, and that frame pays the owed re-read', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    const others = vi.fn()
+    invalidateRefreshQueries(qc, ['turn_end'], undefined, others)
+    invalidateRefreshQueries(qc, ['turn_end'], undefined, others)
+    invalidateRefreshQueries(qc, ['agents'], undefined, others)
+    vi.advanceTimersByTime(TURN_END_CRON_REFRESH_MS)
+    vi.useRealTimers()
+    await settle()
+    expect(fetches['kirocrew-agents/members-roster']).toBe(2)
+    expect(others).toHaveBeenCalledTimes(2)
+  })
+
+  it('still re-reads a held cache whose last read failed at once', async () => {
+    const fetches = await observeAll(['kirocrewConfig'])
+    invalidateRefreshQueries(qc, ['turn_end'])
+    await settle()
+    for (const id of Object.keys(fetches)) fetches[id] = 0
+    invalidateRefreshQueries(qc, ['turn_end'])
+    await settle()
+    expect(refetched(fetches)).toEqual(['kirocrewConfig'])
+  })
+})
+
+describe('a frame that cannot change an agent or a crewmate', () => {
+  const REGISTRY_IDS = ['kirocrew-agents', 'kirocrew-agents/members-roster']
+
+  it.each([['lessons'], ['taskrunner'], ['update_available'], ['update_failed'], ['updating']])(
+    'leaves the crew registry and the roster alone for %s',
+    async kind => {
+      const fetches = await observeAll()
+      const others = vi.fn()
+      invalidateRefreshQueries(qc, [kind], undefined, others)
+      await settle()
+      for (const id of REGISTRY_IDS) expect(fetches[id]).toBe(0)
+      // Everything else a frame re-reads still is, and the store's counter still moves.
+      expect(fetches.kirocrewConfig).toBe(1)
+      expect(others).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('still re-reads a registry cache whose last read failed', async () => {
+    const fetches = await observeAll(['kirocrew-agents/members-roster'])
+    invalidateRefreshQueries(qc, ['lessons'])
+    await settle()
+    expect(fetches['kirocrew-agents/members-roster']).toBe(1)
+    expect(fetches['kirocrew-agents']).toBe(0)
+  })
+
+  it.each([
+    ['an agent write', ['agents']],
+    ['a config write', ['config']],
+    ['a lesson beside an agent write', ['lessons', 'agents']],
+    ['a kind this client does not know', ['something-new']],
+    ['no kinds', []],
+    ['a turn end', ['turn_end']],
+  ])('re-reads the crew registry and the roster for %s', async (_label, kinds) => {
+    const fetches = await observeAll()
+    invalidateRefreshQueries(qc, kinds)
+    await settle()
+    for (const id of REGISTRY_IDS) expect(fetches[id]).toBe(1)
+  })
+
+  it('keeps the re-read a held turn end owes the registry when such a frame arrives meanwhile', async () => {
+    const fetches = await observeAll()
+    vi.useFakeTimers()
+    const others = vi.fn()
+    invalidateRefreshQueries(qc, ['turn_end'], undefined, others)
+    invalidateRefreshQueries(qc, ['turn_end'], undefined, others)
+    invalidateRefreshQueries(qc, ['lessons'], undefined, vi.fn())
+    vi.advanceTimersByTime(TURN_END_CRON_REFRESH_MS)
+    vi.useRealTimers()
+    await settle()
+    // The first turn end read at once; the held one is paid when the window ends.
+    expect(fetches['kirocrew-agents/members-roster']).toBe(2)
+    expect(others).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells refreshMayChangeRegistry apart the same way', () => {
+    expect(refreshMayChangeRegistry(['lessons', 'crons'])).toBe(false)
+    expect(refreshMayChangeRegistry(['lessons', 'agents'])).toBe(true)
+    expect(refreshMayChangeRegistry(['turn_end'])).toBe(true)
+    expect(refreshMayChangeRegistry([])).toBe(true)
+    expect(refreshMayChangeRegistry(undefined)).toBe(true)
+  })
+})
+
+describe('a frame that arrives while the tab is hidden', () => {
+  let hidden = false
+  beforeEach(() => {
+    hidden = true
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  })
+  afterEach(() => {
+    delete (document as unknown as Record<string, unknown>).hidden
+  })
+
+  it('marks the crew registry and the roster stale without reading them', async () => {
+    const fetches = await observeAll()
+    invalidateRefreshQueries(qc, ['agents'])
+    await settle()
+    expect(fetches['kirocrew-agents']).toBe(0)
+    expect(fetches['kirocrew-agents/members-roster']).toBe(0)
+    expect(qc.getQueryState(['kirocrew-agents', 'members-roster'])?.isInvalidated).toBe(true)
+    // Every other cache still re-reads at once.
+    expect(fetches.kirocrewConfig).toBe(1)
+  })
+
+  it('reads the roster when the tab is shown, because it is marked stale', async () => {
+    const fetches = await observeAll()
+    // The focus manager is what the app's client listens to; a bare test client does not.
+    qc.mount()
+    try {
+      invalidateRefreshQueries(qc, ['agents'])
+      await settle()
+      hidden = false
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      await settle()
+      expect(fetches['kirocrew-agents/members-roster']).toBe(1)
+    } finally {
+      qc.unmount()
+      focusManager.setFocused(undefined)
+    }
+  })
+})

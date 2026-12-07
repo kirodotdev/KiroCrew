@@ -1,0 +1,262 @@
+# Getting Started with Kiro Crew
+
+Kiro Crew is an autonomous AI agent layer that runs on your own machine on top of
+a Kiro agent engine: by default KAS, kiro-cli's v3 engine, reached through
+kiro-cli. It adds persistent memory, scheduled jobs,
+background subagents, self-learning, and multi-session orchestration, and you
+talk to it from a web dashboard, from the terminal, or from messaging channels
+like Slack, Discord, and Telegram.
+
+## Prerequisites
+
+| Requirement | Needed for | Floor |
+|-------------|------------|-------|
+| **Python** + pip | Backend | `>= 3.12` |
+| **Node.js** + npm | Building the dashboard from source | `>= 22.12` (24 LTS recommended) |
+| **`kiro-cli`** | Driving the LLM | On your `PATH`, unless you run Kiro Crew's own engine (`kirocrew kas install`) |
+
+Node is only needed to *build* the dashboard. The prebuilt wheel, the macOS DMG,
+and the Linux AppImage all ship the dashboard already bundled, so if you install
+one of those you need neither Node nor a compiler.
+
+**Platforms: macOS, Linux, and Windows.** Windows runs natively from a Python
+source install and is launched as `python -m kiro_crew gateway`.
+
+Embeddings need no setup step. They run in-process, and on first start the
+gateway downloads the embedding model (about 610 MB) in the background and
+verifies it against a pinned sha256. Until it lands, memory search falls back to
+keyword search and picks up semantic search automatically with no restart.
+
+## Installation
+
+### Prebuilt wheel from the release CDN (fastest)
+
+```bash
+curl -fsSL https://download.crew.kiro.dev/cli.sh | sh
+```
+
+This installs a signed, sha256-verified `kirocrew` wheel. `stable` is the
+default channel; pass `--channel insider` or `--channel nightly` to track a
+faster one, or `--version X.Y.Z` to pin an exact release. The installer uses
+`pipx` when available, otherwise it creates a managed venv and symlinks
+`kirocrew` into `~/.local/bin`.
+
+Kiro Crew is not published to PyPI, and a different project named `kirocrew`
+is. So `pip install kirocrew` installs that project, and so does any pip setup
+that adds the release channel's index beside PyPI (`--extra-index-url`): pip
+takes the highest version from either index. Install from one index instead.
+
+**uv** tracks a channel. uv's default index strategy takes `kirocrew` only from
+the first index that has it, and PyPI serves only its dependencies:
+
+```bash
+umask 022
+cat > kirocrew-uv.toml <<'EOF'
+[[index]]
+url = "https://updates.crew.kiro.dev/feed/stable/simple/"
+# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
+ignore-error-codes = [403]
+EOF
+uv tool install --config-file kirocrew-uv.toml kirocrew
+```
+
+uv records the index with the tool, so `uv tool upgrade kirocrew` upgrades from
+the same channel. Swap `stable` for `nightly` to track nightly builds. The
+`insider` index lists both stable and prerelease versions, and uv prefers the
+stable one; use the wheel URL below for insider.
+
+**pip** installs one exact wheel by URL. Read the channel's current wheel and
+its sha256 from `latest-cli.json`, then install it:
+
+```bash
+umask 022
+curl -fsS https://updates.crew.kiro.dev/feed/stable/latest-cli.json
+# Copy wheel_url and sha256 from the output:
+pip install "<wheel_url>#sha256=<sha256>"
+```
+
+pip checks the hash and looks up no `kirocrew` name on any index. Swap `stable`
+for `insider` or `nightly` in the URL for another channel.
+
+Create the venv and install under `umask 022`. Under umask `002`, a common
+default on Ubuntu and Fedora, `python -m venv` and pip leave the venv
+group-writable, and `kirocrew service install` then refuses to attach the
+AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
+`chmod -R g-w <venv>` repairs an existing install.
+
+### From a source checkout
+
+```bash
+umask 022                       # see the umask note above
+git clone https://github.com/kirodotdev/KiroCrew.git
+cd KiroCrew
+cd website && npm install && npm run build && cd ..
+pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras
+```
+
+The dashboard has to be built before the backend install, because the built
+`website/dist` is staged into the package and served by the gateway. `make
+build` does both steps plus a `.venv`.
+
+### Agent backend: `kiro-cli`
+
+The default harness is KAS (`agent.acp_backend: kas`), reached through
+kiro-cli's ACP relay; `kiro` selects kiro-cli's own engine. Install kiro-cli
+per its own docs, make sure the binary resolves on your `PATH`, and log in:
+
+```bash
+kiro-cli login
+```
+
+On the first dashboard launch, the Set up Kiro page walks through installing the
+CLI and completing sign-in.
+
+To run without kiro-cli, `kirocrew kas install` downloads Kiro Crew's own
+pinned engine and Node runtime, and `agent.kas_bundle: true` makes the `kas`
+backend use it; `kirocrew kas route` prints which program owns the sign-in.
+
+**Where to sign in on the Kiro Agent (KAS) harness.** Where kiro-cli cannot run
+(not installed, or not signed in), KAS chats run on Kiro Crew's own engine and use
+Kiro Crew's own Kiro sign-in. Sign in from the dashboard's **Kiro account**
+settings tab (a chat that needs it
+offers the same sign-in above the message box), or in a terminal on the gateway host with
+`kirocrew kas login`. A chat error saying "Not signed in to Kiro" or "Access
+denied. Please check your authentication." is fixed there; then send the message
+again. A company (IAM Identity Center) sign-in that can use several Kiro profiles
+asks in the dashboard which profile, and so which credit pool, to use.
+`kirocrew kas login` does not ask: it keeps the profile you are already signed in
+with when it is offered, else the first, and names the one it used. To switch
+later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
+is needed, and a chat on this sign-in starts a new agent on the new profile
+before its next turn.
+
+Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
+what carries over (agents, MCP servers, steering, your login), why a Crew chat
+behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
+Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
+says what Kiro Crew adds around it and how to run Claude Code as the harness.
+
+## First-Time Setup
+
+```bash
+kirocrew setup
+```
+
+This interactive wizard detects `kiro-cli` on your PATH, saves the project
+directory so Kiro Crew works from any working directory, installs the agent
+config to `~/.kiro/agents/kirocrew.json`, and walks through the workspace
+directory, timezone, dashboard URL, and the `http://kirocrew.localhost:5476`
+custom domain. It configures no messaging channels: connect them after setup
+from the dashboard, or run `kirocrew setup --slack` for the guided Slack setup.
+
+To browse, open **Settings → Browser**. The agent browses through one driver that
+the gateway runs for it, and the page is shown in the chat as a live card you can
+take over with one click. Install the engine (one click, no Node.js), then either
+connect your own Chrome (turn on `chrome://inspect/#remote-debugging` once and
+click **Allow** when Chrome asks) or skip that and let the agent use Kiro's own
+headless Chromium. Logins happen when you take the card over, which is also how
+you complete a CAPTCHA or a 2FA prompt; the agent never types a password. A
+browser CLI directory left under the data home by an earlier version is no
+longer used; `kirocrew doctor` names it so you can delete it.
+
+Use `kirocrew setup --agent-only` to reinstall just the agent config and skip
+the other wizard steps. `--electron-only` installs only the desktop app (macOS),
+and `--clean` treats the run as a fresh install rather than merging MCP servers
+and tools from an existing config.
+
+### Messaging channels (optional)
+
+The default wizard configures no messaging channels — the dashboard and CLI need
+none. Two channels have a guided terminal setup: `kirocrew setup --slack`, and
+`kirocrew setup --whatsapp`, which reports the optional `whatsapp` extra and the
+pairing state before enabling the channel. Both are ignored with `--agent-only`.
+
+`--slack` prompts for:
+
+- `SLACK_APP_TOKEN` starts with `xapp-`
+- `SLACK_BOT_TOKEN` starts with `xoxb-`
+- `KIROCREW_OWNER_ID` is your Slack user ID (starts with `U`)
+
+Use the user ID from the workspace where the bot is installed: your user ID is
+different in every Slack workspace. Only the owner is authorized to interact
+over Slack.
+
+These are stored in `~/.kiro/crew/.env`.
+
+Every other messaging channel is connected from the dashboard — the roster is in
+[the documentation index](index.md#chat-channels), and each channel has its own
+doc there.
+
+## Starting Kiro Crew
+
+### Gateway mode (dashboard + messaging channels)
+
+```bash
+kirocrew gateway
+```
+
+This starts the full server: web dashboard, listeners for every configured
+messaging channel, cron scheduler, heartbeat, and update checker. The dashboard
+is at `http://localhost:5476`.
+
+### Chat mode (CLI only)
+
+```bash
+kirocrew chat                            # interactive REPL
+kirocrew chat -m "what's the weather like?"   # single message
+kirocrew chat --continue                 # reopen your last chat in this folder
+kirocrew chat --resume <id>              # reopen one of the chats --list shows
+kirocrew chat --continue --or-new -m "next step"   # continue, or start a chat if there is none
+kirocrew chat --list                     # your recent terminal chats
+```
+
+Lightweight mode: no messaging channels, no dashboard, just a terminal
+conversation.
+
+## Verifying Your Setup
+
+```bash
+kirocrew doctor
+```
+
+Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
+and login state, the project directory, the agent config and its MCP entries,
+confinement and the sandbox, services, channels and access, workload, Slack
+credentials, gateway status, and the embedding runtime and model. It repairs
+missing MCP entries where it can, and prints a specific fix hint for anything it
+cannot. `kirocrew doctor --help` lists its options.
+
+## Updating
+
+```bash
+kirocrew update
+```
+
+For a source checkout this updates the checkout and rebuilds it. Restart the gateway with `kirocrew restart` to use the new version. Clicking "Update Available" in the dashboard topbar runs the same path.
+
+## Running in the Background
+
+```bash
+kirocrew service install     # launchd LaunchAgent on macOS, systemd unit on Linux
+kirocrew service status
+kirocrew service uninstall
+```
+
+The service survives an SSH disconnect, restarts on crash, and starts on boot.
+On Linux the install prompts for `sudo` once to write the unit; the gateway
+itself then runs as your own user. macOS needs no `sudo`.
+
+Tail its output with `kirocrew logs -f`.
+
+## Dev Mode
+
+```bash
+export KIROCREW_HOME=.kirocrew-dev
+export KIROCREW_PORT=6777
+kirocrew gateway
+```
+
+`KIROCREW_HOME` gives the instance its own data directory, so dev memory, crons,
+and sessions never touch your real `~/.kiro/crew`. `KIROCREW_PORT` lets a second
+gateway run alongside the first. The two together are what make it safe to run
+several Kiro Crew instances at once.

@@ -1,0 +1,234 @@
+"""``find_ui`` goldens for the Crewmates area (``website/src/uiLocations/areas/members.ts``).
+
+Reads the committed (packaged) index.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kiro_crew import ui_index
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _fresh_cache() -> None:
+    # Once per module: the cache is keyed on the index file's path, mtime and size,
+    # so a stale entry from another file is re-read anyway, and nothing here writes
+    # to a loaded index. Clearing it per test re-parsed the index for every case.
+    ui_index._cache.update(key=None, index=None)
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_tier(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # The committed tiers only, whatever dashboard build this checkout has:
+    # the build-time auto tier is pinned in test_find_ui_auto.py.
+    _floor_monkeypatch.setattr(ui_index, "AUTO_INDEX_PATH", tmp_path / "no-auto-tier.json")
+
+
+def _path(placement: dict[str, Any]) -> list[str]:
+    return [seg["label"] for seg in placement["path"]]
+
+
+def _hit(query: str, lang: str, target: str) -> dict[str, Any]:
+    d = ui_index.find_ui(query, lang)
+    assert d["status"] == "ok", d
+    return next(r for r in d["results"] if r["id"] == target)
+
+
+def _conditions(placement: dict[str, Any]) -> list[str]:
+    return [r["id"] for r in placement["requires"] if r["kind"] == "condition"]
+
+
+def _has_preview_flag(placement: dict[str, Any]) -> bool:
+    return any(r["kind"] == "preview_flag" for r in placement["requires"])
+
+
+# (query, lang, id, path in the query's language, conditions)
+_GOLDENS = [
+    # Crewmates page: the empty roster's hero.
+    (
+        "make a new crewmate",
+        "en",
+        "members.new",
+        ["Bots", "New bot"],
+        ["no_crewmates"],
+    ),
+    ("新建队友", "zh-CN", "members.new", ["Bot", "新建 Bot"], ["no_crewmates"]),
+    (
+        "advanced crewmate setup",
+        "en",
+        "members.new-advanced",
+        ["Bots", "Advanced"],
+        ["no_crewmates"],
+    ),
+    ("高级队友设置", "zh-CN", "members.new-advanced", ["Bot", "高级"], ["no_crewmates"]),
+    # Crewmates page: the header "Add…" menu, once a crewmate exists.
+    (
+        "advanced crewmate setup",
+        "en",
+        "members.add-menu",
+        ["Bots", "Add…"],
+        ["has_crewmates"],
+    ),
+    (
+        "高级队友设置",
+        "zh-CN",
+        "members.add-menu",
+        ["Bot", "添加…"],
+        ["has_crewmates"],
+    ),
+    ("添加队友", "zh-CN", "members.add-menu", ["Bot", "添加…"], ["has_crewmates"]),
+    # Crewmates page: the open crewmate.
+    (
+        "edit my crewmate",
+        "en",
+        "members.edit",
+        ["Bots", "Profile"],
+        ["crewmate_selected"],
+    ),
+    ("编辑队友", "zh-CN", "members.edit", ["Bot", "资料卡"], ["crewmate_selected"]),
+    (
+        "crewmate details",
+        "en",
+        "members.details",
+        ["Bots", "Dashboard & files"],
+        ["crewmate_selected", "crewmate_panel_not_docked"],
+    ),
+    (
+        "队友详情",
+        "zh-CN",
+        "members.details",
+        ["Bot", "仪表板和文件"],
+        ["crewmate_selected", "crewmate_panel_not_docked"],
+    ),
+    # Customize > Crewmates.
+    ("add a new agent", "en", "agents.add", ["Customize", "Bots", "New bot"], []),
+    ("创建代理", "zh-CN", "agents.add", ["自定义", "Bot", "新建 Bot"], []),
+    (
+        "create a crewmate",
+        "en",
+        "agents.create-first",
+        ["Customize", "Bots", "Create your first bot"],
+        ["no_crewmates"],
+    ),
+    (
+        "创建队友",
+        "zh-CN",
+        "agents.create-first",
+        ["自定义", "Bot", "创建你的第一个 Bot"],
+        ["no_crewmates"],
+    ),
+    (
+        "change my crewmate's avatar",
+        "en",
+        "agents.edit-avatar",
+        ["Customize", "Bots", "General", "Edit avatar"],
+        ["crewmate_editor_open"],
+    ),
+    (
+        "修改头像",
+        "zh-CN",
+        "agents.edit-avatar",
+        ["自定义", "Bot", "常规", "编辑头像"],
+        ["crewmate_editor_open"],
+    ),
+    (
+        "delete an agent",
+        "en",
+        "agents.delete",
+        ["Customize", "Bots", "Danger Zone", "Delete bot"],
+        ["crewmate_editor_open"],
+    ),
+    (
+        "删除代理",
+        "zh-CN",
+        "agents.delete",
+        ["自定义", "Bot", "危险区域", "删除 Bot"],
+        ["crewmate_editor_open"],
+    ),
+]
+
+
+@pytest.mark.parametrize(("query", "lang", "target", "path", "conds"), _GOLDENS)
+def test_crewmate_controls_are_found_with_their_path_and_state(
+    query: str, lang: str, target: str, path: list[str], conds: list[str]
+) -> None:
+    hit = _hit(query, lang, target)
+    (placement,) = hit["placements"]
+    assert _path(placement) == path
+    assert _conditions(placement) == conds
+    # Crewmates needs no opt-in: no crew control names a preview switch.
+    assert not _has_preview_flag(placement)
+
+
+def test_creating_a_crewmate_names_every_host_and_the_state_that_draws_it() -> None:
+    d = ui_index.find_ui("create a crewmate", "en")
+    assert d["status"] == "ok"
+    by_id = {r["id"]: r for r in d["results"]}
+    assert {"members.new", "agents.add", "agents.create-first"} <= set(by_id)
+    assert _conditions(by_id["members.new"]["placements"][0]) == ["no_crewmates"]
+    assert _conditions(by_id["agents.add"]["placements"][0]) == []
+    assert by_id["members.new"]["placements"][0]["route"] == "/members"
+    assert by_id["agents.add"]["placements"][0]["route"] == "/capabilities?tab=crews"
+    zh = {r["id"] for r in ui_index.find_ui("创建队友", "zh-CN")["results"]}
+    assert {"members.new", "agents.add", "agents.create-first"} <= zh
+
+
+def test_menu_items_hang_under_the_add_menu() -> None:
+    for target in ("members.add-menu.new",):
+        (p,) = ui_index.find_ui(target, "en")["results"][0]["placements"]
+        assert [s["id"] for s in p["path"]] == ["page.members", "members.add-menu", target]
+        assert p["path"][-1]["role"] == "target"
+
+
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("make new friends", "en"),
+        ("edit a photo", "en"),
+        ("where are my keys", "en"),
+        ("chat about dinner", "en"),
+        ("交新朋友", "zh-CN"),
+        ("编辑照片", "zh-CN"),
+    ],
+)
+def test_unrelated_questions_are_no_match(query: str, lang: str) -> None:
+    assert ui_index.find_ui(query, lang)["status"] == "no_match"
+
+
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("switch this Bot to auto", "en"),
+        ("how do I switch this bot to auto", "en"),
+        ("把 Bot 切换到自动", "zh-CN"),
+    ],
+)
+def test_switching_a_bot_to_auto_opens_the_bots_own_model_field(query: str, lang: str) -> None:
+    """The Bot's own model field, not Settings > Chat > Default Model: the default
+    has no effect on a Bot that sets its own model."""
+    d = ui_index.find_ui(query, lang)
+    assert d["status"] == "ok", d
+    assert d["results"][0]["id"] == "agents.model"
+
+
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("set the model to auto", "en"),
+        ("make the chat follow the default model", "en"),
+        ("follow the default model", "en"),
+        ("bot auto reply", "en"),
+        ("跟随默认模型", "zh-CN"),
+    ],
+)
+def test_a_question_about_something_else_does_not_open_the_bots_model_field(
+    query: str, lang: str
+) -> None:
+    """A question about the chat's model, or about a Bot but not its model, does not
+    get the Bot's model field."""
+    ids = [r["id"] for r in ui_index.find_ui(query, lang).get("results", [])]
+    assert "agents.model" not in ids

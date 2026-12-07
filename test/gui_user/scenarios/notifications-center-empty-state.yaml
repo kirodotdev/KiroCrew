@@ -1,0 +1,41 @@
+# Smoke: the notification centre when nothing has happened yet, reached the way
+# a person reaches it -- the bell in the top bar, then the popover's "Open
+# inbox" link to the full page. The booted target holds no notification: the
+# seeded home ships no notifications.jsonl, the gateway runs with --no-crons, no
+# chat channel is configured, the fixture's one hook runs a command and posts
+# nothing, and the fake backend never calls a notifying tool. Other scenarios
+# DO write notifications -- every crewmate DM reply posts one -- so
+# `fresh_target` runs this before any of them, and the popover's empty state
+# ("No notifications", with no second line) and the page's zero counters hold
+# on every night; reading writes nothing, so a retry reads the same. The
+# popover paints no panel of its own: its one card holds the heading, the
+# search box and "Open inbox", and the empty state floats below it. The backlog
+# record names the `empty` seed; the lane boots `rich`, and on this surface the
+# two are the same because neither carries a note. Two clicks and a wait keep
+# the surviving screenshots to the popover, the page and the settled page, so
+# the expectations read the page and the screenshot taken right after the bell.
+name: notifications-center-empty-state
+tier: smoke
+feature: notifications
+user_story: >-
+  As a new user, I want the Notifications page to show an honest empty state,
+  so that I understand nothing has happened yet.
+docs_url: docs/system-specs/modules/app-notifications.md
+summary: Open the top-bar bell, read its empty popover, follow "Open inbox" and read the empty Notifications page
+preconditions:
+  seed: rich
+  members: [nova-sky]
+  start_url: /chat
+  fresh_target: true
+steps:
+  - You are on the chat page. In the top bar, near the right edge, find the small bell icon (it carries no number badge) and click it once. A panel slides in along the right edge. It has no background of its own; at its top is one floating card holding the heading "Notifications", a search box and, at that card's bottom right, a link reading "Open inbox".
+  - Read the panel. Below the card, directly over the lightly blurred page, a faint bell icon sits above the words "No notifications", with no second line. Click the "Open inbox" link at the bottom right of the card.
+  - Wait a second for the page to load.
+expectations:
+  - The main area shows the Notifications page, headed "Notifications" with "All agent activity, cron results, webhooks, and approvals" beneath it, and the bell panel has closed.
+  - A row of counters near the top reads "Total" 0, "Unread" 0, "Cron" 0, "Hooks" 0 and "Heartbeat" 0.
+  - An "Activity Feed" card reads "No notifications" and lists no items; beside it a card reads "Select a notification".
+  - In the screenshot taken right after you clicked the bell, the panel was open with the heading "Notifications" and read "No notifications".
+  - No red error banner is visible and no text is clipped or overlapping.
+max_steps: 6
+max_seconds: 180

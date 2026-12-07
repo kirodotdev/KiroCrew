@@ -1,0 +1,610 @@
+name: Build
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+    branches: [main, "release/**"]
+  # The merge queue tests each PR against the main it will actually land on.
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  # PRs share a group per ref and cancel superseded revisions: only a PR's tip
+  # commit needs a verdict. A push to main gets a group per COMMIT only when it
+  # is queue-landed -- the repository variable MERGE_QUEUE_ENABLED is 'true'
+  # and the merge queue made the push (github.actor is github-merge-queue[bot];
+  # ci.yml's `concurrency` says why both): that push path is only the macOS
+  # desktop build the merge queue cannot afford (see desktop-matrix), so each
+  # landed commit gets exactly one macOS build and no run is evicted by the
+  # next merge. Any other push builds the full set, and the per-ref group stays
+  # as it is today: one running plus one pending, and a later push evicts the
+  # pending one, so concurrent main builds can never pile up hosted macOS jobs.
+  group: ${{ github.event_name == 'push' && vars.MERGE_QUEUE_ENABLED == 'true' && github.actor == 'github-merge-queue[bot]' && format('{0}-{1}', github.workflow, github.sha) || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-wheel:
+    name: Build Wheel
+    # Skipped only on a queue-landed push (see `concurrency`): the merge group
+    # built this wheel and the Windows installer that consumes it on this
+    # exact tree, so that push path is the macOS desktop build only. Any other
+    # push to main builds everything. A docs-only pull request (see
+    # desktop-matrix) builds nothing; `!cancelled()` keeps a failed resolver
+    # from skipping the build.
+    needs: [desktop-matrix]
+    if: ${{ !cancelled() && needs.desktop-matrix.outputs.docs_only != 'true' && (github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]') }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Build frontend
+        working-directory: website
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      # The npm section of THIRD-PARTY-NOTICES is generated from the packages
+      # npm ci just installed: a dependency change that did not regenerate it
+      # fails here.
+      - name: Verify the npm notices match the installed packages
+        run: python scripts/npm_notices.py --check
+
+      - name: Stage frontend into package
+        run: |
+          rm -rf src/kiro_crew/static/dist
+          mkdir -p src/kiro_crew/static
+          cp -R website/dist src/kiro_crew/static/dist
+
+      # Build the sdist too, not just the wheel: `--wheel` alone reads
+      # package_data and never evaluates MANIFEST.in, so a MANIFEST regression
+      # that strips the vendored native libs is INVISIBLE to a wheel-only build
+      # here. The release lane builds the published wheel FROM the sdist, so
+      # that regression would first surface at tag push — after it reached main.
+      - name: Build wheel + sdist
+        run: |
+          pip install --upgrade build
+          python -m build
+
+      - name: Verify wheel installs cleanly
+        run: |
+          pip install dist/*.whl
+          kirocrew --version
+
+      # The PR-time vendored-lib gate. Without it the only such gate on a PR is
+      # the pytest guard, which MODELS MANIFEST.in rather than executing it — so
+      # this is what proves the real artifacts. Shared with build-wheel.yml so
+      # the two lanes cannot drift; a gate that diverges stops guarding without
+      # ever failing.
+      - name: Verify vendored native libs survived into the wheel + sdist
+        run: python scripts/verify_vendored_payload.py
+
+      # The public build must name no internal host. Scans the built wheel and
+      # the website dist/, not the source tree (test fixtures there are fine).
+      - name: Verify the build ships no internal host
+        run: python scripts/verify_no_internal_host.py dist website/dist
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wheel
+          path: dist/*.whl
+
+  # Build the real Windows artifact, install it silently, verify the
+  # registration and payload, BOOT THE INSTALLED GATEWAY, and fail if extraction
+  # exceeds the ceiling.
+  #
+  # The backend payload is a REAL python-build-standalone runtime carrying the
+  # wheel build-wheel just produced, not a stub. Before this, the step staged a
+  # two-line `@echo off` batch file as the entire payload and therefore had to
+  # pass `-SkipGatewayValidation`: with no bundled interpreter there was nothing
+  # for the script's gateway leg to launch. The consequence was that the whole
+  # class of defect that leaves an installable-but-unbootable artifact -- a prune
+  # that drops a module the gateway imports, bytecode filtered out of the
+  # payload, a launcher redirecting imports into an empty user cache -- had no
+  # gate on a PR at all. The install-duration ceiling it did enforce was measured
+  # against 40 bytes of batch file, so it proved nothing about a real install
+  # either. The ceiling is a performance gate below the release smoke's 300
+  # seconds; the script states the measured install times behind it.
+  #
+  # This is the SAME assembly packaging/build-desktop.sh's build_backend_windows
+  # performs, minus the voice extras: PBS runtime, pip install, the relocatable
+  # bin/kirocrew.cmd shim, the same prune, the Python notices, then
+  # packaging/precompile_windows.py for the measured gateway import closure.
+  # The extras are deliberately omitted -- they add a
+  # pywhispercpp + numpy download for a code path the gateway boot never reaches
+  # -- which is why the pyc floor below is passed explicitly rather than left at
+  # the script's full-bundle default.
+  #
+  # Budget: the added steps are the PBS fetch (~32MB zstd via uv, well under a
+  # minute), the wheel install (a few minutes at most, all deps --prefer-binary)
+  # and the precompile pass (compiles ~1000 sources). NSIS now compresses a real
+  # payload rather than 40 bytes, which is the largest single addition. The cap
+  # is 30 minutes: about 9 minutes measured from checkout to a booted installed
+  # gateway, plus three silent re-installs the script bounds at 240 seconds each
+  # (12 minutes worst case), plus the uninstall. If the real installer cannot be
+  # built, installed, re-installed and booted inside that, the artifact users
+  # receive has a problem worth failing on.
+  #
+  # On a pull_request it runs only when a Windows-packaging input changed (the
+  # `windows_installer` output of desktop-matrix, the same paths-filter that
+  # gates the macos-15 leg). It cannot run on the CodeBuild fleet -- the
+  # installer test needs an interactive desktop the Windows container lacks --
+  # so running it on every PR spends billed larger-runner minutes on PRs that
+  # cannot change what it proves. Source-level Windows regressions stay covered
+  # per PR by ci.yml's
+  # backend-test-windows; a source change deeper in the gateway's import
+  # closure is proven installed only by the merge group or the push. A merge
+  # group always runs it; a push to main runs it unless it is queue-landed
+  # (build-wheel's skip then skips this job through `needs`).
+  build-windows-installer:
+    name: Build Windows Installer (x64)
+    # `kirocrew-runners-windows` larger-runner group, targeted by GROUP not
+    # label; see "The Windows larger-runner group" in
+    # docs/ci/ci-and-reviews.md.
+    runs-on:
+      group: kirocrew-runners-windows
+    # Consumes build-wheel's artifact rather than building its own wheel: that
+    # job already stages the frontend dist into the package before building, so
+    # its wheel is the one users install. Building a second wheel here would add
+    # an npm frontend build to a Windows runner and let the two drift.
+    needs: [build-wheel, desktop-matrix]
+    if: needs.desktop-matrix.outputs.windows_installer == 'true'
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/electron/package-lock.json
+
+      - name: Install Electron packaging dependencies
+        working-directory: website/electron
+        run: npm ci --no-audit --no-fund
+
+      - name: Download the wheel to bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel
+          path: wheelhouse
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          # Cache disabled deliberately: an Actions cache is writable from any
+          # branch, and a restored entry would reach the interpreter this job
+          # installs and boots (zizmor cache-poisoning). The PBS fetch is fast
+          # enough that caching it buys little.
+          enable-cache: false
+
+      # The same interpreter provider build-desktop.sh uses (`provision_pbs`),
+      # pinned to the same 3.12 series, so this job exercises the runtime users
+      # actually get rather than the runner's own Python.
+      - name: Assemble a real backend payload from the wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wheel = @(Get-ChildItem -LiteralPath wheelhouse -File -Filter "*.whl")
+          if ($wheel.Count -ne 1) {
+            throw "Expected exactly one wheel in wheelhouse; found $($wheel.Count)."
+          }
+          uv python install cpython-3.12-windows-x86_64-none
+          $pbs = @(
+            Get-ChildItem -LiteralPath (uv python dir) -Directory |
+              Where-Object { $_.Name -like "cpython-3.12*-windows-x86_64-none" }
+          )
+          if ($pbs.Count -lt 1) {
+            throw "uv installed no cpython-3.12 windows-x86_64 interpreter under $(uv python dir)."
+          }
+          $out = "website/electron/backend-dist/kirocrew-backend"
+          New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+          Copy-Item -Recurse -LiteralPath $pbs[0].FullName -Destination $out
+          # PBS marks itself externally managed; pip refuses to install into it
+          # until that marker is gone. build_backend_windows deletes it too.
+          Get-ChildItem -LiteralPath $out -Recurse -File -Filter "EXTERNALLY-MANAGED" |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          $python = Join-Path $out "python.exe"
+          $env:PYTHONNOUSERSITE = "1"
+          $env:PYTHONPATH = $null
+          & $python -m pip install --prefer-binary --no-warn-script-location `
+            --disable-pip-version-check $wheel[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "pip install of the wheel failed." }
+          # The relocatable launcher shim, line for line the one
+          # build_backend_windows writes (test_build_desktop_windows_launcher.py
+          # holds the two copies to the same lines): %~dp0 is bin\, so the
+          # interpreter resolves relative to the bundle wherever it lands, and
+          # PYTHONPATH/PYTHONHOME are cleared under setlocal so a dev shell's
+          # checkout is never imported into the bundled backend.
+          New-Item -ItemType Directory -Force (Join-Path $out "bin") | Out-Null
+          Set-Content -Encoding ascii -LiteralPath (Join-Path $out "bin\kirocrew.cmd") `
+            -Value @('@echo off', 'setlocal', 'set "PYTHONPATH="', 'set "PYTHONHOME="', '"%~dp0..\python.exe" -s -P -m kiro_crew %*')
+          # pip's Scripts\kirocrew.exe embeds this runner's absolute python.exe
+          # path, so it fails with "Fatal error in launcher" once installed
+          # anywhere else. Replace it with the same relocatable shim:
+          # Scripts\ sits one level below the bundle root, like bin\.
+          Remove-Item -Force -ErrorAction SilentlyContinue `
+            -LiteralPath (Join-Path $out "Scripts\kirocrew.exe"), (Join-Path $out "Scripts\kirocrew-script.py")
+          Set-Content -Encoding ascii -LiteralPath (Join-Path $out "Scripts\kirocrew.cmd") `
+            -Value @('@echo off', 'setlocal', 'set "PYTHONPATH="', 'set "PYTHONHOME="', '"%~dp0..\python.exe" -s -P -m kiro_crew %*')
+          # Every other pip console script in Scripts\ has the same frozen
+          # shebang; turn each into a relocatable <name>.cmd, as
+          # build_backend_windows does. Native uv.exe is left alone.
+          & $python -B -s packaging/relocate_windows_scripts.py --root $out
+          if ($LASTEXITCODE -ne 0) { throw "relocating the Scripts launchers failed." }
+          # Self-containment gate, same as the packaging script's: a missing
+          # dependency must fail here, not at gateway boot.
+          & $python -s -P -m kiro_crew --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "the bundled backend is NOT self-contained under PYTHONNOUSERSITE=1."
+          }
+          # The same prune build_backend_windows applies before precompiling
+          # (test_check_windows_path_budget.py holds the two lists together):
+          # every __pycache__ pip wrote, every tests/test tree below
+          # site-packages, and the stdlib and platform trees the app never
+          # loads. Without it the payload ships bytecode for the in-package
+          # test trees, the deepest files in it.
+          $sitePackages = Join-Path $out "Lib\site-packages"
+          $pruned = @(Get-ChildItem -LiteralPath $out -Recurse -Directory -Force -Filter "__pycache__")
+          $pruned += @(Get-ChildItem -LiteralPath $sitePackages -Recurse -Directory -Force |
+            Where-Object { $_.Name -eq "tests" -or $_.Name -eq "test" })
+          foreach ($dir in @($pruned | Sort-Object { $_.FullName.Length })) {
+            if (Test-Path -LiteralPath $dir.FullName) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
+          }
+          foreach ($relative in @(
+              "Lib\test", "Lib\idlelib", "Lib\tkinter", "Lib\turtledemo", "Lib\ensurepip", "Lib\lib2to3",
+              "include", "libs", "tcl",
+              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_aarch64",
+              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_aarch64_dotprod",
+              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\linux_x86_64",
+              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\macos_arm64",
+              "Lib\site-packages\kiro_crew\_vendor\llama_cpp_libs\macos_x86_64")) {
+            $path = Join-Path $out $relative
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+          }
+          # The notices build_backend_windows writes, after the prune for the same
+          # reason: a bundled package with no license text fails here.
+          & $python -B -I packaging/python_notices.py --extra-licenses packaging/python-licenses `
+            --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
+          if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
+          # Ship checked-hash bytecode for the measured gateway import closure,
+          # which is what the script's pyc floor then verifies survived into the
+          # installed artifact.
+          $env:PYTHONDONTWRITEBYTECODE = "1"
+          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server
+          if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
+          Remove-Item Env:PYTHONDONTWRITEBYTECODE
+          # Fail here, before the installer is built, when a payload file is too
+          # deep for an update to move it out of the way (the script states the
+          # budget's arithmetic). -B: measuring must not write bytecode into it.
+          & $python -B -I packaging/check_windows_path_budget.py --root $out --prefix "resources\backend-dist\kirocrew-backend"
+          if ($LASTEXITCODE -ne 0) { throw "the backend payload has a path over the Windows update budget." }
+
+      - name: Compile unsigned x64 NSIS installer
+        working-directory: website/electron
+        run: npx --no-install electron-builder --win nsis --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      # No -SkipGatewayValidation: the payload above has a real interpreter, so
+      # the script's gateway leg runs and requires /api/ready within its own
+      # 50-second ceiling.
+      #
+      # -MinStartupPycs 750 rather than the script's 1000 default: that default
+      # describes the FULL release bundle, which also carries the voice extras
+      # (pywhispercpp, numpy) this job omits. Measured on the core closure of
+      # kiro_crew.cli_server, precompile emits about 990 sources, so 750 is a
+      # floor with headroom for the win32 closure differing from the measured one
+      # while still catching what the assertion exists for: bytecode filtered out
+      # of the artifact, or the launcher redirecting imports into an empty user
+      # cache, both of which land near zero rather than near 750.
+      - name: Install the artifact, boot the installed gateway, enforce the ceilings
+        shell: pwsh
+        working-directory: website/electron
+        run: '& "$env:GITHUB_WORKSPACE\.github\scripts\test-windows-installer.ps1" -MinStartupPycs 750'
+
+      - name: Upload installer timing
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-installer-performance
+          path: |
+            website/electron/runtime-evidence/install-timing.txt
+            website/electron/runtime-evidence/gateway-startup-timing.txt
+            website/electron/runtime-evidence/gateway-stdout.log
+            website/electron/runtime-evidence/gateway-stderr.log
+            website/electron/runtime-evidence/native-install-mode.png
+            website/electron/runtime-evidence/update-refused-path-too-long.png
+          if-no-files-found: warn
+
+  # Resolve which desktop platforms a PR builds. Linux (both arches) ALWAYS
+  # builds -- it is comparatively cheap and catches cross-platform bundle
+  # breakage, and cannot be cross-compiled. The macos-15 leg bills at ~10x and
+  # its UNIQUE coverage is macOS packaging (DMG, universal/Rosetta, mac
+  # electron-builder), so on a pull_request it builds only when a macOS-
+  # packaging input changed. A merge group NEVER builds it: the pull request
+  # already did when its packaging inputs changed, and a mac runner wait of
+  # hours inside the queue would time out the group's required check and
+  # dequeue a green pull request. A queue-landed push (see `concurrency`)
+  # builds ONLY the mac leg -- the merge group built both Linux legs on this
+  # exact tree, and the mac build is the one artifact the queue cannot afford
+  # to wait for, so main pays for it after landing, once per commit, never
+  # evicted. Any other push builds all three, because no merge group vouched
+  # for this tree. The release lane (build-desktop.yml) still ships every
+  # platform unconditionally.
+  desktop-matrix:
+    name: Resolve desktop matrix
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The work is seconds: a shallow checkout, a depth-1 fetch of one base SHA
+    # and a paths-filter. 5, not the 15 ci.yml's `changes` resolver carries --
+    # that one's `fetch-depth: 0` full-history fetch is what has run past 5 on
+    # a slow hosted runner, and this job never does one. Without any cap a hung
+    # job holds its runner until GitHub's own limit, which is hours.
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      os: ${{ steps.compute.outputs.os }}
+      # 'true' or 'false': whether build-windows-installer runs. Always 'true'
+      # off a pull_request; on one, only when a Windows-packaging input changed.
+      windows_installer: ${{ steps.compute.outputs.windows_installer }}
+      # Runner for the ubuntu-22.04 (x64) desktop leg: the large CodeBuild label
+      # or the hosted ubuntu-22.04. See the `runner` step.
+      linux_x64_runner: ${{ steps.runner.outputs.linux_x64_runner }}
+      # 'true' only on a pull request that changes nothing but prose docs
+      # (.github/scripts/docs_only.py): no build can differ, so Build Wheel and
+      # Build Desktop skip. Absent (a failed step) reads as "build".
+      docs_only: ${{ steps.docs-only.outputs.docs_only }}
+    steps:
+      # Same admission as ci.yml's `changes` resolver: this repository, a push,
+      # a merge group or an opened/synchronize same-repository PR, and an actor
+      # in CODEBUILD_ACTOR_IDS. Everything else (forks, other PR activities, a
+      # missing variable) stays on hosted ubuntu-22.04. The fleet image is
+      # aws/codebuild/standard:7.0, Ubuntu 22.04, so the glibc the AppImage
+      # links against (2.35) is unchanged; rpm, which the rpm target needs, is
+      # in the image. Large compute: `npm run build` runs vite with a 6 GiB
+      # heap. Only the PR-time leg moves; build-desktop.yml, which builds the
+      # shipped Linux bytes for nightly and release, stays on hosted runners.
+      - name: Pick the Linux x64 desktop runner label
+        id: runner
+        env:
+          ELIGIBLE: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) }}
+          LABEL: codebuild-kirocrew-gha-linux-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if [ "$ELIGIBLE" = "true" ]; then
+            echo "linux_x64_runner=$LABEL instance-size:large" >> "$GITHUB_OUTPUT"
+          else
+            echo "linux_x64_runner=ubuntu-22.04" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The local-git diff below needs the PR base commit; a depth-1 fetch of
+      # that one SHA is enough (a two-dot diff reads trees, not history).
+      - name: Fetch the pull request base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          # Same reason as ci.yml's `changes` job: an empty token switches the
+          # action to local git change detection, so it spends none of the
+          # installation-token quota every workflow in this repository shares.
+          # With the default token this step fails with `API rate limit
+          # exceeded for installation` whenever the fleet has drained it.
+          token: ''
+          filters: |
+            desktop:
+              - 'website/electron/**'
+              - 'website/package.json'
+              - 'website/package-lock.json'
+              # Path-qualified: the script lives in packaging/, and the bare name
+              # matched nothing, so every change to the one file that BUILDS the
+              # macOS app left the macos-15 leg uninstantiated on a PR. `ci.yml`'s
+              # own filter has the qualified form; this copy had drifted.
+              - 'packaging/build-desktop.sh'
+              # Also run by that script, so they are packaging inputs too: the
+              # bytecode steps it sources and the closure helper the macOS
+              # lane runs.
+              - 'scripts/stamp-distribution.sh'
+              - 'packaging/desktop-bytecode.sh'
+              - 'packaging/relocate_posix_scripts.py'
+              - 'packaging/precompile_windows.py'
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
+              - 'Makefile'
+              - 'pyproject.toml'
+              - 'setup.cfg'
+              - '.github/workflows/build.yml'
+              - '.github/workflows/build-desktop.yml'
+            # What build-windows-installer consumes: the wheel's packaging
+            # metadata, the Electron/NSIS config, the payload assembly
+            # (build-desktop.sh's build_backend_windows twin, precompile, the
+            # installer assets), the installer test, and the gateway leg's two
+            # entry modules plus the fake ACP backend it boots against. Broad on
+            # purpose: a missed path skips a gate. The rest of src/ is left out
+            # (it would match nearly every PR); see the job's own comment.
+            windows_installer:
+              - 'website/electron/**'
+              - 'website/package.json'
+              - 'website/package-lock.json'
+              - 'packaging/**'
+              - '.github/scripts/test-windows-installer.ps1'
+              - 'scripts/windows-process-tree.ps1'
+              - '.github/workflows/build.yml'
+              - 'pyproject.toml'
+              - 'setup.cfg'
+              - 'setup.py'
+              - 'MANIFEST.in'
+              - 'src/kiro_crew/__main__.py'
+              - 'src/kiro_crew/cli_server.py'
+              - 'src/kiro_crew/cli_server_*.py'
+              - 'src/kiro_crew/testing/**'
+      # The same docs-only rule ci.yml's `changes` job applies. Two-dot against
+      # the base commit is the change this merge makes, which is all a build
+      # sees; any git or script failure classifies as "not docs-only".
+      - name: Decide docs-only scope
+        id: docs-only
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          paths="$(git diff --no-renames --name-only "$BASE_SHA" HEAD 2>/dev/null || true)"
+          printf '%s\n' "$paths" | python3 .github/scripts/docs_only.py classify >> "$GITHUB_OUTPUT" \
+            || echo "docs_only=false" >> "$GITHUB_OUTPUT"
+      - id: compute
+        env:
+          EVENT: ${{ github.event_name }}
+          DESKTOP_CHANGED: ${{ steps.filter.outputs.desktop }}
+          WINDOWS_CHANGED: ${{ steps.filter.outputs.windows_installer }}
+          # The string 'true' or 'false', 'true' only for a push the merge
+          # queue made with the variable set: an unset variable compares
+          # unequal to 'true', so the expression is never empty under `set -u`.
+          QUEUE_ON: ${{ vars.MERGE_QUEUE_ENABLED == 'true' && github.actor == 'github-merge-queue[bot]' }}
+        run: |
+          # queue-landed push to main: macos-15 alone. any other push to
+          # main: all three legs. pull_request: both Linux legs, plus
+          # macos-15 when a packaging-relevant path changed.
+          # merge_group: both Linux legs, never macos-15.
+          if [ "$EVENT" = "push" ] && [ "$QUEUE_ON" = "true" ]; then
+            echo 'os=["macos-15"]' >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = "push" ] || { [ "$EVENT" = "pull_request" ] && [ "$DESKTOP_CHANGED" = "true" ]; }; then
+            echo 'os=["macos-15","ubuntu-22.04","ubuntu-22.04-arm"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os=["ubuntu-22.04","ubuntu-22.04-arm"]' >> "$GITHUB_OUTPUT"
+          fi
+          # The Windows installer: skipped only on a pull_request that changed
+          # no Windows-packaging input. Every other event runs it.
+          if [ "$EVENT" = "pull_request" ] && [ "$WINDOWS_CHANGED" != "true" ]; then
+            echo 'windows_installer=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'windows_installer=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  build-desktop:
+    needs: [desktop-matrix]
+    if: needs.desktop-matrix.outputs.docs_only != 'true'
+    name: Build Desktop (${{ matrix.os }})
+    # Only the x64 leg maps to the resolved runner; `matrix.os`, and so the job
+    # name the ruleset requires, stays `ubuntu-22.04`. The arm64 and macOS legs
+    # keep their hosted images. The `||` fallback keeps a hosted runner if the
+    # resolver output is ever empty. A fleet label is spelled here from this
+    # job's own `github.run_attempt`, not read from the output: a re-run of this
+    # job alone does not re-run the resolver, so its label names a past attempt.
+    runs-on: ${{ matrix.os == 'ubuntu-22.04' && (startsWith(needs.desktop-matrix.outputs.linux_x64_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.desktop-matrix.outputs.linux_x64_runner || 'ubuntu-22.04') || matrix.os }}
+    # macOS bills at 10x, so an unbounded hang here is the costliest in the repo.
+    # Its healthy build already takes ~35 min, so it gets 60 and Linux keeps 45.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 60 || 45 }}
+    strategy:
+      max-parallel: 4
+      fail-fast: false
+      matrix:
+        # Resolved by the desktop-matrix job: on a PR or merge group both Linux
+        # arches (Linux cannot be cross-compiled -- build-desktop.sh RUNS the
+        # interpreter it provisions -- so each arch needs its own runner), plus
+        # macos-15 on a PR when a macOS-packaging input changed; on a push to
+        # main macos-15 alone when the push is queue-landed, all three
+        # otherwise. build-desktop.yml stays the release matrix that
+        # ships every platform unconditionally.
+        os: ${{ fromJSON(needs.desktop-matrix.outputs.os) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+
+      - name: Build desktop app (PBS + uv venv)
+        run: make desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Upload desktop artifact (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-macos-arm64
+          path: |
+            website/electron/dist/*.dmg
+            website/electron/dist/*.zip
+          if-no-files-found: warn
+
+      - name: Upload desktop artifact (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Arch in the name: both Linux legs match `runner.os == 'Linux'`, and a
+          # shared artifact name makes the two uploads collide.
+          name: desktop-linux-${{ runner.arch }}
+          path: website/electron/dist/*.AppImage
+          if-no-files-found: warn
+
+  # Install the macOS DMG for real and launch the app it carries -- the same
+  # script build-desktop.yml runs on nightly and release, here on the PR that
+  # changed a packaging path. Runs only when the macOS leg ran (the matrix drops
+  # it for PRs that touched no packaging path), and reads that leg's artifact.
+  # macOS bills at 10x: one job, bounded ceilings inside the script.
+  smoke-install-macos:
+    needs: [desktop-matrix, build-desktop]
+    if: contains(needs.desktop-matrix.outputs.os, 'macos-15')
+    name: Smoke-install macOS DMG (launch)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download macOS build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-macos-arm64
+          path: dist
+
+      - name: Install the DMG, launch the app, prove the bundled KAS engine
+        run: ./scripts/smoke-macos-install.sh dist
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos-install-smoke-evidence
+          path: |
+            ${{ runner.temp }}/kirocrew-smoke-*/logs/*
+            ~/Library/Logs/*/gateway-launch.log
+          if-no-files-found: warn
+          retention-days: 14

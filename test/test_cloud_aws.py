@@ -1,0 +1,645 @@
+"""Unit tests for the cloud AWS chokepoint (cloud/aws.py)."""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import json
+import logging
+import os
+import select
+import sys
+import threading
+
+import pytest
+
+from kiro_crew import sandbox as kc_sandbox
+from kiro_crew import sandbox_launch_mark
+from kiro_crew.cloud import aws
+from kiro_crew.slack.gateway_runtime import service_boot
+
+
+class TestBuildArgv:
+    @pytest.fixture(autouse=True)
+    def _bare_resolver(self, monkeypatch):
+        """Pin the shared resolver to the bare name so argv-shape assertions
+        stay deterministic across hosts (with/without an installed CLI)."""
+        monkeypatch.setattr(aws, "resolve_aws_bin", lambda: "aws")
+
+    def test_bare(self):
+        assert aws._build_argv(["sts", "get-caller-identity"], "", "") == [
+            "aws",
+            "sts",
+            "get-caller-identity",
+        ]
+
+    def test_profile_and_region(self):
+        argv = aws._build_argv(["ec2", "describe-vpcs"], "dev", "us-east-1")
+        assert argv == ["aws", "ec2", "describe-vpcs", "--profile", "dev", "--region", "us-east-1"]
+
+    def test_profile_only(self):
+        argv = aws._build_argv(["s3", "ls"], "prod", "")
+        assert argv == ["aws", "s3", "ls", "--profile", "prod"]
+
+    def test_argv_head_resolved_absolutely_under_minimal_path(self, monkeypatch, tmp_path):
+        """A GUI-launched gateway's minimal PATH must not yield a bare 'aws'
+        head that fails execvp: the builder routes through the deploy engine's
+        well-known-dirs resolver."""
+        import os as _os
+
+        if _os.name == "nt":
+            pytest.skip("fallback install dirs are POSIX literals; dead on Windows by design")
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        fake_aws = tmp_path / "aws"
+        fake_aws.write_text("#!/bin/sh\n")
+        fake_aws.chmod(0o755)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(tmp_path),))
+        monkeypatch.setattr(github_runner, "validate_provider_executable", lambda c: c)
+        # Undo this class's bare-name pin: this test exercises the real resolver.
+        monkeypatch.setattr(aws, "resolve_aws_bin", engine.resolve_aws_bin)
+
+        argv = aws._build_argv(["sts", "get-caller-identity"], "dev", "")
+        assert argv[0] == str(fake_aws)
+        assert argv[1:] == ["sts", "get-caller-identity", "--profile", "dev"]
+
+
+class TestRunAws:
+    def test_success_returns_process_output(self, monkeypatch):
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "out", "err"
+
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: FakeProc())
+
+        assert aws.run_aws(["sts", "get-caller-identity"]) == (0, "out", "err")
+
+    def test_the_aws_child_gets_no_python_interpreter_settings(self, monkeypatch):
+        """A Python ``aws`` (aws-cli v1) must not import the gateway's packages.
+
+        This chokepoint is also the Polly consent gate's account probe, so an
+        inherited ``PYTHONPATH`` breaks consent before any synthesis runs.
+        """
+
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "out", "err"
+
+        seen: dict = {}
+
+        def fake_popen(*a, **k):
+            seen["env"] = k.get("env")
+            return FakeProc()
+
+        monkeypatch.setenv("PYTHONPATH", "/bundle/site-packages")
+        monkeypatch.setenv("PYTHONHOME", "/bundle")
+        monkeypatch.setenv("KC_UNRELATED_SETTING", "kept")
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "popen_limited", fake_popen)
+
+        assert aws.run_aws(["sts", "get-caller-identity"]) == (0, "out", "err")
+        env = seen["env"]
+        assert "PYTHONPATH" not in env
+        assert "PYTHONHOME" not in env
+        assert env.get("KC_UNRELATED_SETTING") == "kept"
+
+    def test_spawn_gets_widened_path_for_credential_process(self, monkeypatch, tmp_path):
+        """A GUI-launched gateway's minimal PATH must not hide ``credential_process``.
+
+        ``run_aws`` hands the child :func:`aws_spawn_env` for the resolved head, so
+        the CLI's own by-name lookups search the AWS bin dirs too.
+        """
+        from kiro_crew.deploy import engine
+
+        bin_dir = tmp_path / "aws-bin"
+        bin_dir.mkdir()
+        head = str(bin_dir / "aws")
+        monkeypatch.setattr(aws, "resolve_aws_bin", lambda: head)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(bin_dir),))
+        monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ((str(bin_dir), str(bin_dir)),))
+        monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+        seen: dict = {}
+
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "", ""
+
+        def fake_popen(argv, **kwargs):
+            seen["argv"] = argv
+            seen["env"] = kwargs.get("env")
+            return FakeProc()
+
+        monkeypatch.setattr(aws, "popen_limited", fake_popen)
+
+        assert aws.run_aws(["sts", "get-caller-identity"]) == (0, "", "")
+        assert seen["argv"][0] == head
+        assert seen["env"] is not None
+        assert seen["env"]["PATH"].split(os.pathsep) == ["/usr/bin", "/bin", str(bin_dir)]
+
+    def test_spawn_decodes_child_output_as_utf8(self, monkeypatch):
+        """The child inherits ``PYTHONUTF8=1`` and writes UTF-8 on every platform.
+
+        A text-mode spawn without ``encoding=`` decodes with the locale's code
+        page, which on Windows is the ANSI code page, so a non-ASCII stack name,
+        path or localized error would come back as mojibake.
+        """
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+        seen: dict = {}
+
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "caf\u00e9", ""
+
+        def fake_popen(argv, **kwargs):
+            seen.update(kwargs)
+            return FakeProc()
+
+        monkeypatch.setattr(aws, "popen_limited", fake_popen)
+
+        assert aws.run_aws(["sts", "get-caller-identity"]) == (0, "caf\u00e9", "")
+        assert seen.get("text") is True
+        assert seen.get("encoding") == "utf-8"
+        assert seen.get("errors") == "replace"
+
+    def test_aws_cli_missing_returns_127_not_traceback(self, monkeypatch):
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+
+        def raise_fnf(*a, **k):
+            raise FileNotFoundError("aws not found")
+
+        monkeypatch.setattr(aws, "popen_limited", raise_fnf)
+        rc, out, err = aws.run_aws(["sts", "get-caller-identity"])
+        assert rc == 127
+        assert "aws CLI not found" in err
+        assert out == ""
+
+    def test_env_credentials_hint_when_env_auth(self, monkeypatch):
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+        hint = aws.env_credentials_hint()
+        assert "environment variables" in hint
+        assert "profile" in hint
+
+    def test_env_credentials_hint_empty_without_env_auth(self, monkeypatch):
+        monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+        monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+        assert aws.env_credentials_hint() == ""
+
+    def test_keyboard_interrupt_terminates_child(self, monkeypatch):
+        class FakeProc:
+            terminated = False
+            killed = False
+
+            def communicate(self, timeout):
+                raise KeyboardInterrupt
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout):
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        proc = FakeProc()
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: proc)
+
+        with pytest.raises(KeyboardInterrupt):
+            aws.run_aws(["cloudformation", "deploy"])
+        assert proc.terminated is True
+        assert proc.killed is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "want"),
+    [((0, "eu-west-1\n", ""), "eu-west-1"), ((1, "", ""), ""), (aws.CloudActionDenied("x"), "")],
+)
+def test_configured_region_is_the_profiles_own_setting_or_empty(monkeypatch, answer, want):
+    def run_aws(args, profile="", region=""):
+        assert (args, profile, region) == (["configure", "get", "region"], "dev", "")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(aws, "run_aws", run_aws)
+    assert aws.configured_region("dev") == want
+
+
+class TestAccessDeniedParsing:
+    def test_is_access_denied_true(self):
+        assert aws.is_access_denied("An error occurred (AccessDenied) when calling ...")
+        assert aws.is_access_denied("User: arn:... is not authorized to perform: ec2:RunInstances")
+        assert aws.is_access_denied("UnauthorizedOperation")
+
+    def test_is_access_denied_false(self):
+        assert not aws.is_access_denied("Parameter validation failed: invalid region")
+        assert not aws.is_access_denied("")
+
+    def test_map_missing_action_extracts_token(self):
+        err = (
+            "An error occurred (AccessDenied) when calling the RunInstances operation: "
+            "User: arn:aws:iam::123:user/x is not authorized to perform: ec2:RunInstances "
+            "on resource: arn:aws:ec2:..."
+        )
+        assert aws.map_missing_action(err) == "ec2:RunInstances"
+
+    def test_map_missing_action_strips_trailing_punct(self):
+        err = "is not authorized to perform: iam:PassRole."
+        assert aws.map_missing_action(err) == "iam:PassRole"
+
+    def test_map_missing_action_none_when_not_denied(self):
+        assert aws.map_missing_action("some client error") is None
+
+    def test_map_missing_action_none_when_no_marker(self):
+        # Denied, but no "to perform:" clause (e.g. UnauthorizedOperation alone).
+        assert aws.map_missing_action("UnauthorizedOperation") is None
+
+
+class TestChecked:
+    def test_success_returns_stdout(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, "OK", ""))
+        assert (
+            aws.checked(["sts", "get-caller-identity"], "dev", action="sts:GetCallerIdentity")
+            == "OK"
+        )
+
+    def test_failure_raises_with_missing_action(self, monkeypatch):
+        err = "is not authorized to perform: ec2:RunInstances on resource ..."
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(["ec2", "run-instances"], "dev", action="ec2:RunInstances")
+        assert ei.value.missing_action == "ec2:RunInstances"
+        assert "grant `ec2:RunInstances`" in str(ei.value)
+        assert ei.value.returncode == 255
+
+    @pytest.mark.parametrize(
+        ("denial", "remedy"),
+        [
+            (" is not authorized to perform: ec2:DescribeVpcs", "grant `ec2:DescribeVpcs`"),
+            (" UnauthorizedOperation", "add the missing permission"),
+        ],
+    )
+    def test_failure_leads_with_the_remedy(self, monkeypatch, denial, remedy):
+        # The dashboard keeps a launch error's first 400 characters; a long role
+        # ARN alone fills them, so a remedy after the raw text never shows there.
+        err = "User: arn:aws:sts::123456789012:assumed-role/" + "r" * 400 + denial
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(["ec2", "describe-vpcs"], "dev", action="ec2:DescribeVpcs")
+        assert str(ei.value).startswith(
+            f"ec2:DescribeVpcs failed: {remedy} (see `kirocrew cloud iam-policy`) and retry — "
+        )
+
+    def test_failure_non_auth_has_no_missing_action(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (2, "", "Parameter validation failed"))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(["ec2", "run-instances"], "dev", action="ec2:RunInstances")
+        assert ei.value.missing_action is None
+        assert "Parameter validation failed" in str(ei.value)
+
+
+class TestCheckedJson:
+    def test_parses_json(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, json.dumps({"Account": "123"}), ""))
+        out = aws.checked_json(
+            ["sts", "get-caller-identity"], "dev", action="sts:GetCallerIdentity"
+        )
+        assert out == {"Account": "123"}
+
+    def test_appends_output_json(self, monkeypatch):
+        captured: dict = {}
+
+        def fake_run(args, profile="", region="", *, timeout=aws.DEFAULT_TIMEOUT):
+            captured["args"] = args
+            return (0, "{}", "")
+
+        monkeypatch.setattr(aws, "run_aws", fake_run)
+        aws.checked_json(["ec2", "describe-vpcs"], "dev", action="ec2:DescribeVpcs")
+        assert "--output" in captured["args"]
+        assert "json" in captured["args"]
+
+    def test_bad_json_raises(self, monkeypatch):
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (0, "not json", ""))
+        with pytest.raises(aws.AWSError):
+            aws.checked_json(["ec2", "describe-vpcs"], "dev", action="ec2:DescribeVpcs")
+
+
+_REAL_AGENT_CONFINEMENT = getattr(aws, "_agent_confinement", None)
+
+
+class TestAgentSessionSignals:
+    """``_in_agent_session`` reads every marker Kiro Crew sets on an agent tree,
+    not only ``KIROCREW_SESSION_KEY``: a worker on the shared runtime has no
+    session key but carries the runtime and launcher markers, the remembered
+    sandbox marker, and (on Linux) the agents cgroup. Any one of them must refuse
+    a cloud mutation."""
+
+    @pytest.fixture(autouse=True)
+    def _no_ambient_signal(self, _floor_monkeypatch):
+        monkeypatch = _floor_monkeypatch
+        for name in (
+            "KIROCREW_SESSION_KEY",
+            "KIROCREW_SPAWNED",
+            "KIROCREW_RUNTIME_AGENT",
+            "KIROCREW_HOST_PID",
+            sandbox_launch_mark.SANDBOX_MARKER,
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", False)
+        monkeypatch.setattr(kc_sandbox, "agent_confinement_evidence", lambda *a, **k: None)
+        # test/conftest.py pins this off for every other test; run the real one here.
+        monkeypatch.setattr(aws, "_agent_confinement", _REAL_AGENT_CONFINEMENT, raising=False)
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: pytest.fail("must not spawn aws"))
+
+    def test_bare_terminal_is_human(self):
+        assert aws._in_agent_session() is False
+        aws.assert_human_action("iam:CreatePolicyVersion")  # must not raise
+
+    def test_worker_without_session_key_is_refused(self, monkeypatch):
+        # The shape seen in a gateway chat worker: no KIROCREW_SESSION_KEY.
+        monkeypatch.setenv("KIROCREW_SPAWNED", "1")
+        monkeypatch.setenv("KIROCREW_RUNTIME_AGENT", "kirocrew-worker")
+        monkeypatch.setenv("KIROCREW_HOST_PID", "4242")
+        with pytest.raises(aws.CloudActionDenied):
+            aws.assert_human_action("iam:CreatePolicyVersion")
+        with pytest.raises(aws.CloudActionDenied):
+            aws.run_aws(["iam", "create-policy-version", "--policy-arn", "arn:x"])
+
+    @pytest.mark.parametrize("name", ["KIROCREW_RUNTIME_AGENT", "KIROCREW_HOST_PID"])
+    def test_each_spawn_marker_alone_is_refused(self, monkeypatch, name):
+        monkeypatch.setenv(name, "1")
+        with pytest.raises(aws.CloudActionDenied):
+            aws.assert_human_action("ec2:StopInstances")
+
+    def test_spawned_marker_alone_stays_human(self, monkeypatch):
+        # An app backend, or a gateway one restarted (Dev Fleet foreground
+        # restart), carries only KIROCREW_SPAWNED. The owner's dashboard cloud
+        # actions run there, so that marker alone must not refuse them.
+        monkeypatch.setenv("KIROCREW_SPAWNED", "1")
+        assert aws._in_agent_session() is False
+        aws.assert_human_action("ec2:StopInstances")  # must not raise
+
+    def test_sandbox_marker_dropped_by_cli_main_is_remembered(self, monkeypatch):
+        # cli.main notes then pops KIROCREW_SANDBOX_ACTIVE before the subcommand.
+        monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", True)
+        with pytest.raises(aws.CloudActionDenied):
+            aws.assert_human_action("cloudformation:DeleteStack")
+
+    def test_confinement_evidence_alone_is_refused(self, monkeypatch):
+        # Env scrubbed (``env -u``) but still in the agents cgroup.
+        monkeypatch.setattr(
+            kc_sandbox, "agent_confinement_evidence", lambda *a, **k: "agents cgroup"
+        )
+        with pytest.raises(aws.CloudActionDenied):
+            aws.assert_human_action("ssm:StartSession")
+
+    def test_a_gateway_started_from_an_agent_session_warns_once(self, monkeypatch, caplog):
+        # A restart run from an agent's shell: the child inherits its session key.
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:abc")
+        with caplog.at_level(logging.WARNING, logger=aws.logger.name):
+            assert aws.warn_if_started_from_agent_session() is True
+        warnings = [r for r in caplog.records if r.name == aws.logger.name]
+        assert len(warnings) == 1
+        assert "Restart the gateway from a normal terminal" in warnings[0].getMessage()
+
+    def test_a_gateway_started_from_a_terminal_does_not_warn(self, caplog):
+        with caplog.at_level(logging.WARNING, logger=aws.logger.name):
+            assert aws.warn_if_started_from_agent_session() is False
+        assert not [r for r in caplog.records if r.name == aws.logger.name]
+
+
+def test_the_gateway_warns_after_readiness_off_the_loop():
+    source = inspect.getsource(service_boot.run)
+    warns = "for _warn in (warn_if_running_from_git_checkout, warn_if_started_from_agent_session):"
+    assert warns in source
+    assert source.index('print(f"KIROCREW_READY:') < source.index(warns)
+    assert "asyncio.create_task(asyncio.to_thread(_warn))" in source
+
+
+class TestChokepointHumanActionGuard:
+    """run_aws must refuse non-read-only calls from an agent session
+    (KIROCREW_SESSION_KEY set), covering mutations AND token-minting SSM calls
+    even when run_aws is imported directly, bypassing the shell denylist."""
+
+    def test_readonly_calls_allowed_under_agent_session(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "sess-1")
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "out", ""
+
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: FakeProc())
+        for readonly in (
+            ["sts", "get-caller-identity"],
+            ["ec2", "describe-instances"],
+            ["cloudformation", "list-stacks"],
+            ["ssm", "describe-instance-information"],
+            ["resourcegroupstaggingapi", "get-resources"],
+        ):
+            rc, _o, _e = aws.run_aws(readonly)
+            assert rc == 0, f"read-only {readonly} should be allowed"
+
+    def test_mutations_and_token_mint_refused_under_agent_session(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "sess-1")
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: pytest.fail("must not spawn aws"))
+        for sensitive in (
+            ["cloudformation", "delete-stack", "--stack-name", "kirocrew-x"],
+            ["cloudformation", "deploy"],
+            ["ec2", "terminate-instances", "--instance-ids", "i-1"],
+            ["ec2", "stop-instances", "--instance-ids", "i-1"],
+            ["ssm", "send-command", "--instance-ids", "i-1"],  # token mint path
+            ["ssm", "start-session", "--target", "i-1"],
+            ["s3", "rm", "s3://kirocrew-src-x/y"],
+        ):
+            with pytest.raises(aws.CloudActionDenied):
+                aws.run_aws(sensitive)
+
+    def test_secret_reads_denied_under_agent_session(self, monkeypatch):
+        # An EXACT allowlist (not a get-*/list-* prefix) must deny secret-bearing
+        # reads even though they start with get-/list-.
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "sess-1")
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: pytest.fail("must not spawn aws"))
+        for secret_read in (
+            ["secretsmanager", "get-secret-value", "--secret-id", "x"],
+            ["ssm", "get-parameter", "--name", "x", "--with-decryption"],
+            ["ssm", "get-command-invocation", "--command-id", "c"],  # returns token output
+            ["ssm", "list-command-invocations"],
+            ["iam", "list-access-keys"],
+        ):
+            with pytest.raises(aws.CloudActionDenied):
+                aws.run_aws(secret_read)
+
+    def test_all_allowed_without_session_key(self, monkeypatch):
+        monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+
+        class FakeProc:
+            returncode = 0
+
+            def communicate(self, timeout):
+                return "", ""
+
+        monkeypatch.setattr(aws, "popen_limited", lambda *a, **k: FakeProc())
+        # A human terminal (no session key) can run a mutation.
+        rc, _o, _e = aws.run_aws(["cloudformation", "delete-stack", "--stack-name", "x"])
+        assert rc == 0
+
+
+# A timed-out ``aws`` call returns promptly even while a child of the CLI holds the
+# pipes: ``proc.kill()`` stops only the CLI, so the drain is bounded. Real ``run_aws``
+# and ``popen_limited``; the stand-ins block on a pipe the test holds, so no sleep
+# decides how long anything runs.
+_JOIN_BOUND_SECS = 8
+
+
+def _stand_in_cli(hold_fd, ready_fd=None):
+    """Argv for a python stand-in CLI that blocks until ``hold_fd`` reaches end of file.
+
+    With ``ready_fd`` it first forks a helper that inherits the piped stdout and
+    stderr, the shape of a process the CLI started that outlives a killed CLI. The
+    helper writes one byte to ``ready_fd`` and then blocks on ``hold_fd`` too, holding
+    the pipes until the test closes the other end of ``hold_fd``.
+    """
+    src = "import os\n"
+    if ready_fd is not None:
+        src += (
+            "if os.fork() == 0:\n"
+            "    os.write({ready}, b'r')\n"
+            "    os.read({hold}, 1)\n"
+            "    os._exit(0)\n"
+        )
+    src += "os.read({hold}, 1)\n"
+    return [sys.executable, "-c", src.format(hold=hold_fd, ready=ready_fd)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX reproducer: the stand-in forks")
+class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
+    @pytest.fixture(autouse=True)
+    def _children_run_in_tmp_path(self, tmp_path, _floor_monkeypatch):
+        """Every real child these tests start runs in ``tmp_path``, never in the checkout."""
+        real = aws.popen_limited
+        _floor_monkeypatch.setattr(aws, "popen_limited", functools.partial(real, cwd=tmp_path))
+
+    def _run_in_thread(self, monkeypatch, args, *, timeout, pass_fds=()):
+        monkeypatch.setattr(aws, "assert_chokepoint_allowed", lambda a: None)
+        monkeypatch.setattr(aws, "_build_argv", lambda a, p, r: list(a))
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+        monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
+        if pass_fds:
+            spawn = aws.popen_limited
+            monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, pass_fds=pass_fds))
+        captured: dict = {}
+        procs: list = []
+
+        def _call():
+            captured["value"] = aws.run_aws(args, timeout=timeout, proc_sink=procs.append)
+
+        thread = threading.Thread(target=_call, daemon=True)
+        thread.start()
+        thread.join(_JOIN_BOUND_SECS)
+        return thread, captured, procs
+
+    def test_a_timed_out_call_returns_while_a_helper_holds_the_pipes(self, monkeypatch):
+        # The call times out at 2 s and drains for at most 1 s, well inside the join
+        # bound, while the helper holds the pipes until `finally` closes `hold_w`.
+        monkeypatch.setattr(aws, "_POST_KILL_DRAIN_SECS", 1, raising=False)
+        hold_r, hold_w = os.pipe()
+        ready_r, ready_w = os.pipe()
+        thread = None
+        try:
+            args = _stand_in_cli(hold_r, ready_w)
+            thread, captured, procs = self._run_in_thread(
+                monkeypatch, args, timeout=2, pass_fds=(hold_r, ready_w)
+            )
+            up, _, _ = select.select([ready_r], [], [], _JOIN_BOUND_SECS)
+            assert up and os.read(ready_r, 1) == b"r", "the helper never started"
+            assert not thread.is_alive(), (
+                "run_aws stayed blocked past its 2s timeout and its drain bound: "
+                "a helper still held the pipes"
+            )
+            rc, out, err = captured["value"]
+            assert (rc, out) == (124, "")
+            assert "timed out after 2s" in err
+            assert procs[0].stdout.closed and procs[0].stderr.closed, "our read ends stayed open"
+        finally:
+            os.close(hold_w)  # end of file: the helper exits, and on main the call returns
+            if thread is not None:
+                thread.join(_JOIN_BOUND_SECS)
+            for fd in (hold_r, ready_r, ready_w):
+                os.close(fd)
+
+    def test_timed_out_call_with_no_helper_returns_124(self, monkeypatch):
+        hold_r, hold_w = os.pipe()
+        thread = None
+        try:
+            args = _stand_in_cli(hold_r)
+            thread, captured, _procs = self._run_in_thread(
+                monkeypatch, args, timeout=1, pass_fds=(hold_r,)
+            )
+            assert not thread.is_alive()
+            rc, _out, err = captured["value"]
+            assert rc == 124
+            assert "timed out after 1s" in err
+        finally:
+            os.close(hold_w)
+            if thread is not None:
+                thread.join(_JOIN_BOUND_SECS)
+            os.close(hold_r)
+
+    def test_call_that_finishes_in_time_is_unchanged(self, monkeypatch):
+        args = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write('ok'); sys.stderr.write('e')",
+        ]
+        thread, captured, _procs = self._run_in_thread(monkeypatch, args, timeout=30)
+        thread.join(_JOIN_BOUND_SECS)
+        assert not thread.is_alive()
+        assert captured["value"] == (0, "ok", "e")
+
+    def test_utf8_output_decodes_and_a_bad_byte_degrades(self, monkeypatch):
+        # A real child writes UTF-8 plus one byte that is not valid UTF-8. The
+        # call returns the text with U+FFFD in that one spot instead of raising
+        # UnicodeDecodeError out of communicate().
+        args = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(b'caf\\xc3\\xa9 \\xff');"
+            " sys.stderr.buffer.write(b'\\xe2\\x9c\\x93')",
+        ]
+        thread, captured, _procs = self._run_in_thread(monkeypatch, args, timeout=30)
+        assert not thread.is_alive()
+        assert captured["value"] == (0, "caf\u00e9 \ufffd", "\u2713")
+
+    def test_the_cli_runs_in_tmp_path_not_in_the_checkout(self, tmp_path, monkeypatch):
+        args = [sys.executable, "-c", "import os, sys; sys.stdout.write(os.getcwd())"]
+        thread, captured, _procs = self._run_in_thread(monkeypatch, args, timeout=30)
+        assert not thread.is_alive()
+        rc, out, _err = captured["value"]
+        assert rc == 0
+        ran_in = os.path.realpath(out)
+        assert ran_in == os.path.realpath(tmp_path), f"the CLI ran in {out}, not in {tmp_path}"

@@ -1,0 +1,565 @@
+"""The ``/model`` and ``/agent`` inline-keyboard pickers.
+
+Telegram caps ``callback_data`` at 64 bytes and model and agent ids routinely exceed
+it, so a button carries an index into a retained picker table
+(``TelegramDispatcher._model_pickers`` / ``_agent_pickers``), bounded by a TTL and a
+retention cap. A press is consumed before it is applied, so a double press cannot
+apply twice. The keyboards offer only what this session's backend advertised
+(models) and what this machine can load (agents, minus Kiro Crew's own and
+app-installed ones). ``dispatch/callbacks.py`` routes the press here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from kiro_crew.agent_files import member_label
+from kiro_crew.agent_switch_command import switch_channel_agent
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_discovery import AgentInfo
+    from kiro_crew.telegram.client import TelegramCallback
+    from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
+
+#: The dispatcher's one logger, named for the facade module operators filter on.
+logger = logging.getLogger("kiro_crew.telegram.transport_dispatch")
+
+# How long a /model picker stays pressable, and how many pickers are retained.
+# Both are bounds on unbounded growth (one entry per press-less /model), not UX
+# knobs: an expired or evicted picker answers "reopen /model" rather than acting
+# on a stale list.
+_MODEL_PICKER_TTL_SECS = 300.0
+
+
+_MODEL_PICKER_MAX = 50
+
+
+#: Buttons a picker shows. Telegram renders a one-per-row keyboard fine at this
+#: size, and both lists (this account's models, this machine's agent specs) are
+#: short, not catalogues, so one bound fits both pickers.
+_PICKER_LIMIT = 24
+
+
+#: Agents hidden from the channel ``/agent`` picker BY DEFAULT, by field, never
+#: by display name:
+#:
+#: * ``kirocrew_owned`` — Kiro Crew's generated internal agents. The flag, not
+#:   the ``kirocrew`` prefix, so a user's own ``kirocrew-custom.json`` still shows.
+#: * app-installed agents, linked as ``<app>--<agent>.json`` (see
+#:   ``apps.bridges``/``apps.execution``): the double dash is a filename Kiro Crew
+#:   writes, so the FILENAME identifies them, not the declared name.
+_APP_AGENT_LINK_SEP = "--"
+
+
+def _agent_is_internal(info: AgentInfo) -> bool:
+    """Whether *info* is a system/internal agent hidden from the channel picker.
+
+    See :data:`_APP_AGENT_LINK_SEP`. Purely a function of the roster row, so the
+    picker and any test agree on one definition.
+    """
+    if info.kirocrew_owned or info.source == "kirocrew":
+        return True
+    return _APP_AGENT_LINK_SEP in info.filename
+
+
+@dataclass
+class _Picker:
+    """A posted keyboard, resolving a button index back to the value it names.
+
+    One record type for ``/model`` and ``/agent``: both cap ``callback_data`` at
+    64 bytes, both routinely carry ids longer than that, and both therefore send
+    an INDEX into a retained table instead of the id itself.
+    """
+
+    route: tuple[str, str]
+    created_at: float
+    #: ``(value, label)`` in button order. A ``""`` value is the row that means
+    #: "no explicit pick" — Auto for a model, the configured default for an agent.
+    choices: tuple[tuple[str, str], ...]
+    # Exact session the picker may mutate; revalidated on press.
+    session_key: str = ""
+    # Native Telegram model choices persist across /new; resumed-session choices
+    # switch only the selected dashboard session.
+    store_route_preference: bool = False
+
+
+def _model_choices(self: TelegramDispatcher, session_key: str) -> tuple[tuple[str, str], ...]:
+    """``(model_id, label)`` rows to offer for this session.
+
+    The ONLY source is what this session's backend advertised at
+    ``session/new`` — the set THIS account may actually use, carrying the
+    backend's own ids. That is deliberate on both counts: a static catalogue
+    would offer models the account cannot reach (a refusal mid-conversation),
+    and its display keys would need per-backend translation before the wire,
+    whereas an advertised id is what ``set_model`` accepts verbatim.
+
+    Returns just the Auto row when nothing is advertised (no live session
+    yet), which the caller reads as "there is nothing to pick".
+    """
+    rows: list[tuple[str, str]] = [("", "Auto (let the backend choose)")]
+    provider = self.sessions.get_provider(session_key)
+    advertised = getattr(provider, "available_models", None)
+    if not callable(advertised):
+        return tuple(rows)
+    try:
+        entries = [m for m in advertised() if isinstance(m, dict)]
+    except Exception:  # pragma: no cover - defensive
+        logger.warning("telegram /model: available_models failed", exc_info=True)
+        return tuple(rows)
+    for entry in entries:
+        model_id = str(entry.get("modelId") or "").strip()
+        # "auto" is already offered as the first row; listing it twice would
+        # give the same choice two buttons.
+        if not model_id or model_id == "auto":
+            continue
+        rows.append((model_id, str(entry.get("name") or model_id)))
+    return tuple(rows[:_PICKER_LIMIT])
+
+
+def _prune_pickers(table: dict[str, _Picker], now: float) -> None:
+    """Drop expired pickers, then the oldest ones past the retention cap.
+
+    Both bounds exist because every press-less picker leaves an entry behind;
+    an expired or evicted one answers "reopen the command" rather than acting
+    on a stale list.
+    """
+    for token, picker in list(table.items()):
+        if now - picker.created_at > _MODEL_PICKER_TTL_SECS:
+            table.pop(token, None)
+    while len(table) > _MODEL_PICKER_MAX:
+        table.pop(min(table, key=lambda t: table[t].created_at), None)
+
+
+async def _consume_picker(
+    self: TelegramDispatcher,
+    cb: "TelegramCallback",
+    data: str,
+    table: dict[str, _Picker],
+    *,
+    noun: str,
+    command: str,
+) -> tuple[_Picker, str, str] | None:
+    """Resolve a picker press to ``(picker, value, label)``, or None on a miss.
+
+    Consumes the picker BEFORE the caller applies it: the apply takes a
+    round-trip, and a second press in that window would otherwise apply twice.
+    A miss covers expired, evicted and already-consumed alike — deliberately
+    one wording, because "expired" would be wrong for the picker a double-press
+    merely used, which is the case a user actually hits.
+    """
+    assert self.client is not None
+    token = f"{cb.chat_id}:{cb.message_id}"
+    picker = table.get(token)
+    expired = picker is not None and (time.time() - picker.created_at > _MODEL_PICKER_TTL_SECS)
+    try:
+        index = int(data.partition(":")[2])
+    except ValueError:
+        index = -1
+    if picker is None or expired or not (0 <= index < len(picker.choices)):
+        table.pop(token, None)
+        await self.client.edit_message(
+            cb.chat_id,
+            cb.message_id,
+            f"⌛ This {noun} list is no longer active — send {command} again.",
+            reply_markup={"inline_keyboard": []},
+        )
+        return None
+    table.pop(token, None)
+    value, label = picker.choices[index]
+    return picker, value, label
+
+
+async def _handle_model(
+    self: TelegramDispatcher,
+    route: tuple[str, str],
+    chat_id: int,
+    arg: str,
+    *,
+    session_key: str | None = None,
+) -> None:
+    """Post the model keyboard (or report the current pick for a bare arg).
+
+    Deliberately button-only: a free-text model id means guessing at names
+    the user has no way to enumerate, and a typo lands as a rejected
+    ``set_model`` mid-conversation. Any argument is treated as "show me the
+    list" rather than parsed.
+    """
+    assert self.client is not None
+    target_key = session_key or self._session_key(route)
+    thread = self._route_thread(route)
+    choices = self._model_choices(target_key)
+    if len(choices) <= 1:
+        await self._reply(
+            chat_id,
+            "No model list available yet — send a message first, then /model.",
+            thread=thread,
+        )
+        return
+
+    current = self._model_pref.get(route, "")
+    current_label = next(
+        (label for mid, label in choices if mid == current),
+        current or "Auto",
+    )
+    header = f"Current model: {current_label}\nPick one:"
+    if arg.strip():
+        # An argument is not an id to apply — say so once, then show the
+        # list anyway so the message is still a step forward.
+        header = f"/model takes no argument — pick from the list.\n\n{header}"
+    keyboard = [
+        [{"text": f"{'• ' if mid == current else ''}{label}", "callback_data": f"m:{index}"}]
+        for index, (mid, label) in enumerate(choices)
+    ]
+    message_id = await self._reply(
+        chat_id,
+        header,
+        thread=thread,
+        reply_markup={"inline_keyboard": keyboard},
+    )
+    if message_id is None:
+        return
+    now = time.time()
+    self._prune_pickers(self._model_pickers, now)
+    self._model_pickers[f"{chat_id}:{message_id}"] = _Picker(
+        route=route,
+        created_at=now,
+        choices=choices,
+        session_key=target_key,
+        store_route_preference=session_key is None,
+    )
+
+
+async def _apply_model(
+    self: TelegramDispatcher,
+    route: tuple[str, str],
+    model_id: str,
+    session_key: str | None = None,
+    *,
+    store_route_preference: bool | None = None,
+) -> str:
+    """Record *model_id* for *route* and push it to the live session.
+
+    *model_id* comes verbatim from the session's advertised list, so no
+    per-backend canonical translation can mangle it.
+
+    The preference is stored so the NEXT session gets it even with nothing live
+    (common right after ``/new``). A resumed conversation stores none, because
+    its next start passes no model, so a pick that cannot switch it live is
+    answered as not applied. A live session switches in place via
+    ``session/set_model``, under the semaphore so the JSON-RPC cannot interleave
+    with a turn on the same stdio channel.
+
+    Returns the user-facing outcome line.
+    """
+    label = model_id or "Auto"
+    if store_route_preference is None:
+        store_route_preference = session_key is None
+    if store_route_preference:
+        self._model_pref[route] = model_id
+    target_key = session_key or self._session_key(route)
+    live = self.sessions.has_session(target_key)
+    # Two different promises, because the preference reaches a session only
+    # at creation: ``get_or_create`` returns a reused session from its fast
+    # path before it consults ``model=``. With nothing live the next message
+    # starts the session, so it genuinely lands then; with a session already
+    # up, only a fresh conversation picks it up.
+    deferred = f"✅ Model set to {label} — it applies to your next message."
+    next_new = (
+        f"✅ Model set to {label} — this conversation keeps its current "
+        f"model; the switch applies to your next one (/new)."
+    )
+    not_changed = (
+        f"⚠️ Couldn't switch this conversation to {label} — the resumed "
+        f"session was not changed."
+    )
+    # Auto has no ACP id meaning "let the backend choose", so it can only be
+    # recorded; the next session start resolves it from config. Claiming a
+    # live switch here would be a lie.
+    if not model_id:
+        if not store_route_preference:
+            return (
+                "⚠️ Auto can only be selected when starting a new Telegram "
+                "conversation; the resumed session was not changed."
+            )
+        return next_new if live else deferred
+    if not live:
+        return deferred if store_route_preference else not_changed
+    if not await self.sessions.try_acquire(target_key):
+        # The acquire's Kiro account check retires a session that holds another
+        # account, and then nothing is live: the next message starts a fresh one,
+        # which takes the stored route preference. A session the check only
+        # flagged (an idle parent it spared for its running sub-agents) stays
+        # registered but is refused the same way, and the next message's claim
+        # retires it. A resumed session stores none and restarts on its own
+        # model, so for it the pick changes nothing.
+        if not self.sessions.has_session(target_key) or self.sessions.is_retiring(target_key):
+            return deferred if store_route_preference else not_changed
+        if not store_route_preference:
+            return (
+                f"⚠️ Couldn't switch this conversation to {label} while a reply is "
+                f"still running — the resumed session was not changed."
+            )
+        return (
+            f"✅ Model set to {label}, but a reply is still running — this "
+            f"conversation keeps its current model; the switch applies to "
+            f"your next one (/new)."
+        )
+    try:
+        provider = self.sessions.get_provider(target_key)
+        set_model = getattr(getattr(provider, "client", None), "set_model", None)
+        if set_model is None:
+            return next_new if store_route_preference else not_changed
+        await set_model(model_id)
+    except Exception as exc:
+        logger.warning(
+            "telegram /model: live set_model failed for %s: %s",
+            target_key,
+            type(exc).__name__,
+            exc_info=True,
+        )
+        # A native-route preference still stands; a resumed session has no
+        # deferred Telegram preference to apply later.
+        suffix = (
+            "it applies to your next conversation (/new)."
+            if store_route_preference
+            else "the resumed session was not changed."
+        )
+        return (
+            f"⚠️ Couldn't switch this conversation to {label} " f"({type(exc).__name__}) — {suffix}"
+        )
+    finally:
+        self.sessions.release(target_key)
+    return f"✅ Now using {label}."
+
+
+def _installed_agent_names() -> list[str]:
+    """Selectable agent names for the picker, user-level scope, sorted.
+
+    System and internal agents are excluded (:func:`_agent_is_internal`):
+    the picker offers the agents a person chooses between, so Kiro Crew's own
+    machinery and app-installed agents do not occupy its slots and crowd out
+    the user's own agents. The classification is on the roster row's fields,
+    not the display name, so a user's own ``kirocrew``-prefixed agent stays.
+
+    ``list_agents`` caches on a directory signature but still reads and
+    parses each JSON on a miss, so callers run it off the loop.
+    """
+    from kiro_crew.telegram import transport_dispatch as facade
+
+    return sorted(
+        {info.name for info in facade.list_agents() if info.name and not _agent_is_internal(info)}
+    )
+
+
+#: Longest crew label a button shows. Telegram sets no documented cap on button
+#: text, but a long label is cut by the client mid-word; a display name is
+#: free text a user typed, so it is bounded here instead.
+_AGENT_LABEL_MAX = 48
+
+
+def _agent_labels() -> dict[str, str]:
+    """Readable button labels for crew-private agent specs, keyed by spec name.
+
+    A crew's private copy of a template is published as ``crew-<random hex>``
+    (``agent_capabilities``), a name that tells the user nothing. When the
+    crew named by the copy's ``private_to`` is still BOUND to it in
+    ``config.json`` (the same corroboration ``fork_refresh`` requires), the
+    label is the one the dashboard shows that crew by (``agent_files.member_label``:
+    its display name, else "Bot" for the first crewmate, else its name). Any other
+    spec keeps its own name: a shared template can serve many crews, and an
+    orphaned copy is no crew's, whatever crew it records. Labels only; the
+    button still resolves to the exact spec name.
+    """
+    from kiro_crew.telegram import transport_dispatch as facade
+
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig  # circular import
+
+        crews = KiroCrewConfig.load().agents
+    except Exception:
+        logger.warning("telegram /agent: config unreadable, showing agent ids", exc_info=True)
+        return {}
+    bound = {crew.kiro_agent for crew in crews.values()}
+    labels: dict[str, str] = {}
+    for info in facade.list_agents():
+        crew = crews.get(info.private_to) if info.private_to else None
+        if crew is not None and crew.kiro_agent == info.name:
+            label = member_label(info.private_to, crew)
+        elif _is_crewless_copy(info.name, info.private_to, bound):
+            label = f"No crew ({_short_id(info.name)})"
+        else:
+            continue
+        if len(label) > _AGENT_LABEL_MAX:
+            label = label[: _AGENT_LABEL_MAX - 1] + "…"
+        labels[info.name] = label
+    return labels
+
+
+#: The name ``agent_capabilities`` gives a crew's private copy of a template.
+_PRIVATE_COPY_NAME = re.compile(r"crew-[0-9a-f]{24}")
+
+
+def _is_crewless_copy(name: str, private_to: str, bound: set[str]) -> bool:
+    """Whether *name* is a crew's private copy that no crew is bound to.
+
+    A copy records its crew in ``private_to``; one whose sidecar entry is gone
+    is still recognisable by the ``crew-<24 hex>`` name it was published
+    under. Either way it counts only when no crew's ``kiro_agent`` names it.
+    That is all this checks: a chat pick or a cron may still name the copy,
+    so the label says "no crew", never "unused".
+    """
+    if name in bound:
+        return False
+    return bool(private_to) or _PRIVATE_COPY_NAME.fullmatch(name) is not None
+
+
+def _short_id(name: str) -> str:
+    """``crew-3cc49292…`` -> ``crew-3cc4…``: enough of the id to tell copies apart."""
+    return name if len(name) <= 9 else name[:9] + "…"
+
+
+def _agent_choices(
+    self: TelegramDispatcher, names: list[str], labels: dict[str, str] | None = None
+) -> tuple[tuple[str, str], ...]:
+    """``(agent_id, label)`` rows to offer, "" first for the configured default.
+
+    Sourced from the installed agent specs, so the list is what this machine
+    can actually load — a static catalogue would offer an agent whose spec is
+    absent and fail at the next session start, which is exactly the failure
+    mode the ``/model`` picker avoids by listing only advertised ids.
+
+    Only SELECTABLE rows are returned, and this is the exact set stored in
+    the picker's resolution table: cut to :data:`_PICKER_LIMIT` so the count
+    fits Telegram's keyboard. The count hidden by that cut is surfaced by the
+    caller as a separate, non-selectable keyboard row — it must not live here,
+    or a press would resolve its index back to an agent.
+    """
+    configured = self._configured_agent()
+    rows: list[tuple[str, str]] = [("", f"Default ({configured})")]
+    known = labels or {}
+    rows.extend((name, known.get(name) or name) for name in names[:_PICKER_LIMIT])
+    return tuple(rows)
+
+
+async def _handle_agent(
+    self: TelegramDispatcher, route: tuple[str, str], chat_id: int, arg: str
+) -> None:
+    """Post the agent keyboard, or report the current pick when there is none.
+
+    Button-only, for the same reason ``/model`` is: a free-text agent name is
+    a guess at something the user cannot enumerate, and a typo lands as a
+    cold-start failure on the next message rather than an error here.
+    """
+    assert self.client is not None
+    thread = self._route_thread(route)
+    try:
+        names = await asyncio.to_thread(self._installed_agent_names)
+    except Exception:
+        logger.warning("telegram /agent: agent discovery failed", exc_info=True)
+        names = []
+    try:
+        labels = await asyncio.to_thread(self._agent_labels) if names else {}
+    except Exception:
+        # A label lookup failure costs readability only, never the picker.
+        logger.warning("telegram /agent: agent label lookup failed", exc_info=True)
+        labels = {}
+    choices = self._agent_choices(names, labels)
+    if len(choices) <= 1:
+        await self._reply(chat_id, "No agent list available on this machine.", thread=thread)
+        return
+    current = self._agent_picks.get(route)
+    # With no pick the conversation runs the default it pinned, and the Default
+    # row names the live default; while the two differ no row is marked.
+    running = self._configured_agent(route)
+    marked = current if current or running == self._configured_agent() else None
+    current_label = next(
+        (label for aid, label in choices if aid == marked), current or f"Default ({running})"
+    )
+    header = f"Current agent: {current_label}\nPick one:"
+    if arg.strip():
+        header = f"/agent takes no argument — pick from the list.\n\n{header}"
+    keyboard = [
+        [{"text": f"{'• ' if aid == marked else ''}{label}", "callback_data": f"g:{index}"}]
+        for index, (aid, label) in enumerate(choices)
+    ]
+    # Make truncation VISIBLE instead of silent (the reported harm). More
+    # selectable agents than fit are cut in ``_agent_choices``; this trailing
+    # row names how many were dropped. Its ``callback_data`` matches no picker
+    # prefix, so a press is inert — the callback is already acked, and it is
+    # deliberately NOT a ``g:`` index that would resolve back to an agent.
+    hidden = len(names) - _PICKER_LIMIT
+    if hidden > 0:
+        keyboard.append([{"text": f"… and {hidden} more not shown", "callback_data": "noop"}])
+    message_id = await self._reply(
+        chat_id, header, thread=thread, reply_markup={"inline_keyboard": keyboard}
+    )
+    if message_id is None:
+        return
+    now = time.time()
+    self._prune_pickers(self._agent_pickers, now)
+    self._agent_pickers[f"{chat_id}:{message_id}"] = _Picker(
+        route=route, created_at=now, choices=choices
+    )
+
+
+async def _apply_agent(
+    self: TelegramDispatcher, route: tuple[str, str], agent_id: str, label: str = ""
+) -> str:
+    """Switch *route* to *agent_id* and report what it changed.
+
+    The switch is the shared :func:`switch_channel_agent`: it refuses while a
+    reply streams (the running turn's renderer, receipt and ``/stop`` are keyed on
+    the session key), sets the pick, and reseeds the generation so a later
+    ``/new`` never lands on a saved conversation. Only the wording lives here.
+
+    The agent is part of the session key, so a pick LEAVES the running
+    conversation (switching back returns to it); it lands on the new agent's
+    latest saved conversation or a fresh one, so the reply promises neither.
+    """
+    # A reset goes to the live default; the comparison is with what the route's
+    # current conversation runs, its pinned default included.
+    configured = self._configured_agent()
+    running = self._configured_agent(route)
+    # *label* is the pressed button's text, so the reply names what the user
+    # chose rather than a ``crew-<hex>`` spec id.
+    label = label or agent_id or f"Default ({configured})"
+    # Compared as the agent each side RUNS, like the text channels: pressing the
+    # row already marked "•" (or the Default row with no pick) is not a switch,
+    # and must not reseed — the in-memory generation can be ahead of disk after
+    # a rotation or a /new whose save failed, and a reseed would hand the next
+    # message back to the conversation the user already left.
+    if (agent_id or configured) == (self._agent_picks.get(route) or running):
+        # A reset still drops the pick, with no reseed, so a pick equal to the
+        # default never stays pinned.
+        if not agent_id:
+            self._agent_picks.set(route, "")
+            self._conv.repin(route, configured)
+        elif agent_id != configured:
+            # Picked explicitly while only the pinned default runs it: kept past the
+            # next rotation, with the key unchanged.
+            self._agent_picks.set(route, agent_id)
+        return f"ℹ️ Already using {label}."
+    outcome = switch_channel_agent(
+        self._agent_picks,
+        route,
+        agent_id,
+        conv=self._conv,
+        sessions=self.sessions,
+        session_key=lambda: self._session_key(route),
+    )
+    if outcome == "busy":
+        return (
+            f"⏳ Still working on your last message — send /agent again once "
+            f"it finishes to switch to {label}."
+        )
+    if outcome == "fresh":
+        return f"✅ Agent set to {label}."
+    return (
+        f"✅ Agent set to {label} — this leaves the current conversation. "
+        f"Switch back to return to it."
+    )

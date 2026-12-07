@@ -1,0 +1,2042 @@
+# Kiro Crew AutoSDE Rules
+#
+# Root rules cover backend Python plus cross-stack invariants whose file patterns
+# span backend, frontend, and docs. Frontend-only rules live in
+# website/AUTOSDE.yaml. Both files are enforced by the Claude and Codex PR
+# reviewers.
+#
+# De-Amazoned from the internal package rule set (internal links removed).
+# Blocking rules are backed by real vulnerabilities/incidents in this codebase.
+
+custom-rules:
+  - id: feature-map-correctness
+    blocking: true
+    file-patterns:
+      - "docs/feature-map/README.md"
+      - "website/src/pages/**"
+      - "src/kiro_crew/dashboard/handlers/**"
+      - "src/kiro_crew/dashboard/chat_api/**"
+      - "src/kiro_crew/dashboard/messaging_api/**"
+      - "src/kiro_crew/dashboard/file_api/**"
+      - "src/kiro_crew/dashboard/agent_admin/**"
+      - "src/kiro_crew/dashboard/routes/**"
+      - "src/kiro_crew/dashboard/server.py"
+      - "src/kiro_crew/dashboard/server_*.py"
+      - "src/kiro_crew/dashboard/server_runtime/**/*.py"
+      - "website/src/App.tsx"
+    rule: |
+      Keep the feature map semantically aligned with every structural dashboard
+      change in the pull request. The mechanical gate proves only that the map
+      was touched; this rule judges whether that edit is true.
+
+      - For every dashboard page or backend handler added or deleted in the
+        diff, and every `<Route>` registration added or removed in
+        `website/src/App.tsx`, require the corresponding map row to be added,
+        removed, or updated. A new feature needs a new or updated row; a removed
+        feature needs its row removed or updated.
+      - Verify every changed map row against the code in the diff. Its user
+        navigation path, frontend page, backend handler, and representative
+        endpoints must exist and identify the feature's real ownership.
+      - Reject unrelated map churn. A whitespace-only, reflow-only, or cosmetic
+        map edit beside a real structural change is a token touch made only to
+        satisfy `scripts/check_feature_map.py`, not evidence the map was reviewed.
+      - The map's net additions, removals, and row edits must match the scope the
+        pull request claims. Do not accept rows for unrelated features or omit
+        a structural feature because the map file changed somewhere else.
+
+  - id: backend-security-controls
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      Enforce KiroCrew backend security controls, based on real vulnerabilities
+      found and fixed in this codebase.
+
+      - Never read sensitive credential paths (for example ~/.aws, ~/.ssh,
+        ~/.gnupg, ~/.docker, ~/.kube, ~/.npmrc, ~/.pypirc, ~/.netrc,
+        ~/.git-credentials, ~/.kiro/crew/.env and the pre-move ~/.kirocrew/.env;
+        the canonical list is `_SENSITIVE_HOME_DIRS` in security/paths_lists.py, and
+        this list is illustrative, not the enforcement scope). File reads of
+        user- or LLM-influenced paths MUST go
+        through hooks.py, which enforces is_sensitive_path()
+        (security/paths.py); trusted
+        fixed-path internal config/package reads are exempt. Never weaken that
+        keystone.
+      - Never trust LLM output. Scan with redact_exfiltration_urls() AND
+        redact_credentials() before posting to Slack, the dashboard, or any
+        external surface. redact_credentials() catches raw credential patterns
+        (AKIA*, SecretAccessKey=, private-key headers) and base64 variants.
+      - Validate all MCP tool inputs via validation.py schemas. Never pass raw
+        LLM input to the filesystem, a subprocess, or a database.
+      - Authorization must be deny-by-default: reject unless positively
+        confirmed. Never write `if x and y and z` guards where a falsy value
+        silently skips the check (the fail-open bug class this rule guards).
+      - All agent subprocesses must go through AcpClient._spawn() (or the
+        provider spawn helpers), which apply an OS-level sandbox via wrap_argv().
+      - The dashboard binds to 127.0.0.1 by default (local-only). Binding to
+        0.0.0.0 is permitted ONLY when token-auth middleware is active. Never
+        bind to 0.0.0.0 without token auth — see dashboard/urls.py:is_local_only()
+        (re-exported by dashboard/origin.py) and
+        dashboard/token_auth.py:token_auth_middleware().
+      - All tool invocations and permission decisions MUST emit a SEL audit
+        event via sel.py.
+      - Never hardcode secrets. Store them in ~/.kiro/crew/.env with chmod 600,
+        enforced at load time (log a warning if the chmod fails).
+      - Auto-approve / YOLO mode: an AD-HOC activation (Slack command, dashboard
+        picker, API) MUST auto-expire — either on a timed TTL capped at the
+        SafetyOverride 24h ceiling, or, when the operator selects the
+        `until_shutdown` duration, when the user stops Kiro Crew. An ad-hoc
+        YOLO grant and an owner's dashboard chat Trust / Trust reads are KEPT
+        across every exit the user did not choose (any restart, an update's
+        re-exec, a crash or kill, a host reboot, a SIGTERM nobody sent through
+        Kiro Crew) and end only on a stop the user chose, which writes the
+        user-stop mark first (decision
+        docs/decisions/2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md).
+        Persist such a grant ONLY through kept_grants.py: an HMAC-signed record
+        under the sandbox-HIDDEN `kept-grants` directory, never the transcript or
+        any agent-writable file; read fail-closed (unsigned, malformed or
+        tampered means no grant); restore only what the ceiling in force still
+        permits (approval_modes, yolo_max_seconds from the ORIGINAL activation,
+        session_mode_permitted), never extending a timed grant; and audit every
+        restore and every clear as the manual mode_change does. A grant the operator DECLARED in
+        owner-only config (`agent.dangerously_skip_permissions`; the camelCase and legacy `yolo` spellings are also read) MAY
+        persist without expiry and IS re-established at each startup: it is a
+        standing instruction, is held in memory only (never written to disk), is
+        cleared when another approval mode is selected, and MUST remain deniable
+        by the enterprise governance ceiling (the `yolo_duration` scope's
+        `permanent` and `until_shutdown` members, evaluated fail-closed against
+        the HOST profile). There is deliberately NO dashboard toggle for the
+        declared grant. Every activation still routes through the SafetyOverride
+        singleton (safety_override.py) and emits a SEL event. Never set the mode
+        globals directly.
+      - Mermaid securityLevel must be 'strict' (iframe sandbox), never 'loose'
+        (which allows JS execution from diagram payloads).
+
+  - id: no-blocking-call-on-event-loop
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      Do NOT add a blocking syscall that runs on the asyncio event loop. The
+      gateway runs everything on one loop; a single blocking call there freezes
+      every task — the user's chat turn AND the liveness heartbeat — until the
+      watchdog kills the process and the supervisor respawns into the same
+      condition (a crash loop). This has caused multiple production wedges.
+
+      Calls that block in the kernel and MUST NOT run on the loop:
+      - subprocess.run / call / check_output / check_call / Popen(...).communicate()
+      - os.close() on a file descriptor (PTY master, socket) — can block on a
+        wedged peer
+      - os.waitpid / os.system / os.popen
+      - time.sleep (use `await asyncio.sleep`)
+      - synchronous network or DNS (requests.*, blocking socket.*, getaddrinfo)
+      - large synchronous file IO or filesystem walks
+
+      If such a call is reachable from the event loop (in an `async def`, or in
+      a sync helper called transitively from an async handler, a periodic task,
+      or a cron tick), offload it:
+
+          await asyncio.get_running_loop().run_in_executor(
+              subprocess_executor(), blocking_fn, *args)
+
+      or rewrite it with an async API (asyncio.create_subprocess_exec,
+      asyncio.sleep, aiohttp).
+
+      Allowed (do NOT flag):
+      - the call is already inside run_in_executor(...) or handed to a thread
+      - one-shot CLI / setup / packaging paths that run before the loop starts
+      - test code
+
+      When in doubt, offload — a leaked worker thread is survivable; a frozen
+      loop is not.
+
+  - id: no-new-work-on-gateway-boot-path
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/slack/gateway.py"
+      - "src/kiro_crew/slack/gateway_runtime/**/*.py"
+      - "src/kiro_crew/dashboard/server.py"
+      - "src/kiro_crew/dashboard/server_*.py"
+      - "src/kiro_crew/dashboard/server_runtime/**/*.py"
+      - "src/kiro_crew/dashboard/handlers/**/*.py"
+      - "src/kiro_crew/dashboard/messaging_api/**/*.py"
+      - "src/kiro_crew/dashboard/file_api/**/*.py"
+      - "src/kiro_crew/dashboard/agent_admin/**/*.py"
+      - "src/kiro_crew/cli.py"
+      - "src/kiro_crew/cli_gateway_boot.py"
+      - "src/kiro_crew/cli_jail.py"
+      - "src/kiro_crew/cli_knowledge.py"
+      - "src/kiro_crew/cli_logging.py"
+      - "src/kiro_crew/cli_parser_*.py"
+      - "src/kiro_crew/cli_server.py"
+      - "src/kiro_crew/cli_server_*.py"
+      - "src/kiro_crew/dashboard/routes/**/*.py"
+      - "src/kiro_crew/deploy/handlers.py"
+      - "src/kiro_crew/deploy/handlers_*.py"
+    rule: |
+      Do NOT add work to the gateway boot path. Everything between process
+      start and the moment the dashboard socket accepts requests runs once, in
+      order, on one thread — so every statement added there is paid by every
+      user on every launch, and it delays the point at which the app is usable.
+      A slow boot also compounds: the longer startup holds the event loop, the
+      more likely the loop-stall watchdog kills the process and the supervisor
+      respawns into the same startup, turning a latency bug into a crash loop.
+
+      The boot path means, specifically:
+      - `GatewayOrchestrator.run()` up to the `KIROCREW_READY` print
+      - `start_dashboard()` (the gateway's default dashboard) up to
+        `await site.start()` on the reserved `SockSite`
+      - `start_api_server()` (the `--no-dashboard` API-only path) up to
+        `await _start_site(site, port)`
+      - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
+        `register_routes()` route registrar reached from those
+      - `cli.py`'s gateway command before `asyncio.run()`, and
+        `cli_server._gateway()` up to `run_gateway()`
+
+      Reject a diff that puts any of these on that path:
+
+      1. A new awaited or synchronous step before the socket binds. Adding one
+         is a product decision about startup latency, not a detail.
+      2. Subsystem construction as a side effect of route registration. A
+         `setup_*_routes()` / `register(app)` / `register_routes()` registrar
+         must only register routes
+         (`app.router.add_*`). Building a pipeline, opening a store, or
+         constructing a client there drags that subsystem's whole init onto the
+         boot path, where nobody looking at the route file will find it.
+      3. Work whose cost scales with user data — row counts, corpus size,
+         file counts, session history. This is forbidden on the boot path at
+         any measured speed, because the measurement was taken on an empty
+         profile and the growth is unbounded.
+      4. Unconditional maintenance: orphan sweeps, integrity scans, vacuum,
+         reindex, or a migration that scans rather than checks a version. Boot
+         is not a maintenance window. Work that finds nothing on a healthy
+         install still costs every user every launch.
+      5. Eager import or instantiation of a subsystem that is optional,
+         disabled, or feature-flagged off. Gate the import, not just the
+         handler — an import the enabled-check happens after is not gated.
+      6. Touching a lazily-initialized accessor from boot code. A `@property`
+         documented as lazy-init is a contract; reading it at startup breaks
+         that contract silently and moves the cost to a place its author did
+         not intend.
+
+      Instead, defer it:
+      - a first-use accessor that constructs once and memoizes on the app
+      - `asyncio.create_task(...)` for work that may finish after readiness
+      - `await asyncio.to_thread(...)` when init genuinely must happen at boot
+        and genuinely blocks, so it does not hold the loop
+      - let dependent routes return 503 until the subsystem is ready, rather
+        than making every launch wait for a subsystem most launches never use
+
+      Allowed: route registration itself, in-memory wiring, O(1) config reads,
+      and bounded fail-closed safety checks that must precede serving traffic
+      (those still belong off the loop).
+
+      If a step genuinely must run at boot, the PR must say why it cannot be
+      deferred and state its worst-case bound on a large profile — not on the
+      author's machine.
+
+  - id: no-test-side-effects
+    blocking: true
+    file-patterns:
+      - "test/**/*.py"
+      - "tests/**/*.py"
+      - "packages/**/tests/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/tests/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/*_tests/**/*.py"
+      - "conftest.py"
+      - "**/conftest.py"
+    rule: |
+      A test must have no side effects outside its own tmp dir. Never register a
+      real cron job, write into the operator's real ~/.kiro/crew or HOME, start
+      or reconfigure a gateway/service, or create files or directories in the
+      repo or anywhere else that outlive the run. These shapes have already
+      bitten us: a unit test registered a live cron job, test runs accumulated
+      stray directories under the developer's home, and an empty file a test
+      left at the repository root was committed and shipped to main.
+
+      A CHILD PROCESS INHERITS THE CWD, and pytest's CWD is the repository root.
+      A test that spawns one MUST pass `cwd=` pointing inside its own tmp dir,
+      or anything the child writes with a relative path lands in the repo. This
+      is the shape the paragraph above does not catch by reading the test: no
+      line says `touch` or `open(...,"w")`, the write happens in a grandchild
+      process, and the test can assert against its tmp dir and still pass while
+      the artifact sits at the repo root. So for any test that runs a child:
+      - pass `cwd=<a directory under tmp_path>` to any child that MAY CREATE a
+        file, and to every helper that spawns one. A read-only query is exempt
+        and sometimes has to be: `git check-ignore` run against the checkout is
+        answering a question about the checkout, and pointing it at a tmp dir
+        would test nothing.
+      - scope an assertion about a file the child MIGHT create to where that
+        child's CWD actually is, not to where you hope it wrote. An assertion
+        over `tmp_path` proves nothing about a child that ran somewhere else,
+        and a security test whose payload escapes its own assertion is worse
+        than no test, because it reports the guarantee it failed to check.
+
+      THE PROCESS WORKING DIRECTORY IS SHARED STATE. It is per-PROCESS, so under
+      xdist one test's `os.chdir` becomes every later test's starting directory on
+      that worker. FLAG a bare `os.chdir` in a test; `monkeypatch.chdir` reverts on
+      its own. This is not untidiness: a passing test's `tmp_path` is removed at that
+      test's teardown, so a test that chdirs into `tmp_path` and does not come back
+      leaves the worker in a DELETED directory, and `Path.cwd()` then raises
+      FileNotFoundError in every later test that reaches it — including from inside
+      production code (`taskrunner.TaskRunner.__init__` does `work_dir or Path.cwd()`).
+      Measured instance and its numbers: testing-conventions.md § Rules. The shape to
+      recognise in review is that it reads as "the suite is flaky" -- many files, each
+      passing in isolation -- rather than as one test missing one line.
+
+      A BACKGROUND WORKER BEATS EVERY FILESYSTEM CLEANUP, and this is the shape
+      neither paragraph above catches. A process singleton whose writer is a daemon
+      thread binds its directory ONCE, from whatever the first caller resolved. The
+      thread then outlives that test and re-creates the directory on its next flush —
+      AFTER the test's own tearDown removed it. `sel.py` is the worked case:
+      `SecurityEventLog._init_locked` captures `_default_dir()` and `_flush_batch`
+      opens with `mkdir(parents=True, exist_ok=True)`, which left one stray directory
+      behind on every run of a suite whose tests all cleaned up correctly. FLAG a test
+      that hands a PER-TEST directory to a subsystem with a background thread, task or
+      timer; the fix is a session-scoped directory that belongs to no individual test,
+      never tidier cleanup. Same family: a bare `MagicMock` config reads TRUTHY, so
+      patching `KiroCrewConfig.load` with one starts whatever subsystem is gated on
+      `cfg.<x>.enabled` and resolves `Path(cfg.local_dir)` to a RELATIVE path in the
+      repo; and a sleeper child (`python -c "import time; time.sleep(30)"`) whose
+      kill/wait sits on the happy path instead of in a `finally` or `addCleanup`.
+
+      A SECURITY ANCHOR IS NOT A DATA PATH. Some module-level values are built FROM
+      the real home precisely so they can refuse access to it — `security`'s
+      extract-into-trust-root pattern, `kiro_usage_api`'s credential-store paths.
+      Redirecting one to a tmp dir so a test can be isolated makes that test assert
+      against a pattern that no longer matches the thing it protects. FLAG it: stub
+      the READER, never move the anchor. The mirror-image defect is equally real —
+      handing a runtime-resolved path to a home-anchored matcher, which passes only
+      while the suite is reading the operator's REAL home and reports a guarantee it
+      never checked.
+
+      Know which floor you are standing on — it is NOT the same everywhere:
+      - The ROOTDIR `conftest.py` is the HOST-MUTATION FLOOR and applies to both
+        testpaths. It pins $XDG_CONFIG_HOME and the launchd paths, blocks
+        host service mutation, pins KIROCREW_HOME per test (with
+        `config.paths._resolved_home` reset, since resolving the home CREATES it
+        and can run the legacy migration), pins the import-time `~/.kiro`
+        bindings via `_isolate_shared_kiro_paths`, scrubs the inherited
+        shell-preload and exported-function variables `name_grant` refuses on
+        (`BASH_ENV`/`SHELLOPTS`/..., `BASH_FUNC_*`), pins the SEL default dir
+        session-wide, redirects `tempfile`'s base with residue reported,
+        restores the session CWD in a `tryfirst` teardown hook before fixture
+        finalizers run, and fails the run on residue at the repository root.
+      - `test/conftest.py` adds ~40 MORE autouse fixtures, and it applies ONLY to
+        `test/`. Tests under `src/kiro_crew/apps/builtins/**/tests/` see the
+        rootdir conftest plus that app's own
+        `tests/conftest.py` where one exists (`auto_improvement` has one;
+        the other apps do not), and
+        `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
+        plus its own.
+        So a test there gets the host floor -- which now includes the data home,
+        the import-time `~/.kiro` bindings, the SEL dir, the subagent registry,
+        the model-download block and the agent-state sidecar -- but NOT the
+        suite-specific isolation (the Slack thread-state reset, the model-window
+        cache, the platform-context reset, the reasoning-effort globals, the
+        OPTIONS registries, …). FLAG a test in those trees that relies on one of
+        THOSE without arranging it itself.
+      - `~/.kiro` is a SEPARATE isolation axis from the data home: it is
+        kiro-cli's own machine-wide home, shared with the real installed agent,
+        so `~/.kiro/settings/mcp.json` is the LIVE agent's MCP server list. A new
+        module-level `Path.home()` binding in `src/kiro_crew` must be added to
+        `_SHARED_KIRO_PATHS` or excluded with a reason —
+        `test/test_host_isolation_floor.py` fails otherwise. That ratchet covers the
+        IMPORT-TIME shape only: a lazy resolver such as `config.paths.kiro_home()`
+        still names the operator's real `~/.kiro`, because the floor pins neither
+        `Path.home()` nor `$HOME`, so a test reaching one of those must isolate it
+        itself.
+
+      Assert against the tmp dir, not the real one, and clean up anything you
+      create. If a test genuinely needs a host-level effect, it must be opt-in
+      and named in the corresponding conftest allowlist with a comment saying
+      why. One scoped exception: the rootdir `conftest.py` keeps two per-user
+      caches across runs on purpose, the hypothesis example database
+      (`~/.cache/kirocrew/hypothesis`) and the bytecode mirror
+      (`~/.cache/kirocrew/pycache`), both under `$XDG_CACHE_HOME` when set. Those
+      two are not a test's side effect; nothing else in a conftest is exempt.
+
+      NEVER use bare `tempfile.mkdtemp()` or `tempfile.TemporaryDirectory()`
+      without cleanup. These create directories that survive the test run and
+      accumulate across runs, exhausting inodes — and inode exhaustion returns
+      ENOSPC to every other process on the machine while 90% of the BYTES are
+      still free, so it does not look like a disk problem. Use pytest's
+      `tmp_path` (or `tmp_path_factory.mktemp`); in a `unittest.TestCase`, an
+      autouse fixture method that sets `self.root = tmp_path / ...`. A `with
+      tempfile.TemporaryDirectory()` block is fine only when nothing it starts
+      (a thread, a child, a store that mkdirs on read) can outlive the block.
+      `semgrep/test-determinism.yaml`'s `kirocrew.test-shared-tmp-dir` refuses a
+      new `mkdtemp()` or a `TemporaryDirectory()` held outside a `with`. An
+      `rmtree` in `tearDown` is the shape that actually leaks: `unittest` skips
+      `tearDown` entirely when `setUp` raises, so it leaks on every setUp
+      failure — the failing run nobody is watching closely. `addCleanup` does
+      not help when a late reader re-creates the directory after it ran, and
+      `ignore_errors=True` SWALLOWS a cleanup that could not finish, so it is not
+      evidence the directory is gone.
+
+      NEVER use relative `Path("src/...")` or bare string paths to read source
+      files from a test. Under pytest-xdist, workers may change CWD, making
+      relative paths non-deterministic. Always anchor to the repo root via
+      `_REPO_ROOT = Path(__file__).resolve().parents[1]` (for test/ files) or
+      the equivalent number of parent hops for deeper test directories, then
+      use `_REPO_ROOT / "src/kiro_crew/..."`. This pattern is already
+      established in test_builtin_app_assets.py, test_platform_compat.py, and
+      test_skill_home_paths.py.
+
+      AN OBJECT THAT OPENS SQLITE IN ITS CONSTRUCTOR IS CLOSED BY ITS TEST. On
+      CPython 3.11+ an unclosed `sqlite3.Connection` is a reference cycle, so a
+      dropped store keeps `db` + `-wal` + `-shm` open until the cyclic collector
+      runs, and on macOS (default `ulimit -n 256`) one xdist worker runs out of
+      descriptors and every later test on it fails with `EMFILE`. GitHub's
+      runners allow 10240 or more, so CI does not show it. FLAG an added or
+      changed test that builds a `SubagentManager`, `VectorMemoryStore`,
+      `KnowledgeStore`, or a new class that opens SQLite in `__init__`, with no
+      `close()` on every exit path, no `opened(...)` wrap and no opt-in close
+      fixture (`close_subagent_managers`). `SkillsLoader` is closed for every
+      test by the rootdir conftest's autouse
+      `_close_skills_loaders_the_test_opened`, so do not flag it; DO flag a
+      change that removes or narrows that fixture. See
+      docs/system-specs/common/testing-conventions.md § Close the SQLite
+      handles and skills loaders a test opens.
+
+  - id: tests-are-deterministic
+    blocking: true
+    file-patterns:
+      - "test/**/*.py"
+      - "packages/**/tests/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/tests/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/*_tests/**/*.py"
+      - "conftest.py"
+      - "**/conftest.py"
+    rule: |
+      A test must give the same verdict on every run, on every platform, in any
+      order and beside any neighbour. The suite runs `-n auto --dist loadgroup`
+      on Linux, macOS and Windows runners under load, so a test that is only
+      usually right reds unrelated pull requests. The contract is
+      `docs/system-specs/common/testing-conventions.md` § Determinism contract
+      (D1-D13, named on each item below); each shape below has burned this
+      repository before.
+
+      FLAG, on added or changed test lines:
+      1. (D1) A fixed sleep (`time.sleep(N)` / `await asyncio.sleep(N)` with
+         N > 0) used as a barrier before an assertion: "long enough for the
+         other side to get there". Wait on the state, event or future the
+         assertion reads, under a bounded deadline that raises naming what it
+         last saw. A sleep before an ABSENCE assertion is a barrier too unless
+         a positive signal first proved the other side reached the point where
+         it would act (the waiter registered, the product's own tick counter
+         reached N): without one the negative passes for the trivial reason.
+      2. (D3) A sleep that exists to make two timestamps differ, or an ORDER
+         assertion between records whose order comes from a stamp read off a
+         clock the test did not set. Windows' `time.time()` ticks ~15.6 ms
+         through Python 3.12 and some filesystems store mtimes in whole
+         seconds, so the stamps can tie. Set the stamps, assert the order
+         strictly (an exact list or `<`, not `>=`, which also accepts the
+         tie), and pin a time-sorted output's tie-break with an equal-stamp
+         pair. Do not flag a `<=` / `>=` on an invariant a tie satisfies
+         (start <= finish), or an order of stamps the product mints strictly
+         increasing.
+      3. (D2) A clock read at module level (`NOW = time.time()`) compared with
+         a value production derives from its own live clock. Either both sides
+         read one clock or neither does.
+      4. (D5) A `datetime.now()`, `date.today()` or `time.localtime()` read at
+         test time in an expectation, when the product stamps in another zone
+         or the two reads can straddle a midnight the test does not control.
+         Read the zone the product reads, and freeze the instant. A
+         `time.localtime(<fixed instant>)` that mirrors a product defined in
+         local time is correct; do not flag it.
+      5. (D7) An UPPER bound on a measured wall or CPU duration, a rate or a
+         sample count (`assert elapsed < 0.5`, "about 125 samples"). Assert the
+         work, the schedule or the order. A CPU clock (`time.thread_time`,
+         `time.process_time`) is no exception: coverage's tracer multiplies
+         the CPU of every traced line about fivefold on the instrumented
+         shards, so a budget the code meets bare fails there on every rerun.
+         For a complexity guard, count the work and bound its growth between
+         input sizes (`_interpreter_work` / `_linear_work` in
+         `test/denied_commands_security_helpers.py`). For a "returns at once"
+         bound, which says a call never waits, assert the wait was never taken:
+         spy the lock, sleep or join and refuse a blocking call
+         (testing-conventions § Determinism 5). Also FLAG a change that
+         keeps an existing budget alive by reshaping its reading (the minimum
+         of N readings, the tracer paused around it, a larger constant): each
+         still asserts seconds. Do not flag: a LOWER bound that proves a
+         deadline or backoff was honoured ("did not fire early") with a margin
+         of at least one clock tick; a bound relative to a span the test
+         measured itself; an existing complexity guard's thread-CPU budget
+         left untouched at its original constant.
+      6. (D8) An await, `join` or `communicate` the test itself must unblock,
+         with no timeout. On Windows a hang kills the xdist worker and aborts
+         the run; bound it so a miss fails by name at that line. A literal bound
+         on a condition wait (`wait_for`, `join`, `communicate`, a poll
+         deadline) is NOT flagged when its expiry fails the test loudly. Flag a
+         timeout only when the diff RAISES a literal, raises a named ceiling
+         without a cited measurement, or makes the pass depend on time elapsing
+         (a sleep standing in for a sync). Also FLAG a subprocess deadline at or
+         above the test's own timeout (the suite's 120 s unless the module sets
+         a larger `pytest.mark.timeout`): pytest-timeout fires first, so the
+         child's own deadline never fails by name; size it at half that
+         timeout. And FLAG a new test that starts its own real `node`
+         or interpreter child when its module's other tests do the same: four
+         such children on four workers cold-started in one second and stalled a
+         whole Linux shard; one module-scoped child in its own `xdist_group`
+         serves every case.
+      7. (D4) Sequence equality over a `set`, a dict built from one, `listdir` /
+         `iterdir` / `glob`, `as_completed` iteration, or side effects appended
+         in completion order, without `sorted()` or a `set` / `Counter`
+         comparison. `gather`'s return list is in argument order; do not flag
+         it.
+      8. (D6) `os.urandom` or the module-level `random.*` feeding an assertion,
+         instead of `random.Random(SEED)`. Also a `not in` check of a short
+         fragment (under about 12 characters) over a serialized payload that
+         carries random ids (a reveal handle, a uuid, a `token_urlsafe` value)
+         without first replacing each id, matched by its exact shape, with a
+         fixed stand-in: the fragment turns up inside an id by chance.
+      9. (D9) A literal TCP port passed to a real bind or listen, or a
+         bind-close-return port handed to a listener that could bind port 0 and
+         report the port it got. A port number used only as data (a config
+         value, a fake socket's address, a URL under test) is not flagged.
+      10. (D10) A non-loopback network call that is not stubbed at the seam
+          the product calls.
+      11. (D2, D11) `setattr` or `patch` that rebinds a stdlib clock or sleep
+          for the whole worker (`time.time`, `time.monotonic`,
+          `time.perf_counter`, `time.sleep`), including through an alias such
+          as `"<mod>.time.monotonic"`, where `<mod>.time` is the stdlib module
+          itself: every event loop and thread in the worker reads it. Replace
+          the module-under-test's own `time` binding with a namespace that
+          delegates every other name to the real module. Also any in-process
+          `importlib.reload` of a shared module (load a private copy with
+          `importlib.util.spec_from_file_location` under a unique name,
+          registered under that name in `sys.modules` before `exec_module`,
+          never under the real name), and a
+          `sys.modules` eviction without restoring both the entry and the
+          parent package's attribute in the same scope. A NEWLY ADDED
+          counting or recording spy set through `<mod>.os.<name>` (the stdlib
+          module itself) belongs here too when it counts every caller: count
+          only calls whose caller is the function under test, or set it on
+          the module's own `os` binding.
+      12. (D11) A NEWLY ADDED autouse fixture that requests the shared
+          `monkeypatch` (use `_floor_monkeypatch`), or a bare
+          `monkeypatch.undo()` in a test body (scope the patch with
+          `monkeypatch.context()`).
+      13. A host probe that picks which result a live test requires (runs vs
+          fails closed) but asks a different program or binary than the one the
+          test drives (Crew's `userns_available()` deciding for codex's
+          bubblewrap), or lets such a stand-in short-circuit ahead of the
+          program's own check. The kernel and its LSMs judge per binary, so the
+          two disagree on some runner images and the test reds every PR routed
+          there. Use the program's own preflight with the binary it runs; a
+          stand-in answers only where that check gives no verdict
+          (testing-conventions § A host probe that asks a different program
+          than the one under test).
+      14. (D1) A scripted event stream (`_set_stream`, `_async_iter`, a list
+          of events a fake client yields) whose events start a TASK in the
+          product, followed by an assertion on what that task did inside the
+          same turn, when the script ends the turn right after the event that
+          starts it. Production's next model step runs for seconds; the
+          script's runs in a few loop steps, so a task that hops a thread
+          loses on a slow runner (a held steer's boundary flush, #38449, red
+          on five macOS PRs). The script must wait on the task's own signal
+          before its next event, the way a real model step outlasts it
+          (testing-conventions § A scripted stream that ends at once races
+          any task its events start).
+
+      15. (D13) A test that lets the HOST answer what the code reads: a real tool
+          found on the inherited `PATH` or in a fixed install directory (the
+          operator's kiro-cli, a version-manager shim, a launcher), a command
+          name in fixture data that production resolves with `shutil.which`
+          (an MCP spec's `"command": "http"`), a system tool's own shape
+          (`sleep` can be a shebang script), an inherited signal disposition
+          (`nohup` ignores SIGHUP), host data files (tzdata), or the layout
+          and ownership of the real home. Linux CI, Windows CI and a developer
+          host each differ in these, so the test is green on one and red on
+          another. Pin the probe, give the test its own `HOME`, or spawn
+          through the helper that fixes the trait (testing-conventions § What
+          the host lends the suite, and must not).
+      16. A shell stand-in whose TERM/INT trap the test relies on, while the
+          step it `wait`s on stays in the process group the test signals
+          (`sleep 30 & wait $!` with no `set -m` / `setsid`). On macOS bash 3.2
+          the step dies of the same signal and the shell can exit without
+          running the trap. Also flag a stop of that stand-in bounded by a
+          product grace constant instead of the suite's safety net
+          (testing-conventions § Shell stand-ins that trap a group signal).
+      17. An assertion of WHICH check refused an input (`_denied_by(x) ==
+          "<rule-id>"`, `"<reason text>" in verdict`) where another check on
+          the path could answer first: the test's name or comment says its
+          point is only that the input is refused ("is refused", "without an
+          exception"), or the input is past the named rule's own bound with no
+          asserted precondition that it stays inside every OTHER limit. A
+          change that adds an earlier cap is green on its base, and once both
+          land the test reds every PR although nothing got through (#37820's
+          128-level nest, refused first by #37875's 32-level gate cap, fixed
+          in #37964). Assert the refusal alone (`is_denied(x) is not None`),
+          or test the rule at its own bound with the precondition asserted
+          (`depth <= _MAX_SUBSTITUTION_DEPTH`). A test whose subject is the
+          ordering of the checks, or a table whose rows each carry their
+          expected rule at that rule's bound, is fine (testing-conventions §
+          Refusal tests).
+      18. A probe of a crew log's kernel lock (`file_lock(..., wait=False)` on
+          a unit's `.lease`, or a helper that wraps one) made after
+          `assert_drained()` / `emit.flush()` alone, with no `eager.drain()`
+          before it. The eager folder writes savepoints under this process's
+          share of the same lease on its own thread, and the seal a
+          `session/closed` triggers is one of them, so the probe can read
+          "still owned" while the emitter has already let go: macOS reds
+          about once a day (#39402). Probe through `_owned_elsewhere` /
+          `_can_take_ownership` in `test/crew_log_emit_helpers.py`, which
+          drain the folder first, or drain it yourself (testing-conventions §
+          Filesystem tests).
+      19. A fabricated pid whose test stubs the kill call but not every read
+          that picks the kill path (`pgroup_of`, `pgroup_of_leader`,
+          `pgroup_exists`, `pid_exists`, `process_start_time`). Those reads
+          answer from the real process table, so when a real process owns the
+          number the code takes a path the test never stubbed and signals a
+          stranger (#42561, red on four macOS PRs). Stub the branch-picking
+          reads too and make the unstubbed killer raise (testing-conventions §
+          Liveness tests with fabricated PIDs).
+      20. Several threads that each `print()` a line to one pipe the test reads
+          line by line. `print` writes the text and the newline as two writes,
+          so lines interleave; `flush=True` does not help (#42788). Write each
+          line with one `os.write(fd, (line + "\n").encode())`
+          (testing-conventions § Lines that several threads print to one
+          pipe).
+
+      Allowed (do NOT flag):
+      - a sleep inside a stub that simulates slow work while the test waits
+        on a signal;
+      - the interval of a bounded poll that re-reads the asserted state and
+        raises at its deadline (D1);
+      - a sleep that IS the subject, with the schedule asserted;
+      - a sleep inside a string literal: a spawned stand-in's keep-alive
+        payload (`"import time; time.sleep(120)"`) or source text fed to a
+        scanner;
+      - a named `UPPER_CASE` lost-run ceiling as testing-conventions defines
+        it (sized from a cited measurement, at most half the module's
+        `pytest.mark.timeout`, which the file may raise with its derivation);
+      - a line carrying `# flake-ok: <reason>` with a concrete reason.
+
+      A fix to a flaky test is held to the same bar. A retry, a rerun marker, a
+      skip, an xfail, a longer sleep, a raised timeout or a weakened assertion is
+      never the fix, except a module `pytest.mark.timeout` raised with its
+      derivation so a measured lost-run ceiling fits, or a too-tight bound
+      replaced by a NAMED lost-run ceiling sized from a cited measurement. FLAG
+      the rest on every path this rule covers (`a-ratchet-may-only-tighten`
+      covers the same loosening under `test/`).
+
+  - id: a-cross-file-check-reruns-on-latest-main
+    blocking: false
+    file-patterns:
+      - "test/**/*.py"
+      - "scripts/**/*.py"
+      - ".github/*baseline*"
+      # Committed generator output and what the generators read
+      # (website/scripts/gen-settings-registry.mjs, gen-ui-index.mjs).
+      - "src/**/*.generated.json"
+      - "website/src/**/*.gen.ts"
+      - "website/scripts/gen-*.mjs"
+      - "website/scripts/settingsExtract.ts"
+      - "website/scripts/lib/ui-index*.mjs"
+      - "website/src/pages/settings/**"
+      - "website/src/pages/overview/PortabilityTab.tsx"
+      - "website/src/pages/developer/KasBundleCard.tsx"
+      - "website/src/pages/developer/KiroSignInCard.tsx"
+      - "website/src/pages/developer/OrchestratorMemoryToggle.tsx"
+      - "website/src/pages/chat/command-center/AutomaticCardSetting.tsx"
+      - "website/src/pages/connections/OAuthAppPanel.tsx"
+      - "website/src/components/commandPalette/**"
+      - "website/src/uiLocations/**"
+      - "website/src/App.tsx"
+      - "website/src/i18n/locales/*.json"
+      - "src/kiro_crew/apps/builtins/**/app.json"
+      # Product code an inventory test counts (test_typed_words_readers.py).
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      When the diff adds or edits a cross-file check (a baseline, an
+      allowlist, a declared-sites list, a facade name list, a route label
+      list) or the data it compares, leave ONE non-blocking note: rebase onto
+      the latest `main` and let CI run again right before merge. Two PRs that
+      are each green can be red together, and git sees no conflict (#41913,
+      #41830, #43931). Never block on it: the diff cannot show whether the
+      branch was rebased (testing-conventions § Some cross-file checks must
+      stay exact).
+
+      The same note applies when the diff changes what a committed generated
+      file is built from, or the file itself:
+      - `src/kiro_crew/docs/settings-registry.generated.json`,
+        `src/kiro_crew/docs/ui-index.generated.json` or a `website/src/**/*.gen.ts`;
+      - a settings control in a panel `panelRoots` in
+        `website/scripts/settingsExtract.ts` lists (`website/src/pages/settings/**`
+        and the files named above), or `settingsManual.ts`, `settingsRoute.ts`,
+        `settingsTypes.ts`;
+      - a `<Route>` in `website/src/App.tsx`, a file under
+        `website/src/uiLocations/`, an i18n label those read, a built-in app's
+        `ui.pages`, or a `uiLocation(...)` / `data-ui-location` marker added
+        or moved in any `website/src` file.
+      The note says: rebase onto the latest `main`, run `npm run gen:settings`
+      then `npm run gen:ui` in `website/`, commit what changed, and let CI run
+      again. A branch cut before another settings or route change merged
+      leaves main's generated file stale, though both PRs were green
+      (#42608 and #37658 crossed #47580; fixed in #47844 and #48059).
+
+      In `src/kiro_crew/**/*.py`, leave the note only when an added or
+      removed line names a signal `test/test_typed_words_readers.py` counts
+      (its `SIGNALS`, `SOURCE_USER`, or a `_text_injected` / `text_injected`
+      / `TEXT_INJECTED_META_KEY` mark). The inventory landed while such a
+      change was open and main went red (fixed in cf5a3845d5, #47944).
+      Say nothing for other Python changes.
+
+  - id: a-shell-byte-filter-runs-in-the-c-locale
+    blocking: false
+    file-patterns:
+      - "**/*.sh"
+      - ".github/workflows/*.yml"
+      - ".github/actions/**"
+    rule: |
+      When an added or changed shell line pipes raw bytes (a `git cat-file`
+      blob, a `head -c` slice, a binary file) into `tr`, `sed`, `grep`, `awk`,
+      `cut` or `wc -m` without `LC_ALL=C` on that tool, leave ONE non-blocking
+      note: put `LC_ALL=C` in front of it. GNU tools read bytes in any locale,
+      but the macOS tools read the locale's charset, and in `en_US.UTF-8` they
+      stop with `Illegal byte sequence` at the first invalid byte. With
+      `|| true` or an unchecked pipe the result is silently empty (#48253:
+      every binary read as text on macOS, fixed in #48597). Say nothing when
+      the input is text the script itself wrote, or when the tool already runs
+      under `LC_ALL=C` (testing-conventions § Host tool dialects).
+
+  - id: top-level-imports
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      All imports must be at the top of the file, not inside functions or
+      methods. In-method imports make dependencies hard to trace, break IDE
+      navigation, hide circular-import issues until runtime, and can make test
+      mock patches target the wrong module namespace.
+
+      Exceptions:
+      - TYPE_CHECKING blocks: `if TYPE_CHECKING: from ...` (zero runtime cost).
+      - Genuine circular-import avoidance — add a `# circular import` comment
+        explaining why.
+      - A deliberately deferred import that `no-new-work-on-gateway-boot-path`
+        requires, or an import-weight deferral a test pins, with a comment naming
+        the reason. The blocking boot-path rule outranks this advisory one.
+      - Optional dependencies: `try: import foo except ImportError: foo = None`
+
+  - id: harness-parity
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/acp/**/*.py"
+      - "src/kiro_crew/providers/**/*.py"
+      - "src/kiro_crew/platform/**/*.py"
+      - "src/kiro_crew/config/loader.py"
+      - "src/kiro_crew/config/loader_*.py"
+      - "src/kiro_crew/session.py"
+      - "src/kiro_crew/session_parts/*.py"
+      - "src/kiro_crew/subagent.py"
+      - "src/kiro_crew/subagent_parts/*.py"
+      - "src/kiro_crew/sandbox.py"
+      - "src/kiro_crew/sandbox_leaves.py"
+      - "src/kiro_crew/sandbox_tiers.py"
+      - "src/kiro_crew/sandbox_precreate.py"
+      - "src/kiro_crew/sandbox_seals.py"
+      - "src/kiro_crew/sandbox_aliases.py"
+      - "src/kiro_crew/sandbox_staging.py"
+      - "src/kiro_crew/sandbox_workspace.py"
+      - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_delegation.py"
+      - "src/kiro_crew/sandbox_probe.py"
+      - "src/kiro_crew/sandbox_unavailable.py"
+      - "src/kiro_crew/sandbox_wrap.py"
+      - "src/kiro_crew/sandbox_cgroup.py"
+      - "src/kiro_crew/sandbox_slice.py"
+      - "src/kiro_crew/sandbox_rlimit.py"
+      - "src/kiro_crew/sandbox_spawn.py"
+      - "src/kiro_crew/sandbox_plan.py"
+      - "src/kiro_crew/sandbox_launcher.py"
+      - "src/kiro_crew/sandbox_launcher_program.py"
+      - "src/kiro_crew/sandbox_launcher_parts/*.py"
+      - "src/kiro_crew/sandbox_seatbelt.py"
+      - "src/kiro_crew/acp_backends.py"
+      - "src/kiro_crew/mcp_hot_reload.py"
+      - "src/kiro_crew/agent_sdk/backends.py"
+      - "src/kiro_crew/agent_sdk/backends_launch.py"
+      - "src/kiro_crew/agent_sdk/backends_mcp.py"
+      - "src/kiro_crew/agent_sdk/backends_members.py"
+      - "src/kiro_crew/agent_sdk/backends_models.py"
+      - "src/kiro_crew/agent_sdk/backends_routing.py"
+      - "src/kiro_crew/agent_sdk/backends_sessions.py"
+      - "src/kiro_crew/agent_sdk/backends_turns.py"
+    rule: |
+      Kiro Crew drives ONE first-class agent harness — kiro-cli
+      (ACP_BACKEND_KIRO, spelled "") — and ADAPTS the others (the
+      ACP_BACKEND_CLAUDE seam, KAS, and any bring-your-own harness). An added
+      harness may only adapt itself to the seams the Kiro harness already runs
+      through. It may not move, widen, generalize, or add a branch to them. The
+      invariant ids below are defined in
+      docs/system-specs/modules/harness-parity.md; cite the id in the finding.
+
+      The mechanical shapes are already gated on added lines by
+      scripts/check_harness_parity.py, so do NOT re-report them. Report only
+      what a regex cannot see:
+
+      - H13 — additive at the seam. Registering a harness must be a v1 addition
+        at platform/interfaces.py:ProviderRegistry with no CONTRACT_VERSION
+        bump. FLAG a change that puts a new conditional, a new required
+        argument, a new awaited step, or a new failure mode on the KIRO
+        construction path in service of an adapter — including one that reads
+        as harmless refactoring (hoisting a kiro-specific step into a shared
+        helper, replacing an explicit kiro branch with a table lookup, or
+        making a kiro-only default parameter mandatory). The test is not "does
+        it still work for kiro", it is "did the kiro path change at all".
+      - H14 — the ABC is the contract. A capability the session layer reads off
+        a provider must be declared on providers/base.py:LLMProvider with a
+        safe default. FLAG a change that adds a hasattr/getattr probe on the
+        kiro path to accommodate an adapter, or that leaves a new capability
+        reachable only on AcpProvider so a missing attribute silently reads as
+        False for the adapter.
+      - H9/H10 — no lowest-common-denominator. FLAG a change that collapses a
+        per-harness literal (spawn argv construction, PROTOCOL_VERSION, client
+        capabilities, the pre-spawn agent materialization, the --model pin) into
+        one form every harness accepts. Downgrading the kiro session to make an
+        adapter fit is the defect, even when every existing test still passes.
+      - H1/H3 — Kiro is the floor. FLAG a change that makes the kiro harness
+        conditional on an edition, a feature flag, an env var, or a registry
+        lookup, or that makes an unusable persisted acp_backend raise instead of
+        degrading to kiro with a logged reason. The exceptions are H17 and the
+        LTS floor (D6), both under Allowed. In the gateway, D6 may refuse
+        a session whose RESOLVED backend is KAS when the gateway's boot proved KAS
+        cannot start on the route it would take (kiro-cli unable to run KAS, or
+        no runnable engine bundle), wherever that backend came from
+        (agent.acp_backend, agent.member_acp_backend, a crewmate pin or a
+        spawn_run(backend=) override). Still FLAG the
+        selection gate itself raising, anything that refuses or alters a Kiro
+        CLI pick (a session whose resolved backend is kiro), and any other
+        refusal that is not the pinned crewmate's own DM or worker under H17.
+      - H6/H7 — capability grants. A new capability predicate must be membership
+        in a named ACP_BACKENDS_* set (defined in agent_sdk/backends.py or a backends_* owner,
+        re-exported by agent_sdk/backends.py and acp/types.py), and every existing
+        harness's membership must be an explicit decision in the diff. FLAG a
+        new predicate that grants a capability to a harness the PR never
+        mentions. For is_kiro_cli specifically the failure is OPEN — it makes
+        sandbox.wrap_argv SKIP Kiro Crew's own seatbelt in favour of the
+        harness's internal one — so treat a grant to any non-kiro harness as a
+        security finding.
+
+      Allowed (do NOT flag):
+      - The ACP_BACKEND_CLAUDE / _is_claude seam and its existing
+        negative call sites. They predate this rule, the whole-tree backlog is a
+        non-failing report by design, and converting them is a separate change.
+      - A pre-existing negative test on a line the PR merely moved or reindented.
+      - An adapter-only module (acp/kas_*.py and equivalents) that is entirely
+        additive and reachable only when its harness is selected.
+      - Widening the acp_backend config enum to admit a preview harness: the
+        enum is the value-SURVIVAL domain and selectability is gated separately
+        (H4). Omitting it there is the bug, not including it.
+      - H17: a crewmate's own harness pin (agents.<name>.acp_backend) that
+        this gateway cannot start refuses that crewmate's DM chat and workers
+        with CrewmateHarnessUnavailable instead of degrading to kiro. The owner
+        chose fail-closed for this one value: running the crewmate on a harness
+        it was moved away from is what the pin exists to prevent. The refusal is
+        the pre-gate check crewmate_backend_pin, evaluated as the crew_backend
+        argument of select_provider_backend before the gate runs; for any other
+        session it returns None and changes nothing, so it is not an H13 change
+        to the kiro construction path.
+        A pin this gateway CAN start but that cannot run a full crewmate (no
+        crewmate chat or no worker kit: goose, opencode, strands, deepseek, copilot)
+        is the other half of H17 (rfc-crewmate-harness-follows-settings.md
+        5.8): it is not refused, and that crewmate's DM chat and workers run on
+        KAS, with an error log line and an error bell note naming the crewmate,
+        the pinned harness and the harness it lands on. That KAS still crosses
+        the selection gate, so D6, policy denials and the per-session KAS
+        refusal still apply; the gate degrading that KAS to the floor (Kiro CLI
+        in an oss build whose policy denies kas) is allowed, and the error then
+        names the floor. Still FLAG such a pin running on the pinned harness,
+        falling back silently (no error log or bell), handing the gate anything
+        but KAS,
+        or the fallback reaching a pin this gateway cannot start (that one
+        keeps the refusal) or any session that is not that crewmate's DM or
+        worker.
+      - D6 (rfc-crew-lts-edition.md): in an LTS build the floor
+        is KAS, not kiro. The owner chose KAS as the one harness an LTS
+        build keeps, so there the kiro harness is selectable only when the
+        remote policy allows it, and an unusable persisted acp_backend degrades
+        to KAS with a logged reason. The edition is read ONLY from the
+        build-time constant (kiro_crew.edition.is_lts()), never from
+        config, an env var or the platform context, so the selection gate stays
+        free of a context read (H3). A KAS that is proven unable to start on
+        the route it would take refuses the gateway start when the main backend
+        runs KAS (LTS boot, naming the fix) instead of falling back to
+        kiro. When the main backend does not run KAS, the start goes on and the
+        boot-recorded verdict refuses each later gateway session whose resolved
+        backend is KAS, after the selection gate and before any process exists,
+        with
+        the H17 refusal code and the fix named; the check runs only when the
+        resolved backend is KAS, so the kiro construction path gains nothing
+        (H13). Still FLAG any of this reaching an oss build, the edition read
+        from anything but that constant, the selection gate raising, a refusal
+        or change that reaches a session whose resolved backend is kiro, or a
+        silent fall back to kiro in an LTS build.
+
+  - id: memory-store-seam
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/context.py"
+      - "src/kiro_crew/context_assembly/**/*.py"
+      - "src/kiro_crew/memory.py"
+      - "src/kiro_crew/vector_memory.py"
+      - "src/kiro_crew/vector_memory_*.py"
+      - "src/kiro_crew/vector_memory_runtime/**/*.py"
+      - "src/kiro_crew/suggestions.py"
+      - "src/kiro_crew/tips.py"
+      - "src/kiro_crew/task_executor.py"
+      - "src/kiro_crew/task_planner.py"
+      - "src/kiro_crew/history_consolidation.py"
+      - "src/kiro_crew/history_consolidation_*.py"
+      - "src/kiro_crew/messaging/**/*.py"
+      - "src/kiro_crew/subagent_manager/**/*.py"
+      - "src/kiro_crew/slack/**/*.py"
+      - "src/kiro_crew/telegram/**/*.py"
+      - "src/kiro_crew/discord/**/*.py"
+      - "src/kiro_crew/feishu/**/*.py"
+      - "src/kiro_crew/imessage/**/*.py"
+      - "src/kiro_crew/teams/**/*.py"
+      - "src/kiro_crew/webex/**/*.py"
+      - "src/kiro_crew/wecom/**/*.py"
+      - "src/kiro_crew/weixin/**/*.py"
+      - "src/kiro_crew/dashboard/chat_api/**/*.py"
+      - "src/kiro_crew/dashboard/chat_runner.py"
+      - "src/kiro_crew/dashboard/chat_turn/**/*.py"
+      - "src/kiro_crew/dashboard/handlers/**/*.py"
+      - "src/kiro_crew/dashboard/messaging_api/**/*.py"
+      - "src/kiro_crew/dashboard/file_api/**/*.py"
+      - "src/kiro_crew/dashboard/agent_admin/**/*.py"
+      - "src/kiro_crew/eval/runner.py"
+      - "src/kiro_crew/config/loader.py"
+      - "src/kiro_crew/config/loader_*.py"
+      - "scripts/check_memory_store_seam.py"
+    rule: |
+      A named memory store is a SILO: cfg.agents[<crew>].memory_store
+      (config/loader.py, the `memory_store` field, default "default") selects a
+      SEPARATE SQLITE FILE. A new store starts EMPTY by default. Content is never
+      copied or inferred automatically; explicit owner-selected copies follow the
+      exception below. So a memory read that does not name its store reads
+      the operator's own `default` store for a crew that configured otherwise,
+      and NOTHING GOES RED: the prompt is well-formed, the store exists, and the
+      content is plausible. The reader is the only detector.
+
+      The mechanical shapes are already gated by
+      scripts/check_memory_store_seam.py, on the lines a change touches — added
+      lines, plus the anchor of a deletion-only hunk, since REMOVING a
+      `memory_store=` keyword adds no line at all. The shapes it owns: a missing
+      `memory_store=` on the enclosing call, a store derived from `agent=`, a bare
+      string literal, a literal `memory_store=None` (omission spelled out, since
+      the consumer collapses None onto its v1 workspace arm), an unanchored reference
+      to the target methods, and `get_memory_for` / `get_lessons_for` called with
+      nothing or a literal None. Do NOT re-report those. Report only what an AST
+      walk cannot see:
+
+      - A NEW READ PATH the gate does not know about. The gate matches four
+        names. FLAG a change that reaches memory some other way — constructing a
+        MemoryStore or a vector index directly, adding a second context builder
+        entry point, or adding a resolver alongside get_memory_for — without
+        threading the store name through it. A read path the gate cannot see is
+        exactly the one that will be added without a store.
+      - THE WRONG NAMESPACE passed as the store. The silo key is the named store
+        and nothing else. FLAG a call that passes a workspace name, a member or
+        channel slug, a project directory, a session key, or a kiro agent name
+        into `memory_store=`. These read as plausible because several of them are
+        in scope at every call site, and the gate cannot tell a store name from
+        any other string.
+      - RESOLUTION DUPLICATED AT THE CALL SITE. The store is resolved once, by
+        config.loader.resolve_agent_bindings, and its result is passed by name.
+        FLAG a call site that indexes cfg.agents itself, re-implements the
+        fallback to config.default_memory_store, or resolves a store from an
+        agent name inline — the measured failure mode is a silent `default` with
+        requested_resolved=False, for exactly the crew that configured otherwise.
+      - THE TWO ROOTS CONFLATED. The markdown/FTS root and the vector file are
+        different paths and a per-store resolver has to reproduce both for the
+        `default` store: the markdown root is memory.workspace_dir(), which is
+        config_dir()/"workspace" (memory.py), and the vector file is
+        config_dir()/"memory.db" (vector_memory.py's `db_path or ...` default).
+        FLAG a change that returns config_dir() itself as a store's markdown
+        root, or that moves the default store's vector file: either one takes
+        every existing user's preferences.md, projects.md and history/ out from
+        under the consolidator and `kirocrew memory search`, with no error.
+      - IMPLICIT CONTENT TRANSFER INTO A NEW STORE. FLAG automatic copies, seeds
+        or backfills, and any fallback read of Global Memory or another store when
+        the selected store is missing or unreadable. Explicit owner-selected
+        copies must satisfy the allowed case below.
+      - THE GATE ITSELF WIDENED. FLAG an added exemption table or ALLOWLIST
+        (scripts/check_memory_store_seam.py has none today; a reintroduced one
+        is the widening), a rule made conditional, or a `# memory-store-ok:`
+        marker whose reason does not survive reading — the reason exists so a
+        reviewer can decide whether the
+        call really has no store to name.
+
+      Allowed (do NOT flag):
+      - An explicit owner-authorized copy that names both source and destination,
+        copies only user-selected records, records source provenance, preserves
+        existing destination records, and leaves ownership and store bindings
+        unchanged. This does not authorize automatic inheritance, fallback reads
+        or shared private stores.
+      - The pre-existing unconverted call sites. The whole-tree backlog is a
+        non-failing report by design, pinned per rule by
+        test/test_memory_store_seam.py, and converting them is separate work.
+      - A call site that names the store and ALSO passes `agent=`. The two are
+        independent: `agent=` selects the kiro-cli mode, `memory_store=` selects
+        the silo, and the store being explicit is the point.
+      - `memory_store=cfg.default_memory_store` or
+        `memory_store=bindings.memory_store_name`. Reading the default store on
+        purpose is a legitimate answer; naming it is what makes it reviewable.
+      - `ContextBuilder.get_memory_for(ws_name)` / `get_lessons_for(ws_name)`
+        holding a WORKSPACE name. That parameter is `workspace`, resolved through
+        config.loader.workspace_dir_for. Both resolvers now also take a separate
+        `memory_store=` keyword, which wins when it names a non-default store.
+        A store name handed to the POSITIONAL workspace argument is still the
+        wrong-namespace bug (an unmapped workspace falls back to
+        config_dir()/"workspace", the default markdown root).
+      - Diff scoping is the standing enforcement mode. The whole-tree report
+        retains the operator heartbeat and evaluation coordinator calls, whose
+        unscoped spelling represents their Global context. Their exact backlog
+        is pinned by test/test_memory_store_seam.py; new unscoped call sites
+        remain forbidden. Whole-tree enforcement is not a promised rollout step.
+
+  - id: changelog-is-written-at-version-bump-only
+    blocking: true
+    file-patterns:
+      - "CHANGELOG.md"
+    rule: |
+      CHANGELOG.md is written ONLY when a version is bumped, and released
+      history in it is immutable. The spec for the section itself is
+      docs/build/changelog.md.
+
+      This rule exists because the file has already been destroyed once: a
+      docs commit on a release branch replaced CHANGELOG.md instead of
+      prepending to it, deleting the entire [0.2.0], [0.1.3] and [0.1.2]
+      sections (322 lines) and leaving one machine-generated section behind.
+      Nothing failed, no test covered it, and the loss was noticed only when a
+      user asked why the dashboard's Releases page had gone empty. A changelog
+      is append-only shipped history; a deletion in it is unrecoverable from
+      the artifact a user has installed.
+
+      - FLAG any change to CHANGELOG.md in a PR that is not a version bump or a
+        release cut. A feature, fix, refactor, test, or docs PR MUST NOT touch
+        this file — the release PR writes the section for everything that
+        shipped. If a PR author wants their change remembered, the commit
+        subject is the record.
+      - FLAG any diff that DELETES or MODIFIES a line inside an existing
+        released `## [X.Y.Z]` section. A release PR adds exactly one new
+        section at the top and leaves every pre-existing section
+        byte-identical. Treat a removed `## [` heading as a blocking finding on
+        its own, whatever the stated reason (merge-conflict resolution,
+        regeneration, "cleanup", branch divergence), except where the
+        release-to-main port allowed below replaces a heading line with the
+        release's own heading for the same version.
+      - FLAG a new `## [Unreleased]` section. There is no Unreleased section:
+        unshipped changes live in the commit log until a bump names them. Use
+        `git log --oneline <last-tag>..HEAD` to see what is pending.
+        `scripts/check_changelog_history.py` also refuses this mechanically, so
+        spend your attention on the section's CONTENT rather than re-deriving
+        this; report it only if the gate somehow did not.
+      - FLAG a section assembled from a commit dump — a bare list of commit
+        subjects, a "Bug Fixes (N total)" count, or a trailing "and N more
+        (see commit log)". That is not a changelog entry; it is the thing a
+        changelog entry exists to replace, and nobody reads it. A curated
+        `### Notable fixes` list of individually-named user-observable outcomes
+        is NOT a dump and is allowed — see docs/build/changelog.md for the line
+        between them.
+      - FLAG a heading that is not a plain release: `## [0.3.0-insider.9]`,
+        `## [0.3.0-rc.2]` and similar prerelease spellings must not appear.
+        A prerelease is a draft of its base version and is folded onto it by
+        src/kiro_crew/changelog.py; giving it its own heading puts a build
+        stamp in the reader's version archive. Mechanically refused by
+        `scripts/check_changelog_history.py` as well; a release branch writes
+        its section once, under the release's final heading.
+
+      Allowed (do NOT flag):
+      - A release PR that prepends one new `## [X.Y.Z] - YYYY-MM-DD` section
+        and, in the same commit, bumps the version files docs/build/release.md
+        lists (src/kiro_crew/__init__.py, pyproject.toml,
+        website/electron/package.json).
+      - Correcting a genuine factual error inside an already-shipped section,
+        when the PR body says that is what it is doing. Say it out loud; an
+        unexplained edit to shipped history is the defect this rule exists for.
+      - Porting an already-written section verbatim between main and a release
+        branch, where the diff adds a section and removes nothing.
+      - In a PR whose only changed path is CHANGELOG.md, replacing main's
+        earlier cut of a release's section with the release's own text
+        (docs/build/release.md, "Changelog"). A different date or body than
+        main's earlier cut is the point of the port, not a defect.
+        `scripts/check_changelog_history.py` is the authority and decides it from
+        git: each changed section must be byte-identical to the one on origin's
+        tag vX.Y.Z (release/X.Y.0 until that tag exists). Do not flag the
+        replacement itself; flag everything else in the diff as above.
+
+  - id: recorded-decisions-are-not-regressions
+    blocking: true
+    file-patterns:
+      - "docs/decisions/**"
+      - "website/src/**"
+      - "src/kiro_crew/**"
+    rule: |
+      docs/decisions/ is the team's record of product and design decisions a
+      person made: one immutable file per decision, indexed by its README. The
+      rules are in docs/decisions/README.md. This rule exists because a
+      recorded decision was reversed by a pull request that read as an ordinary
+      fix: a single nightly friction row asked for a longer button label, the
+      PR changed it, and nothing in review knew the short label had been chosen
+      on purpose. A decision that has to be re-made every time a report
+      disagrees with it was never recorded at all.
+
+      - FLAG any diff that EDITS, RENAMES or DELETES an existing file under
+        docs/decisions/ other than README.md. An entry is written once. A
+        change of mind is a NEW entry carrying a `Supersedes:` line that names
+        the old one, and the old file stays byte-identical.
+        `scripts/check_decisions_history.py` refuses this mechanically in Fast
+        Gate, so spend your attention on the next three points; report it only
+        if the gate somehow did not.
+      - FLAG a change to a user-facing label, wording, placement or behaviour
+        that an entry under docs/decisions/ records, when the PR adds no
+        superseding entry. Grep the directory for the control, key or
+        behaviour the diff touches. That the change closes an issue, answers a
+        friction report, satisfies a review finding or makes a test read
+        better is not a reason: an entry outranks all of those. A report that
+        collides with an entry is a feature request against a settled
+        decision, linked to the entry by its file path and left to a
+        maintainer; no fix is made from the report itself. Treat the reversal
+        as a regression, whatever the PR title says.
+      - FLAG a PR that carries an entry with a `Supersedes:` line, with or
+        without the code change it authorizes. This flag is by design: the one
+        way a decision changes is a dedicated PR carrying the superseding
+        entry, and a maintainer's override of this flag is what lets it land.
+        The entry is not a license to un-flag the code change beside it; the
+        maintainer's override is the approval, and it covers both.
+      - FLAG a new entry, superseding or not, whose Evidence links no
+        on-record artifact carrying the human decision it records — an issue,
+        a pull-request comment or a commit, checkable by anyone. "Decided in
+        chat" with no link is not evidence; the person restates the decision
+        on the PR and the entry cites that comment. An entry that decides on
+        the agent's own authority is refused.
+      - FLAG a new entry whose linked on-record statement was made by someone
+        not listed in MAINTAINERS.md. A contributor's stated preference, cited
+        by a contributor's own entry, is not a settled decision; a maintainer
+        restates it on the PR and the entry cites that comment instead.
+
+      Allowed (do NOT flag):
+      - Adding a new entry that names the person who decided and links the
+        evidence, with the matching index row in docs/decisions/README.md.
+      - Adding a founding entry (one with no `Supersedes:` line) that records
+        the outcome a person already decided AND links that person's on-record
+        statement of it, in the SAME PR as a change that RESTORES that outcome
+        after an unrecorded reversal. Nothing is being changed; the ledger is
+        catching up with what was decided, and the link is what keeps this
+        path from being a way to write a decision nobody made.
+      - Editing docs/decisions/README.md itself (index rows, rule wording).
+      - A change to a label, placement or behaviour that no entry records.
+
+  - id: recurring-defect-patterns
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      Defect patterns harvested from this repository's own fix history (each
+      appeared as a SERIES of shipped bugs, not a one-off). Flag a changed
+      line that re-introduces one of these classes as an advisory FINDING:
+
+      - A user-supplied or config-sourced STRING used directly in a boolean
+        context, especially for a security-relevant toggle: `bool("false")`
+        is True, so `if config.get("dangerously_skip_permissions"):` passes
+        for the string "false". Require an explicit typed comparison or a
+        real bool before the branch.
+      - A docstring or comment that CONTRADICTS the code below it (an
+        allowlist entry the docstring names but the code omits, a comment
+        saying "denies by default" above a loader that permits). Either the
+        prose or the code is wrong; both shipped as bugs here. Flag the
+        contradiction itself — do not guess which side is intended.
+      - A documented allowlist/denylist whose entries have no round-trip
+        assertion: when a diff adds or edits such a list alongside prose
+        (docstring, spec, comment) enumerating its members, expect a test
+        asserting each documented member is actually in the list.
+      - A new module-level global that the gateway boot fills, directly or
+        from a job it hands to an executor and never joins, with no matching
+        change in `test/integration/conftest.py` (`_reset_home_bound_globals`,
+        plus a teardown wait when an unjoined job writes it) or in
+        `test_boot_smoke.py`'s `_KNOWN_SECOND_BOOT_CHANGES` with its reason.
+        The second-boot witness sees it only when the job lands late, so the
+        PR that adds it usually passes and later PRs go red.
+      - A call that forwards its caller's own parameters by hand (`x=x`, usually a
+        re-entry such as `load_session(self, ..., channel_id=channel_id)`) and
+        leaves out one the callee also accepts. A keyword added to the callee later
+        is then dropped on that path; two green PRs shipped exactly this
+        (#37955 + #36872, fixed in #38108; `member_context` in #38105). When a diff
+        adds a parameter to a function, check every hand-spelled forwarding call
+        to it; when a diff adds such a call, expect every shared keyword passed or
+        a comment saying why not. `test/test_forwarding_calls_forward_every_keyword.py`
+        enforces the common shape; a new row in its `_ALLOWED_DROPS` needs a reason
+        that is true of the code.
+
+      This rule is maintained by the pattern-harvest loop (fix PRs propose
+      candidates in their "Pattern harvest" section; accepted ones land
+      here or in semgrep/). Sentinel-return misuse (str.find/rfind -1 in a
+      boolean context) is deliberately NOT listed: semgrep owns it
+      (semgrep/find-sentinel-truthiness.yaml).
+
+  - id: no-new-builtin-apps
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/apps/builtins/**"
+      - "src/kiro_crew/apps/manager_builtins.py"
+      - "src/kiro_crew/mcp_tools/apps.py"
+      - "src/kiro_crew/dashboard/server_internal_paths.py"
+      - "website/src/apps/**"
+      - "website/public/apps/**"
+      - "website/public/app-assets/**"
+      - "**/app.json"
+      - "src/kiro_crew/**/*.py"
+      - "website/src/**"
+      - "website/electron/**"
+      - "scripts/**"
+      - ".github/workflows/**"
+    rule: |
+      Kiro Crew accepts no new built-in app. The set that still ships is CLOSED
+      and is being EMPTIED: every app, first-party included, lives in a
+      dedicated GitHub repository listed in the official registry
+      (kirodotdev/KiroCrewApps, what the App Store's Discover page lists; the
+      catalog repo holds data only, never app code). The existing built-ins
+      move out under #26967
+      (docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md).
+      A built-in rides the wheel: it grows every user's install footprint,
+      cannot be uninstalled (only disabled), and couples the app's release and
+      fix cadence to Kiro Crew releases — the registry exists precisely so an
+      app can be listed, updated, and corrected with a catalog publish instead
+      of a client ship.
+
+      - FLAG any PR that adds a new app directory under
+        src/kiro_crew/apps/builtins/ (a new app.json), or re-adds an app that
+        has already moved out.
+      - FLAG a new app.json anywhere outside docs/app-kit/examples/ and test
+        fixtures (src/kiro_crew/tests_fixtures/, test/, website/src/test/).
+      - FLAG a new per-app page directory under website/src/apps/<app>/, or a
+        new per-app entry in the core frontend registries
+        (website/src/apps/builtinRegistry.ts, overlayRegistry.ts,
+        builtinIcons.tsx) or a new per-app asset directory under
+        website/public/app-assets/.
+      - FLAG a new per-app row in a core built-in table: BUILTIN_NAMES in
+        src/kiro_crew/apps/builtins/__init__.py, or the name sets in
+        src/kiro_crew/apps/manager_builtins.py.
+      - FLAG a new line of core code (backend, frontend, Electron shell,
+        scripts, CI workflows) that imports a specific app
+        (kiro_crew.apps.builtins.<app>, website/src/apps/<app>/) or hard-codes
+        a specific app id AS AN APP IDENTITY (an app-manager lookup, a manifest
+        or registry key, an app_id comparison), outside the built-in tables
+        listed in this rule that are being emptied and outside the app's own
+        directory. A word that also names a core subsystem (workflows,
+        channels, projects, meetings) is not an app id there. An app moves out
+        COMPLETELY: no part of it (backend, UI, scripts, CI, specs) stays in
+        core, and a capability it needs from core is a generic, app-agnostic
+        App Kit seam. Existing references are migration debt removed as each
+        app leaves; do not flag a line that only removes or narrows one.
+      - FLAG a new app-specific MCP tool in src/kiro_crew/mcp_tools/apps.py (a
+        tool named for, or serving, one app), or a new app-specific
+        internal-secret path row in
+        src/kiro_crew/dashboard/server_internal_paths.py.
+      - Point the author at a dedicated GitHub repository listed in the
+        official registry (kirodotdev/KiroCrewApps). A capability an app
+        cannot reach from outside core is an App Kit seam gap: the fix is a
+        generic seam every app can use, never the app in core. An explicit
+        maintainer decision recorded on the PR (the /ai-review override flow)
+        is the only exception — the default is closed.
+      - FLAG restoring a withdrawn built-in (the Board app), restoring the
+        Channels app, or offering Channels where it was not offered (it is the
+        default-off core setting dashboard.channels_enabled, whose Settings
+        row is drawn only while it is on). Both are deliberate fork
+        divergences an upstream sync must not undo.
+
+      Allowed (do NOT flag):
+      - Changes inside an EXISTING built-in app directory or its existing
+        page, registry entry or table row: fixes, features, tests, i18n,
+        refactors.
+      - Edits to an EXISTING core reference to a built-in (an import or app-id
+        use already on main) while that app still ships: only a NEW reference
+        is flagged.
+      - Deleting an existing built-in, or moving one OUT of the repo to the
+        registry — that is the direction this rule pushes. So is the migration
+        work for former built-ins under #26967: adopting a user's built-in
+        record onto its external source, moving generic, app-agnostic
+        infrastructure that lives under an app directory into core, and removing a row from any table
+        above as its app leaves.
+      - App Kit platform work: a generic seam, SDK surface or registry
+        mechanism any registry app can use.
+      - An app.json under docs/app-kit/examples/ or in a test fixture, and
+        edits to an existing app.json.
+      - A downstream edition contributing its own apps additively through the
+        extension seams; this rule covers this repository's tree.
+
+  - id: no-sync-store-call-from-a-coroutine
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      A coroutine on the gateway event loop MUST NOT call a synchronous
+      persistent-store method. This is narrower and stricter than
+      `no-blocking-call-on-event-loop`: those are kernel-blocking syscalls, and a
+      store call looks harmless because it usually returns in under a
+      millisecond. It stops being harmless the moment a SECOND connection exists
+      — a `kirocrew doctor` reader, a second gateway on the same home, a
+      `sqlite3` shell, or `journal_mode=DELETE` on a network home — because then
+      `PRAGMA busy_timeout` can hold the loop for its full window per call.
+
+      A durable store owns a single connection behind a single lock and a
+      dedicated writer thread. Route the DATABASE phase through that writer
+      (for `TaskStore`, `await store.run(...)`; other stores expose an existing
+      `*_async` seam or an `OnLoopDBGuard`) and keep
+      Futures, Events, slot counts, wake callbacks and in-memory run state ON the
+      loop. Do not hand a whole coordinator that touches asyncio primitives to a
+      thread: split the site explicitly into a DB phase and a loop-apply phase.
+
+      Judge by CALL CHAIN, not by the enclosing function. A sync helper, a sync
+      closure, or a facade method invoked from an `async def` is on the loop.
+      `check_sync_io_in_async` being clean means nothing here: it is intraprocedural.
+
+      THE TRAP THAT COST THIS REPO THREE REVIEW ROUNDS: a caller wrapped in
+      `try/except Exception` SWALLOWS the on-loop guard's exception, so the site
+      is invisible to an armed run and the suite goes green over it. When a
+      caller swallows, pin the site on the store's on-loop COUNTER
+      (for `TaskStore`, `loop_thread_calls` before/after) instead, or narrow the `except` to the
+      exceptions it actually means.
+
+      FLAG a new store call reachable from a coroutine. FLAG an `except
+      Exception` newly wrapped around one, which hides it.
+
+      Allowed (do NOT flag):
+      - the DB phase already goes through the writer or an `*_async` seam;
+      - a terminal write on an `except CancelledError` / `except BaseException`
+        unwinding arm, where an `await` can be interrupted before the write is
+        submitted and a dropped terminal write leaks state to the next boot —
+        but it must say so in a comment;
+      - a call whose RETURN VALUE the caller cannot proceed without and which no
+        seam can supply — again, only with the reason stated;
+      - a site provably unreachable with a live store (constructed and called in
+        one statement block with no await between), stated as such;
+      - CLI / one-shot paths that run with no loop, and test code.
+
+  - id: an-async-test-respects-the-on-loop-lock
+    blocking: false
+    file-patterns:
+      - "test/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/tests/**/*.py"
+    rule: |
+      `no-sync-store-call-from-a-coroutine` exempts test code, and for most
+      stores that is right. It is wrong for a store behind
+      `platform_lock_compat.file_lock`, whose acquire on the event-loop thread is a
+      single non-blocking attempt by design: an `async def` test that seeds or
+      reads such a store directly (a crew-log-backed ledger, the issue-radar
+      crew store) is refused whenever an eager folder or writer thread holds
+      the unit lock for a moment, which a Windows runner does often. FLAG an
+      added direct call to a file_lock-backed store inside an `async def`
+      test; ask for `await asyncio.to_thread(...)`, the store's `*_async`
+      seam, or a seed done before the loop starts, and for the test to settle
+      prior crew-log work before a negative control.
+      Measured: `test_issue_radar_crew_runtime.py` failed on main
+      (37016758395/1/110870301307) and in a merge group
+      (37053522199/1/110993309643) with `could not acquire exclusive file lock:
+      still held after waiting 0.00s (one attempt)` until #16102 and #16465.
+      Allowed (do NOT flag): a test that asserts the on-loop refusal itself.
+
+  - id: a-module-level-cache-ships-its-per-test-reset
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      A module-level mutable value that production code fills at runtime is
+      process state. Under xdist every later test on the same worker inherits
+      what an earlier test left in it, so the leak reds an unrelated test on
+      later PRs while the PR that added the value passes its own CI.
+
+      `test/test_process_cache_floor_ratchet.py` enforces the common shape, but
+      only in a CI run whose checkout already contains it (a PR whose last green
+      run is older than the ratchet merges without meeting it), and only for an
+      empty container whose name contains `cache`, `stores` or `memo`, or a
+      module-level `None` a function rebinds through `global`. This rule is the
+      review-time check for every shape, read from the base commit.
+
+      FLAG a name the diff ADDS at MODULE scope in `src/kiro_crew/` (outside
+      `tests/` and `*_tests/` trees) only when ALL three hold:
+      - it is bound to a mutable container (`{}`, `[]`, `set()`, `dict()`,
+        `OrderedDict()`, `defaultdict(...)`, a `Weak*Dictionary`, a `deque`),
+        a function decorated with `functools.lru_cache` / `functools.cache`, a
+        scalar flag or snapshot that a function rebinds with `global`, or an
+        instance of a class that keeps state in its attributes (a cache
+        object whose `.cache` / `.pending` a function fills);
+      - a function body writes it AFTER import, on a path a test drives
+        (item assignment or `del`, `.add`/`.append`/`.update`/`.setdefault`/
+        `.pop`/`.clear`, a `global` rebind, an assignment to the instance's
+        attribute, or a call to the cached function);
+      - what it holds after that write depends on per-test state that is NOT
+        part of the lookup key: a path under the data home or `tmp_path`, an
+        env var, config, the clock, a file's content or stat read inside the
+        function, or simply whether an earlier test reached the writer at all
+        (a warn-once / done-once flag). A later test can then read a value an
+        earlier test left. For a cached function, its arguments ARE the key:
+        a value that arrives as an argument does not meet this condition.
+
+      Such a name needs, in the SAME PR, a `@per_test_guard` function in
+      `test/conftest_resets.py` that puts it back to its cold value before and
+      after every test, re-bound in `test/conftest.py`'s `from conftest_resets
+      import (...)` block. Follow `_reset_subagent_not_due_memo`: look the module
+      up with `sys.modules.get(...)` so the floor does not import it, clear the
+      container (or `cache_clear()` the function, or `_floor_monkeypatch.setattr`
+      the flag to its initial value), yield, clear again. A reset only in the
+      new value's own test file does not count: the next file is the one that
+      inherits it.
+
+      Does NOT count (do NOT flag any of these):
+      - a CONSTANT: a dict, list or set literal with content, a `frozenset`,
+        `tuple`, `MappingProxyType`, enum or compiled regex that no function
+        writes after import, whatever its name or case;
+      - a REGISTRY filled only at import time (decorator registration, a loop
+        at module scope, `register(...)` calls in module bodies) from code,
+        never from per-test input;
+      - a memo with no side effect whose answer is fully determined by its
+        arguments, whatever those arguments are and wherever a test got them
+        (a regex built from a `home` string passed in, a parse of the text
+        passed in), or that reads only a packaged resource by package-relative
+        path. A cached function used for its SIDE effect (an `lru_cache` that
+        logs a warning once per key) is a warn-once flag and IS flagged;
+      - a value an existing per-test floor already resets: its name and its
+        module both appear in `conftest.py` or `test/conftest*.py`, the files
+        the ratchet reads. Check them at the PR head before flagging. A reset
+        only in `test/integration/conftest.py` does not count: it runs per
+        gateway boot, for integration tests only;
+      - a line carrying `# process-cache-ok: <reason>` whose reason is true of
+        the code (the marker is how the ratchet's excuse is spelled; a safe
+        value from the bullets above does not need it);
+      - a monotonic generation counter that caches key on: putting an older
+        number back can match an entry built under other settings, so it is
+        left unpinned on purpose;
+      - locks, `threading.Event`, loggers, `ContextVar`s (governed by their own
+        reset rules), `__all__`, and type aliases;
+      - a name the diff MOVES or RENAMES whose reset moves with it in the same
+        PR, and a name the diff only reads or deletes. A moved name listed in
+        `test/process_cache_floor_baseline.txt` with no reset IS flagged: the
+        ratchet keys its baseline on `path::name`, so the move needs the reset;
+      - code under `if __name__ == "__main__":` or a CLI entry that no test
+        imports and calls.
+      When unsure whether a value is per-test, say why in an advisory finding
+      instead of blocking.
+
+      Name the value, the line, and the writer in the finding. See
+      docs/system-specs/common/testing-conventions.md § Order dependence and
+      shared state, and D11.
+
+  - id: persist-before-you-publish
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      When a durable record is the authority for a piece of state, the PERSISTED
+      transition must be a precondition for publishing that state in memory —
+      not a task fired alongside it.
+
+      Real defects this rule exists for, both found in review here:
+      - a run marked running in memory while its `RUNNING` write was merely
+        SCHEDULED, so the next transition was refused by the state machine and
+        the durable wait reason was lost;
+      - a resume that restored a slot count, set its resume event and returned
+        success after the durable wake had RAISED, leaving the row and the
+        runtime disagreeing about whether the work was allowed to continue.
+
+      Require, for a state a record owns:
+      - the write is AWAITED and its RESULT inspected before the in-memory
+        publish, the counter change, or the event set;
+      - a refused transition or a store failure leaves an explicitly retryable
+        or explicitly terminal state — never log-and-report-success;
+      - where a generation or lease fences the row, the value published is the
+        one the write returned, not one read before it;
+      - reserve-then-commit for capacity: take the reservation on the loop, do
+        the write, then publish — and release the reservation on EVERY refusal.
+
+      A second fire-and-forget write is not an ordering guarantee. Two posted
+      writes are ordered only if they share one writer and one submission order;
+      one posted and one inline are not ordered at all.
+
+      FLAG a `create_task` / fire-and-forget durable write whose in-memory effect
+      is applied before it lands. FLAG a boolean success returned on a path where
+      the write raised or returned falsy.
+
+  - id: no-implicit-state-machines
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
+    rule: |
+      When a change adds or changes a value that moves between states (a status
+      string, a phase field, a pair of boolean flags, a progress file), the
+      states and the allowed moves must live in ONE place: an enum plus a
+      transition table, or a single transition function. Not spread across
+      flags and writers.
+
+      A state machine nobody owns reaches states nobody designed: it gets
+      stuck, shows two states at once, reopens finished work, keeps copies
+      that drift, and loses state on restart.
+
+      Real defects this rule exists for, all found on main:
+      - the update popup stuck on "restarting", every exit disabled (#34434);
+      - chat showing Resume and Stop together on one turn (#34409);
+      - a closed work item reopened from a torn record;
+      - channel approvals kept in nine separate stores;
+      - "Resume all" losing paused members across a restart (#33467).
+
+      FLAG only new or changed code in the diff, never code that was already
+      there. Each flag names its fix: one owner for the value, a timeout or an
+      exit for a middle state, or one combined state value in place of two
+      flags.
+
+  - id: a-ratchet-may-only-tighten
+    blocking: true
+    file-patterns:
+      - "test/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/tests/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/container_tests/**/*.py"
+      - "website/src/test/**"
+      - "website/src/**/*.test.ts"
+      - "website/src/**/*.test.tsx"
+      - "website/electron/**/*.test.*"
+      - ".github/black-baseline.txt"
+      - ".github/subprocess-encoding-baseline.txt"
+      - ".github/sync-io-in-async-baseline.txt"
+      - ".github/sync-io-in-async-fs-baseline.txt"
+      - ".github/agent-sdk-boundary-baseline.txt"
+      - ".github/docs-lint-baseline.txt"
+      - ".github/route-access-baseline.txt"
+      - "website/src/i18n/untranslated-baseline.json"
+      - "website/src/i18n/untranslated-strict-baseline.json"
+      - "website/src/i18n/render-baseline.json"
+      - "website/src/i18n/dynamic-keys-baseline.json"
+      - "website/scripts/restyle-baseline.json"
+    rule: |
+      A test that pins a COUNT, an exact set, or a universal property over every
+      site is a ratchet: it exists so that adding an unreviewed instance of some
+      class fails. Re-pinning it because the diff added a legitimate instance is
+      correct. LOOSENING it so the diff fits is not, and it is the most
+      comfortable way to ship the defect the ratchet was written to catch. A pin
+      that EVERY legitimate addition must move is not a ratchet but a change
+      detector (CHANGE DETECTORS below).
+
+      FLAG, in a test the diff touches:
+      - a universal assertion (`for site in sites: assert ok(site)`) replaced by
+        an allowlist or an expected-failure set — especially when the entries are
+        this PR's own new code;
+      - a strict count or set equality relaxed to `>=`, `<=`, `in`, `issubset`,
+        or a truthiness check;
+      - a poll count, timeout or retry budget RAISED so a race stops firing. A
+        flake is a missing signal: wait on the event, the store row or the future
+        that the production path actually resolves, and bound it only as a
+        lost-run ceiling;
+      - a newly added `skip` / `xfail`, a broadened `except`, or a deleted
+        assertion in a file the diff otherwise only extends;
+      - an entry ADDED to one of the shrink-only baseline files listed above, or
+        a count in one RAISED: each lists debt a gate tolerates, so growing it
+        loosens the gate. A gate that reads such a file accepts a hand-added
+        entry, so review is where it is caught. Removing a stale entry tightens
+        and is not a finding.
+
+      Allowed (do NOT flag): the count MOVES to the new true value and the
+      comment naming the roles moves with it; a slice/region marker is widened so
+      an extracted fragment still executes with every name it references defined;
+      the assertion is genuinely re-derived and stated to be stronger; a
+      pin that CHANGE DETECTORS below classifies as a change detector (never a
+      shrink-only ratchet, a review list of dangerous sites, or a contract)
+      replaced by a per-member property over a set the test derives from source,
+      with a non-empty check -- that removes a copy, not a check; a
+      `skipif` on a test this diff adds, and on that test alone (not one
+      moved, renamed or split out of an existing test), whose reason names a
+      host capability (an OS, kernel or platform facility, or an external
+      tool at the version the code needs) and whose predicate checks that
+      capability and cannot fire on the subject failing — the guard
+      testing-conventions.md prescribes. A skip on a tool or link the harness
+      can supply instead (a CLI the shell script under test runs, such as
+      `jq`; a link, via `make_dir_link` or `make_escaping_link`) stays
+      flagged: supply it.
+
+      A ratchet must also survive two changes merging without a test of the
+      combined tree: two edits that turn one line into the same new text merge
+      cleanly, so a record that is ONE shared number goes red on main when two
+      changes each add a site (both write `9` over `8`). FLAG, in a ratchet the
+      diff adds or rewrites: a module-level total the scan is compared with
+      when the sites could be recorded one line per file, site or change; a
+      hand-kept total asserted beside an exact table or set that already
+      decides it; a message that tells the author to record "the amount over"
+      a shared budget instead of the change's own delta. Do NOT flag a frozen
+      snapshot of a one-time event no later change edits. In a shrink-only
+      ratchet, moving a shared number to a keyed record whose every key stays
+      exact is tightening, not loosening (testing-conventions.md § Merge-safe
+      ratchets and counts); for a scan of what exists, one line per item is
+      still a change detector (CHANGE DETECTORS below).
+      `test/test_flake_pattern_ratchet.py` (K21) already refuses a new count
+      pinned `==` an integer literal of 10 or more, or `==` / `!=` an ALL-CAPS
+      `BASELINE` / `COUNT` / `TOTAL` / `EXPECTED` / `ROWS` constant, in a test
+      module that walks the product tree; flag what it cannot see: a pin held
+      by two one-sided `if total > X` / `if total < X` checks, a count in a
+      doc or registry compared with a constant, and a `# flake-ok` on such a
+      pin whose reason is not a frozen snapshot.
+
+      When a ratchet cannot be satisfied without loosening it, that is the
+      finding — say so on the PR instead of editing the ratchet.
+
+      CHANGE DETECTORS. A test may not copy by hand what the source already holds and compare
+      the copy with it: the size or the members of a registry, the steps of a
+      workflow, a module's imports or exports, the rows a page draws. Such a
+      change detector finds no bug; only a legal addition turns it red, every
+      new entry must edit it, and two changes that each add one break `main`
+      (one shared number) or conflict (one shared list).
+
+      FLAG, in lines the diff ADDS:
+      - `len(REG) == <int>`, `toHaveLength(<int>)`, `.length).toBe(<int>)` or
+        a pinned total where REG comes from product code or a parsed repo file;
+      - a literal list, set, tuple, dict or fixture file that enumerates every
+        member of such a set, compared for equality with it, including one
+        written one entry per line.
+
+      The fix: derive the set from its source in the test, assert the property
+      every member must hold (the bug the copy was meant to catch), and assert
+      the derived set is non-empty (per source when there are several). A
+      relation between two sets that both come from source is fine.
+
+      Do NOT flag: a shrink-only ratchet or baseline (new bad sites fail,
+      removing one lowers its line); a review list of dangerous call sites a
+      new entry must be added to on purpose; a contract (wire values, a
+      telemetry schema, persisted settings values, a public API, a platform
+      fact) with a comment or `flake-ok` naming it; a frozen snapshot of a
+      one-time split; a count that is the OUTPUT of code run on the test's own
+      inputs. `test/test_flake_pattern_ratchet.py` K22 / J7 already refuse a
+      new literal pin of a `kiro_crew` / product-module ALL-CAPS registry;
+      flag what they cannot see: a list read from a workflow, a module's AST,
+      the DOM, or a lower-case or private registry
+      (testing-conventions.md § No change-detector tests).
+
+  - id: a-stopwatch-is-not-a-barrier
+    blocking: false
+    file-patterns:
+      - "test/**/*.py"
+      - "src/kiro_crew/apps/builtins/**/tests/**/*.py"
+    rule: |
+      A test must not use real elapsed time as the PROOF that something
+      happened. FLAG an added line that asserts a LOWER bound on a measured
+      duration (`assert elapsed >= hold_secs`, `assert waited > 0.1`), or that
+      compares a float budget to its cap exactly, and ask for the signal the
+      production path resolves instead: the event, the store row, the future,
+      a fake clock that only the code's own sleep advances.
+      Windows' `time.monotonic()` ticks every ~15.6 ms and a loaded shard
+      stretches every sleep, so the same correct code measures differently on
+      a different runner. In 2026-09 `test_history_index_worker`'s
+      `assert elapsed >= hold_secs, "the write did not actually contend"`
+      failed on 18 PR runs (e.g. 35958461916/2/107768444738) until #15709,
+      and `test_session_keepalive`'s call-count fake clock failed on main
+      (36308851008/1/108591002408) until #14935.
+      A pre-filter that finds the candidates on added lines:
+      `^\+\s*assert\s+\(?\s*\w*(?:elapsed|duration|took|waited)\w*\s*>=?(?!=)`.
+      UPPER bounds are `tests-are-deterministic` item 5 (D7), not this rule.
+      Allowed (do NOT flag): a lower bound that proves a deadline or backoff
+      was honoured ("did not fire early") with a margin of at least one clock
+      tick, or one relative to a span the test measured itself, both of which
+      D7 keeps; a duration read from a fake clock the test drives.
+
+  - id: a-sandbox-widening-is-not-incidental-scope
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/sandbox.py"
+      - "src/kiro_crew/sandbox_leaves.py"
+      - "src/kiro_crew/sandbox_tiers.py"
+      - "src/kiro_crew/sandbox_precreate.py"
+      - "src/kiro_crew/sandbox_seals.py"
+      - "src/kiro_crew/sandbox_aliases.py"
+      - "src/kiro_crew/sandbox_staging.py"
+      - "src/kiro_crew/sandbox_workspace.py"
+      - "src/kiro_crew/sandbox_argv.py"
+      - "src/kiro_crew/sandbox_delegation.py"
+      - "src/kiro_crew/sandbox_probe.py"
+      - "src/kiro_crew/sandbox_unavailable.py"
+      - "src/kiro_crew/sandbox_wrap.py"
+      - "src/kiro_crew/sandbox_cgroup.py"
+      - "src/kiro_crew/sandbox_slice.py"
+      - "src/kiro_crew/sandbox_rlimit.py"
+      - "src/kiro_crew/sandbox_spawn.py"
+      - "src/kiro_crew/sandbox_plan.py"
+      - "src/kiro_crew/sandbox_launcher.py"
+      - "src/kiro_crew/sandbox_launcher_program.py"
+      - "src/kiro_crew/sandbox_launcher_parts/*.py"
+      - "src/kiro_crew/sandbox_seatbelt.py"
+      - "src/kiro_crew/sandbox_mount_sweep.py"
+      - "src/kiro_crew/security/**"
+      - "src/kiro_crew/hooks.py"
+      - "src/kiro_crew/hook_runtime/**"
+      - "src/kiro_crew/agent_sdk/tool_gate.py"
+    rule: |
+      What the OS sandbox seals, masks, no-follow pins or refuses is an
+      OPERATOR-FACING contract: it decides which of their own files their agent can
+      still reach. A widening nobody asked for does not surface as a failed review;
+      it surfaces days later as work that stopped, reported as a pattern instead of
+      a cause, with the legitimate operation gone and no record that anyone chose
+      to lose it. So the scope is the operator's to widen. It is not a reviewer's
+      to request, and not an author's to add on the way past something else.
+
+      FLAG, in a diff that touches these files:
+      - a new entry on a seal / mask / no-follow / precreate list, or a new
+        refusal, whose path the PR's stated intent does not name. A leaf added
+        because it looked like a sibling of one that IS named is exactly the
+        unrequested widening.
+      - an existing fence tightened past the threat the PR names — a predicate
+        widened to a superset, a per-value inspection replaced by a blanket deny,
+        a check moved onto a path the PR does not otherwise touch.
+      - hardening added in round N only to answer a reviewer's "spelling Y reaches
+        it too". A review comment is not the operator's authorization, and this
+        converges on nothing: #12103 spent ELEVEN rounds on one span that way,
+        each round a new named variable. Cite the seal that actually fails on a
+        path the PR already changes, or post a rebutted disposition and keep the
+        code.
+      - a widening whose whole justification is defense in depth with no reachable
+        input named. "Could be reached" is not a threat; a caller is.
+
+      An added invariant ships with the data it demands, in the SAME commit, and
+      at import time the blast radius is the whole PACKAGE rather than one test.
+      #11556 added a module-level `assert` over the full sealed union while writing
+      wording for two of five leaves. `import kiro_crew.sandbox` then raised on
+      main, so every backend test in the repo failed at COLLECTION — including
+      `test_every_strict_leaf_of_either_shape_is_covered_by_the_delegated_guard`,
+      the test written to pin that exact invariant, which could not report the gap
+      because it could not be collected either. An import-time self-check silences
+      its own witness. FLAG an invariant whose inputs the diff leaves incomplete,
+      and say which data is missing.
+
+      Allowed (do NOT flag): a widening the PR's stated intent names, carrying the
+      reachable input and the consequence in writing; a completion that brings an
+      EXISTING invariant's data up to what it already demands; any narrowing.
+
+  - id: prefer-subtracting-a-duplicate-mechanism
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      A long-lived branch can be in review while `main` lands its OWN fix for the
+      same incident. Merging both leaves two mechanisms deciding one question,
+      and the weaker one usually wins by being consulted last.
+
+      This happened here: the branch carried a self-report side channel so the
+      supervisor would not kill a busy daemon, while `main` landed an escalated
+      probe for the same incident. Kept together, a genuinely wedged daemon's
+      worst-case detection went from 168 s to 840 s, and the side channel's own
+      signal was a flag that stays true until the socket is closed — so it
+      vouched for a daemon whose accept path was already dead.
+
+      For a mechanism this PR adds that answers a question something else already
+      answers, ask in order:
+      - does `main` (or another merged PR) already handle this? Compare the
+        rebase's incoming hunks against what the branch built;
+      - if both exist, which signal is FRESHER and which can actually observe the
+        failure? Prefer the one on the path that has to work anyway;
+      - what does keeping both do to the worst case? Grace multiplied by grace is
+        the usual answer, and it is rarely intended;
+      - can the added one be SUBTRACTED, leaving the upstream fix? Prefer that
+        over reconciling two mechanisms.
+
+      FLAG a second retry ladder, liveness oracle, cap actuator, admission gate
+      or capacity accounting where one already exists, and say which one to keep.
+      Do not flag a genuine second OPINION that is deliberately independent and
+      documented as such.
+
+  - id: a-refusal-is-not-a-commit
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      The inverse of `persist-before-you-publish`, and it shipped separately.
+      That rule says do not publish AHEAD of the write. This one says: when the
+      write comes back REFUSED, do not carry on down the committed path — and
+      when a refusal has more than one CAUSE, do not treat the causes alike.
+
+      A refused durable write has two families of cause and they need OPPOSITE
+      handling:
+      - the state machine refused it and the row is still THIS owner's at THIS
+        generation. Nobody else will ever report the outcome, so the caller's
+        own compensation (the parent wake, the slot release, the retry) is the
+        only thing that will happen. It MUST run.
+      - a generation or lease fenced it: the row belongs to another owner now,
+        whose own report will run the same compensation. Running it here is not
+        redundant, it is WRONG — it reports an outcome for work that is still in
+        flight.
+
+      Found in review here: a child's terminal write fenced by its replacement's
+      generation still ran the parent propagation, and the ledger counts a child
+      terminal from the ID it is handed, so the parent left `waiting_children`
+      for a claimable state while the replacement child was still `running` —
+      unbounded silent loss, with no reconciliation until the next boot sweep.
+
+      Require, at a site that inspects a durable write's result:
+      - the two causes are DISTINGUISHED where they call for different handling,
+        by re-reading the row (state AND generation), never by the boolean alone;
+      - "another owner's" is proved, not assumed: a store that could not be READ
+        is not another owner, because an outage leaves this owner's generation on
+        the row, so it falls through to the compensating path;
+      - a fenced-but-TERMINAL row still gets the compensation. Another owner
+        already settled it, the compensation is idempotent there, and skipping it
+        strands whoever was waiting when the terminal came from a path with no
+        propagation of its own (an operator cancel, a boot sweep).
+
+      FLAG a compensating action (a parent wake, a tree cancel, a slot release, a
+      counter decrement) that runs unconditionally after a write whose result was
+      consumed only by a log line. FLAG "skip on a stale generation" written as a
+      test on the generation alone, with no terminality check.
+
+  - id: an-invariant-line-needs-a-mutation-pin
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**/*.py"
+    rule: |
+      A line that CARRIES an invariant — a `generation=` argument, an
+      `only_from=` predicate, a cap comparison, an ordering guard, a `frozenset`
+      membership test — is load-bearing exactly to the extent that deleting it
+      reds a test. Most of them here red nothing.
+
+      Measured on the PR that introduced this rule: deleting
+      `generation=record.generation` from the task
+      panel's `answer_input` call reds ZERO of 225 tests, and so does deleting it
+      from the `cancel_wait` call beside it. Both are the only thing standing
+      between an operator's answer and a DIFFERENT question the row asked after a
+      re-dispatch, and the state fences around them are satisfied in exactly that
+      case.
+
+      Half-pinned is the shape that ships. A fence pinned only on the REFUSED
+      side goes green when it is LOOSENED, because the loosening produces the
+      commit the healthy-side test never asserts.
+
+      For an invariant line the diff adds or edits, expect a test that:
+      - reds when the line is DELETED, and
+      - reds when it is LOOSENED to the next-weakest thing a reader might write
+        (a fence's predicate widened to the full claimable set, a generation
+        replaced by None, a strict cap turned into a warning), and
+      - asserts the HEALTHY side too: under a satisfied fence the write COMMITS
+        and the row moves. Otherwise the pin passes on a fence that stopped
+        distinguishing anything.
+
+      The check is mechanical: apply the mutation, run the tests that cover the
+      file, report the count. Zero red on a load-bearing line is the finding.
+      FLAG an invariant line added with no such test, and say which mutation
+      survives.
+
+  - id: a-bound-bounds-every-field-it-retains
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      A cap on how many items are stored bounds memory only when every STORED
+      FIELD of an item is bounded too. 4096 rows of an unbounded title is
+      unbounded, and the cap's own comment will say the growth is refused.
+
+      Found in review here: the native-child roster capped its ROW COUNT at 4096
+      and type-checked the id, while each row also retained a backend-authored
+      name, title and status with no length bound at all — and a second structure
+      keyed on the same population capped itself at 256, so one announced roster
+      split into two classes by list position, and the ids past 256 lost their
+      approval routing while the count still called them children.
+
+      Require, for a structure retaining externally-controlled data:
+      - a bound on the COUNT and a bound on each retained STRING or nested
+        container, applied at the point of RETENTION, not at a render site
+        downstream — a bound applied where the value is displayed leaves the
+        store unbounded;
+      - one NAMED constant shared by every structure bounding the same
+        population, so the two cannot drift. Two literals bounding one population
+        is the defect, whatever the numbers are;
+      - the admission answer for the count GATES the other stores: an item the
+        count refused must get no row anywhere, or the refused item can never be
+        recognised as a duplicate and reintroduces the growth the cap refuses;
+      - overflow is COUNTED and said out loud once per snapshot. A truncated tail
+        otherwise reads exactly like a population that never named those items,
+        and the audit reason for anything denied past the cap must name the
+        truncation rather than borrowing the reason for "never announced".
+
+      FLAG a `[:N]` slice or a `len(...) >= CAP` guard whose items carry unbounded
+      strings. FLAG two different bounds on the same population.
+
+  - id: an-operator-facing-string-states-what-was-measured
+    blocking: false
+    file-patterns:
+      - "config-baseline.json"
+      - "docs/**/*.md"
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      `recurring-defect-patterns` already flags a docstring that contradicts the
+      code BELOW it. This is the case adjacency cannot catch: a config help
+      string, a CLI message or a spec sentence that states an arithmetic
+      CONSEQUENCE which no gate evaluates and which is false.
+
+      Found in review here: `mcp_gateway.spawn_queue_wait_secs` shipped help
+      saying "raising this above 600 needs that constant raised too, or the stub
+      gives up before the queue does". Measured, the daemon arms
+      `min(asked, key)` less a refusal margin — so the DAEMON gives up first and
+      raising the key buys a queued stub no extra wait at all. An operator who
+      believed the string raised the key, got nothing, and concluded the queue
+      was broken. Three copies of the sentence (schema, committed baseline,
+      owning spec) were byte-identically wrong, and the snapshot-parity test held
+      all three consistent with each other the whole time.
+
+      Where a user-facing string states a consequence a reader could ACT on
+      ("raising this...", "the default matches...", "this is capped by..."),
+      require a test that MEASURES the claim through the production code rather
+      than re-implementing its arithmetic, and that reads each copy of the
+      sentence down to the text about that key — a spec paragraph, not a whole
+      file, or the assertion passes on a word borrowed from elsewhere.
+
+      Also assert the FALSIFIED direction in the spellings that shipped it. A
+      test that only checks the new wording is present goes green again the day
+      someone restores the old sentence beside it.
+
+      FLAG a changed help/spec sentence naming a threshold, a default equality or
+      a cap relationship with no test that measures it. Do NOT flag ordinary
+      descriptive copy that states no consequence.
+
+  - id: keep-modules-small
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**/*.py"
+      - "scripts/**"
+      - "packages/**/*.py"
+      - ".github/scripts/**/*.py"
+      - "conftest.py"
+      - "xdist_budget.py"
+      - "**/*.sh"
+      - "**/*.ps1"
+      - "**/*.swift"
+    rule: |
+      A hand-written code file holds at most 2,000 lines:
+      `scripts/check_file_line_cap.py` fails the lint jobs when a change leaves a
+      file it touches past the cap and `.github/file-line-cap-baseline.txt` does
+      not list it. The working target is 1,600, so the next change has room. How
+      to split safely is `docs/system-specs/common/code-style.md` § Splitting a
+      file.
+
+      FLAG, each with what to ask for instead:
+      - A change that takes a hand-written code file past 1,600 lines, or that
+        adds a new responsibility (a class with its own job, a handler family, a
+        group of related functions) to a file already over 1,600. Ask for a new
+        module named for that responsibility, or for the split in this PR or one
+        before it.
+      - A split that reaches moved code through a plain re-export of a name
+        tests patch: `from kiro_crew.<owner> import name` in the original module
+        with nothing that carries the patch to the moved code (no
+        `kiro_crew._facade_mirror` install, no `kiro_crew._facade_compose.compose`
+        call running that owner on the facade's globals, no facade-class
+        `__setattr__` fan-out like `apps/backend.py`'s). The patch then rebinds
+        the facade alone and silently stops reaching the owners that read the
+        name. Ask for the mirror facade plus a patch-reach test over the names
+        the test trees patch.
+      - A new facade or binding test that freezes an exact namespace or member
+        list (`set(vars(module)) - BASE_NAMES == {...}`, `set(dir(module)) ==
+        {...}`, a symmetric difference against a frozen member set). It fails the
+        next unrelated change that adds a name, and two such changes that each
+        passed can merge into a red main. Ask for "every public name bound before
+        the split still resolves to the same object" plus a subset check for the
+        names the split adds (`added <= names`).
+      - A split that moves a sink's redactor calls out of the module its
+        `security_posture._REDACTION_SINKS` row names and leaves the row on the
+        facade. `test_every_named_sink_module_actually_redacts` also counts calls
+        in the facade's declared owners, so the row can stay green while it no
+        longer says where the sink is redacted. Ask for the row to be re-keyed to
+        the owner that now redacts, and for every module the omission test's
+        text scan matches to be a sink row or listed in
+        `NON_EGRESS_REDACTION_MODULES`. Facade rows older splits left behind
+        (`dashboard/handlers/files.py`) are not precedent.
+
+      Allowed (do NOT flag): files the script's `EXEMPTIONS` table names; a
+      baselined file that shrinks; a re-export of a name no test patches; owners
+      that look a patched name up on the facade at call time; code a facade
+      keeps because a gate pins it to that path.
+
+  - id: a-gateway-status-row-carries-a-notice-token
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/dashboard/**/*.py"
+    rule: |
+      A status row the chat gateway appends to a transcript keeps its English
+      sentence as `content`, which channel mirrors, SSE readers and the model
+      read verbatim. The dashboard localizes the row only through a structured
+      `meta["notice"]` token (`GATEWAY_NOTICE_*` in
+      `src/kiro_crew/dashboard/gateway_notice.py`, or `TRANSIENT_NOTICE_*` in
+      `chat_utils.py`) keyed in `website/src/pages/chat/gatewayNotice.ts`. A row
+      with literal English and no token renders in English on every locale, and
+      the only way left to translate it is a regex over the prose.
+
+      FLAG a new or edited `slot.append("error" | "notice", "<literal English>",
+      ...)` (or `_emit_error` / `_emit_stale` / `_emit_stall`) that states a
+      gateway status (a recovery, a retry, an empty or refused turn, a model
+      fallback) with no `meta["notice"]` token. Ask for a token from
+      `gateway_notice_meta(...)`, a `NOTICE_FAMILIES` and `COPY_KEY` row, and
+      catalog keys; `test/test_transient_notice_parity.py` then pins both sides.
+
+      Allowed (do NOT flag): rows whose text is the model's or a tool's own
+      output, rows a dedicated card draws from structured meta, and assistant
+      rows carrying the compaction card's own notice markers.
+
+  - id: a-route-declares-its-action-and-tier
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/dashboard/routes/**"
+      - "src/kiro_crew/dashboard/server_runtime/**/*.py"
+      - "src/kiro_crew/dashboard/route_access.py"
+      - "src/kiro_crew/**/routes*.py"
+      - ".github/route-access-baseline.txt"
+    rule: |
+      An HTTP route added to the gateway comes with a `RouteAccess(action,
+      tier)` entry in `ROUTES` in `kiro_crew.dashboard.route_access`
+      (docs/system-specs/modules/route-access.md).
+      `test/test_route_access_labels.py` decides whether an entry exists; this
+      rule judges whether it is right.
+
+      - FLAG a line added to `.github/route-access-baseline.txt`. The baseline
+        lists the routes that had no entry when the table arrived and only
+        shrinks; a new route gets an entry, not a baseline line.
+      - For each route this diff adds or re-paths, read the handler. FLAG an
+        action name that does not say what the handler does, and a `.read`
+        name on a handler that writes a file, starts a job or changes state,
+        whatever its HTTP method.
+      - FLAG a new route labelled `stable` or `preview` with no contract test
+        for its request and response in the diff, and a `/v1` route whose tier
+        disagrees with what docs/request-for-change/rfc-crew-api.md or its
+        OpenAPI file says about that route.
+
+      Allowed (do NOT flag): a route whose entry and handler agree; a baseline
+      line deleted because its route gained an entry or was removed; a diff
+      that touches these files and adds or re-paths no route.
+
+  - id: a-wheel-install-job-pins-its-python
+    blocking: false
+    file-patterns:
+      - ".github/workflows/**"
+    rule: |
+      A workflow job that installs this project (`pip install` of the built
+      wheel, of `.`, or of `-e .`) resolves the wheel's pins against whatever
+      interpreter runs pip. The runner image's own `python3` moves with the
+      image: on ubuntu 26.04 it is 3.14, where the only `pysqlite3-binary`
+      wheel is a version `setup.cfg` excludes, so the nightly platform-wheel
+      gate #39770 added failed on its first scheduled run (#40371). PR CI
+      never ran it, because `publish-cli.yml` runs only on the nightly and
+      release path. See "A job that installs the project's wheel pins its
+      Python" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a new or edited step that runs `pip install` of this project, or
+        creates the venv such an install goes into, when the job has no
+        earlier SHA-pinned `actions/setup-python` step with an explicit
+        `python-version`, or when the step calls bare `python3` / `python`
+        instead of that step's interpreter.
+      - FLAG a PR that adds or changes a job in a workflow only the nightly
+        schedule, a release or a manual dispatch reaches (`nightly.yml`,
+        `publish-cli.yml`, `release.yml`, `release-lts.yml`, or a reusable
+        workflow only they call) when its description does not say how the
+        changed job was exercised or that it could not be.
+
+      Allowed (do NOT flag): stdlib-only steps that install nothing from this
+      project; installs of unrelated tools (`pip install zizmor`); comment-only
+      edits.

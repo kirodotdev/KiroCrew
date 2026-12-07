@@ -1,0 +1,1651 @@
+"""Task runner API handlers — start, cancel, plan, refine, from-chat, to-chat."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+
+from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
+from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
+from kiro_crew.dashboard.request_priority import owner_start_priority
+from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
+from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.execution_context import ExecutionContext, bind_session_execution
+from kiro_crew.hooks import FileTooLargeError, validate_file_path
+from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
+from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.security import (
+    is_sensitive_path,
+    is_sensitive_resolved_path,
+    redact_credentials,
+    redact_exfiltration_urls,
+)
+from kiro_crew.session_directive import strip_quoted_markers
+from kiro_crew.shared_crew.turn_gate import TurnRefused
+from kiro_crew.start_priority import StartPriority
+from kiro_crew.task_planner import plan_to_yaml
+from kiro_crew.taskrunner import WorkflowInitializing
+from kiro_crew.taskrunner_switch import task_runner_off
+from kiro_crew.workflow_memory import capture_admission_execution
+
+if TYPE_CHECKING:
+    from kiro_crew.taskrunner import TaskRunner
+
+logger = logging.getLogger(__name__)
+
+
+async def _taskrunner_request_origin(request: web.Request) -> tuple[str, web.Response | None]:
+    """Use the session named by an ordinarily authenticated internal request."""
+    if request.get("internal_auth") is not True:
+        return "", None
+    return request.headers.get("X-Session-Key", ""), None
+
+
+def _canonical_task_reference(runner: TaskRunner, reference: str, *, first: bool = False) -> str:
+    runs = runner._runs
+    if reference in runs:
+        return reference
+    matches = [run for run in runs.values() if run.name == reference]
+    return matches[0 if first else -1].task_id if matches else reference
+
+
+#: ``DashboardState`` attribute mapping a run completion to the key of the chat slot
+#: opened for it, or to an ``asyncio.Event`` while that slot is being opened.
+_RESULT_SLOTS_ATTR = "_task_result_slots"
+_RESULT_SLOTS_MAX = 512
+
+
+#: Statuses a run passes through on its way to the one it settles on during cleanup.
+_SETTLING_STATUS = {"cancelling": "cancelled", "pausing": "paused"}
+
+
+def _completion_identity(run, branch: str) -> tuple[str, float, str, str]:
+    """One run attempt in one state: executing, resuming and retrying each stamp a new start.
+
+    The status separates a click while the run is still going from a click on its
+    outcome, so the outcome's results and prompt reach a chat of their own. A
+    status the run settles out of during cleanup counts as the one it settles on.
+    The finish time is not part of it: the runner announces a completion and then
+    stamps the finish time again once its sessions are cleaned up, so a click on
+    either side of that cleanup is still the same attempt.
+    """
+    status = _SETTLING_STATUS.get(run.status, run.status)
+    return (run.task_id, run.started_at, status, branch)
+
+
+async def _open_result_slot(state: DashboardState, task_id: str, execution):
+    """A new slot continuing the run's exact execution, or a plain chat without one."""
+    if execution is None:
+        return state.get_or_create_slot()
+    token = uuid.uuid4().hex
+    # Minted together: the slot ownership checkpoint reads this link as the tab's
+    # own session (``slot_ownership.own_session_key``), so its owner app keeps it.
+    session_key = task_review_session_key(task_id, token)
+    await asyncio.to_thread(bind_session_execution, session_key, execution)
+    slot = state.get_or_create_slot(
+        f"{TASK_REVIEW_SLOT_PREFIX}{token}",
+        linked_session_key=session_key,
+        memory_mode=execution.memory_mode,
+    )
+    slot.memory_store = execution.store.legacy_name
+    slot.memory_mode = execution.memory_mode
+    slot.agent = execution.selection_name or execution.template_id
+    slot._app = execution.app
+    return slot
+
+
+async def _task_result_slot(request: web.Request, state: DashboardState, task_id: str, branch: str):
+    """The chat slot continuing one completion of *task_id*, and whether it is new.
+
+    A run attempt in one state (the run's start time and status) opens one slot per
+    *branch*, ``plan`` or ``review``. While that slot is open every call returns it
+    with ``False``, so a repeated click lands on the conversation already working in
+    the run's directory instead of starting a second agent there. A retry's or a
+    resume's new start time opens a new slot, as does the run reaching its outcome
+    after a click while it was going, and a call after the slot was closed.
+    """
+    run = state.task_runner._runs.get(task_id) if state.task_runner else None
+    if run is None:
+        return state.get_or_create_slot(), True
+    slots = getattr(state, _RESULT_SLOTS_ATTR, None)
+    if slots is None:
+        slots = OrderedDict()
+        setattr(state, _RESULT_SLOTS_ATTR, slots)
+    identity = _completion_identity(run, branch)
+    while isinstance(entry := slots.get(identity), asyncio.Event):
+        # Another call is opening this completion's slot; its outcome decides this one.
+        await entry.wait()
+    live = state.get_slot(entry) if entry else None
+    if live is not None:
+        return live, False
+    opening = asyncio.Event()
+    slots[identity] = opening
+    try:
+        slot = await _open_result_slot(state, task_id, run.execution_context)
+        slots[identity] = slot.key
+    except BaseException:
+        slots.pop(identity, None)
+        raise
+    finally:
+        opening.set()
+    slots.move_to_end(identity)
+    while len(slots) > _RESULT_SLOTS_MAX:
+        slots.popitem(last=False)
+    return slot, True
+
+
+def _sel():
+    """Late-binding _sel() for test monkeypatch compatibility."""
+    import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
+
+    return _pkg.sel()
+
+
+async def _task_runner_disabled() -> web.Response | None:
+    """409 while Task Runner is turned off (``taskrunner.enabled``, or the ``apps`` policy).
+
+    The code stays ``app_disabled``, the answer every start gave while Task Runner was
+    an app, so a client reading it needs no change.
+    """
+    if (refusal := await asyncio.to_thread(task_runner_off)) is None:
+        return None
+    return web.json_response({"error": refusal, "code": "app_disabled"}, status=409)
+
+
+async def _gate_auto_approve(
+    request: web.Request, requested: bool, claimed_source, endpoint: str
+) -> bool:
+    """Provenance gate for per-run auto-approve, shared by every launch endpoint.
+
+    Per-run trust is a human-at-the-dashboard decision, so it is honored ONLY for a
+    dashboard-context request — ``request["app"] == ""`` (set by
+    ``token_auth_middleware`` for the dashboard itself), which blocks an
+    app/proxy-embedded caller from minting trust even while claiming
+    ``source: "dashboard"``. When a caller declares a ``source`` (the start
+    endpoint), it must be the literal ``"dashboard"`` (checked on the raw claimed
+    value so an omitted/unknown source cannot inherit trust via coercion). The
+    grant decision is SEL-audited (claimed-vs-resolved source + request app), so a
+    machine grant cannot masquerade as a human one without a trace. Residual: a raw
+    token-holder is indistinguishable from the dashboard UI (gateway trust model is
+    "token == user"); a sub-principal auth model is a platform-level follow-up.
+
+    ``claimed_source=None`` means the endpoint carries no source claim (e.g.
+    ``/execute`` operates on an existing run) — only the app-context check applies.
+    """
+    request_app = request.get("app", "")
+    granted = requested
+    if requested and (
+        request_app != "" or (claimed_source is not None and claimed_source != "dashboard")
+    ):
+        granted = False
+    if requested:
+        try:
+            # Offloaded to a worker thread: critical=True writes SYNCHRONOUSLY and
+            # RAISES on a sink failure (so an unwritable/full SEL store reaches the
+            # except below and fails the grant closed — the default critical=False
+            # only queues the write and would swallow an async failure). Running
+            # that synchronous flush inline would block the gateway event loop
+            # (no-blocking-call-on-event-loop), so it is awaited via to_thread:
+            # off the loop, yet the await still propagates a write failure here.
+            # The whole call — INCLUDING the _sel() lookup (which may lazily
+            # initialize the log) — runs in the worker so nothing touches the loop.
+            await asyncio.to_thread(
+                lambda: _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    source="taskrunner",
+                    tool_name="auto_approve_grant",
+                    outcome="granted" if granted else "denied",
+                    metadata={
+                        "endpoint": endpoint,
+                        "claimed_source": str(claimed_source),
+                        "request_app": str(request_app),
+                    },
+                    critical=True,
+                )
+            )
+        except Exception:
+            # The audit write is a fallible side-effect. Contain it HERE so the
+            # invariant holds for EVERY caller (current and future) rather than
+            # relying on each endpoint to remember to wrap the gate in try/except
+            # (CWE-755 — an unsanitized traceback would otherwise escape as a
+            # 500). Fail closed: a grant we could not audit is downgraded to
+            # denied, never silently honored.
+            logger.exception(
+                "auto_approve grant audit-write failed for endpoint=%s; failing closed",
+                endpoint,
+            )
+            return False
+    return granted
+
+
+# ── Task Runner ──
+
+
+async def api_taskrunner_status(request: web.Request) -> web.Response:
+    """GET /api/taskrunner — current task runner status."""
+    # Each run's task bodies and lessons are the owner's, as its plan is.
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.status")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"running": False, "available": False})
+    data = state.task_runner.status()
+    origin, refusal = await _taskrunner_request_origin(request)
+    if refusal is not None:
+        return refusal
+    visible_sources = {"text", "spec", "file", "chat", "dashboard", "mcp", "yaml"}
+    data["runs"] = [r for r in data["runs"] if r.get("source") in visible_sources]
+    data["running"] = any(row.get("running") for row in data["runs"])
+    for run in data["runs"]:
+        if run.get("error"):
+            run["error"] = redact_exfiltration_urls(run["error"])[0]
+            run["error"] = redact_credentials(run["error"])[0]
+        for step in run.get("task_details", []):
+            for field in ("title", "description", "result", "error"):
+                if step.get(field):
+                    step[field] = redact_exfiltration_urls(step[field])[0]
+                    step[field] = redact_credentials(step[field])[0]
+        if run.get("lessons_learned"):
+            # lessons_learned is list[str] of LLM-generated text — redact each
+            # element (same untrusted-string class as the fields above).
+            run["lessons_learned"] = [
+                redact_credentials(redact_exfiltration_urls(lesson)[0])[0]
+                for lesson in run["lessons_learned"]
+            ]
+    data["available"] = True
+    # Pre-fill value for the UI's per-run workspace-folder selector: the
+    # configured workspace_dir if set, else the default per-run base directory.
+    # str-coerced so the payload always JSON-serializes.
+    _ws = state.task_runner._workspace_dir
+    data["default_workspace_dir"] = str(_ws) if _ws else str(state.task_runner._work_dir)
+    return web.json_response(data)
+
+
+def _validate_spec_path(raw: str) -> tuple[str | None, str]:
+    """Resolve and validate a caller-supplied spec path off the event loop.
+
+    Returns ``(resolved_path, "")`` on success, or ``(None, code)`` where
+    ``code`` is the machine-readable failure identifier the handler maps to
+    its error response (``invalid_spec_path`` or ``access_denied``).
+
+    Canonicalization goes through :func:`hooks.validate_file_path`, the same
+    gate the dashboard's file I/O uses: it screens a Windows UNC path AND a
+    local reparse point whose target is a UNC share (a link that launders the
+    probe past a lexical UNC check) BEFORE any ``realpath``/``stat`` follows it,
+    so a caller-supplied spec can never make the gateway authenticate outbound
+    to an attacker-named SMB host.
+
+    ``validate_file_path`` folds every rejection -- unrepresentable, UNC/link
+    laundered, and sensitive -- into ``None``.  A sensitive credential path must
+    keep answering ``access_denied`` (403) rather than ``invalid_spec_path``
+    (400), so a rejection is re-classified against a LINK-FREE lexical
+    sensitivity check on the anchored spelling: it never resolves a link, so it
+    cannot itself open the SMB connection the screen just refused, and a
+    non-sensitive rejection (the laundered/UNC case) stays ``invalid_spec_path``.
+    """
+    canonical = validate_file_path(raw)
+    if canonical is None:
+        anchored = os.path.abspath(os.path.expanduser(raw))
+        if is_sensitive_resolved_path(anchored):
+            return None, "access_denied"
+        return None, "invalid_spec_path"
+    if ".." in Path(raw).parts or not Path(canonical).is_file():
+        return None, "invalid_spec_path"
+    if is_sensitive_path(canonical):
+        return None, "access_denied"
+    return canonical, ""
+
+
+def _write_inline_spec(work_dir: str | Path, content: str) -> Path:
+    """Materialize an inline spec. Blocking; call from a worker thread."""
+    fpath = Path(work_dir) / f"TASK_{uuid.uuid4().hex[:8]}.md"
+    fpath.parent.mkdir(parents=True, exist_ok=True)
+    fpath.write_text(content, encoding="utf-8")
+    return fpath
+
+
+def _make_plan_dir(work_dir: Path) -> tuple[str, Path]:
+    """Claim a fresh plan directory. Blocking; call from a worker thread."""
+    while True:
+        new_id = f"plan_{uuid.uuid4().hex[:8]}"
+        task_dir = work_dir / new_id
+        try:
+            task_dir.mkdir(parents=True, exist_ok=False)
+            return new_id, task_dir
+        except FileExistsError:
+            continue
+
+
+async def _drain_worker(worker: asyncio.Task) -> None:
+    """Wait for an already-dispatched worker across repeated cancellation.
+
+    Cancelling ``asyncio.to_thread`` never stops its thread.  An owned file or
+    directory could otherwise appear after the handler has lost the path needed
+    to remove it.  Callers drain first, inspect the worker result, clean up, and
+    only then propagate cancellation.
+    """
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            break
+
+
+async def _remove_owned_path(path: Path, *, directory: bool = False) -> None:
+    """Remove a handler-owned path off-loop and settle the worker on cancel."""
+    operation = path.rmdir if directory else lambda: path.unlink(missing_ok=True)
+    worker = asyncio.create_task(asyncio.to_thread(operation))
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await _drain_worker(worker)
+        raise
+
+
+async def _materialize_inline_spec(work_dir: str | Path, content: str) -> Path:
+    """Write an inline spec without letting cancellation orphan the result."""
+    worker = asyncio.create_task(asyncio.to_thread(_write_inline_spec, work_dir, content))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError as cancelled:
+        await _drain_worker(worker)
+        try:
+            fpath = worker.result()
+        except Exception:
+            pass
+        else:
+            try:
+                await _remove_owned_path(fpath)
+            except asyncio.CancelledError:
+                pass
+            except OSError:
+                logger.warning("failed to remove cancelled inline spec %s", fpath, exc_info=True)
+        raise cancelled
+
+
+def _spec_retained_by_run(state: DashboardState, spec_path: Path) -> bool:
+    """True when a registered run still references *spec_path* as its spec.
+
+    ``start_background`` can be cancelled AFTER it registered the run
+    placeholder (its internal rollback covers only the persistence hop), in
+    which case the run — and the dashboard surface reading it — legitimately
+    owns the spec file now: deleting it would corrupt a retained run. Ownership
+    of a handler-created spec transfers the moment any run records its path.
+    """
+    runner = state.task_runner
+    if runner is None:
+        return False
+    target = str(spec_path)
+    return any(run.spec_path == target for run in runner._runs.values())
+
+
+async def _claim_plan_dir(work_dir: Path) -> tuple[str, Path]:
+    """Claim a plan directory without letting cancellation orphan the result."""
+    worker = asyncio.create_task(asyncio.to_thread(_make_plan_dir, work_dir))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError as cancelled:
+        await _drain_worker(worker)
+        try:
+            _new_id, task_dir = worker.result()
+        except Exception:
+            # The claim failed, so there is no directory to remove.
+            pass
+        else:
+            try:
+                await _remove_owned_path(task_dir, directory=True)
+            except asyncio.CancelledError:
+                pass
+            except OSError:
+                logger.warning(
+                    "failed to remove cancelled chat plan directory %s",
+                    task_dir,
+                    exc_info=True,
+                )
+        raise cancelled
+
+
+class _RunNotLinked(Exception):
+    """The admitted record could not take the run's id, so the run must not start."""
+
+
+def _not_linked_response() -> web.Response:
+    from kiro_crew.shared_crew.admission_gate import Admission
+
+    return Admission(None, "rejected", store_unavailable=True).refusal_response()
+
+
+async def _link_existing_run(run_admission: Any, task_id: str) -> web.Response | None:
+    """Link a resumed run's id before the runner sets it running; a refusal if it cannot."""
+    from kiro_crew.shared_crew.admission_run_link import link_run
+
+    if await link_run(run_admission, task_id):
+        return None
+    await run_admission.abandon()
+    return _not_linked_response()
+
+
+async def api_taskrunner_start(request: web.Request) -> web.Response:
+    """POST /api/taskrunner — start a task from a spec file path or inline content.
+
+    Body: ``{"spec": "path/to/file.md"}`` or ``{"spec": "__inline__:# Task content..."}``
+    Inline specs are written to a temp file in the work directory.
+    Every step gets the memory group unless the body sends ``"include_memory":
+    false``. ``"memory_default": true`` (sent only by the model's ``task_run``
+    when the call named no include_memory) lets ``agent.subagent_memory`` decide.
+    """
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.start")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    origin, refusal = await _taskrunner_request_origin(request)
+    if refusal is not None:
+        return refusal
+    execution = await capture_admission_execution(
+        state.task_runner._ctx, origin, capture_fn=state.task_runner._capture_execution
+    )
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    spec_path = body.get("spec", "")
+    if not spec_path:
+        return web.json_response({"error": "spec path required"}, status=400)
+    if not isinstance(spec_path, str):
+        return web.json_response(
+            {"error": "spec must be a string", "code": "invalid_field_type"}, status=400
+        )
+
+    # Validate non-inline paths against traversal, then forward the *validated*
+    # resolved path (not the raw input) to the sink below so the guard and the
+    # use share one value — no gap where spec_path could differ from what was
+    # checked, and the containment guard is visible to static analysis.
+    if not spec_path.startswith("__inline__:"):
+        validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
+        if validated is None:
+            if failure == "access_denied":
+                return web.json_response(
+                    {"error": "access denied", "code": "access_denied"}, status=403
+                )
+            return web.json_response(
+                {"error": "invalid spec path", "code": "invalid_spec_path"}, status=400
+            )
+        spec_path = validated
+
+    # Checked before the inline spec is written, so a refusal leaves nothing behind.
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+
+    # Fair admission (Shared Crew): a background run starts now or is refused,
+    # before the inline spec is written so a refusal leaves nothing behind.
+    from kiro_crew.shared_crew.admission import OperationKind
+    from kiro_crew.shared_crew.admission_entry import admit_background_run, taskrunner_probe
+    from kiro_crew.shared_crew.admission_run_link import link_run
+    from kiro_crew.shared_crew.containment import principal_scope
+
+    # Only an explicit false withholds memory; absent, null or any other value keeps it.
+    include_memory = body.get("include_memory") is not False
+    memory_default = body.get("memory_default") is True
+    runner = state.task_runner
+    run_admission = await admit_background_run(
+        request,
+        operation=OperationKind.TASK,
+        session_key=origin,
+        probe=taskrunner_probe(runner),
+        cancel=lambda task_id: runner.cancel(task_id, exact=True),
+        body=(
+            spec_path,
+            body.get("agent", ""),
+            body.get("name", ""),
+            body.get("workspace_dir", ""),
+            body.get("source"),
+            body.get("auto_approve") is True,
+            include_memory,
+            memory_default,
+        ),
+    )
+    if run_admission.rejected:
+        return run_admission.refusal_response()
+    if run_admission.replayed:
+        from kiro_crew.shared_crew.admission_entry import background_replay_response
+
+        return background_replay_response(run_admission, execution_key="task_id")
+    run_principal = None if run_admission.work is None else run_admission.work.budget_key
+
+    # Handle inline spec content
+    created_spec: Path | None = None
+    inline_content: str | None = None
+    try:
+        if spec_path.startswith("__inline__:"):
+            content = spec_path[len("__inline__:") :]
+            if not content.strip():
+                await run_admission.abandon()
+                return web.json_response({"error": "empty spec content"}, status=400)
+            work_dir = state.task_runner._work_dir
+            if execution.memory_mode == "persistent":
+                # The write goes through the shielded helper so a cancelled request
+                # cannot orphan a half-written spec in the work dir.
+                created_spec = await _materialize_inline_spec(work_dir, content)
+                fpath = created_spec
+            else:
+                # A restricted run keeps the body in memory and must leave no
+                # TASK_*.md behind; the unwritten path identifies its spec.
+                inline_content = content
+                fpath = Path(work_dir) / f"TASK_{uuid.uuid4().hex[:8]}.md"
+            spec_path = str(fpath)
+
+        agent = body.get("agent", "")
+        task_name = body.get("name", "")
+        workspace_dir = body.get("workspace_dir", "")
+        allowed_sources = {"dashboard", "text", "spec", "file", "chat", "mcp", "cron", "yaml"}
+        claimed_source = body.get("source")
+        source = claimed_source if claimed_source in allowed_sources else "dashboard"
+        # Deny-by-default (`is True`) + shared provenance gate (dashboard-context only).
+        auto_approve = await _gate_auto_approve(
+            request, body.get("auto_approve") is True, claimed_source, endpoint="start"
+        )
+        # The runner persists the run before ``attach_child``, and resumes a run
+        # it finds running after a restart: the record names the id first.
+        run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
+        if run_id and not await link_run(run_admission, run_id):
+            raise _RunNotLinked
+        with principal_scope(run_principal):
+            task_id = await state.task_runner.start_background(
+                spec_path,
+                agent=agent,
+                name=task_name,
+                source=source,
+                workspace_dir=workspace_dir,
+                auto_approve=auto_approve,
+                session_key=origin,
+                execution_context=execution,
+                include_memory=include_memory,
+                memory_default=memory_default,
+                **({"input_content": inline_content} if inline_content is not None else {}),
+                **({"task_id": run_id} if run_id else {}),
+            )
+    except BaseException as exc:
+        await run_admission.abandon()
+        # The handler owns the temp file ONLY when it created it AND no run
+        # retains it: a rejected start must not strand TASK_*.md orphans in
+        # the work dir, an external spec the caller passed by path must never
+        # be deleted, and a spec a registered run still references must never
+        # be deleted either — ``start_background`` cancelled after admission
+        # retains the run placeholder (its rollback covers only the
+        # persistence hop), so ownership has transferred to the run.
+        # ``BaseException`` (mirroring the from_chat rollback below) so a
+        # request cancelled during ``start_background`` also cleans up — the
+        # spec-write hop is shielded, so the very next await is the one that
+        # can leak, and this cleanup covers it.
+        # Cleanup is best-effort — its failure must not replace the startup
+        # error the client is about to receive.
+        if created_spec is not None and not _spec_retained_by_run(state, created_spec):
+            try:
+                await _remove_owned_path(created_spec)
+            except asyncio.CancelledError:
+                # The removal worker was drained to completion; the pending
+                # cancellation is re-delivered by the raise below / next await.
+                pass
+            except OSError:
+                logger.warning(
+                    "failed to remove inline spec %s after a rejected start",
+                    created_spec,
+                    exc_info=True,
+                )
+        if not isinstance(exc, Exception):
+            raise  # CancelledError and friends: propagate after cleanup.
+        if isinstance(exc, _RunNotLinked):
+            return _not_linked_response()
+        if isinstance(exc, WorkflowInitializing):
+            return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+        return web.json_response({"error": str(exc)}, status=400)
+    # The run's workers use ``taskrunner:<id>:...`` keys, which inherit this binding.
+    await run_admission.attach_child(
+        str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
+    )
+    return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
+
+
+async def api_taskrunner_cancel(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/cancel — cancel a specific or all running tasks."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.cancel")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    body, body_err = await read_bounded_json(request, allow_absent=True)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    task_id = body.get("task_id")
+    if task_id is not None and not isinstance(task_id, str):
+        return web.json_response(
+            {"error": "task_id must be a string", "code": "invalid_task_id"}, status=400
+        )
+    exact = request.get("internal_auth") is True
+    if exact and task_id and task_id not in state.task_runner._runs:
+        return web.json_response(
+            {"error": "Use the task's canonical ID.", "code": "task_scope_denied"}, status=404
+        )
+    if not task_id and request.get("internal_auth") is True:
+        _, refusal = await _taskrunner_request_origin(request)
+        if refusal is not None:
+            return refusal
+        return web.json_response(
+            {"error": "task_id required", "code": "task_scope_denied"}, status=403
+        )
+    if exact:
+        state.task_runner.cancel(task_id, exact=True)
+    else:
+        state.task_runner.cancel(task_id)
+    return web.json_response({"ok": True})
+
+
+async def api_taskrunner_pause(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/{task_id}/pause — pause a running task (resumable via execute)."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.pause")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = _canonical_task_reference(
+        state.task_runner, request.match_info["task_id"], first=True
+    )
+    runner = state.task_runner
+    run = runner._runs.get(task_id)
+    if not run:
+        matches = [r for r in runner._runs.values() if r.name == task_id]
+        run = matches[0] if matches else None
+    if not run:
+        _sel().log_tool_invocation(
+            session_key="api",
+            source="dashboard",
+            tool_name="taskrunner_pause",
+            outcome="error",
+            resources=task_id,
+            metadata={"reason": "not found"},
+        )
+        return web.json_response({"error": "not found"}, status=404)
+    if run.status != "running":
+        _sel().log_tool_invocation(
+            session_key="api",
+            source="dashboard",
+            tool_name="taskrunner_pause",
+            outcome="denied",
+            resources=run.task_id,
+            metadata={"reason": f"status={run.status}"},
+        )
+        return web.json_response({"error": f"cannot pause (status={run.status})"}, status=409)
+    runner.pause(run.task_id)
+    _sel().log_tool_invocation(
+        session_key="api",
+        source="dashboard",
+        tool_name="taskrunner_pause",
+        outcome="success",
+        resources=run.task_id,
+    )
+    return web.json_response({"ok": True, "message": "Paused — use execute to resume"})
+
+
+async def api_taskrunner_delete(request: web.Request) -> web.Response:
+    """DELETE /api/taskrunner/{task_id} — remove a finished run."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.delete")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    run = state.task_runner._runs.get(task_id)
+    if not run:
+        return web.json_response({"error": "not found"}, status=404)
+    if run.status in ("running", "cancelling"):
+        return web.json_response({"error": "cancel first"}, status=409)
+    try:
+        await state.task_runner.delete_run(task_id)
+    except WorkflowInitializing as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    return web.json_response({"ok": True})
+
+
+def parse_run_name(value: object) -> tuple[str | None, str | None]:
+    """Return ``(value.strip(), None)`` for a string run name, else ``(None, error)``.
+
+    The trimmed name may be empty; each caller keeps its own rule for that.
+    """
+    if not isinstance(value, str):
+        return None, "name must be a string"
+    return value.strip(), None
+
+
+async def api_taskrunner_rename(request: web.Request) -> web.Response:
+    """PATCH /api/taskrunner/{task_id}/name — rename a task run."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.rename")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    run = state.task_runner._runs.get(task_id)
+    if not run:
+        return web.json_response({"error": "not found"}, status=404)
+    data, data_err = await read_bounded_json(request)
+    if data_err is not None:
+        return data_err
+    assert data is not None  # read_bounded_json returns (dict, None) on success
+    name, name_err = parse_run_name(data.get("name", ""))
+    if name is None:
+        return web.json_response({"error": name_err, "code": "invalid_name"}, status=400)
+    if not name:
+        return web.json_response({"error": "name required"}, status=400)
+    run.name = name
+    await state.task_runner._apersist_runs()
+    return web.json_response({"ok": True, "name": name})
+
+
+async def api_taskrunner_update_task(request: web.Request) -> web.Response:
+    """PATCH /api/taskrunner/{task_id}/tasks/{index} — edit a pending task in-place."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.update_task")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
+    try:
+        index = int(request.match_info["index"])
+    except ValueError:
+        return web.json_response({"error": "invalid index"}, status=400)
+    data, data_err = await read_bounded_json(request, max_bytes=None)
+    if data_err is not None:
+        return data_err
+    assert data is not None  # read_bounded_json returns (dict, None) on success
+    try:
+        result = await state.task_runner.update_task(task_id, index, data)
+        # SEL audit for all task field changes
+        _sel().log_tool_invocation(
+            session_key="dashboard",
+            agent="user",
+            source="taskrunner_update_task",
+            tool_name="update_task",
+            tool_kind="write",
+            outcome="success",
+            metadata={"task_id": task_id, "index": index, "fields": list(data.keys())},
+        )
+        return web.json_response({"ok": True, **result})
+    except WorkflowInitializing as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except ValueError as exc:
+        _sel().log_tool_invocation(
+            session_key="dashboard",
+            agent="user",
+            source="taskrunner_update_task",
+            tool_name="update_task",
+            tool_kind="write",
+            outcome="denied",
+            metadata={"task_id": task_id, "index": index, "error": str(exc)},
+        )
+        return web.json_response({"error": str(exc)}, status=409)
+
+
+async def _admit_existing_run(
+    request: web.Request, state: DashboardState, task_id: str, *, action: str, body: object
+) -> Any:
+    """Fair admission (Shared Crew) for a run that resumes executing steps.
+
+    Same contract as ``/start``: the run starts now or is refused, and the
+    caller attaches the run id once the runner accepted it or abandons the slot.
+    """
+    from kiro_crew.shared_crew.admission import OperationKind
+    from kiro_crew.shared_crew.admission_entry import admit_background_run, taskrunner_probe
+
+    runner = state.task_runner
+    assert runner is not None  # the callers refused a gateway without one
+    return await admit_background_run(
+        request,
+        operation=OperationKind.TASK,
+        session_key=f"taskrunner:{task_id}",
+        probe=taskrunner_probe(runner),
+        cancel=lambda run_id: runner.cancel(run_id, exact=True),
+        body=(action, body),
+    )
+
+
+async def api_taskrunner_retry(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/{task_id}/retry — retry from a specific step."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.retry")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+    task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
+    body, body_err = await read_bounded_json(request, allow_absent=True)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    from_step = body.get("from_step", 1)
+    run_admission = await _admit_existing_run(
+        request, state, task_id, action="retry", body=(from_step,)
+    )
+    if run_admission.rejected:
+        return run_admission.refusal_response()
+    if run_admission.replayed:
+        from kiro_crew.shared_crew.admission_entry import background_replay_response
+
+        return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.shared_crew.containment import principal_scope
+
+    run_principal = None if run_admission.work is None else run_admission.work.budget_key
+    if (refused := await _link_existing_run(run_admission, str(task_id))) is not None:
+        return refused
+    try:
+        with principal_scope(run_principal):
+            await state.task_runner.retry_from_task(task_id, from_step)
+    except WorkflowInitializing as exc:
+        await run_admission.abandon()
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except ValueError as exc:
+        await run_admission.abandon()
+        return web.json_response({"error": str(exc)}, status=400)
+    except BaseException:
+        await run_admission.abandon()
+        raise
+    await run_admission.attach_child(str(task_id), session_key=f"taskrunner:{task_id}")
+    return web.json_response({"ok": True, "task_id": task_id})
+
+
+async def api_taskrunner_plan_context(request: web.Request) -> web.Response:
+    """GET /api/taskrunner/{task_id}/plan-context — return plan text for chat pre-fill."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_context")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    run = state.task_runner._runs.get(task_id)
+    if not run or run.status != "planned":
+        return web.json_response({"error": "not found or not planned"}, status=404)
+    context = state.task_runner.plan_to_chat_context(task_id)
+    return web.json_response({"ok": True, "context": context, "task_id": task_id})
+
+
+async def api_taskrunner_export_yaml(request: web.Request) -> web.Response:
+    """GET /api/taskrunner/{task_id}/plan.yaml — download the run's plan as a YAML workflow.
+
+    Serializes the run's tasks to the ``agents:`` schema so the file round-trips
+    back through the "From YAML" import path.
+    """
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_yaml")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    run = state.task_runner._runs.get(task_id)
+    if not run:
+        # Generic 404 — do not reflect the requested id or reveal existence.
+        return web.json_response({"error": "not found"}, status=404)
+    if not run.tasks:
+        return web.json_response({"error": "no plan to export"}, status=409)
+
+    try:
+        yaml_text = plan_to_yaml(run.tasks)
+    except Exception:
+        # Generic message; details stay in server logs (no stack trace to client).
+        logger.exception("plan_to_yaml failed for task_id=%s", task_id)
+        return web.json_response({"error": "failed to export plan"}, status=500)
+    # Plan titles/descriptions are LLM/user-authored text — redact before download,
+    # mirroring the status endpoint's treatment of the same fields.
+    yaml_text = redact_exfiltration_urls(yaml_text)[0]
+    yaml_text = redact_credentials(yaml_text)[0]
+    # Sanitize the run name into a safe download filename (prevents header injection
+    # / path chars leaking into Content-Disposition). Collapse any run of dots so a
+    # traversal-looking ".." cannot survive the allowlist (which permits a single '.').
+    # run.name is LLM-generated (auto_name) — apply BOTH redactors (matching the
+    # yaml_text body above) before sanitizing: credential/URL fragments are
+    # alphanumeric and would otherwise survive the allowlist into the header.
+    raw_name = redact_exfiltration_urls(run.name or run.task_id)[0]
+    raw_name = redact_credentials(raw_name)[0]
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name)
+    safe_name = re.sub(r"\.{2,}", "_", safe_name).strip("._-") or "plan"
+    return web.Response(
+        text=yaml_text,
+        content_type="application/x-yaml",  # explicit type — mitigates MIME sniffing
+        charset="utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.yaml"'},
+    )
+
+
+async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/{task_id}/to-chat — open task results in a chat slot."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.to_chat")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    run = state.task_runner._runs.get(task_id)
+    if not run:
+        return web.json_response({"error": "not found"}, status=404)
+
+    # Handle planned runs — send to chat for optimization
+    if run.status == "planned":
+        summary = state.task_runner.plan_to_chat_context(task_id)
+        slot, fresh = await _task_result_slot(request, state, task_id, "plan")
+        if not fresh:
+            return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
+        slot.title = f"Plan: {run.task_id}"
+        # Pinned as a reload restores a saved title, so the end of the first turn
+        # does not hand the name to the auto-titler, whose fallback echoes the summary.
+        slot._titled = True
+        slot._title_origin = "user"
+        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
+        from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
+
+        # The summary is composed by the task runner, not typed by anyone, so the
+        # session ledger records the gateway as the actor rather than the user, and
+        # it goes out as context, so a picture it names stays a path. The row keeps
+        # the mark, so a regenerate re-runs it as context too.
+        task = asyncio.create_task(
+            _run_chat(
+                state,
+                slot,
+                summary,
+                _directive_user_origin=False,
+                _turn_actor="gateway",
+                _text_injected=True,
+            )
+        )
+        slot.task = task
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+        state.push_slots_update()
+        return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
+
+    # Build task summary for chat context
+    from kiro_crew.taskrunner import TaskStatus  # noqa: F811
+
+    spec_name = (
+        Path(run.spec_path).stem if not run.spec_path.startswith("__inline__:") else run.task_id
+    )
+    lines = [f"# Task Review: {spec_name}\n"]
+    lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
+    if run.work_dir:
+        lines.append(f"**Work dir**: `{run.work_dir}`")
+    if run.branch_name:
+        lines.append(f"**Branch**: `{run.branch_name}`\n")
+    lines.append("## Original Spec\n")
+    lines.append(run.spec_content[:3000] if run.spec_content else "(no spec)")
+    lines.append("\n## Step Results\n")
+    for s in run.tasks:
+        if s.status == TaskStatus.PASSED:
+            icon = "Done:"
+        elif s.status == TaskStatus.FAILED:
+            icon = "Error:"
+        elif s.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+            icon = "Running:"
+        else:
+            icon = "Skipped:"
+        lines.append(f"{icon} **Step {s.index}: {s.title}**")
+        if s.error:
+            lines.append(f"  Error: {s.error[:300]}")
+    if run.error:
+        lines.append(f"\n## Task Error\n{run.error}")
+    if run.lessons_learned:
+        lines.append("\n## Lessons Learned")
+        for lesson in run.lessons_learned:
+            lines.append(f"- {lesson}")
+
+    # Status-specific prompt
+    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED]
+    if run.status == "completed" and not failed_steps:
+        lines.append(
+            "\n---\nThis task completed successfully. Review the changes in "
+            f"`{run.work_dir}` and verify everything works as expected. "
+            "Check for edge cases, missing tests, or improvements. "
+            "If anything needs fixing, make the changes directly."
+        )
+    elif failed_steps:
+        titles = ", ".join(f"Step {s.index}" for s in failed_steps)
+        lines.append(
+            f"\n---\nThis task failed at {titles}. Read the errors above, "
+            "diagnose the root cause, and fix the issues. The work dir and "
+            "git branch have the partial progress from passed steps."
+        )
+    else:
+        lines.append(
+            "\n---\nReview this task run. Check the results, "
+            "fix any issues, or continue the work."
+        )
+    summary = "\n".join(lines)
+
+    slot, fresh = await _task_result_slot(request, state, task_id, "review")
+    if not fresh:
+        # The open review tab already holds this summary and its turn.
+        return web.json_response({"ok": True, "slot": slot.key})
+    slot.title = f"Review: {spec_name}"
+    # Pinned like the plan chat's name above.
+    slot._titled = True
+    slot._title_origin = "user"
+    slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
+
+    # Auto-trigger LLM response so user doesn't have to send a message
+    from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
+
+    # Runner-composed text, so the ledger records the gateway rather than a user,
+    # and it goes out as context, as the plan summary does.
+    task = asyncio.create_task(
+        _run_chat(
+            state,
+            slot,
+            summary,
+            _directive_user_origin=False,
+            _turn_actor="gateway",
+            _text_injected=True,
+        )
+    )
+    slot.task = task
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+    state.push_slots_update()
+    return web.json_response({"ok": True, "slot": slot.key})
+
+
+async def api_taskrunner_plan(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/plan — decompose input into a plan without executing."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    origin, refusal = await _taskrunner_request_origin(request)
+    if refusal is not None:
+        return refusal
+    execution = await capture_admission_execution(
+        state.task_runner._ctx, origin, capture_fn=state.task_runner._capture_execution
+    )
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    input_text = body.get("input", "")
+    source = body.get("source", "text")
+    spec_path = body.get("spec", "")
+    agent = body.get("agent", "")
+    workspace_dir = body.get("workspace_dir", "")
+    if source == "file":
+        validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
+        if validated is None:
+            if failure == "access_denied":
+                return web.json_response(
+                    {"error": "access denied", "code": "access_denied"}, status=403
+                )
+            return web.json_response(
+                {"error": "invalid spec path", "code": "invalid_spec_path"}, status=400
+            )
+        spec_path = validated
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+    try:
+        plan_coro = state.task_runner.plan(
+            input_text=input_text,
+            source=source,
+            spec_path=spec_path,
+            agent=agent,
+            workspace_dir=workspace_dir,
+            session_key=origin,
+            execution_context=execution,
+            # The owner pressed Plan and watches the banner; an app token does not.
+            start_priority=owner_start_priority(request),
+        )
+        state.task_runner._plan_task = asyncio.current_task()
+        # Shared Crew fair admission for the planning model call, charged to the
+        # person who pressed Plan; a refusal answers 429 with the limit named.
+        from kiro_crew.shared_crew.admission import OperationKind
+        from kiro_crew.shared_crew.admission_gate import actor_budget
+        from kiro_crew.shared_crew.turn_gate import run_admitted_or_raise
+
+        run = await run_admitted_or_raise(
+            plan_coro,
+            session_key=origin,
+            text=str(input_text or ""),
+            budget_key=actor_budget(request),
+            operation=OperationKind.TASK,
+        )
+    except TurnRefused as exc:
+        return web.json_response({"error": str(exc), "code": "plan_not_admitted"}, status=429)
+    except WorkflowInitializing as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except asyncio.CancelledError:
+        return web.json_response({"error": "Planning was cancelled."}, status=400)
+    except (FileNotFoundError, PermissionError, FileTooLargeError, ValueError) as exc:
+        # The caller's to see, not a 500; host detail goes to the machine owner alone.
+        return web.json_response({"error": plan_error_text(request, exc)}, status=400)
+    finally:
+        state.task_runner._plan_task = None
+    return web.json_response(
+        {
+            "ok": True,
+            "task_id": run.task_id,
+            "steps": [
+                {
+                    "index": s.index,
+                    "title": redact_credentials(redact_exfiltration_urls(s.title or "")[0])[0],
+                    "description": redact_credentials(
+                        redact_exfiltration_urls(s.description or "")[0]
+                    )[0],
+                    "depends_on": s.depends_on,
+                    "requires_approval": s.requires_approval,
+                    "force_approval": s.force_approval,
+                }
+                for s in run.tasks
+            ],
+            "groups": [
+                [s.index for s in group]
+                for group in state.task_runner._group_parallel_tasks(run.tasks, set())
+            ],
+        }
+    )
+
+
+async def api_taskrunner_plan_cancel(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/plan/cancel — cancel running plan decomposition."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_cancel")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if request.get("internal_auth") is True:
+        _, refusal = await _taskrunner_request_origin(request)
+        if refusal is not None:
+            return refusal
+        return web.json_response(
+            {
+                "error": "Shared planning cancellation requires the owner dashboard.",
+                "code": "task_scope_denied",
+            },
+            status=403,
+        )
+    if state.task_runner:
+        state.task_runner.cancel_plan()
+    return web.json_response({"ok": True})
+
+
+async def api_taskrunner_update_plan(request: web.Request) -> web.Response:
+    """PUT /api/taskrunner/{task_id}/plan — update steps on a planned run."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.update_plan")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    task_id = request.match_info["task_id"]
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    steps = body.get("steps", [])
+    try:
+        run = await state.task_runner.update_plan(task_id, steps)
+    except WorkflowInitializing as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response(
+        {
+            "ok": True,
+            "steps": [
+                {
+                    "index": s.index,
+                    "title": redact_credentials(redact_exfiltration_urls(s.title or "")[0])[0],
+                    "description": redact_credentials(
+                        redact_exfiltration_urls(s.description or "")[0]
+                    )[0],
+                    "depends_on": s.depends_on,
+                    "requires_approval": s.requires_approval,
+                    "force_approval": s.force_approval,
+                }
+                for s in run.tasks
+            ],
+            "groups": [
+                [s.index for s in group]
+                for group in state.task_runner._group_parallel_tasks(run.tasks, set())
+            ],
+        }
+    )
+
+
+async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/{task_id}/execute — execute a planned run."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.execute")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+    task_id = request.match_info["task_id"]
+    body, body_err = await read_bounded_json(request, allow_absent=True)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    agent = body.get("agent", "")
+    # bool("false") is True: the shared reader maps the usual spellings, and any
+    # other value keeps the same truth test as before.
+    fresh = body.get("fresh", False)
+    fresh = _coerce_bool(fresh, bool(fresh))
+    workspace_dir = body.get("workspace_dir", "")
+    # Same provenance gate as /start: an app/proxy-embedded caller cannot mint
+    # trust on the resume/execute path either (no source claim here — the run
+    # already exists — so only the dashboard-context check applies). The gate
+    # contains its own fallible audit write (fails closed to auto_approve=False),
+    # so no CWE-755 try/except is needed at the call site — the invariant lives
+    # in the gate, not here.
+    auto_approve = await _gate_auto_approve(
+        request, body.get("auto_approve") is True, None, endpoint="execute"
+    )
+    run_admission = await _admit_existing_run(
+        request,
+        state,
+        task_id,
+        action="execute",
+        body=(agent, fresh, workspace_dir, auto_approve),
+    )
+    if run_admission.rejected:
+        return run_admission.refusal_response()
+    if run_admission.replayed:
+        from kiro_crew.shared_crew.admission_entry import background_replay_response
+
+        return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.shared_crew.containment import principal_scope
+
+    run_principal = None if run_admission.work is None else run_admission.work.budget_key
+    # The run's canonical id: the probe looks a run up by it, not by its name.
+    run_id = _canonical_task_reference(state.task_runner, task_id)
+    if (refused := await _link_existing_run(run_admission, run_id)) is not None:
+        return refused
+    try:
+        with principal_scope(run_principal):
+            await state.task_runner.execute_plan(
+                task_id,
+                agent=agent,
+                fresh=fresh,
+                workspace_dir=workspace_dir,
+                auto_approve=auto_approve,
+            )
+    except WorkflowInitializing as exc:
+        await run_admission.abandon()
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except ValueError as exc:
+        await run_admission.abandon()
+        return web.json_response({"error": str(exc)}, status=400)
+    except BaseException:
+        await run_admission.abandon()
+        raise
+    await run_admission.attach_child(run_id, session_key=f"taskrunner:{run_id}")
+    return web.json_response({"ok": True, "task_id": task_id})
+
+
+async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/from-chat — create or update a plan from chat-provided steps."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.from_chat")
+    if owner_denied is not None:
+        return owner_denied
+    from kiro_crew.taskrunner import Project  # noqa: F811
+
+    state: DashboardState = request.app["state"]
+    if not state.task_runner:
+        return web.json_response({"error": "task runner not available"}, status=400)
+    origin, refusal = await _taskrunner_request_origin(request)
+    if refusal is not None:
+        return refusal
+    execution = await capture_admission_execution(
+        state.task_runner._ctx, origin, capture_fn=state.task_runner._capture_execution
+    )
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    steps = body.get("steps", [])
+    task_id = body.get("task_id", "")
+    if not steps or not isinstance(steps, list):
+        return web.json_response({"error": "steps array required"}, status=400)
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+    try:
+        # This path allocates its own placeholder before calling update_plan.
+        state.task_runner._require_workflow_ready()
+        if task_id:
+            run = await state.task_runner.update_plan(task_id, steps)
+        else:
+            new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
+            original_input = str(body.get("original_input", ""))
+            from kiro_crew.taskrunner_parts.run_inputs import start_folder
+
+            origin_project = await start_folder(origin, "")
+            run = Project(
+                spec_path="",
+                spec_content="",
+                original_input=original_input,
+                source="chat",
+                status="planned",
+                task_id=new_id,
+                work_dir=str(task_dir),
+                name=state.task_runner._auto_name(original_input),
+                execution_context=execution,
+                origin_project=origin_project,
+            )
+            state.task_runner._runs[new_id] = run
+            try:
+                state.task_runner._register_run_origin(new_id, origin)
+                await state.task_runner._bind_run_execution(run, f"taskrunner:{new_id}:runtime")
+                await state.task_runner._workflow_begin(run)
+                run = await state.task_runner.update_plan(new_id, steps)
+            except BaseException:
+                cleanup_task = asyncio.create_task(state.task_runner.delete_run(new_id))
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    await asyncio.shield(cleanup_task)
+                finally:
+                    try:
+                        await _remove_owned_path(task_dir, directory=True)
+                    except OSError:
+                        logger.warning("Failed to remove rejected chat plan directory %s", task_dir)
+                raise
+    except WorkflowInitializing as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=503)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    return web.json_response(
+        {
+            "ok": True,
+            "task_id": run.task_id,
+            "steps": [
+                {
+                    "index": s.index,
+                    "title": redact_credentials(redact_exfiltration_urls(s.title or "")[0])[0],
+                    "description": redact_credentials(
+                        redact_exfiltration_urls(s.description or "")[0]
+                    )[0],
+                    "depends_on": s.depends_on,
+                    "requires_approval": s.requires_approval,
+                    "force_approval": s.force_approval,
+                }
+                for s in run.tasks
+            ],
+            "groups": [
+                [s.index for s in group]
+                for group in state.task_runner._group_parallel_tasks(run.tasks, set())
+            ],
+        }
+    )
+
+
+#: What the model is told when the task-refine turn refuses a tool call. The
+#: refine SURFACE runs no tools -- it drafts the task spec from the request and
+#: answers the user's questions with text -- so nothing about the call was
+#: judged, and the reason says what this surface permits (nothing), which is
+#: what the surface-policy notice tells the model to read.
+_REFINE_DENY_REASON = (
+    "the task refine turn runs no tools: it only drafts the task spec from the "
+    "request and answers with text, so every tool call is refused here"
+)
+
+_REFINE_PROMPT = (
+    "You are a task spec writer. Rewrite the user's request into a clear, structured task specification.\n\n"
+    "Output ONLY the spec in this format — no preamble, no commentary:\n\n"
+    "# Task: <title>\n\n"
+    "## Goal\n<1-2 sentence summary of what needs to be done>\n\n"
+    "## Requirements\n- <concrete bullet points — be specific about what, not how>\n\n"
+    "## Acceptance Criteria\n- <how to verify it's done>\n\n"
+    "Rules:\n"
+    "- Be specific and actionable\n"
+    "- Preserve all details from the user's request (URLs, file paths, names)\n"
+    "- No filler, no tool calls, no questions\n\n"
+    "User request:\n{input}"
+)
+
+
+async def _run_refine(
+    state: DashboardState,
+    user_input: str,
+    execution: ExecutionContext | None = None,
+    start_priority: StartPriority = StartPriority.BACKGROUND,
+) -> None:
+    """Background task: multi-turn LLM refine with tool access and Q&A."""
+    import time as _time  # noqa: F811
+
+    from kiro_crew.providers.base import (  # noqa: F811
+        EVENT_COMPLETE,
+        EVENT_PERMISSION_REQUEST,
+        EVENT_TEXT_CHUNK,
+    )
+
+    session_key = f"taskrunner:refine:{int(_time.time() * 1000)}"
+    _last_push = 0.0
+    state._refine_session_key = session_key
+    state._refine_answer_future = None  # type: ignore[attr-defined]
+
+    def _push(extra: dict | None = None) -> None:
+        safe_text, _ = redact_exfiltration_urls(state._refine_text)
+        safe_text, _ = redact_credentials(safe_text)
+        d = {"status": "running", "text": safe_text, "error": ""}
+        if extra:
+            d.update(extra)
+        state.broadcast_ws("refine", d)
+
+    try:
+        if execution is not None:
+            await asyncio.to_thread(bind_session_execution, session_key, execution)
+        prompt = _REFINE_PROMPT.format(input=user_input)
+        state._refine_text = ""
+        _push()
+        client, _is_new, _resumed = await state.sessions.get_or_create(
+            session_key, start_priority=start_priority
+        )
+        refusal = RefusalHopText()
+        async for event in client.stream(prompt):
+            state._refine_text = refusal.fold(event, state._refine_text)
+            if event.kind == EVENT_TEXT_CHUNK:
+                state._refine_text += event.text
+                now = _time.monotonic()
+                if now - _last_push > 0.25:
+                    _last_push = now
+                    _push()
+            elif event.kind == EVENT_PERMISSION_REQUEST:
+                # Audit FIRST (backend-security-controls: every denied tool
+                # attempt is a Security Event Log row, and the steer and the
+                # reject both await the ACP pipe, so a row sequenced after them
+                # can be cancelled away), then tell the model in-band that the
+                # HOST refused this (a rejected permission reaches it as
+                # kiro-cli's "User denied tool execution"), then answer the
+                # wire. The SURFACE refuses every call, so the notice says what
+                # the refine turn permits, not a sanctioned alternative.
+                _sel().log_tool_invocation(
+                    session_key=session_key,
+                    tool_name=getattr(event, "title", "") or "unknown",
+                    outcome="denied",
+                    source="taskrunner_refine",
+                    request_id=str(event.request_id),
+                )
+                await _steer_host_deny(
+                    client, event, _REFINE_DENY_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                )
+                await client.reject_tool(event.request_id)
+            elif event.kind == EVENT_COMPLETE:
+                # A refine the backend never finished is not a finished spec: the
+                # error branch below sets status "error", and the partial text is
+                # still broadcast with it, so it reads as cut off.
+                unfinished = unfinished_turn_error(event, state._refine_text)
+                if unfinished is not None:
+                    raise unfinished
+                break
+
+        _push()
+        state._refine_status = "done"
+    except asyncio.CancelledError:
+        state._refine_status = "cancelled"
+    except Exception as exc:
+        logger.exception("Task refine error")
+        state._refine_error = str(exc)
+        state._refine_status = "error"
+    finally:
+        # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are
+        # protocol: drop them before any await below.
+        state._refine_text = strip_quoted_markers(strip_steering_markers(state._refine_text))
+        state._refine_answer_future = None  # type: ignore[attr-defined]
+        state._refine_session_key = ""  # type: ignore[attr-defined]
+        try:
+            state.sessions.release(session_key)
+        except Exception:
+            logger.exception("Refine session release failed: %s", session_key)
+        try:
+            await state.sessions.reset(session_key)
+        except Exception:
+            logger.exception("Refine session reset failed: %s", session_key)
+        state._refine_task = None
+        final_text, _ = redact_exfiltration_urls(state._refine_text)
+        final_text, _ = redact_credentials(final_text)
+        state.broadcast_ws(
+            "refine",
+            {
+                "status": state._refine_status,
+                "text": final_text,
+                "error": state._refine_error,
+            },
+        )
+        state.push_refresh("taskrunner")
+
+
+async def api_taskrunner_refine(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/refine — start background spec generation from user input."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    origin, _ = await _taskrunner_request_origin(request)
+    execution = (
+        await capture_admission_execution(
+            state.task_runner._ctx, origin, capture_fn=state.task_runner._capture_execution
+        )
+        if state.task_runner
+        else None
+    )
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    from kiro_crew.dashboard.handlers._shared import string_field_error
+
+    user_input = body.get("input", "")
+    if (not_string := string_field_error("input", user_input)) is not None:
+        return not_string
+    user_input = user_input.strip()
+    if not user_input:
+        return web.json_response({"error": "input is required"}, status=400)
+    if (disabled := await _task_runner_disabled()) is not None:
+        return disabled
+
+    # Cancel any existing refine
+    if state._refine_task and not state._refine_task.done():
+        state._refine_task.cancel()
+
+    state._refine_text = ""
+    state._refine_error = ""
+    state._refine_status = "running"
+    state._refine_input = user_input
+    # The owner pressed Refine and watches it stream; an app token does not.
+    task = asyncio.create_task(
+        _run_refine(state, user_input, execution, owner_start_priority(request))
+    )
+    state._refine_task = task
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+    return web.json_response({"ok": True})
+
+
+async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
+    """GET /api/taskrunner/refine — poll refine progress."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    return web.json_response(
+        {
+            "status": state._refine_status,
+            "text": state._refine_text,
+            "error": state._refine_error,
+            "input": state._refine_input,
+            "waiting": bool(getattr(state, "_refine_answer_future", None)),
+        }
+    )
+
+
+async def api_taskrunner_refine_cancel(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/refine/cancel — cancel running refine."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_cancel")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    if state._refine_task and not state._refine_task.done():
+        state._refine_task.cancel()
+    return web.json_response({"ok": True})
+
+
+async def api_taskrunner_refine_answer(request: web.Request) -> web.Response:
+    """POST /api/taskrunner/refine/answer — answer a clarifying question."""
+    owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_answer")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    body, body_err = await read_bounded_json(request, max_bytes=None)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    from kiro_crew.dashboard.handlers._shared import string_field_error
+
+    answer = body.get("answer", "")
+    if (not_string := string_field_error("answer", answer)) is not None:
+        return not_string
+    answer = answer.strip()
+    if not answer:
+        return web.json_response({"error": "answer required"}, status=400)
+    future = getattr(state, "_refine_answer_future", None)
+    if not future or future.done():
+        return web.json_response({"error": "no pending question"}, status=409)
+    try:
+        future.set_result(answer)
+    except asyncio.InvalidStateError:
+        return web.json_response({"error": "question already resolved"}, status=409)
+    return web.json_response({"ok": True})

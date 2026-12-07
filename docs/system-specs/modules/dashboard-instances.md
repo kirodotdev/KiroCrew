@@ -1,0 +1,555 @@
+# Bot dashboard instances
+
+A template is shared. An **instance** is one Bot's copy of one template, and the
+copy is the whole design. A built-in template shipping a new version does not change
+what a Bot's Dashboard tab shows, and a Bot editing its page is editing its
+own copy rather than everybody's template.
+
+The instance store is two modules and one route, each with one job:
+
+| Piece | Where | What it owns |
+|---|---|---|
+| registry | `dashboard_templates/catalog.py` | the built-in templates and the operator's own, one loader |
+| instance | `dashboard_templates/instance.py`, with `instance_adopt.py` for the adopt-only-while-empty form, `instance_read.py` for the link-refusing opens of a reader without the lock, and `instance_remove.py` for the import card's Undo of an adopted page | the copy, its versions, rollback, state, history |
+| route | `dashboard/handlers/member_dashboard.py` | what the frame reads |
+
+The agent-facing surface is separate and MCP-only: `dashboard/handlers/agent_panel_dashboard.py`, behind the `dashboard/handlers/agent_panel.py` facade, serves the `/api/agent-panel/dashboard/{fields,types,write,save,templates,preview,apply,rollback}` routes (`record` and `snapshot` have their own modules, `agent_panel_record.py` and `agent_panel_snapshot.py`), `dashboard_agentic.py` checks and records agentic field writes and the mistake book, and `dashboard_feed.py` is the O(fields) subscription channel a filled page reads fold values through.
+
+An array or object field is emptied with `dashboard_write` `clear: true` and no
+`value`. The MCP server (`mcp_panel.py`) reads the field's declared type from the
+`/api/agent-panel/dashboard/fields` route, then posts `value: {}` for an object field
+and `value: []` for any other field, so the write route and its body schema
+(`DASHBOARD_WRITE_SCHEMA`) see an ordinary write and type-check it the same way; the
+tool's own argument schema is `DASHBOARD_WRITE_TOOL_SCHEMA`. The MCP server does not
+refuse a clear for the field's type or source: a string, number or boolean field, a
+fold-sourced field and an unknown field all reach the write route, which refuses them
+(`wrong_type`, `field_not_agentic`, `unknown_field`) and records each refusal in the
+mistake book. When the field list cannot be read, the server posts `value: []`, so
+emptying an array field does not depend on the fields route. The flag exists because
+an MCP client can drop an empty list, an empty object or a top-level null from a tool
+call's arguments before the server reads them, so `value: []` or `value: {}` arrives
+as no value at all and is refused as missing; a boolean arrives intact.
+
+The sharing and snapshot modules are designed in the RFC and built behind the surface
+that calls each -- a chooser, an export button -- because a module with no caller is
+one nobody can review against a use. Neither is in the tree yet, so this table names
+no file for them: a path to a file that does not exist reads as a broken document
+rather than as work still to come.
+
+The template FORMAT is `dashboard_templates/manifest.py` and nothing here restates it:
+every path above -- a built-in, an edited copy, a restored version, and the imported
+file a later phase adds -- goes through `load_template` or the `parse_manifest` +
+`check_parity` pair it is built from. One loader means one place a malformed template is
+refused, and it is why an agent-written page cannot become a dashboard that renders an
+unowned empty cell.
+
+## Three versions never mix
+
+Each is spelled out and none is called "the" version, because conflating any two
+produces a page a reader cannot place:
+
+**Template version** is the version of the template that was copied. Frozen at adopt.
+An edit never moves it: editing a copy does not make the Bot the template's author,
+and advancing it would make the instance claim a parity with a template it no longer
+matches.
+
+**Instance version** is the copy's own counter, `+1` per accepted change. It never goes
+backwards -- see the rollback rule below.
+
+**Data seq** is the crew-log position the rendered VALUES were read at. It belongs to the
+data channel; `instance.py` neither reads nor stores it, and a snapshot is the only place
+all three appear together.
+
+## A rollback moves forward
+
+Rolling an instance at version 2 back to version 1 writes version 1's payload as version
+**3**. Rewinding the counter would make the instance version ambiguous -- two different
+pages would both have been "version 2" -- and a client caching by version would keep
+serving the page it was told was replaced. The restored payload is re-checked before it
+is committed: it passed when it was written, and a format since tightened must refuse it
+rather than install a page that no longer loads.
+
+Payloads are kept per version under the member's own space, which is what makes a
+rollback a read rather than a reconstruction. `MAX_RETAINED_VERSIONS` bounds them, and a
+rollback to one that has aged out says which versions are still kept instead of silently
+restoring the oldest it has.
+
+## Four states, derived
+
+`empty | live | stale | error`, and the state is DERIVED at read time rather than
+stored. A stored flag would be a claim about the registry made when the instance was
+last written, and the registry moves on its own: a template shipping a new version makes
+every copy of it stale without touching one instance file, so the flag would say `live`
+forever.
+
+The corollary binds whoever edits a shipped page: a change a copy should pick up -- a
+bug fix in the page, a new bound field -- raises the manifest `version`. A copy turns
+`stale` only when the registry's version is higher than the one it froze at adopt, so
+an unbumped fix reaches new adoptions alone, and every page adopted before it keeps the
+old behaviour while the frame says `live`.
+
+`empty` and `error` are deliberately separate, and that distinction is the reason the
+read does not 404. A Bot that never adopted a template answers 200 with `empty`,
+because having no dashboard yet is the ordinary first state of every Bot and the
+frame's empty state IS that answer. `error` is a record that was damaged or hand-edited
+after it landed. The two need opposite answers from a human -- one is a fresh Bot,
+the other is a dashboard that stopped working -- so a 404, or one word for both, would
+hide the second behind the first.
+
+An `empty` Bot is SHOWN a page only when one is named for it, from
+`default_instance(slug)`: the shipped page whose id is the Bot's slug. Any other
+`empty` Bot has no page in force: a generic page nobody chose would read as the
+Bot's own. An `empty` root session is shown `DEFAULT_TEMPLATE_ID`. Only shipped pages
+match by name; an operator's page never does. The read route and the `[DASHBOARD]` turn
+block both resolve through it, and nothing is written. No shipped page may be named
+`default`.
+A ROOT session running the conductor template of conductor mode (`crew_mode.runs_crew_mode`) gets a
+`[DASHBOARD]` block on every dashboard turn naming its page (and, on a board page, the
+board lines), keyed by its own store key (`session_turn_block`), but no field-write
+line, out-of-date line or upkeep pointer, because a root session has no
+`kirocrew-panel` to call `dashboard_fields` or `dashboard_write` with. It gets the block
+only once a page is ADOPTED: the default page it is shown
+while `empty` asks nothing of it, so it gets no block. A root session on any other agent
+(not in conductor mode) or on a Bot (`agent_kind == "member"`), a dispatched or adopted
+session, and a Bot DM get no session block; the page itself is left as it is.
+Switching a root session to the conductor template of conductor mode (conductor mode on) adopts `goal-board` through the ordinary
+`adopt` (`adopt_crew_mode_board_on_switch`, called by `switch_slot_agent`), only while the
+page is `empty`, so a page already chosen is kept and switching away changes nothing.
+It applies to a Persistent chat only (an unset memory mode counts as one): an Incognito
+or Temporary chat may not open sessions, so switching it to the conductor adopts nothing.
+With no page in force, the Bot's Dashboard tab on `/members` shows the suggestions
+page (`CrewDashboardEmpty`), and the turn block says so and lists no fields and no upkeep
+pointer. A shipped page named for the Bot is drawn. The decision is made
+ONCE, by `dashboard_agentic.shows_suggestions` (template instance served, record `empty`,
+no page named for the slug, no package on screen): the read route sends it as
+`suggestions: true` and the website draws what that says, and `turn_block` asks the same
+function, with the same package lookup (`dashboard_agentic.bound_package`) as the
+route. There is no field to write either: `dashboard_fields` says the
+Bot has no dashboard yet, `dashboard_write` is refused `no_instance`, and the
+profile's upkeep view shows nothing. A value written before a Bot lost its default
+stays in the crew log; nothing here deletes or migrates it.
+
+`stale` covers two cases with different sentences: the template moved ahead of the copy,
+and the template left the registry. Nothing is missing from the copy in either case --
+it still renders.
+
+Each state carries a `state_reason`: one sentence a surface can show a person. The four
+words are what a client BRANCHES on; a client cannot branch on prose and a person cannot
+act on `stale`.
+
+## The history is a fold, the record is a file
+
+`instance.json` is the current value. Every accepted change ALSO appends one
+`dashboard/instance_changed` entry to the Bot's own DM session crew log, and the
+history is a fold over those entries, resumed from a savepoint beside the record.
+
+The entry carries what CHANGED and never the page. That is what makes it bounded by
+construction -- it can never be refused for size however large the page is -- and it is
+why the page is kept per version on disk instead: a log entry holding every page would
+make the one durable record of a change the thing most likely to be rejected.
+
+The record being the file and not the log is what makes a change with the emitter off
+still succeed, the same posture `panel/published` takes. The savepoint is stepped
+whether or not the append lands, because the committed version must not be a version
+its own history does not mention.
+
+`action` is a CLOSED enum, and the vocabulary lives beside the entry type in
+`crew_log/entry_types_surfaces.py` with the store importing it. One tuple, two readers: a fourth
+action added in the store alone would be a change the store reports as taken and the log
+drops.
+
+## Share: one file, validated inbound
+
+A template is a DIRECTORY of two files, which is right on disk and wrong to send: two
+files that must stay together is a pair that arrives separated. The share format is one
+JSON document carrying both halves, self-identified by `format` and `format_version` so
+a reader that finds another value stops rather than assembling a page nobody wrote.
+
+Validation is on the way IN, not out. An export writes what the registry already
+loaded, so it is valid by construction; an import is the untrusted direction and is
+parsed and parity-checked before anything is written, so a malformed share never becomes
+a directory the registry then has to report as broken.
+
+An import does not overwrite. A colliding id is refused and names the collision, and
+`as_id` is how both are kept. Overwriting silently would replace the template a
+Bot's dashboard was copied from -- and because the instance holds its own copy, the
+dashboard would keep rendering while the registry no longer held what it was made from,
+which is the one failure nothing downstream could detect.
+
+An imported template declares `shared`, so a reader asking where it came from gets an
+answer other than "somebody here wrote it". None of this is in the tree, and it cannot
+land on its own: the registry scans only the built-in directory and the operator's own
+folder, and `RENDERABLE_SOURCES` does not hold `shared`, so share ships with the same P2
+wrapper document that lets a page nobody here reviewed render at all. Import without that wrapper would be a second route
+to the hole the preview refusal closes.
+
+## Registry rules
+
+**A broken template is reported, not raised.** `list_templates` returns the entries it
+could load AND the problems it could not. A registry that raises on the worst member of
+a set stops working the first time somebody hand-edits a file, and a directory omitted
+rather than reported makes a template somebody just got wrong indistinguishable from one
+that was never written.
+
+**The shipped scan is kept while its files are unchanged.** A Bot turn, a Dashboard read
+and each `dashboard_write` consult the registry, so `list_templates` keeps the shipped
+half on a stamp of the directory listing and, per template directory, the mtime, size and
+inode of `manifest.json`, `template.html` and `helpers/` (never ctime, which is creation
+time on Windows), taken before the scan. A moved stamp scans again, and a scan that saw a
+file stamped in the last 2 s is not kept (git's racy-stat rule, with the agents
+directory memo's window).
+The operator folder is scanned on every call.
+
+**One leading byte-order mark is not a break.** Windows editors save UTF-8 "with BOM"
+by default, so `manifest.json` is parsed through `user_json.loads_user_json` both where
+the catalog loads it and where an instance copies it on preview and adopt. Any other
+encoding, and invalid JSON after the mark, is still a problem.
+
+**The directory name is the id.** A directory holding a manifest naming a different id
+is two names for one template, and a lookup would find or miss it depending on which
+name the caller happened to hold.
+
+**`source` is checked against where the file actually is.** A template in the built-in
+directory may declare only `builtin`, and one in the operator folder only `user`.
+Without that check the field would be worth nothing to a surface reading it to mean
+"this shipped in the product".
+
+**Two roots are scanned, and no agent can write either.** A page that renders runs its
+own script against the Bot's values inside a frame that can navigate itself, so a
+registry that scanned an agent-writable directory would let the agent choose what a
+Bot's dashboard executes. The two roots:
+
+| Root | Origin | Why a person put the page there |
+|---|---|---|
+| `dashboard_templates/builtin/<id>/` | `builtin` | it is in this repo and went through review |
+| `<data home>/panel-templates/<id>/` | `user` | the operator placed it; every agent write path is refused on this folder |
+
+The operator folder is the one the panel's own template overrides use (`<id>.html`
+files). A dashboard page there is a DIRECTORY, so the two never collide: panel
+discovery reads only `.html` files and the catalog reads only directories. Its fences
+are the panel's, and each is pinned for a page one level down by
+`test_dashboard_operator_pages.py`: the sandbox seals the folder read-only and
+pre-creates it, the folder name refuses an alias, the file-tool gate refuses a write
+under it, and it is classified child-readable.
+
+Three more rules hold for the operator root only:
+
+* **A built-in id wins.** An operator page with a shipped id is reported in `problems`
+  and never served in its place.
+* **A linked folder is refused** (`agent_panel.override_templates_dir`), reported under
+  `panel-templates`, and the built-in pages are still served.
+* **A linked entry is refused.** The page directory, `manifest.json` and
+  `template.html` must each be a real file or directory under that name.
+
+`RENDERABLE_SOURCES` is `{builtin, user}`. A page an agent writes, or one imported as
+`shared`, renders from neither root; see the RFC.
+
+## Snapshots: all five parts or nothing
+
+A live dashboard answers "what is true now", which is the wrong tool for "what was true
+when this went wrong". A snapshot is the second question, and it is the field values plus
+everything needed to know what they meant: template id, template version, instance
+version, values, seq. This store is the RFC design and is not in the tree; the agent
+panel's `snapshot` route (`agent_panel_snapshot.py`) is a different thing, a PNG of the
+page in force kept under the data home.
+
+Each is required. A bag of numbers with no template is a page nobody can redraw; a page
+with no seq cannot be placed against the log it came from; values with no instance
+version cannot be told from values the Bot's next edit would have laid out
+differently. A snapshot that cannot name one is refused rather than stored with a gap a
+later reader fills in by guessing.
+
+The versions come from the INSTANCE, never from the caller: a snapshot's whole value is
+that the values and the thing that laid them out were read together, and a
+caller-supplied version could name a page these values never appeared on.
+
+Frozen means frozen. There is no function that changes a snapshot, and writing one twice
+under the same id is refused. A snapshot the present can rewrite is worthless as
+evidence. Ids are MINTED, never supplied -- the id is also the filename, so a
+caller-chosen id is a path a caller chose, and a stamp-ordered id makes a directory
+listing a chronology without opening every file.
+
+## The HTTP boundary
+
+`GET /api/members/{slug}/dashboard` is the one route the frame reads, and its body is
+`{instance_version, template: {id, version}, html, manifest, state}` plus
+`state_reason`.
+
+`?member=` is REQUIRED on every route, exactly as the briefing and rules reads require
+it. Slugification is lossy, so two crew names can reach one slug; an instance is one
+directory per slug, so for a colliding slug the instance belongs to neither Bot, and
+serving it to both -- with an editor -- would let them overwrite each other's dashboard.
+The exact name must derive this slug, exist in config, and be the only name that does.
+
+Every WRITE is owner-gated, and so is the READ for everyone but one caller -- the same
+boundary `work_ledger_board` draws: the body carries this Bot's work-ledger and crew-log
+data (task titles, summaries, PR links), so arriving as rendered html does not make it a
+wider audience's. Any other non-owner is refused rather than served an empty read, which
+would show its numbers as stale when the truth is that they were withheld. A write
+mutates a stored page the gateway later renders. App tokens are denied outright -- an app
+token scoped to `/api/members` reaches these by prefix.
+
+The one caller is a team Crew teammate the Kiro relay verified, on a Bot in their roster
+(`member_dashboard._teammate_reader`, which calls `members_access._teammate_admitted` and
+audits `members.dashboard` under `resources="relay_teammate"`). They already run that
+Bot's turns and can ask it for any value its page shows, so they read the APPLIED page
+only: a staged page (`?preview=1`) and its Keep and Discard stay owner-only. Their read is
+one-shot. It never arms, replaces or evicts the live page the owner's tabs are pushed
+from, so the owner keeps its own language and version counter; the teammate's page is
+armed and disarmed in one worker call. A teammate's tab therefore gets no pushed frames
+and refreshes through its own timed re-read, and `/refetch`, which recovers a gap in
+those pushes, stays owner-only.
+
+All five rules live in one `_resolve` chokepoint, so a route added later cannot forget
+one of them, and a test reads the handlers' own syntax trees to assert every one calls it
+and every write calls the owner gate.
+
+The page is scrubbed before it is served, in both halves of the body (the raw `html` and the
+composed `rendered_html`), by `_template_text_safe`: `redact_via_context` over the whole page,
+markup, attributes, prose and the text of every `<script>` and `<style>` element alike. The rule
+table masks only values that are credentials by themselves, so a page's code arrives as its author
+wrote it (a long alphabet to index into, a base64 data URI) while a PEM block, a signed JWT or a
+vendor token written into that code is masked.
+
+## The staged preview is beside the record, never in it
+
+A preview is a page somebody is being SHOWN before anything is recorded, and the store
+keeps it in `preview.json` next to `instance.json` rather than as a version.
+
+It cannot be a version. A version is what a rollback can reach, so staging one would put
+a page the person then declined into their own history as a change they made; and
+`instance_version` would move, invalidating every client that caches by it, for a page
+that was only looked at.
+
+`stage_preview` takes a `template_id` the catalog serves, and nothing else can be
+staged. It still ACCEPTS `html` and `manifest` parameters, and refuses any call that
+carries either with `AUTHORED_PAGE_REFUSAL` -- one sentence, defined once, saying that a
+page written here cannot render yet and that custom templates come later. Keeping the
+parameters is what makes the refusal total: a caller added later cannot stage an
+authored page by forgetting a check of its own, because the check is in the store rather
+than in each route into it.
+
+The staged pair is validated by the same `parse_manifest` and `check_parity` every
+committed version runs. A template directory hand-edited into a page whose bindings no
+longer match its manifest is therefore refused before anybody is asked to look at it,
+rather than at apply, after a person has already said yes.
+
+Staging REPLACES any previous preview. One page is offered at a time because one
+question is asked at a time: "keep this one" has to name something, and a store holding
+three staged pages makes that answer ambiguous.
+
+A preview older than `MAX_PREVIEW_AGE_MS` reads as nothing staged. Staging and applying
+are two agent cycles with a person in between, so the window is minutes; past it a "yes"
+would install the page they saw rather than the page they agreed to, because the fold
+values behind it have moved.
+
+## Apply: one step, because the person said one thing
+
+`apply_preview` commits the staged page as a new instance version and returns that
+instance. It writes to no catalog: the only page that can be staged is one the catalog
+already serves, so there is nothing to save.
+
+The page is re-checked against the manifest that will actually be stored. The staged
+pair passed at staging, but staging and applying are two cycles with a person between
+them, and the parity rule is about the pair being committed.
+
+**One size ceiling, and it is the frame's.** `MAX_INSTANCE_HTML_BYTES` reads
+`dashboard_frame.MAX_PAGE_BYTES` (3 MiB) rather than stating a number of its own. The
+`MAX_RETAINED_VERSIONS` (20) versions one Bot keeps therefore hold at most 60 MiB
+of pages. A page passes
+two size checks -- this store's before it becomes a version, and the frame's before the
+document that renders it is assembled -- and two independent numbers would let the
+store refuse a page the frame would happily draw: `project-report` is over 170,000
+bytes and is `DEFAULT_TEMPLATE_ID`, so under a smaller store ceiling no Bot could
+adopt it, and a root session that adopted anything else could never come back to the
+page it starts on. The frame is where the cost is actually paid, which
+makes it the honest place for the number; `test_dashboard_templates_builtin.py` asserts
+the identity and takes every shipped template through preview and apply.
+
+The recorded action is `adopted`, which keeps the history's vocabulary closed -- the
+entry type declares `action` with `enum_closed=True`, so no fourth value ships to
+describe a change the existing three already name.
+
+The preview is discarded once the version lands, so "keep this one" cannot be answered
+twice and quietly write two versions of one page.
+
+**The person can answer from the tab too.** A Bot's staged page is drawn under
+**Keep** and **Discard** buttons in the host chrome (the Dashboard tab on `/members`
+and the chat side panel's preview tab), outside the sandboxed frame, so a page can
+never press them. Keep posts `POST /api/members/{slug}/dashboard/preview/apply` with
+the `staged_ms` the preview read returned; the route calls `apply_preview(...,
+expected_staged_ms=...)`, which refuses `PreviewChanged` (409 `preview_changed`)
+inside the instance lock when a different page was staged after the one shown. That
+is the button's version of `dashboard_apply`'s guarantee: what lands is what was
+drawn. Nothing staged answers 404 `no_preview`. Discard posts `.../preview/discard` with the same `staged_ms`;
+`discard_shown_preview` drops only that page, refuses `preview_changed` for one staged
+since, and answers ok when nothing is staged any more. The route reads back and
+answers 500 `dashboard_failed` if a page is still there. The `staged_ms` the host sends
+is the one of the document the frame has MOUNTED, never a newer read still being
+minted, so both buttons stay disabled until the frame shows the page they would act
+on. Both are person-only: an internal-secret caller is
+refused `human_only` first, then the owner gate, then the CSRF middleware every
+cookie POST passes. On a successful Keep the host leaves preview mode at once
+(dropping `?dashboard=preview`) and refetches the live page, with one line saying
+the page was kept and that the Bot can roll it back. When the staged page goes
+any other way (the agent's `dashboard_apply`, a discard, expiry), the preview view
+hands over to the live page the same way, with a line that says so. Template
+previews only: a session's page has no person route.
+
+## There is no structure lock
+
+A Bot's page changes only through its own `dashboard_apply`, `dashboard_rollback` and
+the person's Keep, and every version stays on disk, so `dashboard_rollback` is how a
+change is undone. There is no lock switch, lock route or LOCKED turn-block line.
+
+A leftover `crew-panels/<slug>.dashboard-lock` file is neither read nor rewritten, and
+no migration runs: `read` serves `instance.json`, every commit goes through, and the
+page in force is the record. A record written before the `package` key existed follows
+the older package rule (`keeps_older_package_rule`) whether or not a lock file is
+beside it. Deleting a Bot leaves such a file where it is.
+
+## Every commit syncs the upkeep helpers
+
+A fold field fills itself from the crew log; an agentic field is the Bot's to
+write. `dashboard_upkeep` supplies two things for the agentic fields, from the field's
+`upkeep` key (`means`, `when`, `how`, optional `helper`): the TEXT, which
+`dashboard_fields` puts on each agentic row of its reply when it is called
+(`dashboard_upkeep.upkeep_rows`), so it cannot go stale and a Bot with no file
+tools reads it; and the HELPER SCRIPTS, copies of the shipped
+`builtin/<id>/helpers/<file>` under `<skills dir>/.dashboard-upkeep/<slug>/scripts/`,
+which fetch data the crew log does not hold (PR checks via `gh`) and print a ready
+`dashboard_write` payload. The reply names each helper's absolute path. The dot
+directory keeps the scripts out of the skills index, and it holds nothing else.
+
+`_commit` calls `dashboard_upkeep.sync` with the record it just wrote, so adopt, apply,
+rollback and edit each copy the helpers the new page names and drop one it does not.
+`turn_block` calls it too -- a Bot on the page named for it never commits, and a gateway
+upgrade can change a shipped helper -- and, only when the page has fields to write and
+the session has the page tools (a Bot with `agent.crew_panel` on, or the reply to its
+own `dashboard_apply`), adds the one pointer line saying `dashboard_fields` carries the
+upkeep text, which rides the member section through every compaction. `sync` writes only what differs, so it also
+puts back a hand edit. A root session's own dashboard (`is_session_key`) has no
+Bot shell and gets no scripts and no helper path.
+
+The text and the helpers are read from the SHIPPED catalog entry. The Bot's copy
+of the manifest is on the agent-writable side and `edit` may change it, so its `upkeep`
+is never read; only a `builtin` template may name a helper. The profile's Notes tab
+shows the same text (`GET /api/members/{slug}/briefing` `upkeep`). Decision:
+`rfc-crewmate-dashboard-upkeep-skill.md`.
+
+
+## A field that does not resolve is the Bot's to fix; the person sees only that it is not current
+
+The Dashboard frame (`dashboard_frame.compose`) draws NO band about field values, in any
+state: no "Some numbers are older" line, no `data-dashboard-stale` attribute. A cell
+whose value did not resolve keeps the last value the page drew, is dimmed through
+`data-dashboard-missing`, and carries `data-dashboard-missing-label`: a "not current"
+marker in the reader's language (`dashboard_frame._MISSING_LABELS`) that the host CSS
+draws after the value. A cell that never resolved keeps the template's placeholder and
+carries the same marker, which is why it says "not current" and not "older value".
+`missing` wins over presence on every fill, because a patch carries the fields it did
+not move forward from the read before it: a cell named in the patch's `missing` is
+marked even though its old value is still in `window.kirocrew.fields`. A
+`window.kirocrew.subscribe` callback is called `cb(value, name, meta)` with
+`meta = {missing}`: when a field it was given goes missing it is called again with the
+value it already had and `missing: true`, and once more with `missing: false` when the
+field resolves (a patch that only drops it from `missing` counts). A field it was never
+given does not call back. The person cannot fix a binding, so the marker says only
+that the value is not current, never why; the reason goes to the mate.
+The read carries no `stale` key, and no shipped template draws a freshness or
+staleness message of its own: no badge from a read flag, no quiet band from a fold
+stamp, no live/"no new entry" indicator (`test_no_shipped_page_reads_stale` and
+`test_no_shipped_page_draws_its_own_staleness_band` pin it). One exception, behind the
+opt-in feature preview `dashboard_stale_fields` and drawn by the HOST, never by a page:
+an agentic field the Bot has not rewritten within its `stale_after_s` (24 hours by
+default, `0` for never) carries an "updated <age> · the Bot is asked to update it" label
+on its bound element, from the read's `stale_after` map, while the Bot's `[DASHBOARD]`
+turn names the same field. It covers only values the Bot itself asserts, which no fold
+keeps current; fold fields keep the rule above. That turn block, and the Daily Goal
+Reminder and Heartbeat wakes, reach only a Bot that has a turn; a Bot with neither
+check-in on would keep an out-of-date field until someone talks to it. A second opt-in
+preview, `dashboard_stale_wake` (it needs `dashboard_stale_fields`), closes that: one
+gateway-owned cron job (installer key `dashboard-stale-wake`, every 10 minutes, present
+only while the preview is on) looks at every Bot and starts one hidden turn in its own
+thread naming the stale fields and asking it to write them with `dashboard_write`
+(`dashboard/stale_wake.py`). One wake per field per stale period: a book under the data
+home keeps the write stamp each field was woken for, so only a new write re-arms it;
+fields stale at the same tick share one wake; and no Bot is woken twice within 30
+minutes. A book that is there but cannot be read skips the tick rather than read as
+empty, which would wake Bots inside those 30 minutes again and save over the other rows.
+A Bot mid-turn, with a turn already queued in its thread, held by a crew pause
+or driven by a monitor loop that will fire again (`goal_reminder._monitor_loop_drives`,
+the heartbeat's own check; a work-ledger patrol in its person-wait hold does not count,
+since a held tick fires no turn) is tried again on the next tick. Each wake is a model turn the person pays for, so it is recorded on the
+Bot's log as `dashboard/stale_wake` (actor `gateway`, reason `stale_fields`, the field
+names). A tick that wakes no one writes no row in the cron run history, so the
+ten-minute job does not fill the shared history index. A task's own "gone quiet"
+status on a row is the task's state, not the page's freshness, and stays; a read that cannot be
+serialized is sent as an empty one, and the page draws its own empty state.
+
+`DashboardFeed.read` names each FOLD field that did not resolve in `FieldRead.unresolved`,
+with one of three reasons: `fold_unseen` (the fold has produced no value), `path_missing`
+(the fold has a value with nothing at the field's path) and `older_value` (the fold has a
+value without the field, which resolved at an earlier read on this slot, so a page that
+drew it still shows the older number). A fold with no value on this read is always
+`fold_unseen`, even for a field that resolved before: the cell may only be cold (a unit
+rollover with no savepoint, an evicted cell, a prime still running), and the turn block
+must not tell the Bot to rebind a working field. `older_value` is decided from a process-wide record of
+which fields resolved per slot (`dashboard_feed.remember_resolved`), because a tab is
+refilled from a fresh feed per request. It holds at most 256 slots and 256 names per
+slot, a read forgets every name the page in force no longer declares, and it is lost on
+a restart, which turns an older value into one of the other two reasons for the same
+binding. An agentic
+field never written is absent, not unresolved: it is in `missing` only, and its upkeep
+text already asks the Bot to write it. A TREE-keyed fold has no bus scope, so the feed
+reports its fields unresolved and each reader that reads the tree
+(`LivePage._resolve_trees`, the turn block) takes them back out when they resolve.
+
+The Bot hears about it in its `[DASHBOARD]` turn block. `build_member_section` passes the
+crew name to `turn_block`, which reads the page in force the way the tab does
+(`member_dashboard.read_fields`) and adds one line (`dashboard.unresolved` in
+`crewmate_prompts.json`) naming up to three fields with their reason and counting the
+rest, then saying what to do: check the folds with `dashboard_types`, then
+`dashboard_save` a page that binds a path that exists or drops the field, and
+`dashboard_apply` it. Only `path_missing` and `older_value` are named. `fold_unseen` is
+left out: a fold with no value yet is not a broken binding, and a fresh Bot on its
+shipped page is in that state; once the fold has a value, a wrong path shows as
+`path_missing`. A `panel` field reads `fold_unseen` until the Bot has published, since
+the empty record has none of a published record's paths. The line is absent when nothing
+fixable is left, so it leaves on the first turn after the fix. No read is made with
+`agent.crew_panel` off, where the Bot cannot call the tools the line
+names. A V1 Bot (no `member_id`) carries its member section only at session start,
+resume or re-injection, so on its WARM turns `turn_message` adds the line alone through
+`dashboard_agentic.unresolved_notice`, under the same gates and the desk gate; a V2 Bot's
+essentials rebuild the whole section every turn; a read that fails adds nothing; and the apply reply, which builds the block
+without a crew name, makes no read.
+
+## The preview link opens the Dashboard tab; the tab reads `?preview=1`
+
+The link `dashboard_preview` hands back (`instance.preview_url`) is a PAGE:
+`/members?member=<exact crew name>&dashboard=preview`. The Members page opens that
+Bot, opens the side panel on its Dashboard tab, and draws the staged page in the
+same sandboxed frame as the live one, under the one preview label the chat's side
+panel also uses (`DashboardPreviewLabel`: **Preview, not applied**, and that nothing
+changes until the person answers in chat). The label drops once the staged page is
+applied or expires, and the tab says the preview has closed. Switching
+Bot drops the query, so the preview never follows a person to another mate.
+The tab shows the dynamic dashboard for a preview whether or not the Dynamic Dashboard
+Feature Preview is on: the staged page exists only in that form, and the person was
+sent to look at it.
+
+The link carries the crew NAME, not just the slug, because slugification is lossy and
+the page and the read below both refuse a slug alone (`missing_member`).
+
+To fill the frame, the tab reads
+`GET /api/members/{slug}/dashboard?member=<name>&preview=1`, which serves the staged
+page through the same renderer, the same masking pass and the same owner gate as the
+live one, with `preview: true` in the body and `instance_version` left at the current
+version. Nothing staged answers 404 `no_preview`, which the tab says in words (the page
+was kept, discarded or expired) with the same way back to the live page.
+
+One route and not two. A staged page carries the same Bot's fold values as the page
+it would replace, so a route of its own would be a second place to get that owner gate
+right; and a capability token would be a second credential for data its holder can
+already read. Serving it through a different renderer would be worse than either: the
+person would have been shown something other than what applying it gives them.

@@ -1,0 +1,701 @@
+name: Publish CLI (reusable)
+
+# Reusable workflow: publish an already-built CLI wheel to a release channel.
+# Called by nightly.yml (channel: nightly) and release.yml (channel:
+# insider | stable). See docs/build/release.md -> "CLI (Linux / EC2) Distribution".
+#
+# Key properties:
+#   - CI-direct feed: writes feed/<channel>/latest-cli.json straight from CI.
+#   - Independently verifiable manifest: KMS signs every artifact field and the
+#     installer verifies against an offline public key pinned in cli.sh.
+#   - Never gated on macOS signing/notarization (Linux has no Gatekeeper); the
+#     CLI lane uses its own non-exportable asymmetric KMS key.
+#   - Publishes the wheel exactly as built; the manifest version is parsed from
+#     the wheel filename so it always matches what pip will install.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: "Release channel: nightly | insider | stable | lts"
+        required: true
+        type: string
+      version:
+        description: "Human-readable version label (informational; the wheel's own version is authoritative)"
+        required: false
+        type: string
+        default: ""
+      wheel_artifact:
+        description: "Name of the uploaded artifact containing the wheel"
+        required: true
+        type: string
+      verify_only:
+        description: >-
+          Run the platform-wheel gate and stop: the publish job is skipped, so
+          nothing reaches the distribution bucket, the feed or the manifest
+          signing key. verify-cli-publish.yml passes true so a fix to this
+          lane can be checked from a branch without publishing. Every other
+          caller leaves it false.
+        required: false
+        type: boolean
+        default: false
+      promote:
+        description: "Publish verified prerelease bytes to stable without rebuilding"
+        required: false
+        type: boolean
+        default: false
+      promotion_base_version:
+        description: "Bare stable version whose candidate manifest must match"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      # Declared explicitly so callers pass this ONE secret instead of
+      # `secrets: inherit`. This lane assumes a role and publishes the wheel
+      # plus its signed manifest, so it is the highest-value caller in the
+      # repo to keep scoped. Mirrors publish-windows.yml.
+      #
+      # Not required: HAS_PUBLISH_ROLE treats an empty value as "no publish
+      # role" and skips the publish steps, which is how a fork stays green.
+      AWS_SIGNING_ROLE_ARN:
+        description: "Role assumed to publish the wheel and write the CLI manifest"
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  # The platform wheels' engine gate, in its own job: it installs the pure wheel
+  # (and so its dependencies from PyPI) to import the checker, so it runs with no
+  # environment, no AWS role and no id-token. publish-cli only compares the bytes
+  # it publishes against the sums this job verified.
+  verify-platform-wheels:
+    name: Verify platform wheels (${{ inputs.channel }})
+    if: ${{ !inputs.promote }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      sums: ${{ steps.gate.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the pure wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: cli-dist
+
+      - name: Download platform wheels
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-wheel-*
+          path: cli-platform
+          merge-multiple: true
+
+      # The pure wheel pins pysqlite3-binary, whose only wheels are cp310-cp312,
+      # so the runner image's own python (3.13+) cannot install it. Use the
+      # python build-wheel.yml builds with.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        id: python
+        with:
+          python-version: "3.12"
+          # cache disabled: the gate checks bytes that are about to be published,
+          # and an Actions cache is writable from any branch (zizmor cache-poisoning).
+
+      - name: Gate - every platform wheel carries the pinned engine
+        id: gate
+        env:
+          GATE_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          PURE=(cli-dist/*-py3-none-any.whl)
+          [ "${#PURE[@]}" -eq 1 ] && [ -f "${PURE[0]}" ] || { echo "::error::expected one pure wheel"; exit 1; }
+          "$GATE_PYTHON" -m venv "$RUNNER_TEMP/gate"
+          "$RUNNER_TEMP/gate/bin/pip" install --quiet "${PURE[0]}"
+          WANT="manylinux_2_28_x86_64 manylinux_2_28_aarch64 macosx_11_0_arm64 macosx_11_0_x86_64"
+          for TAG in $WANT; do
+            ls cli-platform/*-py3-none-"$TAG".whl >/dev/null 2>&1 \
+              || { echo "::error::no platform wheel for $TAG; refusing to publish without it"; exit 1; }
+          done
+          "$RUNNER_TEMP/gate/bin/python" scripts/kas_platform_wheel.py verify --pure "${PURE[0]}" cli-platform/*.whl
+          echo "sums=$(cd cli-platform && sha256sum ./*.whl | sed 's#\./##' | tr '\n' ';')" >> "$GITHUB_OUTPUT"
+
+  publish-cli:
+    name: Publish CLI wheel (${{ inputs.channel }})
+    needs: verify-platform-wheels
+    # A promotion carries no platform wheels, so the gate is skipped there. A
+    # verify_only call never publishes, whatever the gate says.
+    if: ${{ !cancelled() && !inputs.verify_only && (needs.verify-platform-wheels.result == 'success' || (inputs.promote && needs.verify-platform-wheels.result == 'skipped')) }}
+    # `kirocrew-runners` larger-runner group, reached by its runner LABEL rather
+    # than by GROUP. nightly.yml calls this lane with no repository guard, so a
+    # fork running its own nightly starts it too; there an organization runner
+    # group is unreachable and a job asking for a label no runner there carries
+    # would wait out GitHub's pending limit instead of running. See
+    # "Larger runners for the review lanes and CodeQL" in
+    # docs/ci/ci-and-reviews.md.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    # REQUIRED for tag-triggered (release) runs: the signing role's OIDC trust
+    # accepts exactly two subjects -- ref:refs/heads/main and environment:prod.
+    # Nightly runs on main's ref and passes bare, which masked this gap until the
+    # first tag-triggered CLI publish failed AssumeRoleWithWebIdentity. Declaring
+    # the environment switches ANY caller's subject to environment:prod, same as
+    # every job in sign-and-notarize.yml.
+    environment: prod
+    env:
+      HAS_PUBLISH_ROLE: ${{ secrets.AWS_SIGNING_ROLE_ARN != '' && 'true' || '' }}
+      HAS_MANIFEST_KEY: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN != '' && 'true' || '' }}
+      GH_TOKEN: ${{ github.token }}
+      CHANNEL: ${{ inputs.channel }}
+      VERSION_LABEL: ${{ inputs.version }}
+    steps:
+      - name: Refuse partial CLI signing configuration
+        if: env.HAS_PUBLISH_ROLE != env.HAS_MANIFEST_KEY
+        run: |
+          echo "::error::CLI publishing requires BOTH AWS_SIGNING_ROLE_ARN and CLI_MANIFEST_SIGNING_KEY_ARN. Refusing to publish an unsigned manifest."
+          exit 1
+
+      - name: Checkout manifest verifier contract
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download wheel artifact
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: cli-dist
+
+      - name: Verify immutable promotion bundle
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && inputs.promote }}
+        env:
+          PROMOTION_BASE_VERSION: ${{ inputs.promotion_base_version }}
+        run: |
+          python3 scripts/release_promotion.py verify \
+            --bundle-dir cli-dist \
+            --expected-source-sha "${GITHUB_SHA}" \
+            --expected-base-version "${PROMOTION_BASE_VERSION}"
+
+      - name: Locate wheel and compute checksum
+        id: wheel
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        env:
+          WHEEL_ARTIFACT: ${{ inputs.wheel_artifact }}
+        run: |
+          set -euo pipefail
+          mapfile -t WHEELS < <(find cli-dist -type f -name '*.whl' -print)
+          if [ "${#WHEELS[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one .whl in artifact '${WHEEL_ARTIFACT}'; found ${#WHEELS[@]}"
+            exit 1
+          fi
+          WHEEL="${WHEELS[0]}"
+          WHEEL_DIR=$(dirname "$WHEEL")
+          WHEEL_NAME=$(basename "$WHEEL")
+          # The lts channel carries the LTS edition's own distribution
+          # (kirocrew-lts, build-wheel.yml); every other channel carries kirocrew.
+          # The stem is pinned to the channel so neither lane can publish the
+          # other edition's wheel.
+          if [ "$CHANNEL" = lts ]; then STEM=kirocrew_lts; else STEM=kirocrew; fi
+          if [[ ! "$WHEEL_NAME" =~ ^${STEM}-([A-Za-z0-9][A-Za-z0-9._+]{0,127})-py3-none-any\.whl$ ]]; then
+            echo "::error::Wheel name does not match the canonical Kiro Crew pure-Python artifact contract for channel ${CHANNEL}: $WHEEL_NAME"
+            exit 1
+          fi
+          WHEEL_VERSION="${BASH_REMATCH[1]}"
+          ( cd "$WHEEL_DIR" && sha256sum "$WHEEL_NAME" > SHA256SUMS )
+          SHA256=$(awk '{print $1}' "$WHEEL_DIR/SHA256SUMS")
+          {
+            echo "path=$WHEEL"
+            echo "name=$WHEEL_NAME"
+            echo "sumsdir=$WHEEL_DIR"
+            echo "version=$WHEEL_VERSION"
+            echo "sha256=$SHA256"
+          } >> "$GITHUB_OUTPUT"
+          echo "Wheel: $WHEEL_NAME (version $WHEEL_VERSION, label '${VERSION_LABEL}')"
+
+      - name: Attest wheel provenance
+        id: attest_wheel
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote }}
+        # Signed SLSA provenance binding the published wheel's digest to this
+        # repo/workflow/commit (CWE-1104) — complements the self-hosted
+        # SHA256SUMS (integrity, not authenticity). Runs before the wheel is
+        # published to S3/CloudFront.
+        # The attestation is minted over the network (Sigstore Fulcio/Rekor),
+        # which fails transiently, and the action has no retry of its own. A
+        # failed first attempt pauses and runs the same attestation once more;
+        # that retry has no continue-on-error, so two failures fail the job.
+        # Pinned by test/test_workflow_attest_retry.py.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.wheel.outputs.path }}
+
+      - name: Pause before retrying wheel provenance
+        if: ${{ (env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote) && steps.attest_wheel.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest wheel provenance (retry)
+        if: ${{ (env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote) && steps.attest_wheel.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.wheel.outputs.path }}
+
+      - name: Verify promoted wheel provenance
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && inputs.promote }}
+        run: |
+          gh attestation verify "${{ steps.wheel.outputs.path }}" \
+            --repo "${{ github.repository }}" \
+            --signer-workflow "${{ github.repository }}/.github/workflows/publish-cli.yml"
+
+      - name: Configure AWS credentials
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SIGNING_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Build and sign CLI artifact manifest
+        id: manifest
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        env:
+          CDN_BASE: ${{ vars.CLI_CDN_BASE }}
+          KEY_ARN: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN }}
+          WHEEL_PATH: ${{ steps.wheel.outputs.path }}
+          WHEEL_NAME: ${{ steps.wheel.outputs.name }}
+          WHEEL_VERSION: ${{ steps.wheel.outputs.version }}
+          SHA256: ${{ steps.wheel.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          case "${CDN_BASE}" in
+            https://*) ;;
+            *) echo "::error::CLI_CDN_BASE must be HTTPS before signing."; exit 1 ;;
+          esac
+          CDN_BASE="${CDN_BASE%/}"
+          PUBLIC_KEY="packaging/signing/cli-manifest-public.pem"
+          PAYLOAD="$RUNNER_TEMP/cli-manifest-payload.json"
+          MANIFEST="$(dirname "$WHEEL_PATH")/cli-manifest.json"
+          PYREQ=$(unzip -p "$WHEEL_PATH" '*.dist-info/METADATA' 2>/dev/null \
+            | awk -F': ' 'tolower($1)=="requires-python"{print $2; exit}' | tr -d '\r')
+          PYREQ="${PYREQ:->=3.12}"
+          # The immutable manifest must be byte-identical when a failed job is
+          # retried. Wall-clock time would change the signed payload and make
+          # put_immutable reject a safe retry, so bind publication time to the
+          # source commit instead.
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
+          PUB_DATE=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)
+          # The forced-update floor, declared in packaging/MIN_VERSION (comments
+          # and blank lines ignored; at most one value line). Empty means no
+          # floor and the signed payload omits the field entirely, keeping the
+          # manifest byte-identical to the pre-floor format. More than one value
+          # line is a merge artifact and must fail the publish, not pick a line.
+          MIN_VERSION=$(grep -v '^[[:space:]]*#' packaging/MIN_VERSION | grep -v '^[[:space:]]*$' || true)
+          if [ "$(printf '%s\n' "$MIN_VERSION" | grep -c .)" -gt 1 ]; then
+            echo "::error::packaging/MIN_VERSION carries more than one value line."
+            exit 1
+          fi
+          # Trim ONLY leading/trailing whitespace. Internal whitespace must
+          # SURVIVE to the validator so a malformed declaration like '0. 6.0'
+          # fails the publish loudly instead of being silently folded into a
+          # well-formed floor nobody declared.
+          MIN_VERSION=$(printf '%s' "$MIN_VERSION" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          sign_manifest() {  # <channel> <output path>
+            python3 packaging/signing/cli-manifest.py payload \
+              --channel "$1" --version "$WHEEL_VERSION" \
+              --wheel-url "${CDN_BASE}/cli/$1/${WHEEL_VERSION}/${WHEEL_NAME}" \
+              --sha256 "$SHA256" --python-requires "$PYREQ" \
+              --pub-date "$PUB_DATE" --min-version "$MIN_VERSION" \
+              --public-key "$PUBLIC_KEY" --output "$PAYLOAD"
+            python3 packaging/signing/cli-manifest.py kms-sign \
+              --payload "$PAYLOAD" --key-arn "$KEY_ARN" \
+              --public-key "$PUBLIC_KEY" --output "$2"
+          }
+          sign_manifest "$CHANNEL" "$MANIFEST"
+          KEY_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["key_id"])' "$MANIFEST")
+          {
+            echo "path=$MANIFEST"
+            echo "key_id=$KEY_ID"
+            echo "python_requires=$PYREQ"
+          } >> "$GITHUB_OUTPUT"
+          # A manifest is signed for one channel and names a wheel under that
+          # channel's cli/ prefix, so a stable release signs a second one for
+          # "Mirror stable feed to insider".
+          if [ "$CHANNEL" = stable ]; then
+            sign_manifest insider "$RUNNER_TEMP/cli-manifest-insider.json"
+            echo "insider_path=$RUNNER_TEMP/cli-manifest-insider.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish wheel and signed channel manifest
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        env:
+          BUCKET: ${{ vars.CLI_DIST_BUCKET }}
+          CDN_BASE: ${{ vars.CLI_CDN_BASE }}
+          WHEEL_PATH: ${{ steps.wheel.outputs.path }}
+          WHEEL_NAME: ${{ steps.wheel.outputs.name }}
+          SUMS_DIR: ${{ steps.wheel.outputs.sumsdir }}
+          WHEEL_VERSION: ${{ steps.wheel.outputs.version }}
+          SHA256: ${{ steps.wheel.outputs.sha256 }}
+          MANIFEST_PATH: ${{ steps.manifest.outputs.path }}
+          MANIFEST_KEY_ID: ${{ steps.manifest.outputs.key_id }}
+        run: |
+          set -euo pipefail
+          # The origin bucket is private (OAC), so the raw S3 URL is not publicly
+          # reachable. Publish only when both the dist bucket and the CloudFront
+          # base are configured, and never emit a manifest that points at private
+          # S3. Fail closed (before any upload) otherwise.
+          if [ -z "${BUCKET}" ] || [ -z "${CDN_BASE}" ]; then
+            echo "::error::CLI_DIST_BUCKET and CLI_CDN_BASE repo variables must be set (bucket='${BUCKET}', cdn='${CDN_BASE}')."
+            exit 1
+          fi
+          CDN_BASE="${CDN_BASE%/}"
+          PREFIX="cli/${CHANNEL}/${WHEEL_VERSION}"
+          # Conditional writes (If-None-Match: *): a versioned wheel key is IMMUTABLE.
+          # CloudFront caches cli/* as immutable, so republishing a key with different
+          # bytes leaves stale wheels on some edges while the no-cache manifest is
+          # fresh -> sha256 mismatch for some clients. A republish attempt gets HTTP
+          # 412. Retry idempotency: a job retry after a later-step failure re-uploads
+          # the same bytes -- on 412 we compare content and continue when identical,
+          # failing only on a genuine different-bytes republish.
+          put_immutable() {
+            key="$1"; body="$2"
+            if aws s3api put-object --bucket "${BUCKET}" --key "$key" \
+                --body "$body" --if-none-match '*' > /dev/null 2> /tmp/put_err; then
+              return 0
+            fi
+            if ! grep -q "PreconditionFailed" /tmp/put_err; then
+              cat /tmp/put_err >&2; return 1   # real error (creds, network), not 412
+            fi
+            # Compare via the CDN (no extra IAM needed): under the If-None-Match
+            # invariant an existing key was written exactly once, so the CDN's
+            # copy -- cached or origin-fetched -- is the only content that has
+            # ever existed at this key. This also compares against exactly the
+            # bytes clients receive.
+            curl -fsSL --retry 3 -o /tmp/existing "${CDN_BASE}/${key}"
+            if [ "$(sha256sum /tmp/existing | awk '{print $1}')" = "$(sha256sum "$body" | awk '{print $1}')" ]; then
+              echo "::notice::$key already exists with identical content (idempotent retry); skipping"
+              return 0
+            fi
+            echo "::error::$key exists with DIFFERENT content -- refusing to republish an immutable versioned key"
+            return 1
+          }
+          [ -s "$MANIFEST_PATH" ] || { echo "::error::Signed CLI manifest is missing"; exit 1; }
+          put_immutable "${PREFIX}/${WHEEL_NAME}" "$WHEEL_PATH"
+          put_immutable "${PREFIX}/SHA256SUMS" "${SUMS_DIR}/SHA256SUMS"
+          put_immutable "${PREFIX}/cli-manifest.json" "$MANIFEST_PATH"
+          declare -f put_immutable > "$RUNNER_TEMP/put_immutable.sh"  # for the insider mirror
+
+          # Feed monotonicity guard: the channel feed is a mutable
+          # last-writer-wins pointer, and a hotfix cut on an OLD release
+          # line (0.4.1 while the channel serves 0.5.0) must publish its
+          # versioned assets WITHOUT dragging every client on the channel
+          # backward into a downgrade offer. Two signals: the live feed
+          # via the public CDN (the publish role is Put-only on feed/*,
+          # so no S3 read-back; the CDN copy can be up to max-age stale)
+          # and the repo's tags via ls-remote (pushed before any run
+          # starts, closing the staleness window). Any strictly-newer
+          # candidate holds the pointer; equality advances so a re-run
+          # of the current release stays idempotent.
+          FEED_KEY="feed/${CHANNEL}/latest-cli.json"
+          # Fail CLOSED on transport errors: only confirmed absence (404, or
+          # 403 -- S3-backed CloudFront answers 403 for a missing key) reads
+          # as "no feed yet". Treating an outage as absence would advance on
+          # degraded evidence -- the exact rollback this guard prevents.
+          FEED_HTTP=$(curl -sS --retry 3 --retry-delay 2 \
+            -o /tmp/current-feed.json -w '%{http_code}' "${CDN_BASE}/${FEED_KEY}") \
+            || { echo "::error::channel feed fetch failed (transport)"; exit 1; }
+          case "$FEED_HTTP" in
+            200) ;;
+            403|404) : > /tmp/current-feed.json ;;
+            *) echo "::error::channel feed fetch returned HTTP ${FEED_HTTP}"; exit 1 ;;
+          esac
+          # awk does the ^{} peel-ref filtering (awk always exits 0 on empty
+          # input, unlike grep -v); an ls-remote failure aborts via pipefail.
+          git ls-remote --tags origin 'refs/tags/v*' \
+            | awk -F/ '$NF !~ /\^\{\}$/ {print $NF}' > /tmp/repo-tags.txt
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${WHEEL_VERSION}" --channel "${CHANNEL}" \
+            --current-file /tmp/current-feed.json \
+            --tags-file /tmp/repo-tags.txt --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "advance" ]; then
+            # Signature fields are additive to the legacy channel/version/
+            # wheel_url/sha256 schema, so old clients remain parse-compatible.
+            aws s3 cp "$MANIFEST_PATH" "s3://${BUCKET}/${FEED_KEY}" \
+              --content-type application/json --cache-control no-cache
+            FEED_NOTE="\`${FEED_KEY}\`"
+          elif [ "$VERDICT" = "hold" ]; then
+            echo "::notice::${FEED_KEY} already serves a newer version; pointer NOT moved (hotfix on an old line). Versioned assets are published."
+            FEED_NOTE="not moved (channel already serves a newer version)"
+          else
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
+
+          {
+            echo "## CLI Published (${CHANNEL})"
+            echo "- Wheel: \`${WHEEL_NAME}\`"
+            echo "- Version: \`${WHEEL_VERSION}\`"
+            echo "- Signed manifest: \`${PREFIX}/cli-manifest.json\`"
+            echo "- Key: \`${MANIFEST_KEY_ID}\`"
+            echo "- Feed: ${FEED_NOTE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$VERDICT" > "$RUNNER_TEMP/feed-verdict"
+
+      # The platform wheels (build-platform-wheels.yml): the
+      # pure wheel plus the pinned KAS engine. Each gets a sha256, provenance, and
+      # its own signed manifest, cli-manifest-<tag>.json beside it and
+      # feed/<channel>/latest-cli-<tag>.json, in the schema latest-cli.json uses;
+      # latest-cli.json itself is untouched, because released clients refuse any
+      # field they do not know. The platform feed moves only when the pure feed
+      # above did. A promotion carries no platform wheels, so a stable promotion
+      # publishes the pure wheel alone and its clients take the engine through
+      # `kirocrew kas install`.
+      - name: Download platform wheels
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-wheel-*
+          path: cli-platform
+          merge-multiple: true
+
+      - name: Gate - the platform wheels are the bytes the verify job checked
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote }}
+        env:
+          VERIFIED: ${{ needs.verify-platform-wheels.outputs.sums }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$VERIFIED" | tr ';' '\n' | sed '/^$/d' | sort > "$RUNNER_TEMP/verified.sums"
+          (cd cli-platform && sha256sum ./*.whl | sed 's#\./##' | sort) > "$RUNNER_TEMP/here.sums"
+          [ -s "$RUNNER_TEMP/verified.sums" ] || { echo "::error::the verify job reported no wheels"; exit 1; }
+          diff "$RUNNER_TEMP/verified.sums" "$RUNNER_TEMP/here.sums" \
+            || { echo "::error::the platform wheels differ from the ones verify-platform-wheels checked"; exit 1; }
+
+      # Same one paused retry as the pure wheel's attestation above.
+      - name: Attest platform wheel provenance
+        id: attest_platform
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: cli-platform/*.whl
+
+      - name: Pause before retrying platform wheel provenance
+        if: ${{ (env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote) && steps.attest_platform.outcome == 'failure' }}
+        run: sleep 45
+
+      - name: Attest platform wheel provenance (retry)
+        if: ${{ (env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote) && steps.attest_platform.outcome == 'failure' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: cli-platform/*.whl
+
+      - name: Publish platform wheels and their signed manifests
+        if: ${{ env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && !inputs.promote }}
+        env:
+          BUCKET: ${{ vars.CLI_DIST_BUCKET }}
+          CDN_BASE: ${{ vars.CLI_CDN_BASE }}
+          KEY_ARN: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN }}
+          WHEEL_VERSION: ${{ steps.wheel.outputs.version }}
+          PYREQ: ${{ steps.manifest.outputs.python_requires }}
+        run: |
+          set -euo pipefail
+          CDN_BASE="${CDN_BASE%/}"
+          . "$RUNNER_TEMP/put_immutable.sh"
+          if [ "$CHANNEL" = lts ]; then STEM=kirocrew_lts; else STEM=kirocrew; fi
+          PREFIX="cli/${CHANNEL}/${WHEEL_VERSION}"
+          VERDICT="$(cat "$RUNNER_TEMP/feed-verdict")"
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
+          PUB_DATE=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)
+          MIN_VERSION=$(grep -v '^[[:space:]]*#' packaging/MIN_VERSION | grep -v '^[[:space:]]*$' || true)
+          MIN_VERSION=$(printf '%s' "$MIN_VERSION" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          PYREQ_ATTR=$(python3 -c 'import html,sys; print(html.escape(sys.argv[1]))' "$PYREQ")
+          : > "$RUNNER_TEMP/platform-links.txt"
+          ( cd cli-platform && sha256sum ./*.whl | sed 's#\./##' > SHA256SUMS )
+          for WHL in cli-platform/*.whl; do
+            NAME=$(basename "$WHL")
+            if [[ ! "$NAME" =~ ^${STEM}-${WHEEL_VERSION//./\\.}-py3-none-([a-z0-9_]+)\.whl$ ]]; then
+              echo "::error::platform wheel $NAME does not match ${STEM}-${WHEEL_VERSION}"; exit 1
+            fi
+            TAG="${BASH_REMATCH[1]}"
+            SHA=$(sha256sum "$WHL" | awk '{print $1}')
+            MANIFEST="cli-platform/cli-manifest-${TAG}.json"
+            python3 packaging/signing/cli-manifest.py payload \
+              --channel "$CHANNEL" --version "$WHEEL_VERSION" \
+              --wheel-url "${CDN_BASE}/${PREFIX}/${NAME}" \
+              --sha256 "$SHA" --python-requires "$PYREQ" \
+              --pub-date "$PUB_DATE" --min-version "$MIN_VERSION" \
+              --public-key packaging/signing/cli-manifest-public.pem \
+              --output "$RUNNER_TEMP/payload-${TAG}.json"
+            python3 packaging/signing/cli-manifest.py kms-sign \
+              --payload "$RUNNER_TEMP/payload-${TAG}.json" --key-arn "$KEY_ARN" \
+              --public-key packaging/signing/cli-manifest-public.pem --output "$MANIFEST"
+            put_immutable "${PREFIX}/${NAME}" "$WHL"
+            put_immutable "${PREFIX}/cli-manifest-${TAG}.json" "$MANIFEST"
+            if [ "$VERDICT" = advance ]; then
+              aws s3 cp "$MANIFEST" "s3://${BUCKET}/feed/${CHANNEL}/latest-cli-${TAG}.json" \
+                --content-type application/json --cache-control no-cache
+            fi
+            echo "<a href=\"${CDN_BASE}/${PREFIX}/${NAME}#sha256=${SHA}\" data-requires-python=\"${PYREQ_ATTR}\">${NAME}</a><br/>" \
+              >> "$RUNNER_TEMP/platform-links.txt"
+            echo "- Platform wheel: \`${NAME}\` (\`latest-cli-${TAG}.json\`: ${VERDICT})" >> "$GITHUB_STEP_SUMMARY"
+          done
+          put_immutable "${PREFIX}/SHA256SUMS-platform" cli-platform/SHA256SUMS
+
+      - name: Publish PEP 503 simple index
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY
+        env:
+          BUCKET: ${{ vars.CLI_DIST_BUCKET }}
+          CDN_BASE: ${{ vars.CLI_CDN_BASE }}
+          WHEEL_NAME: ${{ steps.wheel.outputs.name }}
+          WHEEL_VERSION: ${{ steps.wheel.outputs.version }}
+          SHA256: ${{ steps.wheel.outputs.sha256 }}
+          PYREQ: ${{ steps.manifest.outputs.python_requires }}
+        run: |
+          set -euo pipefail
+          # PEP 503 static "simple" index per channel, so uv can install natively
+          # with this index listed first (docs/guides/install.md, "Installing a
+          # published wheel with pip"):
+          #   uv tool install --config-file kirocrew-uv.toml kirocrew
+          # Do not hand pip this index beside PyPI (--extra-index-url): pip takes
+          # the highest version from either index, and a different project named
+          # kirocrew is on PyPI. --index-url alone would cut off PyPI and fail on
+          # dependencies.
+          # pip verifies the #sha256= fragment on each link, giving the same
+          # fail-closed integrity as the feed. Lives under feed/ because that
+          # prefix is CI-writable and CloudFront serves it no-cache.
+          CDN_BASE="${CDN_BASE%/}"
+          # PEP 503 normalized project name: the lts channel serves kirocrew-lts.
+          if [ "$CHANNEL" = lts ]; then PROJECT=kirocrew-lts; else PROJECT=kirocrew; fi
+          # Every index entry names the wheel this run published under its own
+          # channel's cli/ prefix.
+          # pip reads data-requires-python before it fetches a wheel, so an
+          # interpreter below the floor is refused with a "Requires-Python"
+          # message instead of being given an older release that allows it.
+          PYREQ_ATTR=$(python3 -c 'import html,sys; print(html.escape(sys.argv[1]))' "$PYREQ")
+          NEW_LINK="<a href=\"${CDN_BASE}/cli/${CHANNEL}/${WHEEL_VERSION}/${WHEEL_NAME}#sha256=${SHA256}\" data-requires-python=\"${PYREQ_ATTR}\">${WHEEL_NAME}</a><br/>"
+
+          publish_index() {  # <index channel>
+            SIMPLE="feed/$1/simple"
+            PROJ_URL="${CDN_BASE}/${SIMPLE}/${PROJECT}/"
+            # Merge with the existing (public) project page so prior versions
+            # stay installable; replace any stale entry for the same wheel name.
+            # Fail-closed on transient fetch errors: only a clean 200 (merge) or
+            # an absent page (403/404 -- S3 behind CloudFront returns 403 for
+            # missing keys) may proceed. Anything else (5xx, timeout, DNS) aborts
+            # the step and leaves the published index untouched, so a CDN blip
+            # can never truncate the version history.
+            STATUS=$(curl -sS --max-time 15 -o existing.html -w '%{http_code}' "$PROJ_URL") || STATUS=000
+            case "$STATUS" in
+              200) ;;
+              403|404) : > existing.html ;;
+              *) echo "::error::Fetching existing ${SIMPLE} index returned HTTP ${STATUS}; aborting without touching the published index."; exit 1 ;;
+            esac
+            # A merged link keeps its attributes. One without data-requires-python
+            # is stamped >=3.12 on purpose: this index serves only the supported
+            # 3.12+ line, whatever an older wheel's METADATA says
+            # (docs/decisions/2026-11-09-pip-older-than-3-12-is-refused-not-given-a-pre-0-6-release.md).
+            { grep -oE '<a href="[^"]+"( [a-z-]+="[^"]*")*>[^<]+</a><br/>' existing.html || true; } \
+              | { grep -v ">${WHEEL_NAME}<" || true; } \
+              | sed '/ data-requires-python="/!s/">/" data-requires-python="\&gt;=3.12">/' > links.txt
+            echo "$NEW_LINK" >> links.txt
+            # This run's platform wheels, for this channel only: they are signed
+            # for it and live under its cli/ prefix (none on a promotion).
+            if [ "$1" = "$CHANNEL" ] && [ -s "${RUNNER_TEMP:-/nonexistent}/platform-links.txt" ]; then
+              while IFS= read -r LINK; do
+                LNAME=$(printf '%s' "$LINK" | sed -E 's#.*>([^<]+)</a><br/>$#\1#')
+                { grep -v ">${LNAME}<" links.txt || true; } > links.tmp && mv links.tmp links.txt
+                echo "$LINK" >> links.txt
+              done < "${RUNNER_TEMP}/platform-links.txt"
+            fi
+
+            {
+              echo '<!DOCTYPE html><html><head><meta name="pypi:repository-version" content="1.0"><title>'"${PROJECT}"'</title></head><body><h1>'"${PROJECT}"'</h1>'
+              cat links.txt
+              echo '</body></html>'
+            } > project.html
+            printf '%s' '<!DOCTYPE html><html><head><meta name="pypi:repository-version" content="1.0"><title>Simple index</title></head><body><a href="'"${PROJECT}"'/">'"${PROJECT}"'</a><br/></body></html>' > root.html
+
+            # CloudFront+OAC does NOT resolve directory indexes (no S3-website
+            # hosting), so ALSO upload the literal trailing-slash keys pip hits.
+            # Must use `s3api put-object` (writes the EXACT key): `s3 cp` treats a
+            # trailing-slash destination as a directory prefix and would silently
+            # write .../kirocrew/project.html instead of the .../kirocrew/ key.
+            for DEST in "${SIMPLE}/${PROJECT}/index.html" "${SIMPLE}/${PROJECT}/"; do
+              aws s3api put-object --bucket "${BUCKET}" --key "${DEST}" --body project.html \
+                --content-type "text/html" --cache-control no-cache > /dev/null
+            done
+            for DEST in "${SIMPLE}/index.html" "${SIMPLE}/"; do
+              aws s3api put-object --bucket "${BUCKET}" --key "${DEST}" --body root.html \
+                --content-type "text/html" --cache-control no-cache > /dev/null
+            done
+            echo "- Simple index: \`${CDN_BASE}/${SIMPLE}/\` ($(wc -l < links.txt) version(s))" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          publish_index "$CHANNEL"
+          # Insider is never behind stable, so a stable release also lists its
+          # wheel in the insider index. That needs no feed guard: an index only
+          # adds a version, and pip installs the newest one listed, so an
+          # insider line already ahead of this release still resolves to its
+          # own build. After the stable index, so an insider-side failure never
+          # leaves the stable index unwritten.
+          if [ "$CHANNEL" = stable ]; then
+            publish_index insider
+          fi
+
+      # Insider carries the newest of its RCs and stable: the insider guard
+      # already caps that lane at every bare tag, so a stable release stages
+      # its wheel for insider and writes its insider-signed manifest to the
+      # insider feed whenever that guard lets it advance. Last, so it never
+      # leaves a stable pointer unwritten.
+      - name: Mirror stable feed to insider
+        if: env.HAS_PUBLISH_ROLE && env.HAS_MANIFEST_KEY && steps.manifest.outputs.insider_path
+        env:
+          BUCKET: ${{ vars.CLI_DIST_BUCKET }}
+          CDN_BASE: ${{ vars.CLI_CDN_BASE }}
+          WHEEL_PATH: ${{ steps.wheel.outputs.path }}
+          WHEEL_NAME: ${{ steps.wheel.outputs.name }}
+          SUMS_DIR: ${{ steps.wheel.outputs.sumsdir }}
+          WHEEL_VERSION: ${{ steps.wheel.outputs.version }}
+          INSIDER_MANIFEST_PATH: ${{ steps.manifest.outputs.insider_path }}
+        run: |
+          set -euo pipefail
+          CDN_BASE="${CDN_BASE%/}"
+          FEED_KEY="feed/insider/latest-cli.json"
+          FEED_HTTP=$(curl -sS --retry 3 --retry-delay 2 \
+            -o /tmp/insider-feed.json -w '%{http_code}' "${CDN_BASE}/${FEED_KEY}") \
+            || { echo "::error::insider feed fetch failed (transport)"; exit 1; }
+          case "$FEED_HTTP" in
+            200) ;;
+            403|404) : > /tmp/insider-feed.json ;;
+            *) echo "::error::insider feed fetch returned HTTP ${FEED_HTTP}"; exit 1 ;;
+          esac
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${WHEEL_VERSION}" --channel insider \
+            --current-file /tmp/insider-feed.json \
+            --tags-file /tmp/repo-tags.txt --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "hold" ]; then
+            echo "::notice::${FEED_KEY} already serves a newer version; insider pointer NOT moved."
+            exit 0
+          elif [ "$VERDICT" != "advance" ]; then
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
+          # The insider-signed manifest names this wheel under cli/insider/.
+          . "$RUNNER_TEMP/put_immutable.sh"
+          PREFIX="cli/insider/${WHEEL_VERSION}"
+          put_immutable "${PREFIX}/${WHEEL_NAME}" "$WHEEL_PATH"
+          put_immutable "${PREFIX}/SHA256SUMS" "${SUMS_DIR}/SHA256SUMS"
+          put_immutable "${PREFIX}/cli-manifest.json" "$INSIDER_MANIFEST_PATH"
+          aws s3 cp "$INSIDER_MANIFEST_PATH" "s3://${BUCKET}/${FEED_KEY}" \
+            --content-type application/json --cache-control no-cache
+          echo "Insider feed written: ${FEED_KEY} -> ${WHEEL_VERSION}"
+
+      - name: Skipped (no publish role or manifest key)
+        if: ${{ !env.HAS_PUBLISH_ROLE && !env.HAS_MANIFEST_KEY }}
+        run: |
+          echo "CLI publish role and manifest KMS key are not configured - skipping CLI publish (fork / feature-branch run)." >> "$GITHUB_STEP_SUMMARY"
