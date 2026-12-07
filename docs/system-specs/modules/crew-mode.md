@@ -5846,7 +5846,10 @@ records no report and wakes nobody, and a report already pending for that worker
 stays as it was. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
-`nothing_to_do` (`worker_report.no_reply`). The wake ends on one Dashboard line
+`nothing_to_do` (`worker_report.no_reply`). For the same reason the report
+carries the turn's newest reply row that holds text (`_TurnOutcome.last_answer`)
+when the text after its last tool call is empty or only a steering ack, so a
+worker that writes its answer and then calls one more tool reports that answer. The wake ends on one Dashboard line
 (`page_line`, read off the loop just before the turn starts), because a worker
 report is where a dispatched job's state changes and the check-ins that
 otherwise ask for the page run only with a goal and a switch on: a page in force
