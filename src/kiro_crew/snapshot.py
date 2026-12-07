@@ -126,6 +126,8 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _configured_named_workspace_trees,
     _estimate_selected_bytes,
     _fsize,
+    _move_to_absent_name,
+    _publish_without_replacing,
     _report_named_workspaces_left_out,
     _staged_trees,
 )
@@ -765,6 +767,17 @@ def snapshot_main(
         if not snaps:
             print(f"No snapshots found in {out}")
         return 0
+
+    # Refused before staging: the bundle is written into ``out``, so a regular file
+    # there, or as the nearest existing parent, would cost the whole staging and then
+    # end in a traceback from ``mkdir``.
+    nearest = next((p for p in (out, *out.parents) if p.exists()), None)
+    if nearest is not None and not nearest.is_dir():
+        print(
+            f"❌ {nearest} is a file, not a directory, and no snapshot was taken.\n"
+            f"   Pass the directory the bundle should go in, or leave it out for the default."
+        )
+        return 1
 
     mc = _mc_dir()
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

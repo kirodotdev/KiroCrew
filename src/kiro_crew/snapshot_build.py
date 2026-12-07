@@ -21,6 +21,7 @@ import tarfile
 from contextlib import ExitStack
 from datetime import timezone
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.cron_service.store_location import component_source
@@ -498,20 +499,83 @@ def _build_snapshot(
         # spent and no unrestorable file lands where `--keep` and restore look.
         _refuse_oversized_tree(stage, max_bytes=max_archive_bytes)
 
-        # Tarball — write to temp file and rename atomically to avoid corrupt partials
+        # Tarball — written to a temporary file and published whole, so no partial
+        # lands. The temporary is this run's own: the name's stamp has one-second
+        # resolution, so two runs started in the same second would otherwise write one
+        # file, and the first to publish would publish the other's half-written bytes.
         out.mkdir(parents=True, exist_ok=True)
-        outfile = out / f"{name}.tar.gz"
-        tmp_tar = outfile.with_suffix(".tar.gz.tmp")
+        tmp_tar = out / f".{name}.{uuid4().hex}.tar.gz.tmp"
         try:
             with tarfile.open(str(tmp_tar), "w:gz") as tar:
                 tar.add(str(stage), arcname=arcname, filter=_data_filter)
             # Lock the archive down BEFORE it is published: it can hold sel_hmac.key, and
             # tarfile does not create it 0600. restrict_to_owner fails loud (chmod_safe
             # would swallow OSError), so a failure publishes nothing. A same-directory
-            # rename keeps the Windows owner-only ACE.
+            # link or rename keeps the Windows owner-only ACE.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            tmp_tar.rename(outfile)
+            outfile = _publish_without_replacing(tmp_tar, out, name)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise
     return outfile
+
+
+def _publish_without_replacing(tmp: Path, out: Path, name: str) -> Path:
+    """Move *tmp* to ``<name>.tar.gz`` in *out*, or ``<name>-2``, ``-3``, ... if taken.
+
+    A bundle another run published under the same stamp is kept, never replaced. The
+    suffix follows the stamp, so ``--list`` and ``--keep`` still order by it
+    (``newest_first`` breaks the tie by mtime).
+    """
+    for attempt in range(1, 65):
+        target = out / (f"{name}.tar.gz" if attempt == 1 else f"{name}-{attempt}.tar.gz")
+        try:
+            _move_to_absent_name(tmp, target)
+        except FileExistsError:
+            continue
+        return target
+    raise FileExistsError(f"{out / name}.tar.gz and 63 suffixed names already exist")
+
+
+def _move_to_absent_name(tmp: Path, target: Path) -> None:
+    """Move the entry *tmp* to *target* in the same directory; FileExistsError if taken.
+
+    Every step moves or links the directory entry itself and never follows it, so a
+    symlink swapped in for *tmp* is published as that symlink, never as the file it
+    points at. Windows' rename already refuses an existing target. POSIX uses the
+    atomic no-replace rename, then a hard link where the filesystem lacks it, then
+    a rename over an exclusive claim of the name.
+    """
+    if platform_compat.IS_WINDOWS:
+        os.rename(tmp, target)
+        return
+    if platform_compat.RENAME_NOREPLACE_AVAILABLE:
+        # The folder may be a symlink the user chose (a backup disk); only the entry
+        # names inside it are never followed.
+        parent_fd = os.open(os.fspath(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            platform_compat.rename_noreplace(
+                tmp.name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
+            )
+            return
+        except NotImplementedError:
+            pass
+        finally:
+            os.close(parent_fd)
+    try:
+        os.link(tmp, target, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except OSError:
+        # A filesystem with neither primitive (exFAT, some network mounts): claim the
+        # name with an exclusive create, then rename over that claim, the only file the
+        # rename can replace, as ``platform_compat.publish_dir_noreplace`` does.
+        claim = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(target, claim, 0o600))
+        try:
+            os.rename(tmp, target)
+        except BaseException:
+            os.unlink(target)
+            raise
+        return
+    tmp.unlink()
