@@ -1074,9 +1074,14 @@ class MimoCodeLaunch(ProcessAdapter):
         )
         if self._disable_project_config:
             # A held folder whose config would RUN code (.mimocode/plugin(s)/tool(s)) is
-            # NOT started until the owner's yes, exactly as opencode: the flag cannot stop
-            # on-disk plugin discovery, and a sandbox mask over the code dirs hid the
-            # repo's OWN tracked files from the agent's git -- so there is no mask. Raising
+            # NOT started until the owner's yes, the same design opencode uses: a real
+            # opencode binary ran a project plugin during config resolution despite the
+            # disable flag, so the flag is not trusted to stop code the harness runs, and
+            # a sandbox mask over the code dirs hid the repo's OWN tracked files from the
+            # agent's git -- so there is no mask. MiMo sets its flag the same way and is
+            # assumed to behave the same, but this is NOT verified on a real MiMo binary
+            # (not installed) -- a documented residual (see project_config_gate's module
+            # docstring); the refusal fails CLOSED on that unverified premise. Raising
             # refuses the spawn on every surface (dashboard card / cron / channel / task).
             # A config-only held folder starts with the flag holding its config / MCP
             # layer. MiMo's AGENTS.md rides Crew's own steering. OFF-LOOP: it reads disk.

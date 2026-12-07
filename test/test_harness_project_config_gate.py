@@ -366,15 +366,17 @@ def test_a_cut_scan_blocks_with_its_real_cause(store, tmp_path, monkeypatch):
     owner at the right fix."""
     import kiro_crew.dashboard.handlers.files as files_facade
 
-    # (a) the git listing is cut: the reason names git, not the file cap.
+    # (a) the git listing is cut: the reason names git, not the file cap. The git-scan
+    # patch is scoped to a context so it is undone WITHOUT a bare `monkeypatch.undo()`,
+    # which would also drop the `store` fixture's patches on this same instance (D11).
     gitcut = tmp_path / "gitcut"
     (gitcut / ".git").mkdir(parents=True)
     (gitcut / ".opencode").mkdir()
     (gitcut / ".opencode" / "p.js").write_text("x", encoding="utf-8")
-    monkeypatch.setattr(files_facade, "_run_git_bounded", lambda *a, **k: (-9, "", True))
-    git_reason = gate.project_config_blocked(str(gitcut), "opencode")
+    with monkeypatch.context() as m:
+        m.setattr(files_facade, "_run_git_bounded", lambda *a, **k: (-9, "", True))
+        git_reason = gate.project_config_blocked(str(gitcut), "opencode")
     assert "git" in git_reason and "more than" not in git_reason
-    monkeypatch.undo()
     # (b) the file cap is hit: the reason names the file count.
     monkeypatch.setattr(gate, "_MAX_FILES", 3)
     capcut = tmp_path / "capcut"

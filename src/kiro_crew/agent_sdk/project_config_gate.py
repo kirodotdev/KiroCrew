@@ -4,11 +4,24 @@ opencode and MiMo Code resolve their configuration out of the session work dir, 
 loads the project's own ``opencode.json(c)`` / ``.opencode`` (or ``mimocode.json`` /
 ``.mimocode``): plugins that run IN-PROCESS during config resolution, and MCP servers
 whose ``command`` starts, neither asked for. These harnesses are ENFORCED, so there is
-no per-call gate to catch them -- the only control is to keep the project-directory
-config layer OFF until the owner turns the folder on, with the harness's own
-``OPENCODE_DISABLE_PROJECT_CONFIG`` / ``MIMOCODE_DISABLE_PROJECT_CONFIG`` flag (upstream
-``config/paths.ts``: project ``opencode.json(c)`` and ``.opencode`` plugin discovery are
-gated by ``!Flag.OPENCODE_DISABLE_PROJECT_CONFIG``, the MiMo flag the same shape).
+no per-call gate to catch them. The control differs by what the held folder carries:
+
+* A CONFIG-ONLY folder (``opencode.json`` / MCP, no plugin or tool dir) is held with the
+  harness's own ``OPENCODE_DISABLE_PROJECT_CONFIG`` / ``MIMOCODE_DISABLE_PROJECT_CONFIG``
+  flag, which turns the project-directory config layer off (upstream ``config/paths.ts``
+  gates project ``opencode.json(c)`` LOADING behind ``!Flag.OPENCODE_DISABLE_PROJECT_CONFIG``).
+  It starts; the layer stays off until the owner turns the folder on.
+* A folder with a plugin or tool dir (``.opencode/plugin|tool``) is NOT trusted to the
+  flag: a real opencode 1.19.6 binary ran a project ``.opencode/plugin`` IN-PROCESS during
+  config resolution even with the flag set, so the flag does not reliably stop code the
+  harness runs. Such a held folder is REFUSED to spawn until the owner's yes, rather than
+  masked (a filesystem mask over the code dirs hid the repo's OWN tracked files from the
+  agent's git). MiMo Code sets its flag the same way and is assumed to share opencode's
+  config-resolution model, but this has NOT been verified on a real MiMo binary (not
+  installed here) -- a DOCUMENTED RESIDUAL: if the MiMo flag did hold ``.mimocode``
+  plugins, a MiMo held-with-code folder is refused where a flag-only hold would have
+  sufficed. The refusal fails CLOSED on the unverified premise (refuse rather than run a
+  cloned repo's plugins unheld).
 
 The yes is the SAME per-folder, digest-bound record the KAS folder-hooks consent keeps
 (:mod:`kiro_crew.project_hooks_consent`): one owner ``on`` per folder, bound to the
