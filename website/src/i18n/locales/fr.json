@@ -11894,6 +11894,7 @@
       "fork_point_open": "Ouvrir {{name}}"
     },
     "chatSidebar": {
+      "sessions_settings": "Paramètres de session…",
       "sign_in_then_resume": "Connecte-toi, puis Reprendre",
       "needsMeCard": {
         "card_label": "{{title}} : a besoin de toi",
@@ -15929,9 +15930,7 @@
       "all_systems_running": "Tous les systèmes fonctionnent",
       "kiro_sign_in_needed": "Connexion à Kiro requise : les agents ne peuvent pas répondre",
       "open_kiro_sign_in": "Ouvrir les paramètres de connexion",
-      "back_to_overview": "Retour à la vue d'ensemble",
       "connecting": "Connexion…",
-      "overview": "Vue d'ensemble",
       "reconnecting": "Reconnexion…",
       "stat_cron_jobs": "Tâches cron",
       "stat_uptime": "Temps actif",
@@ -17671,7 +17670,6 @@
         "install_theme": "Installer un thème",
         "intensity": "Intensité",
         "interface": "Interface",
-        "light_or_dark_appearance_for_the_dashboard": "Apparence claire ou sombre du tableau de bord",
         "installed_theme_could_not_be_loaded": "Le thème installé n’a pas pu être chargé. Réinstalle-le ou choisis un autre thème.",
         "custom_theme_could_not_be_loaded": "Ce thème n’a pas pu être chargé. Choisis un autre thème ou modifie celui-ci.",
         "local_folder": "Dossier local",
@@ -17686,7 +17684,6 @@
         "palette": "Palette",
         "palette_categorical": "Catégorielle",
         "select_a_theme_for_the_dashboard": "Sélectionnez un thème pour le tableau de bord",
-        "sidebar_colors": "Couleurs de la barre latérale",
         "terminal": "Terminal",
         "terminal_font_family": "Police",
         "terminal_font_family_desc": "Police du terminal intégré. Choisissez-en une installée sur la machine depuis laquelle vous consultez le tableau de bord, ou saisissez n'importe quel nom de police — une Nerd Font affiche les glyphes Powerline et ceux des thèmes d'invite.",
@@ -17739,6 +17736,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "Police de l'interface du tableau de bord. La police du code suit le thème actif.",
         "use_your_browser_s_zoom_your_browser_remembers_i": "Utilisez le zoom de votre navigateur. Votre navigateur le mémorise pour ce site.",
         "view": "Vue",
+        "general_language": "Langue",
+        "general_controls": "Commandes",
+        "session_colors": "Couleurs de session",
+        "dock": "Barre latérale",
+        "appearance": "Apparence",
         "zoom_font": "Zoom et police",
         "zoom_level": "Niveau de zoom",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -17770,7 +17772,6 @@
         "custom_font_ligatures": "Activer les ligatures",
         "custom_font_ligatures_desc": "Affiche les ligatures de programmation (=>, !=, ->) lorsque la police personnalisée en possède. Le code et les diffs des messages ne sont pas affectés.",
         "translucent_panels": "Panneaux translucides",
-        "translucent_panels_desc": "Affiche la barre supérieure, la barre d’onglets, la zone de message, les puces de suggestion et les champs de recherche en verre dépoli au-dessus du contenu qui défile dessous. Désactivé, ce sont des cartes opaques.",
         "contrast": "Contraste",
         "contrast_desc": "Normal garde le thème que tu as choisi. Suivre le système applique le thème Contraste élevé tant que ton système d’exploitation demande plus de contraste. Toujours élevé l’utilise en permanence. Ton thème choisi revient quand tu le désactives.",
         "contrast_normal": "Normal",
@@ -17800,6 +17801,7 @@
         "milestones": "Explorer",
         "milestones_save_failed": "Impossible d'enregistrer le réglage Explorer. Réessaie.",
         "interface_chat": "Chat",
+        "interface_cli": "CLI",
         "theme_mode_auto": "Auto",
         "theme_mode_light": "Clair",
         "theme_mode_dark": "Sombre",
@@ -21342,9 +21344,9 @@
         "description": "Préférences de zoom, de police et de thème de couleurs",
         "label": "Affichage"
       },
-      "imports": {
-        "description": "Importez des données depuis un autre agent IA, et sauvegardez ou restaurez la configuration de {{productName}}",
-        "label": "Import / Export"
+      "general": {
+        "description": "Langue, raccourcis, import et export",
+        "label": "Général"
       },
       "instances": {
         "description": "Gère les crews distantes via SSH ou AWS Session Manager ; bascule de l'une à l'autre depuis l'en-tête supérieur",
@@ -21358,10 +21360,6 @@
         "description": "Effets sonores et préférences d'alerte par source",
         "label": "Notifications"
       },
-      "overview": {
-        "description": "État du système, activité et utilisation en un coup d'œil",
-        "label": "Vue d'ensemble"
-      },
       "security": {
         "description": "Posture de sécurité, couches de défense et certifications",
         "label": "Sécurité"
@@ -21373,6 +21371,10 @@
       "skills": {
         "description": "Génération automatique de compétences à partir des sessions et contrôle d'approbation",
         "label": "Compétences"
+      },
+      "usage": {
+        "description": "Sessions, messages et temps de codage",
+        "label": "Utilisation"
       },
       "voice": {
         "description": "Paramètres de synthèse vocale et de reconnaissance vocale (dictée)",

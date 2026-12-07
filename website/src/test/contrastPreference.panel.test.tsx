@@ -79,7 +79,7 @@ import { useSettingHighlight } from '../hooks/useSettingHighlight'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import { settingsRoute } from '../components/commandPalette/settingsRoute'
 
-const THEME_ROUTE = '/settings?tab=display&sub=theme'
+const THEME_ROUTE = '/settings?tab=display&sub=appearance'
 const NOTICE = 'High Contrast is on'
 const ALWAYS_HIGH_BODY = 'Contrast: Always high.'
 const FOLLOW_SYSTEM_BODY = 'Contrast: Follow system.'
@@ -105,7 +105,7 @@ function renderSettingsHost() {
       </Routes>
       <Location />
     </>,
-    { route: '/settings/display/theme' },
+    { route: '/settings/display/appearance' },
   )
 }
 
@@ -117,7 +117,7 @@ function stubOsContrast(matches: boolean): void {
   }) as unknown as typeof window.matchMedia
 }
 
-describe('Theme page while High Contrast is painted', () => {
+describe('Appearance page while High Contrast is painted', () => {
   let originalMatchMedia: typeof window.matchMedia
   let originalScrollIntoView: typeof Element.prototype.scrollIntoView
   beforeEach(() => {

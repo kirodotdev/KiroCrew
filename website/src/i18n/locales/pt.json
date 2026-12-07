@@ -11894,6 +11894,7 @@
       "fork_point_open": "Abrir {{name}}"
     },
     "chatSidebar": {
+      "sessions_settings": "Configurações da sessão…",
       "sign_in_then_resume": "Entre e depois toque em Retomar",
       "needsMeCard": {
         "card_label": "{{title}}: precisa de você",
@@ -15929,9 +15930,7 @@
       "all_systems_running": "Todos os sistemas em execução",
       "kiro_sign_in_needed": "É preciso entrar no Kiro: os agentes não podem responder",
       "open_kiro_sign_in": "Abrir configurações de login",
-      "back_to_overview": "Voltar à visão geral",
       "connecting": "Conectando…",
-      "overview": "Visão geral",
       "reconnecting": "Reconectando…",
       "stat_cron_jobs": "Tarefas cron",
       "stat_uptime": "Tempo ativo",
@@ -17671,7 +17670,6 @@
         "install_theme": "Instalar tema",
         "intensity": "Intensidade",
         "interface": "Interface",
-        "light_or_dark_appearance_for_the_dashboard": "Aparência clara ou escura para o dashboard",
         "installed_theme_could_not_be_loaded": "Não foi possível carregar o tema instalado. Reinstale-o ou escolha outro tema.",
         "custom_theme_could_not_be_loaded": "Não foi possível carregar este tema. Escolha outro tema ou edite este.",
         "local_folder": "Pasta local",
@@ -17686,7 +17684,6 @@
         "palette": "Paleta",
         "palette_categorical": "Categórica",
         "select_a_theme_for_the_dashboard": "Selecione um tema para o dashboard",
-        "sidebar_colors": "Cores da barra lateral",
         "terminal": "Terminal",
         "terminal_font_family": "Fonte",
         "terminal_font_family_desc": "Fonte do terminal integrado. Escolha uma instalada na máquina em que você visualiza o painel ou digite qualquer nome de fonte — uma Nerd Font renderiza glifos do Powerline e de temas de prompt.",
@@ -17739,6 +17736,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "Família de fontes da interface do dashboard. A fonte do código segue o tema ativo.",
         "use_your_browser_s_zoom_your_browser_remembers_i": "Use o zoom do seu navegador. Ele memoriza a configuração para este site.",
         "view": "Visualização",
+        "general_language": "Idioma",
+        "general_controls": "Controles",
+        "session_colors": "Cores da sessão",
+        "dock": "Barra lateral",
+        "appearance": "Aparência",
         "zoom_font": "Zoom e fonte",
         "zoom_level": "Nível de zoom",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -17770,7 +17772,6 @@
         "custom_font_ligatures": "Ativar ligaduras",
         "custom_font_ligatures_desc": "Renderiza as ligaduras de programação (=>, !=, ->) quando a fonte personalizada as tem. O código e os diffs nas mensagens não são afetados.",
         "translucent_panels": "Painéis translúcidos",
-        "translucent_panels_desc": "Mostra a barra superior, a barra de abas, a caixa de mensagem, os chips de sugestão e os campos de busca como vidro fosco sobre o conteúdo que rola por baixo. Desligado, são cartões sólidos.",
         "contrast": "Contraste",
         "contrast_desc": "Normal mantém o tema que você escolheu. Seguir o sistema aplica o tema Alto contraste enquanto o sistema operacional pedir mais contraste. Sempre alto o usa o tempo todo. O tema que você escolheu volta quando você desativa.",
         "contrast_normal": "Normal",
@@ -17800,6 +17801,7 @@
         "milestones_save_failed": "Não foi possível salvar a configuração de Explorar. Tente de novo.",
         "milestones_hint": "Mostra Explorar na barra superior e um cartão \"Experimente hoje\" em um chat novo.",
         "interface_chat": "Chat",
+        "interface_cli": "CLI",
         "theme_mode_auto": "Automático",
         "theme_mode_light": "Claro",
         "theme_mode_dark": "Escuro",
@@ -21342,9 +21344,9 @@
         "description": "Preferências de zoom, fonte e tema de cores",
         "label": "Exibição"
       },
-      "imports": {
-        "description": "Traga dados de outro agente de IA e faça backup ou restaure a configuração do {{productName}}",
-        "label": "Importar / Exportar"
+      "general": {
+        "description": "Idioma, atalhos, importar e exportar",
+        "label": "Geral"
       },
       "instances": {
         "description": "Gerencie crews remotas por SSH ou AWS Session Manager; alterne entre elas no cabeçalho superior",
@@ -21358,10 +21360,6 @@
         "description": "Efeitos sonoros e preferências de alerta por origem",
         "label": "Notificações"
       },
-      "overview": {
-        "description": "Visão rápida da saúde do sistema, da atividade e do uso",
-        "label": "Visão geral"
-      },
       "security": {
         "description": "Postura de segurança, camadas de defesa e certificações",
         "label": "Segurança"
@@ -21373,6 +21371,10 @@
       "skills": {
         "description": "Geração automática de skills a partir das sessões e o controle de aprovação",
         "label": "Skills"
+      },
+      "usage": {
+        "description": "Sessões, mensagens e tempo de programação",
+        "label": "Uso"
       },
       "voice": {
         "description": "Configurações de texto para fala e fala para texto (ditado)",

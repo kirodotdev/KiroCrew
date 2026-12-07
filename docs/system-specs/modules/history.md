@@ -1362,7 +1362,7 @@ non-goal and the regression floor are in
 
 ### Chats in the whole-install export (`portability.py`)
 
-Settings → Import / Export carries dashboard chats only when the export asks:
+Settings → General → Back up & restore configuration carries dashboard chats only when the export asks:
 `GET /api/portability/export?include_sessions=true`, set by the card's
 "Include chat history" box, which is off on every visit. Without it the archive
 holds no `sessions/` member, exactly as before the option existed.

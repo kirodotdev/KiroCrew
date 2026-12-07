@@ -11372,6 +11372,7 @@
       "fork_point_open": "{{name}} 열기"
     },
     "chatSidebar": {
+      "sessions_settings": "세션 설정…",
       "sign_in_then_resume": "로그인한 다음 ‘재개’",
       "needsMeCard": {
         "card_label": "{{title}}: 처리가 필요합니다",
@@ -15119,9 +15120,7 @@
       "all_systems_running": "모든 시스템 실행 중",
       "kiro_sign_in_needed": "Kiro 로그인이 필요합니다. 에이전트가 응답할 수 없습니다",
       "open_kiro_sign_in": "로그인 설정 열기",
-      "back_to_overview": "개요로 돌아가기",
       "connecting": "연결 중…",
-      "overview": "개요",
       "reconnecting": "다시 연결하는 중…",
       "stat_cron_jobs": "cron 작업",
       "stat_uptime": "가동 시간",
@@ -16783,7 +16782,6 @@
         "install_theme": "테마 설치",
         "intensity": "강도",
         "interface": "인터페이스",
-        "light_or_dark_appearance_for_the_dashboard": "대시보드의 라이트 또는 다크 외형",
         "installed_theme_could_not_be_loaded": "설치된 테마를 불러올 수 없습니다. 다시 설치하거나 다른 테마를 선택하세요.",
         "custom_theme_could_not_be_loaded": "이 테마를 불러올 수 없습니다. 다른 테마를 선택하거나 이 테마를 편집하세요.",
         "local_folder": "로컬 폴더",
@@ -16798,7 +16796,6 @@
         "palette": "팔레트",
         "palette_categorical": "범주형",
         "select_a_theme_for_the_dashboard": "대시보드에 사용할 테마 선택",
-        "sidebar_colors": "사이드바 색상",
         "terminal": "터미널",
         "terminal_font_family": "글꼴",
         "terminal_font_family_desc": "내장 터미널의 글꼴입니다. 대시보드를 보고 있는 컴퓨터에 설치된 글꼴에서 선택하거나 원하는 글꼴 이름을 직접 입력하세요. Nerd Font를 사용하면 Powerline과 프롬프트 테마 글리프가 표시됩니다.",
@@ -16851,6 +16848,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "대시보드의 UI 글꼴. 코드 글꼴은 활성 테마를 따릅니다.",
         "use_your_browser_s_zoom_your_browser_remembers_i": "브라우저의 확대/축소를 사용하세요. 브라우저가 이 사이트의 값을 기억합니다.",
         "view": "보기",
+        "general_language": "언어",
+        "general_controls": "조작",
+        "session_colors": "세션 색상",
+        "dock": "사이드바",
+        "appearance": "외형",
         "zoom_font": "확대/축소 및 글꼴",
         "zoom_level": "확대/축소 수준",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -16882,7 +16884,6 @@
         "custom_font_ligatures": "합자 사용",
         "custom_font_ligatures_desc": "사용자 지정 글꼴에 합자가 있으면 프로그래밍 합자(=>, !=, ->)를 렌더링합니다. 메시지의 코드와 diff는 영향을 받지 않습니다.",
         "translucent_panels": "반투명 패널",
-        "translucent_panels_desc": "상단 바, 탭 바, 메시지 입력란, 제안 칩, 검색란을 아래로 스크롤되는 내용이 비치는 반투명 유리로 표시합니다. 끄면 불투명한 카드가 됩니다.",
         "contrast": "대비",
         "contrast_desc": "‘보통’은 선택한 테마를 그대로 사용합니다. ‘시스템 따라가기’는 운영 체제가 더 높은 대비를 요청하는 동안 고대비 테마를 표시합니다. ‘항상 높게’는 항상 고대비 테마를 사용합니다. 끄면 선택한 테마로 돌아옵니다.",
         "contrast_normal": "보통",
@@ -16912,6 +16913,7 @@
         "milestones_save_failed": "탐색 설정을 저장하지 못했습니다. 다시 시도하세요.",
         "milestones": "탐색",
         "interface_chat": "채팅",
+        "interface_cli": "CLI",
         "theme_mode_auto": "자동",
         "theme_mode_light": "라이트",
         "theme_mode_dark": "다크",
@@ -20340,9 +20342,9 @@
         "description": "확대/축소, 글꼴, 색상 테마 환경 설정",
         "label": "표시"
       },
-      "imports": {
-        "description": "다른 AI 에이전트에서 데이터 가져오기, {{productName}} 설정 백업 및 복원",
-        "label": "가져오기 / 내보내기"
+      "general": {
+        "description": "언어, 단축키, 가져오기 및 내보내기",
+        "label": "일반"
       },
       "instances": {
         "description": "SSH 또는 AWS Session Manager로 원격 크루 관리, 상단 헤더에서 전환",
@@ -20356,10 +20358,6 @@
         "description": "효과음 및 소스별 알림 환경 설정",
         "label": "알림"
       },
-      "overview": {
-        "description": "시스템 상태, 활동, 사용량을 한눈에 확인",
-        "label": "개요"
-      },
       "security": {
         "description": "보안 태세, 방어 계층, 인증",
         "label": "보안"
@@ -20371,6 +20369,10 @@
       "skills": {
         "description": "세션 기반 자동 스킬 생성 및 승인 게이트",
         "label": "스킬"
+      },
+      "usage": {
+        "description": "세션, 메시지 및 코딩 시간",
+        "label": "사용량"
       },
       "voice": {
         "description": "음성 합성 및 음성 인식(받아쓰기) 설정",

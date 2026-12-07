@@ -911,8 +911,8 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
-Settings > Display > View): `POST /api/taskrunner` answers 409 `app_disabled`
-("Task Runner is turned off. Turn it on in Settings > Display > View to start
+Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
+("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
 answer these starts gave while Task Runner was the built-in app `projects`, whose
 record's off state the boot cleanup carried into the setting

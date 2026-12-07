@@ -215,8 +215,8 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
-    # Settings -> Display, Computer Use, Remote Crew, Browser.
-    "dashboard.recent_tint_count": {"tab": "display"},
+    # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
+    "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
         "highlight": "computer-use.max-tree-nodes",
@@ -476,7 +476,7 @@ def _dashboard_setting_ids() -> dict[str, str]:
 _THEME_ROUTE_SETTING_IDS = {
     "dashboard.theme_mode": "display.mode",
     "dashboard.translucent_panels": "display.translucent-panels",
-    "dashboard.language": "display.language",
+    "dashboard.language": "general.language",
 }
 
 

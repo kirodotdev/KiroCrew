@@ -507,7 +507,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain

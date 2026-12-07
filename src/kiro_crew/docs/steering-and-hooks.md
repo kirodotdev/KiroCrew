@@ -742,7 +742,7 @@ full. Three other routes reach the same prompt:
 - The search palette's **Prompts** tab matches names as you type and puts
   `@<name>` in the open chat's composer, or starts a new session with it when
   no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
-  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  `dashboard.command_bar_enabled` is `false` (Settings → General → Controls); by
   default the same keys open the Command Bar, which does not list prompts.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its

@@ -48,7 +48,16 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
@@ -56,7 +65,7 @@ import { createTestStore } from './helpers'
 function renderSessions(root = '') {
   server.root = root
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=sessions']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><ChatPanel /></QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=sessions']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 /** The row's text box, once the dashboard config has loaded and enabled it. */

@@ -1393,7 +1393,7 @@ function createIpcRegistrar({
     ipcMain.handle("wakatime:open-in-browser", async (event) => {
       await assertLocalDashboard(event, "wakatime:open-in-browser");
       try {
-        await shell.openExternal(`${backendUrl}/settings/overview?view=wakatime`);
+        await shell.openExternal(`${backendUrl}/settings/usage?view=wakatime`);
         return true;
       } catch (e) {
         log(`wakatime:open-in-browser failed: ${e && e.message}`);
