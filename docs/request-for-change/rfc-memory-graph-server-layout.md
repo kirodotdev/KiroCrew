@@ -496,8 +496,8 @@ decisions were made while building it, in
   fades.
 - **No work at gateway boot.** The layout code imports numpy, so the dashboard
   registers the graph routes without it and imports the graph service on the
-  first graph request, or, on macOS and Linux, in the memory loop's pass after
-  boot that builds a layout before its first open.
+  first graph request, or in the memory loop's pass after boot that builds a
+  layout before its first open.
 - **The routes say what they do.** Each one may ask a background pass to bring
   the layout file up to date, or start a background build, so `route_access` names them
   `memory.graph.<route>.refresh`, not `.read`.
