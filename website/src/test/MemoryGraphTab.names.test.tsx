@@ -175,7 +175,8 @@ function cameraClock() {
   const start = performance.now()
   animationFrames.takeControl()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-  vi.advanceTimersByTime(start + 1000)
+  // A whole-millisecond start keeps every frame time exact, so a PAINT_MS step between frames is never 99.999 ms.
+  vi.advanceTimersByTime(Math.ceil(start) + 1000)
   onTestFinished(() => { vi.useRealTimers(); animationFrames.release() })
   act(() => animationFrames.step(performance.now()))
   return {
