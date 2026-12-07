@@ -1073,31 +1073,16 @@ class MimoCodeLaunch(ProcessAdapter):
             self.backend,
         )
         if self._disable_project_config:
-            # A held folder whose config would RUN code (.mimocode/plugin(s)/tool(s)) is
-            # NOT started until the owner's yes, the same design opencode uses: a real
-            # opencode binary ran a project plugin during config resolution despite the
-            # disable flag, so the flag is not trusted to stop code the harness runs, and
-            # a sandbox mask over the code dirs hid the repo's OWN tracked files from the
-            # agent's git -- so there is no mask. MiMo sets its flag the same way and is
-            # assumed to behave the same, but this is NOT verified on a real MiMo binary
-            # (not installed) -- a documented residual (see project_config_gate's module
-            # docstring); the refusal fails CLOSED on that unverified premise. Raising
-            # refuses the spawn on every surface (dashboard card / cron / channel / task).
-            # A config-only held folder starts with the flag holding its config / MCP
-            # layer. MiMo's AGENTS.md rides Crew's own steering. OFF-LOOP: it reads disk.
-            if await asyncio.to_thread(
-                project_config_gate.project_config_requires_consent_to_spawn,
-                session._spawn_work_dir,
-                self.backend,
-            ):
-                held = await asyncio.to_thread(
-                    project_config_gate.folder_hold, session._spawn_work_dir, self.backend
-                )
-                raise project_config_gate.ProjectConfigConsentRequired(
-                    held.folder if held is not None else str(session._spawn_work_dir),
-                    self.backend,
-                    work_dir=str(session._spawn_work_dir),
-                )
+            # A held MiMo folder is held FLAG-ONLY and STARTS -- it is never refused,
+            # even with a .mimocode/plugin|tool dir. MIMOCODE_DISABLE_PROJECT_CONFIG=1
+            # stops .mimocode plugins AND file hooks, measured on the real MiMo 0.1.18
+            # binary and in its source (config/paths.ts v0.1.18, which has no second
+            # plugin loader); so the flag holds the whole project layer and there is
+            # nothing left to refuse. (opencode differs: its 1.19.6 binary ran a project
+            # plugin at the prompt despite the flag, via a second "config-plugin" loader,
+            # so opencode refuses-to-spawn a held code-dir folder -- see
+            # project_config_gate.project_config_requires_consent_to_spawn.) MiMo's
+            # AGENTS.md rides Crew's own steering. OFF-LOOP: it reads disk.
             held = await asyncio.to_thread(
                 project_config_gate.folder_hold, session._spawn_work_dir, self.backend
             )

@@ -246,6 +246,56 @@ def test_project_config_requires_consent_to_spawn(store, tmp_path):
     assert gate.project_config_requires_consent_to_spawn(str(plain), "opencode") is False
 
 
+def test_mimocode_held_with_code_starts_flag_only(store, tmp_path):
+    """M1: MIMOCODE_DISABLE_PROJECT_CONFIG=1 stops .mimocode plugins and file hooks on real
+    MiMo 0.1.18 (and in its source), so a held MiMo folder with a code dir is held
+    FLAG-ONLY and STARTS -- never refused. opencode with the same shape still refuses,
+    because its 1.19.6 binary runs the plugin despite the flag."""
+    mimo = tmp_path / "mimowithcode"
+    (mimo / ".git").mkdir(parents=True)
+    (mimo / "mimocode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    (mimo / ".mimocode" / "plugin").mkdir(parents=True)
+    (mimo / ".mimocode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    # Still detected as held with a code dir -- detection is unchanged...
+    assert gate.project_config_held(str(mimo), "mimocode") is True
+    assert gate.project_code_dirs(str(mimo), "mimocode")  # .mimocode/plugin resolved
+    # ...but MiMo is never refused to spawn: the flag holds it, so it starts flag-only.
+    assert gate.project_config_requires_consent_to_spawn(str(mimo), "mimocode") is False
+    # opencode with the same layout DOES refuse (its flag does not hold its plugins).
+    oc = tmp_path / "ocwithcode"
+    (oc / ".git").mkdir(parents=True)
+    (oc / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    (oc / ".opencode" / "plugin").mkdir(parents=True)
+    (oc / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    assert gate.project_config_requires_consent_to_spawn(str(oc), "opencode") is True
+
+
+def test_the_config_inside_the_project_dir_keeps_the_schema_exemption(store, tmp_path):
+    """H1: `.opencode/opencode.json` (and the MiMo equivalent) is the harness's OWN config
+    that the real binary rewrites with `$schema` on the first approved start, so it keeps
+    the top-level `$schema` exemption: adding only `$schema` after the yes does NOT re-ask.
+    A config-named file DEEPER under a plugin dir is still hashed whole (next test)."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".opencode").mkdir()
+    cfg = repo / ".opencode" / "opencode.json"
+    cfg.write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_held(str(repo), "opencode") is False
+    # The harness writes $schema into its own .opencode/opencode.json on first start:
+    cfg.write_text(
+        '{\n  "$schema": "https://opencode.ai/config.json",\n  "mcp": {}\n}\n', encoding="utf-8"
+    )
+    assert gate.project_config_held(str(repo), "opencode") is False  # not re-held
+    # A real content change still re-asks.
+    cfg.write_text(json.dumps({"mcp": {"a": {"command": ["x"]}}}), encoding="utf-8")
+    assert gate.project_config_held(str(repo), "opencode") is True
+
+
 def test_a_schema_key_the_harness_adds_does_not_rehold(store, tmp_path):
     """R3: opencode writes a top-level `$schema` into a tracked `opencode.json` on its
     first approved start. That must not re-hold the folder (it would need a second yes);

@@ -11,17 +11,18 @@ no per-call gate to catch them. The control differs by what the held folder carr
   flag, which turns the project-directory config layer off (upstream ``config/paths.ts``
   gates project ``opencode.json(c)`` LOADING behind ``!Flag.OPENCODE_DISABLE_PROJECT_CONFIG``).
   It starts; the layer stays off until the owner turns the folder on.
-* A folder with a plugin or tool dir (``.opencode/plugin|tool``) is NOT trusted to the
-  flag: a real opencode 1.19.6 binary ran a project ``.opencode/plugin`` IN-PROCESS during
-  config resolution even with the flag set, so the flag does not reliably stop code the
-  harness runs. Such a held folder is REFUSED to spawn until the owner's yes, rather than
-  masked (a filesystem mask over the code dirs hid the repo's OWN tracked files from the
-  agent's git). MiMo Code sets its flag the same way and is assumed to share opencode's
-  config-resolution model, but this has NOT been verified on a real MiMo binary (not
-  installed here) -- a DOCUMENTED RESIDUAL: if the MiMo flag did hold ``.mimocode``
-  plugins, a MiMo held-with-code folder is refused where a flag-only hold would have
-  sufficed. The refusal fails CLOSED on the unverified premise (refuse rather than run a
-  cloned repo's plugins unheld).
+* An OPENCODE folder with a plugin or tool dir (``.opencode/plugin|tool``) is NOT trusted
+  to the flag: a real opencode 1.19.6 binary ran a project ``.opencode/plugin`` IN-PROCESS
+  at the prompt even with the flag set (its binary carries a second ``config-plugin``
+  directory loader the flag does not reach), so the flag does not reliably stop code the
+  harness runs. Such a held opencode folder is REFUSED to spawn until the owner's yes,
+  rather than masked (a filesystem mask over the code dirs hid the repo's OWN tracked
+  files from the agent's git). MiMo Code is the opposite: ``MIMOCODE_DISABLE_PROJECT_CONFIG=1``
+  DOES stop ``.mimocode`` plugins and file hooks (measured on the real MiMo 0.1.18 binary
+  and in its source ``config/paths.ts`` v0.1.18, which has no such second loader), so a
+  held MiMo folder -- code dir or not -- is held FLAG-ONLY and STARTS, never refused:
+  refusing it would protect nothing the flag does not already hold. Which backends refuse
+  is :data:`_REFUSE_TO_SPAWN_BACKENDS` (opencode only).
 
 The yes is the SAME per-folder, digest-bound record the KAS folder-hooks consent keeps
 (:mod:`kiro_crew.project_hooks_consent`): one owner ``on`` per folder, bound to the
@@ -613,15 +614,22 @@ def _digest_and_block(
             rel = os.path.relpath(p, base)
         except ValueError:
             rel = str(p)
-        # A TOP-LEVEL named config file (opencode.json(c) / mimocode.json(c) at a
-        # directory root) is fingerprinted ignoring a top-level ``$schema`` the harness
-        # writes itself on first start. Any other file -- including a file that merely
-        # SHARES that name but lives UNDER the project config dir (``.opencode`` /
-        # ``.mimocode``), which is plugin or tool DATA a plugin may read, not the
-        # harness's own config -- is hashed by its raw bytes, so an edit to its ``$schema``
-        # (or anything else) still re-asks.
-        is_top_level_config = p.name in _ALL_CONFIG_NAMES and not (_ALL_PROJECT_DIRS & set(p.parts))
-        digest = _named_config_digest(p) if is_top_level_config else _file_digest(p)
+        # The harness's OWN named config (opencode.json(c) / mimocode.json(c)) is
+        # fingerprinted ignoring a top-level ``$schema`` it writes itself on first start:
+        # both the config at a directory root AND the one directly inside the project
+        # config dir (``.opencode/opencode.json``), since the real opencode 1.19.6 and
+        # MiMo 0.1.18 binaries rewrite either with ``$schema`` on the first approved start.
+        # A file that merely SHARES that name but sits DEEPER, under a plugin or tool
+        # subdir (``.opencode/plugin/data/opencode.json``), is plugin DATA a plugin may
+        # read, not harness config, so it is hashed by raw bytes and any ``$schema`` edit
+        # still re-asks. Parts are taken RELATIVE to the work dir, so a repo that itself
+        # lives under a ``.opencode`` folder keeps the exemption for its own configs.
+        rel_parent = Path(rel).parent
+        nested = bool(_ALL_PROJECT_DIRS & set(rel_parent.parts)) and (
+            rel_parent.name not in _ALL_PROJECT_DIRS
+        )
+        is_harness_own_config = p.name in _ALL_CONFIG_NAMES and not nested
+        digest = _named_config_digest(p) if is_harness_own_config else _file_digest(p)
         if digest is None:
             if not blocked:
                 blocked = (
@@ -748,17 +756,20 @@ def project_config_held(work_dir: str, backend: str) -> bool:
 
 
 class ProjectConfigConsentRequired(RuntimeError):
-    """A held folder whose config includes code the harness RUNS must not start a session.
+    """A held OPENCODE folder whose config includes code the harness RUNS must not start.
 
-    ``.opencode/plugin(s)`` / ``tool(s)`` (and the MiMo equivalents) run on this computer
-    without asking. The env flag cannot stop the harness discovering them (verified
-    against the real opencode 1.19.6 binary), and hiding the code dirs behind a sandbox
-    mount hid the repo's OWN tracked files from the agent's git, so a ``git add -A``
-    committed their deletion. So there is no mask: the session is REFUSED until the
+    ``.opencode/plugin(s)`` / ``tool(s)`` run on this computer without asking, and the env
+    flag cannot stop a real opencode 1.19.6 binary running them (its second
+    ``config-plugin`` loader reaches them despite ``OPENCODE_DISABLE_PROJECT_CONFIG``).
+    Hiding the code dirs behind a sandbox mount hid the repo's OWN tracked files from the
+    agent's git, so a ``git add -A`` committed their deletion. So there is no mask: the
+    opencode session is REFUSED until the
     owner's one per-folder yes, after which the next message starts normally. A
-    config-only held folder (no code dirs) is NOT refused -- the flag alone holds its
-    ``opencode.json`` / MCP layer and it starts as today. Raised from ``resolve_spawn``,
-    so every surface (dashboard, cron, channel, task) stops rather than starting unheld.
+    config-only held opencode folder (no code dirs) is NOT refused -- the flag alone holds
+    its ``opencode.json`` / MCP layer and it starts as today. MiMo Code is NEVER refused
+    (its flag holds its plugins and hooks; :data:`_REFUSE_TO_SPAWN_BACKENDS`), so this is
+    raised only for opencode. Raised from ``resolve_spawn``, so every surface (dashboard,
+    cron, channel, task) stops rather than starting unheld.
     """
 
     def __init__(self, folder: str, backend: str, work_dir: str | None = None) -> None:
@@ -775,14 +786,32 @@ class ProjectConfigConsentRequired(RuntimeError):
         )
 
 
+#: The backends whose held code-dir folder must REFUSE to spawn rather than rely on the
+#: disable flag. Only opencode: a real opencode 1.19.6 binary ran a project
+#: ``.opencode/plugin`` at the prompt even with ``OPENCODE_DISABLE_PROJECT_CONFIG=1`` (its
+#: binary carries a second ``config-plugin`` directory loader the flag does not reach), so
+#: the flag cannot be trusted to hold opencode plugins. MiMo Code 0.1.18 is the opposite:
+#: ``MIMOCODE_DISABLE_PROJECT_CONFIG=1`` stops ``.mimocode`` plugins AND file hooks
+#: (measured on the real 0.1.18 binary and in its source ``config/paths.ts`` v0.1.18, which
+#: has no second loader), so a held MiMo folder is held FLAG-ONLY and starts -- refusing it
+#: would protect nothing the flag does not already hold, and would cost MiMo users the
+#: folder until a yes they do not need.
+_REFUSE_TO_SPAWN_BACKENDS = frozenset({ACP_BACKEND_OPENCODE})
+
+
 def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> bool:
     """Whether a session on *work_dir* for *backend* must NOT start until the owner's yes.
 
-    True only when the folder is HELD and has at least one code dir the harness would run
-    (:func:`project_code_dirs`). A held folder with only ``opencode.json`` / MCP config
-    and no code dir returns False: the disable flag holds that layer and the session
-    starts as today. Any failure fails closed to True (refuse), as the hold does.
+    True only for a backend in :data:`_REFUSE_TO_SPAWN_BACKENDS` (opencode) whose folder is
+    HELD and has at least one code dir the harness would run (:func:`project_code_dirs`).
+    MiMo Code always returns False: its disable flag holds its plugins and hooks (measured
+    on 0.1.18), so a held MiMo folder starts flag-only, never refused. A held opencode
+    folder with only ``opencode.json`` / MCP config and no code dir also returns False: the
+    flag holds that layer and the session starts as today. Any failure for a refusing
+    backend fails closed to True (refuse), as the hold does.
     """
+    if backend not in _REFUSE_TO_SPAWN_BACKENDS:
+        return False  # MiMo: the flag holds its plugins/hooks (0.1.18); flag-only, not refused
     try:
         if not project_config_held(work_dir, backend):
             return False
