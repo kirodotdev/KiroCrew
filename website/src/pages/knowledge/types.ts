@@ -105,7 +105,7 @@ export interface Source {
 
 export interface SourceFileInfo {
   file_path: string
-  status: 'pending' | 'scanning' | 'done' | 'failed' | 'skipped'
+  status: 'pending' | 'scanning' | 'done' | 'deduped' | 'failed' | 'skipped'
   error_message?: string | null
   mtime: number
   item_count: number
