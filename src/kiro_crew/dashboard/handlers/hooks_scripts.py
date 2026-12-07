@@ -111,7 +111,15 @@ async def api_hooks(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     store = _get_hook_store(request.app["state"])
-    return web.json_response({"hooks": [h.to_dict() for h in store.list_all()]})
+    # Strict: an unreadable hooks.json is a named 503, not an empty list that reads as
+    # "no hooks". Off the loop because a failed load re-reads the file.
+    try:
+        hooks = await asyncio.to_thread(store.list_all_strict)
+    except webhooks.WebhookStoreUnreadable as exc:
+        # Reported as 503 because the data exists but cannot be served until an
+        # operator repairs the file (same shape as the webhook list route).
+        return web.json_response({"error": str(exc), "code": "store_unreadable"}, status=503)
+    return web.json_response({"hooks": [h.to_dict() for h in hooks]})
 
 
 class _StoreUnavailable(Exception):
