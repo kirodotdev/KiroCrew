@@ -2638,7 +2638,7 @@ offline agent is not reported as a dead remote gateway:
    fixed id over the resolver
 1. managed node online? (`describe-instance-information`) → no ⇒ `ssm_unreachable`,
    or `ssm_target_missing` when the read succeeded and SSM lists no node with that id
-2. remote dashboard up? (`send-command` + curl on the remote loopback) → no ⇒ `remote_down`,
+2. remote dashboard up? (`send-command` + curl on the remote loopback, with `--noproxy '*'` so a proxy the remote's environment sets is never asked; the SSH ladder's curl is the same) → no ⇒ `remote_down`,
    or one of the four causes below when the probe can tell
 3. local forward reachable? → no ⇒ `tunnel_down`, else `ok`
 
