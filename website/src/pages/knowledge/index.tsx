@@ -201,11 +201,15 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
     onError: async (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
+      // Some deletes may have gone through; the rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       await refetchAfterPartialFailure()
     },
     onSuccess: (_data, { ids }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       onActed(ids)
     },
   })
