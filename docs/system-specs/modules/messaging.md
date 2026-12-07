@@ -6725,7 +6725,11 @@ deny-list all run ahead of the auto-approve ladder, so a hard DENY still wins.
 The renderer lazily opens ONE progress
 message on the first tool call and edits it in place (throttled — Teams' limit is
 7 requests/second per thread), and at `on_done` reuses that message for the first
-chunk of the answer so no "Working…" bubble is stranded above the reply. Splitting
+chunk of the answer so no "Working…" bubble is stranded above the reply. When an
+approval card was posted or the dispatcher folded a follow-up in (`note_message_below`;
+not the driver's `STEER_CONSUMED`, which the host's own deny notices also raise) after
+the bubble opened, the bubble is settled to "✅ Done" and the answer is posted
+below instead, since an edit does not move a message. Splitting
 goes through the shared fence-safe `split_markdown_safe` off-loop, not blind
 fixed-width slicing, so a long reply cannot be cut through the middle of a code
 fence. The delivered text is re-scanned in its **display** form
