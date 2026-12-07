@@ -1146,9 +1146,17 @@ prevent.
 Two conditions displace the cached `_bg_runtime`: a **backend switch** and
 **staleness** (`AcpRuntime._is_stale()` → `"age"` past 6h, `"handles"` when the
 root holds more than `_MAX_HANDLES` (50,000) kernel handles, Windows only, or
-`"rss"` past 500 MiB across the descendant tree; on macOS each pid of that tree is
-measured by its `phys_footprint`, falling back to its `ps` RSS, because `ps` RSS
-omits the compressed and swapped pages an idle grown runtime mostly consists of).
+`"rss"` past the runtime's RSS ceiling across the descendant tree; on macOS each
+pid of that tree is measured by its `phys_footprint`, falling back to its `ps` RSS,
+because `ps` RSS omits the compressed and swapped pages an idle grown runtime
+mostly consists of). `get_bg_session()` builds the runtime with the ceiling
+`_rss_recycle_reason()` applies to the provider-backed background tree after a
+turn (`_rss_ceiling_mb()`:
+`BACKGROUND_RSS_FALLBACK_MB`, or `session.watchdog_rss_max_mb` when lower), read
+at spawn. The `AcpRuntime` default of 500 MiB sits under a fresh KAS tree (about
+670 MB, 524 MB of it the node engine), so it parked every runtime at its first RSS
+probe, about 325 s after spawn. A host harness may still narrow the ceiling at
+spawn (claude and codex measure a smaller scope against their own number).
 The handle ceiling exists because the per-directory handle leak in #25770 grows a
 runtime to multi-GB private bytes with a working set small enough for the RSS
 probe to miss. The displacement policy has ONE implementation,
@@ -1158,10 +1166,10 @@ killed if idle, and **parked on `_draining_bg_runtimes` if it has live or
 initializing handles**, except that `get_bg_session()` passes `kill_now` for the
 `_BG_KILL_NOW_STALE_REASONS` (`"handles"` only), which kills it busy or idle:
 past the handle ceiling the process is the danger, and a park would keep it
-growing while it drains. `"rss"` is deliberately not a kill-now reason: a healthy
-kiro-cli runs at 0.6-0.8 GB, above the 500 MiB threshold, so killing on it would
-end live titles, summaries and history consolidations every few minutes on every
-platform; a runtime stale by RSS parks, bounded by the park limit and cap below.
+growing while it drains. `"rss"` is deliberately not a kill-now reason: killing on
+it would end the live titles, summaries and history consolidations of a runtime
+that has merely grown; a runtime stale by RSS parks, bounded by the park limit and
+cap below.
 Parked runtimes never receive a new session (only
 `_bg_runtime` is offered to callers), their in-flight work finishes untouched
 (killing mid-turn would abort an in-flight title generation), and
