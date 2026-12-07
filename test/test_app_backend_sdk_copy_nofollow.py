@@ -17,10 +17,12 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import hooks
 from kiro_crew.apps import backend_sdk as sdk
+from kiro_crew.testing.links import make_dir_link
 
-_POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and symlinks")
+_POSIX_MODES = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 
 
 def test_the_name_is_exported_at_seam_level_sixty_three() -> None:
@@ -46,7 +48,7 @@ def test_an_ordinary_file_is_copied_into_a_new_file_in_the_named_folder(tmp_path
     assert src.read_bytes() == b"\x00\x1a media bytes"
 
 
-@_POSIX_ONLY
+@_POSIX_MODES
 def test_the_copy_is_owner_only(tmp_path: Path) -> None:
     src = tmp_path / "clip.wav"
     src.write_bytes(b"pcm")
@@ -81,14 +83,13 @@ def test_a_sensitive_source_is_refused_and_nothing_is_written(
     assert list(dest.iterdir()) == []
 
 
-@_POSIX_ONLY
 def test_a_folder_link_to_a_sensitive_folder_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     secret_dir = tmp_path / "secret"
     secret_dir.mkdir()
     (secret_dir / "key.pem").write_bytes(b"k")
-    (tmp_path / "alias").symlink_to(secret_dir, target_is_directory=True)
+    make_dir_link(tmp_path / "alias", secret_dir)
     dest = tmp_path / "work"
     dest.mkdir()
     _secret_is_sensitive(monkeypatch)
@@ -97,7 +98,7 @@ def test_a_folder_link_to_a_sensitive_folder_is_refused(
     assert list(dest.iterdir()) == []
 
 
-@_POSIX_ONLY
+@requires_symlinks
 def test_a_link_at_the_final_name_copies_its_real_target(tmp_path: Path) -> None:
     real = tmp_path / "real.wav"
     real.write_bytes(b"pcm")
@@ -112,7 +113,7 @@ def test_a_link_at_the_final_name_copies_its_real_target(tmp_path: Path) -> None
     assert Path(copied).suffix == ".wav" and Path(copied).read_bytes() == b"pcm"
 
 
-@_POSIX_ONLY
+@requires_symlinks
 def test_a_link_to_a_sensitive_file_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -129,7 +130,6 @@ def test_a_link_to_a_sensitive_file_is_refused(
     assert list(dest.iterdir()) == []
 
 
-@_POSIX_ONLY
 def test_a_hardlinked_source_is_refused(tmp_path: Path) -> None:
     src = tmp_path / "a.mp4"
     src.write_bytes(b"x")

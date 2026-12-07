@@ -12363,7 +12363,7 @@ set of directories, the other answers about a path the caller holds. Pinned by
 person named into a new owner-only file the caller's tools then read by name, for media
 too large to hold in memory. It refuses what `read_bytes_nofollow` refuses, with the
 sensitive-path check made on the OPENED descriptor's real path, so a folder swapped for a
-link after the check cannot carry the copy elsewhere, and it runs on Windows, where the
+link after the check cannot carry the copy to a sensitive file, and it runs on Windows, where the
 documented `pin_parent` plus `copy_file_pinned` recipe cannot. It adds no reach: the
 caller could already read the same bytes through `read_bytes_nofollow`, and the copy lands
 in a directory the caller names and owns. Pinned by

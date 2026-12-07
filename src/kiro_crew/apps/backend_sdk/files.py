@@ -116,13 +116,14 @@ def copy_file_nofollow(path: str, dest_dir: str) -> str | None:
     link swapped in at the last component after that check, the opened descriptor must be
     a regular file with one link, and the descriptor's own real path must pass the
     sensitive-path gate, so a folder swapped for a link after the check cannot carry the
-    copy to another file. The bytes stream from that descriptor into a new owner-only file
-    created in *dest_dir*, with the extension of the file opened, so a library or a child
-    process can read the copy by name and the original is never opened again. Nothing caps the size: it is for media
-    too large to hold in memory. It runs on Windows too, where the open refuses a reparse
-    point and the real path comes from the handle, unlike :func:`pin_parent`. ``None`` for
-    a refusal or any ``OSError``, with no file left behind; the caller deletes the copy.
-    Blocking: call it off the event loop.
+    copy to a sensitive file. The bytes stream from that descriptor into a new owner-only
+    file created in *dest_dir*, with the extension of the file opened, so a library or a
+    child process can read the copy by name and the original is never opened again.
+    Nothing caps the size: it is for media too large to hold in memory. It runs on Windows
+    too, where the open refuses a reparse point and the real path comes from the handle,
+    unlike :func:`pin_parent`. ``None`` for a refusal, which writes nothing, or for an
+    ``OSError`` while copying; the caller deletes a copy it is handed. Blocking: call it
+    off the event loop.
     """
     copied = hooks.safe_copy_file_nolink(path, dest_dir)
     return copied if isinstance(copied, str) else None
