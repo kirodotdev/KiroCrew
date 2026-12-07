@@ -19,7 +19,7 @@ vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => mobile }))
 
 const TABS: SidePanelTab[] = [
   { key: 'overview', label: 'Overview', icon: null },
-  { key: 'developer', label: 'Developer', icon: null, group: 'System', tile: '#7c3aed' },
+  { key: 'developer', label: 'Developer', icon: null, group: 'System', tile: 'purple' },
   { key: 'about', label: 'About', icon: null, group: 'System', dot: true },
 ]
 
