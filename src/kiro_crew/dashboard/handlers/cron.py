@@ -102,6 +102,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_cron_update,
         api_crons_create,
     )
+    from kiro_crew.dashboard.handlers.cron_lesson_autopin import (  # noqa: F401
+        _STANDING,
+        _person_in_turn,
+        _read_by_turn,
+        _stored_tier,
+        maybe_pin,
+    )
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import (  # noqa: F401
         _CONTRADICTION_MODEL,
         _CONTRADICTION_NOTICE_CAP,
