@@ -207,10 +207,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
-  /** The one writer of a count's answer: taken only when nothing cleared or
-   *  replaced the selection since it was asked (`gen` is `selectGen` then). */
+  /** The one writer of a count's answer, and the one place that checks its
+   *  generation: an answer asked before something cleared or replaced the
+   *  selection (`gen` is `selectGen` then) does nothing and returns false; a
+   *  current one ends the count and writes the selection. */
   const takeSelection = useCallback((gen: number, pick: GraphBoxPick | null) => {
     if (gen !== selectGen.current) return false
+    setSelectPending(false)
     setPicked(pick)
     return true
   }, [])
@@ -1174,20 +1177,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
         const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
-        const select = () => {
-          if (gen !== selectGen.current) return
+        const ask = () => {
           if (layoutRef.current !== drawnLayout) { clearSelection(); return }
           setSelectPending(true)
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined).then(r => {
-            if (gen !== selectGen.current) return
-            setSelectPending(false)
+            const same = r.layout === drawnLayout
+            if (!takeSelection(gen, same && r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)) return
             // Counted on another build: the box means other memories now.
-            if (r.layout !== drawnLayout) { clearSelection(); liveFns.current.relayout(); return }
-            takeSelection(gen, r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch } : {}) } : null)
+            if (!same) { clearSelection(); liveFns.current.relayout() }
           })
-            .catch(error => { if (gen !== selectGen.current) return; setSelectPending(false); takeSelection(gen, null); setLiveError({ error, retry: select }) })
+            // Retry asks again only while this box is the selection: a stale Retry ends no newer count.
+            .catch(error => { if (takeSelection(gen, null)) setLiveError({ error, retry: () => { if (takeSelection(gen, null)) ask() } }) })
         }
-        select()
+        ask()
       },
     })
     cancelGesture.current = cancel
