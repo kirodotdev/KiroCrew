@@ -61,7 +61,7 @@ def _slot(state: DashboardState, session_key: str) -> Any:
 
 def _person_asked(slot: Any) -> bool:
     """Whether a person opened *slot*'s running turn or steered a message into it."""
-    from kiro_crew.dashboard.handlers.cron_lesson_autopin import _person_in_turn
+    from kiro_crew.dashboard.handlers.cron import _person_in_turn
     from kiro_crew.memory_origin_gate import TURN_HUMAN, classify_turn
 
     return slot is not None and _person_in_turn(slot, classify_turn, TURN_HUMAN)
