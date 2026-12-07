@@ -376,6 +376,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // spellings of "log out" are separate entries.
   'kiro-account.kiro-sign-in': ['log out', 'logout', 'log-out', 'signout', 'sign-out', 'account', 'change account', 'another account', 'login', 'log in', 'credits', 'balance', 'usage', 'plan', 'not signed in to kiro', 'kiro sign-in', 'company sso', 'sign out', 'switch account', 'builder id', 'kiro login'],
 
+  // Memory
+  'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+
   // Notifications
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],
   'notifications.mute-sounds': ['silence all sounds', 'no sounds', 'turn off sounds'],

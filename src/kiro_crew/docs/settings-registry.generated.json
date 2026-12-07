@@ -2449,6 +2449,15 @@
       "guidable": true
     },
     {
+      "id": "memory.pinned-memory",
+      "label": "Pinned memory",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.pinned_memory",
+      "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one.",
+      "configKey": "memory.pinned_memory",
+      "guidable": true
+    },
+    {
       "id": "notifications.sound-category-approval",
       "label": "Approvals and questions",
       "tab": "notifications",

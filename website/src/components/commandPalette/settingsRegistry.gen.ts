@@ -3646,6 +3646,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Log out of the Kiro sign-in your agents use, or sign in with another account."
   },
   {
+    "id": "memory.pinned-memory",
+    "labelKey": "pages.overview.memoryTab.pinned_memory",
+    "tab": "memory",
+    "params": {
+      "focus": "settings"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "memory.pinned_memory",
+    "label": "Pinned memory",
+    "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one."
+  },
+  {
     "id": "notifications.sound-category-approval",
     "params": {
       "sub": "percategory"

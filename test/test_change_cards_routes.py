@@ -691,6 +691,16 @@ def test_find_setting_returns_writable_matches_and_withholds_credential_values(m
     assert cards.find_settings("  ") == []
 
 
+def test_find_setting_finds_the_pinned_memory_switch_on_the_memory_tab():
+    rows = cards.find_settings("pinned memory")
+    assert rows and rows[0]["setting_id"] == "memory.pinned-memory"
+    assert rows[0]["tab"] == "memory"
+    entry = next(e for e in cards.settings_registry() if e["id"] == "memory.pinned-memory")
+    assert entry["configKey"] == "memory.pinned_memory"
+    # The link opens the Memory page's inner Settings tab, where the switch sits.
+    assert entry["route"].startswith("/settings/memory?focus=settings&")
+
+
 def test_find_setting_keeps_tip_text_apart_from_row_text(monkeypatch):
     """A row's tip prose comes back as `hint`, never inside `description`, so
     the agent quotes only what the row shows as on-row text."""
