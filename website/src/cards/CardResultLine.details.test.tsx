@@ -84,18 +84,18 @@ describe('an applied card’s Details', () => {
   })
 
   it('a short copy names only a way forward the card has: asking the bot again', async () => {
-    jobs.list = [job({ copied: 1, failed: 2 })]
+    jobs.list = [job({ copied: 0, failed: 2 })]
     show(sendCard())
     fireEvent.click(screen.getByTestId('change-card-details'))
     const outcome = await screen.findByTestId('change-card-send-outcome')
     expect(screen.getByTestId('change-card-send-failed').textContent).toBe("2 couldn't be copied.")
-    expect(screen.getByTestId('change-card-send-ask-again').textContent).toBe('Ask Kiro Crew to send them again.')
+    expect(screen.getByTestId('change-card-send-ask-again').textContent).toBe('Ask Kiro Crew to send the remaining 2 again.')
     // The card has no "Copy again" control, so it never tells the person to press one.
     expect(outcome.textContent).not.toMatch(/copy again/i)
   })
 
   it('the way forward leaves with the notices it follows, never standing alone', async () => {
-    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'repeated_error', copied: 1, failed: 2 })]
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'repeated_error', copied: 0, failed: 1 })]
     show(sendCard({ id: 'cc-alone' }))
     fireEvent.click(screen.getByTestId('change-card-details'))
     await screen.findByTestId('change-card-send-ask-again')
@@ -136,12 +136,63 @@ describe('an applied card’s Details', () => {
     show(sendCard({ status: 'partial' }))
     fireEvent.click(screen.getByTestId('change-card-details'))
     expect((await screen.findByTestId('change-card-send-undo-stopped')).textContent)
-      .toBe('Undo stopped before it reached 2 of the memories copied to Headless Crew.')
-    expect(screen.getByTestId('change-card-send-stopped').textContent).toBe('Stopped: it failed 3 times in a row.')
+      .toBe('Undo stopped before it reached 2 of the memories copied to Headless Crew: it failed 3 times in a row.')
+    // One notice: the reason is a clause of the undo sentence, not a second "Stopped".
+    expect(screen.queryByTestId('change-card-send-stopped')?.textContent ?? '').toBe('')
     expect(screen.queryByTestId('change-card-send-failed')?.textContent ?? '').toBe('')
     expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
     // Undo stays pressable beside it.
     expect(screen.getByTestId('change-card-undo')).toBeTruthy()
+  })
+
+  it('a copy that stopped names the copy as what stopped, and asks for the rows still missing', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'restored', copied: 1 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-stopped')).textContent)
+      .toBe("Copying stopped: Headless Crew's memory was restored from a backup.")
+    // Two rows were ticked (row 2 was not), one arrived: one is left to send.
+    expect(screen.getByTestId('change-card-send-ask-again').textContent).toBe('Ask Kiro Crew to send the remaining 1 again.')
+  })
+
+  it('a copy that stopped after every row arrived asks for nothing', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'repeated_error', copied: 1, existing: 1 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    await screen.findByTestId('change-card-send-stopped')
+    expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
+  })
+
+  it('a provider stop on the copy names the copy and offers no way forward', async () => {
+    jobs.list = [job({ phase: 'ended', state: 'ended', reason: 'provider_active', copied: 0 })]
+    show(sendCard())
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-stopped')).textContent)
+      .toBe("Copying stopped: a memory provider replaces Headless Crew's memory.")
+    expect(screen.queryByTestId('change-card-send-ask-again')).toBeNull()
+  })
+
+  it('an undo stopped by a deleted receiver keeps the deletion as its own line', async () => {
+    jobs.list = [job({
+      phase: 'undo_ended', state: 'ended', reason: 'bot_deleted', copied: 2,
+      undo: { forgot: 0, kept: 0, absent: 0, unchecked: 0, left: 2 },
+    })]
+    show(sendCard({ status: 'partial' }))
+    fireEvent.click(screen.getByTestId('change-card-details'))
+    expect((await screen.findByTestId('change-card-send-undo-stopped')).textContent)
+      .toBe('Undo stopped before it reached 2 of the memories copied to Headless Crew.')
+    expect(screen.getByTestId('change-card-send-stopped').textContent).toBe('Headless Crew was deleted.')
+  })
+
+  it('a partial card whose undo stopped is titled for the undo, a short copy for the copy', () => {
+    const title = (copy_outcome: Record<string, unknown>) => {
+      const { unmount } = show(sendCard({ status: 'partial', result: { copy_outcome } }))
+      const text = document.body.textContent ?? ''
+      unmount()
+      return text
+    }
+    expect(title({ undo_left: 2, reason: 'repeated_error' })).toContain('Undo incomplete: Send 2 memories to Headless Crew')
+    expect(title({ failed: 1, reason: null })).toContain('Partly done: Send 2 memories to Headless Crew')
   })
 
   it('a later send to the same bot reads its job afresh, not from the cached list', async () => {

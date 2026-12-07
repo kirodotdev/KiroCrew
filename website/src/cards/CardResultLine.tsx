@@ -42,7 +42,9 @@ export function resultSummary(card: Card): string {
   switch (card.status) {
     case 'undone': return i18nT('components.changeCards.result_undone', { title })
     case 'cancelled': return i18nT('components.changeCards.result_cancelled', { title })
-    case 'partial': return card.result?.summary || i18nT('components.changeCards.result_partial', { title })
+    // A partial send whose undo stopped says so; a short copy is "Partly done".
+    case 'partial': return card.result?.summary || i18nT(card.result?.copy_outcome?.undo_left
+      ? 'components.changeCards.result_undo_incomplete' : 'components.changeCards.result_partial', { title })
     // The gateway's summary is a fixed English "Done: <title>", and its title is
     // an imperative ("Create schedule …"), so "Done: Create …" read as an order.
     // The dashboard words the outcome per kind from the card's own data.

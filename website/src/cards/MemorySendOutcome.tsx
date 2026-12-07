@@ -22,6 +22,7 @@ import type { Card } from '../api/cards'
 import { REASON_KEYS } from '../lib/memoryCopyReasons'
 import type { MemoryCopyReason } from '../types/memoryEditing'
 import { useCardAuthor } from './cardAuthor'
+import { memoryRows } from './MemoryChangesBody'
 
 /** Read again this often while the copy runs (the Memory page's own watch). */
 const WATCH_MS = 2000
@@ -136,22 +137,30 @@ export function MemorySendOutcome({ card }: { card: Card }) {
   const failedKey = `${card.id}:${job.job_id}:${job.run}:failed`
   const whyKey = `${card.id}:${job.job_id}:${job.run}:reason:${job.reason ?? ''}`
   const undoKey = `${card.id}:${job.job_id}:${job.run}:undo`
-  const shownWhy = why && !notices.isClosed(whyKey, 1) ? why : ''
+  // On an undo's end the reason is a clause of the undo sentence, not a notice
+  // of its own; a deleted receiver still stands alone (it is not a clause).
+  const undoWhyKey = undoPhase && job.reason && job.reason !== 'bot_deleted' ? SEND_UNDO_WHY_KEYS[job.reason] : undefined
+  const shownWhy = why && !undoWhyKey && !notices.isClosed(whyKey, 1) ? why : ''
   // More failed rows than when it was closed is a new failure: shown again.
   const failed = copyEnded && job.failed > 0 && !notices.isClosed(failedKey, job.failed)
     ? i18nT('components.changeCards.send_failed_rows', { count: job.failed, formatted: fmtNumber(job.failed) })
     : ''
   const notReached = undoPhase ? job.undo.left + job.undo.unchecked : 0
   const undoStopped = notReached > 0 && !notices.isClosed(undoKey, notReached)
-    ? i18nT('components.changeCards.send_undo_stopped', { count: notReached, formatted: fmtNumber(notReached), store: target })
+    ? i18nT(undoWhyKey ?? 'components.changeCards.send_undo_stopped', { count: notReached, formatted: fmtNumber(notReached), store: target, target })
     : ''
   // The one way forward this chat really has: a second send adds only the rows
   // that are missing. Not when the receiver is gone, nor while a provider holds
   // its memory (a new send is refused then). shortcut: a "Copy again" control
   // replaces this sentence in a follow-up PR.
   const short = copyEnded && (job.failed > 0 || !!job.reason)
-  const askAgain = short && job.reason !== 'bot_deleted' && job.reason !== 'provider_active' && (failed || shownWhy)
-    ? i18nT('components.changeCards.send_ask_again', { bot: author })
+  // The rows this copy did not bring over: the job copies exactly the card's
+  // ticked rows, and each row it reached is copied, already there, kept own,
+  // deleted at the source or failed; the rest it never reached.
+  const ticked = memoryRows(card).filter(r => r.included !== false).length
+  const remaining = ticked - job.copied - job.existing - job.kept_own - job.deleted
+  const askAgain = short && remaining > 0 && job.reason !== 'bot_deleted' && job.reason !== 'provider_active' && (failed || shownWhy)
+    ? i18nT('components.changeCards.send_ask_again', { bot: author, formatted: fmtNumber(remaining) })
     : ''
   return (
     <div className="pt-2 text-[12px] text-muted" data-testid="change-card-send-outcome">
@@ -174,9 +183,8 @@ export function MemorySendOutcome({ card }: { card: Card }) {
   )
 }
 
-/** The card's own stop sentences: the Memory page's, without its "Copy again"
- *  tail, because the card has no such control. `provider_active` keeps the
- *  page's sentence, which has no such tail. */
+/** The card's own stop sentences on a copy's end: the Memory page's, without
+ *  its "Copy again" tail (the card has no such control), named as the copy's. */
 const SEND_REASON_KEYS: Partial<Record<MemoryCopyReason, string>> = {
   source_gone: 'components.changeCards.send_reason_unreadable',
   source_unavailable: 'components.changeCards.send_reason_unreadable',
@@ -188,4 +196,18 @@ const SEND_REASON_KEYS: Partial<Record<MemoryCopyReason, string>> = {
   // The page's sentence also says how to undo; beside the card's "Undo isn't
   // available" that would say both, so the card names only the deletion.
   bot_deleted: 'components.changeCards.send_reason_bot_deleted',
+  provider_active: 'components.changeCards.send_reason_provider_active',
+}
+
+/** An undo that stopped, with why as a clause of the one sentence (a whole
+ *  sentence per reason, so each language words the join itself). */
+const SEND_UNDO_WHY_KEYS: Partial<Record<MemoryCopyReason, string>> = {
+  source_gone: 'components.changeCards.send_undo_stopped_unreadable',
+  source_unavailable: 'components.changeCards.send_undo_stopped_unreadable',
+  target_unavailable: 'components.changeCards.send_undo_stopped_unreadable',
+  source_restored: 'components.changeCards.send_undo_stopped_restored',
+  restored: 'components.changeCards.send_undo_stopped_restored',
+  disk_full: 'components.changeCards.send_undo_stopped_disk_full',
+  repeated_error: 'components.changeCards.send_undo_stopped_repeated_error',
+  provider_active: 'components.changeCards.send_undo_stopped_provider_active',
 }

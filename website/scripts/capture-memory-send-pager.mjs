@@ -35,10 +35,16 @@ for (const theme of ['dark', 'light']) {
   const tops = []
   for (const [at, name] of [[0, 'page1'], [1, 'page2'], [2, 'page3']]) {
     if (at > 0) {
-      await page.getByTestId('change-card-memory-next').tap()
+      // A finger on the button where it is now. Locator.tap() may first scroll
+      // the button to the top of the scroller (its actionability retry), which
+      // moves the pager before the press and reads as the page turn moving it.
+      const box = await page.getByTestId('change-card-memory-next').boundingBox()
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
       await page.waitForFunction(n => document.querySelector('[data-testid="change-card-memory-range"]')?.textContent?.startsWith(n), String(at * 5 + 1))
     }
     tops.push(await top())
+    // The buttons fade to their disabled look (`transition-all`); frame it settled.
+    await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/pager-${name}-${theme}.png` })
   }
   console.log(theme, 'pager top on pages 1, 2, 3:', tops.map(t => t.toFixed(1)).join(', '))

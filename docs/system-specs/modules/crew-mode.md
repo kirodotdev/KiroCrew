@@ -3834,10 +3834,15 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   restore, a bot delete or a Memory-page Undo ends a job without that end, so each
   discovery pass settles every card-started finished job from the store files
   (`memory_copy_job.ended_sends`); a card already settled is left as it is. Details
-  says only what the card can stand behind: its own failed-rows and stop sentences,
-  without the Memory page's "Copy again" tail, then "Ask <bot> to send them again."
-  (a second send adds only the missing rows), except for `bot_deleted` and
-  `provider_active`; an undo that stopped says how many copies it did not reach.
+  says only what the card can stand behind: its own failed-rows and stop sentences
+  (a copy's stop starts "Copying stopped:"), without the Memory page's "Copy again"
+  tail, then "Ask <bot> to send the remaining N again." (N = the ticked rows the copy
+  did not bring over: not copied, already there, kept own or deleted at the source;
+  a second send adds only the missing rows), except for `bot_deleted` and
+  `provider_active`, and not when N is 0. An undo that stopped is one sentence: how
+  many copies it did not reach, with its reason as a clause; a deleted receiver
+  stays its own line. A card whose undo stopped is headed "Undo incomplete: …", a
+  copy that ended short "Partly done: …".
   While a copy or an undo runs, the header shows the settled word a few seconds
   early and Details shows the live counts (an undone card shows no Details).
   shortcut: a "Copy again" control replaces the ask-again sentence in a follow-up.
