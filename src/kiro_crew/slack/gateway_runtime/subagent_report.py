@@ -564,6 +564,8 @@ def _subagent_wave_digest(
                 # its deadline.
                 info._digest_held_at = time.monotonic()
                 bp.setdefault("held_infos", []).append(info)
+                if self.subagent_mgr:
+                    self.subagent_mgr.arm_digest_hold_deadline(info)
                 if _oc == "completed":
                     bp["held_ok_deliveries"].append(
                         SubagentDelivery(
