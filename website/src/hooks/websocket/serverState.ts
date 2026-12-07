@@ -369,6 +369,25 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['command-center'] })
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
+  // An `artifact_update` frame pushed while the socket was down also missed an
+  // open artifact page: its detail, version list, event log and comments are
+  // read once and never poll. Content and versions are re-read only for a slug
+  // an artifact page has open (its version list is active; only that page
+  // reads it), so library cards sharing the ['artifact', slug] key do not all
+  // re-download their content at once. A slug with an unsaved edit buffer is
+  // skipped, as the frame does (`handleArtifactUpdate`); the page re-reads it
+  // when editing ends.
+  const openPages = new Set<string>()
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['artifact-versions'], type: 'active' })) {
+    const slug = query.queryKey[1]
+    if (typeof slug === 'string' && !isArtifactEditing(slug)) openPages.add(slug)
+  }
+  const onOpenPage = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey.length === 2 && openPages.has(String(q.queryKey[1]))
+  queryClient.invalidateQueries({ queryKey: ['artifact'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
+  queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /
