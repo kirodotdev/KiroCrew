@@ -2310,8 +2310,8 @@ nothing on pointer-up, and a cancelled count cannot restore the selection.
 The selection has one clear (`clearSelection`, which moves `selectGen`) and one
 writer of a count's answer (`takeSelection`, which takes it only under the
 generation it was asked at; one check, `countIsCurrent`, compares the
-generation, and only the writer and a count that waits for a newer placement ask
-it: a stale answer, or a Retry of one, does nothing): Escape, a click on empty canvas, a new box, a kind
+generation, and only the writer and a count asked again after a forget ask it:
+a stale answer, or a Retry of one, does nothing): Escape, a click on empty canvas, a new box, a kind
 change, new search words, a new layout and Copy to all clear through it, so a
 count that lands after any of them is dropped.
 Labels and the focus ring are DOM text over the canvas. Tags are filter toggles in rows and in the detail panel, which
