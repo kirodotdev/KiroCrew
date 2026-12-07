@@ -557,7 +557,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   first-turn observation to the chat's next turn, at the owner's start priority and
   without waiting on a busy session. It resumes the saved session when the resume
   hint names one, starts fresh once more when that resume is refused because
-  nothing was saved, and gives the claim back at once. Three states keep the
+  nothing was saved, and gives the claim back at once. A chat closed while that
+  claim starts its session gets the same 400 `invalid_slot`, and the session the
+  claim registered is removed as the background start removes one
+  (`_remove_if_slot_closed`), so no run starts on it. Three states keep the
   no-session refusal instead of a claim, because a turn waits or sets something up
   before its own (`_launch_start_refused`): Shared Crew fair admission on, a session
   bound to a session environment, and an app binding. The background start's

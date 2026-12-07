@@ -479,8 +479,9 @@ class _Sessions:
     claimed holds FRESH or RESUMED), and ``marks`` the session-start context
     marks left for the next turn; a launch leaves both to that turn's claim.
     ``starts`` is the provider a claim of the key brings up (None: the agent does
-    not start), ``saved`` whether the chat has a saved session to resume, and
-    ``claims`` the keywords of each claim made.
+    not start), ``saved`` whether the chat has a saved session to resume,
+    ``claims`` the keywords of each claim made, and ``removed`` each key whose
+    session was removed.
     """
 
     def __init__(
@@ -504,6 +505,7 @@ class _Sessions:
         self.starts = starts
         self.claims: list[dict] = []
         self.released = 0
+        self.removed: list[str] = []
 
     async def get_or_create(self, key, **kwargs):
         """A claim answered as the session manager answers a speculative one.
@@ -526,6 +528,10 @@ class _Sessions:
 
     def release(self, _key) -> None:
         self.released += 1
+
+    async def remove(self, key) -> None:
+        self.removed.append(key)
+        self.provider = None
 
     def allocation_requested_model(self, _key) -> str:
         return ""
@@ -1342,6 +1348,39 @@ async def test_a_launch_into_a_chat_closed_while_its_window_is_read_is_refused(k
     # Then: the launch is refused as naming no open chat, and nothing reached Kiro Agent
     assert resp.status == 400 and body["code"] == "invalid_slot"
     assert "started" not in chat.events and rt.calls == []
+
+
+async def test_a_launch_into_a_chat_closed_while_its_session_starts_keeps_no_session(
+    kas, tmp_path, monkeypatch
+):
+    # Given: an open chat with no session, closed while the launch's claim brings its
+    # session up, so the close found nothing registered to remove
+    rt, live = _kas_session()
+    sessions = _Sessions(starts=live.provider)
+    _own_start(monkeypatch)
+    chat = _Chat(str(tmp_path))
+    chats = {"chat-1": chat}
+    claim = sessions.get_or_create
+
+    async def claim_while_closed(key, **kwargs):
+        chats.pop("chat-1")
+        return await claim(key, **kwargs)
+
+    sessions.get_or_create = claim_while_closed
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with(chats, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: the launch is refused as naming no open chat, the session the claim
+    # registered was removed instead of given back, and no run started
+    assert resp.status == 400 and body["code"] == "invalid_slot"
+    assert sessions.removed == ["dashboard:chat-1"] and sessions.released == 0
+    assert sessions.provider is None
+    assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
 def _busy_chat(tmp_path, monkeypatch):

@@ -797,14 +797,16 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
     session when the resume hint names one, and once more fresh when the resume is
     refused because nothing is saved; a chat whose saved session cannot be loaded
     this way is refused again. The claim is given back at once, as no turn
-    follows. None when the bindings leave the start to the first turn, or the
-    start is refused or fails.
+    follows. None when the bindings leave the start to the first turn, the start
+    is refused or fails, or the chat was closed while the session it created
+    started (that session is removed, as the background start removes it).
     """
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.dashboard.chat_runner import (
         SessionBusyError,
         SpeculativeResumeRefused,
         _clear_eager_spawn_failures,
+        _remove_if_slot_closed,
         _slot_claim,
         _slot_session_start,
     )
@@ -857,6 +859,8 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
         with releasing_without_a_turn():
             sessions.release(key)
         return provider
+    if await _remove_if_slot_closed(state, slot, sessions, key):
+        return None
     sessions.release(key)
     settle_effort_overlay_clear(slot, claim.overlay_mark, is_new=is_new, provider=provider)
     if not resumed:
@@ -972,6 +976,10 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         provider = await _live_chat_provider(request, state, slot)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
+    # The chat can be closed while its session comes up, after its close removed
+    # nothing yet registered; a session the route's own claim created is removed.
+    if state.get_slot(slot_key) is not slot:
+        return _error("slot must name an open chat", "invalid_slot", 400)
     # Bringing a cold chat's session up takes seconds: a Pause all pressed
     # meanwhile holds the chat before its run would start.
     paused = _paused_refusal(slot)

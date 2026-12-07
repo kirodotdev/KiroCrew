@@ -1095,6 +1095,27 @@ async def _eager_spawn(
                 )
 
 
+async def _remove_if_slot_closed(
+    state: "DashboardState", slot: "_ChatSlot", sessions: Any, session_key: str
+) -> bool:
+    """Whether *slot* was closed while a claim made outside a turn registered its session.
+
+    The slot can be deleted while the handshake ran; the delete handler's
+    ``sessions.remove()`` may have executed before the claim registered the
+    session, which would leave an orphan that a recreated slot with the same key
+    would silently reuse with THIS slot's (now stale) agent/cwd bindings. The
+    session is then torn down, its claim with it, and True answered. For a session
+    the caller's own claim created (``is_new``), before that claim is released.
+    """
+    if state.get_slot(slot.key) is slot:
+        return False
+    logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
+    # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
+    # a cancel after the pop would leak the process holding the session lock.
+    await asyncio.shield(sessions.remove(session_key))
+    return True
+
+
 async def _spawn_admitted_prefetch(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -1218,16 +1239,7 @@ async def _spawn_admitted_prefetch(
             sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
-    # The slot can be deleted while the handshake ran; the delete
-    # handler's sessions.remove() may have executed before this task
-    # registered the session, which would leave an orphan that a
-    # recreated slot with the same key would silently reuse with THIS
-    # slot's (now stale) agent/cwd bindings. Tear it down.
-    if state.get_slot(slot.key) is not slot:
-        logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
-        # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
-        # a cancel after the pop would leak the process holding the session lock.
-        await asyncio.shield(sessions.remove(session_key))
+    if await _remove_if_slot_closed(state, slot, sessions, session_key):
         return
     # Same shape for a binding change: a switch handler's reset ran
     # before registration and found nothing, so the session we just
