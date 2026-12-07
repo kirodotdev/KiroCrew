@@ -143,7 +143,7 @@ Proposed first claims, each only if Phase 0 passes:
 | KAS, bundle | yes, after Phase 0 | `tools` is always a list or `"*"` in `_meta.kiro.customAgents`; `"*"` is refused by the spec rule. Crew pins the engine. |
 | KAS, relay | no | Same wire, but the engine is whatever kiro-cli unpacked: its version is not known before spawn, and kiro-cli can move it with no Crew change. It waits for the follow-up RFC's run-time check of the tools a session reports. |
 | kiro-cli v2 | no | Sends no tool report, is retiring, and a stored Kiro CLI pick moves onto KAS (H1). |
-| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture headers read `"agent_version": "0.0.35 (pi 1.6.1)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the captures are about MCP mounting, not built-ins. It can join with its own capture. |
+| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture headers read `"agent_version": "0.0.35 (pi 1.7.0)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the captures are about MCP mounting, not built-ins. It can join with its own capture. |
 | Claude Code | not until #39117 is released and captured | Item 9. |
 | Every other harness | no | Not captured. |
 
