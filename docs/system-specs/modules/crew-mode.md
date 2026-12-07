@@ -3097,7 +3097,7 @@ The rows read and write the goal record's `schedules` (`useMemberGoals`, the one
 goals query the Goals tab shares, so there is no second fetch;
 `PUT /api/members/{slug}/goals/schedules`, one gateway-owned cron per switch,
 `dashboard/goal_reminder.py`), through one mutation that serializes their
-writes. A failed read shows the goals load-failed notice
+writes. A failed read shows the goals load-failed notice, with Retry,
 where the row would be (this tab has no other surface for that record); a
 failed save shows the agent hand-off notice. A write in flight is published
 as busy into the card's leave guard through the Goals pane's publisher (the
@@ -3451,8 +3451,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   own words, empty while the goals read has no `spend`) before its chevron.
   Tapping it pushes the spend page (`pushed === 'spend'`, titled **Credits
   used**) holding `CrewSpendSections`: the Credits used card, then Usage. A
-  failed goals read shows an `ErrorNotice` with the ask-an-agent hand-off in
-  the Credits used card's place (no figure kept from an earlier read, and the
+  failed goals read shows an `ErrorNotice` with Retry and the ask-an-agent
+  hand-off in the Credits used card's place (no figure kept from an earlier read, and the
   row's figure is empty), while Usage keeps its own read;
 - the Goals tab has **two pages**. The first only shows state, in three sections,
   each card opening with its header as the FIRST row, a hairline under it
@@ -3481,7 +3481,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`ProfilePagePushContext` in `CrewProfilePanel`, the same slide and back
   control as About and Notes); outside the card the page replaces the first
   page with its own back control. A removed milestone or goal returns to the
-  first page, where its Undo row is. Error notices offer the existing agent
+  first page, where its Undo row is. A failed goal-record read replaces the
+  tab with the goals load-failed notice, offering Retry (`GoalsReadRetry`, the
+  same button the Schedules row and the spend page use, since the query
+  re-reads only on remount or window focus) beside the agent hand-off. Error
+  notices offer the existing agent
   hand-off for draft-free Undo, milestone-removal and New-goal-send
   failures, but keep it off while a goal or milestone form holds unsaved text.
   Goal and milestone drafts publish dirty/busy state into Profile's
