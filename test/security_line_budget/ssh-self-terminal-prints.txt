@@ -1,10 +1,12 @@
-+49
++51
 The payload descent in `argv_floor_ssh_bodies.py` skipped a printed script only when every command
 on the line was `echo` or `printf`, so `cd /tmp; echo bash -c '...'` was read as if the script ran
 and was refused where main allows it. On the submitted line, `_without_terminal_prints` drops the
-`echo` / `printf` commands from the text the descent reads when what they print can only reach the
-terminal: the reader (`read_commands`) shows no substitution, pipe, redirect, here-document, group,
-subshell or compound command anywhere on the line, and every other command is plain words with
-none that reads code into the shell, runs a line again or rebinds a name (`_SHELL_STATE_WORDS`).
-The existing clean-frame and name-redefinition conditions still apply. Any line that is less
-certain, and every script or frame below the line, is read whole, as before.
+`echo` commands from the text the descent reads when what they print can only reach the terminal:
+the reader (`read_commands`) shows no substitution, pipe, redirect, here-document, group, subshell
+or compound command anywhere on the line, and every other command is plain words with none that
+reads code into the shell, runs a line again, rebinds a name or assigns from its arguments
+(`_SHELL_STATE_WORDS`). Only `echo` is dropped: `printf -v` assigns a variable, so a line with a
+`printf` beside other commands is read whole. The existing clean-frame and name-redefinition
+conditions still apply. Any line that is less certain, and every script or frame below the line, is
+read whole, as before.

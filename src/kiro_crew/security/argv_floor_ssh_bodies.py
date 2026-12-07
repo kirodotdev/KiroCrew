@@ -666,20 +666,22 @@ def _only_prints(text: str) -> bool:
     )
 
 
-#: Words that read code into the running shell, run a line again or rebind a command name.
-#: On a line that holds one, a bare ``echo`` / ``printf`` is not proven to only print.
-_SHELL_STATE_WORDS = frozenset({".", "source", "eval", "enable", "fc", "hash", "trap"})
+#: Words that read code into the running shell, run a line again, rebind a command name or
+#: assign a variable from their arguments (``printf -v PS4 ...`` with a later ``set -x`` runs
+#: what it assigned). On a line that holds one, a bare ``echo`` is not proven to only print.
+_SHELL_STATE_WORDS = frozenset({".", "source", "eval", "enable", "fc", "hash", "printf", "trap"})
 
 
 def _without_terminal_prints(text: str) -> str:
-    """*text* without its ``echo`` / ``printf`` commands, when what they print can only reach
-    the terminal: ``cd /tmp; echo bash -c '...'`` prints a script that nothing runs, so the
+    """*text* without its ``echo`` commands, when what they print can only reach the
+    terminal: ``cd /tmp; echo bash -c '...'`` prints a script that nothing runs, so the
     descent reads the line without it. That holds only when the reader shows, for the whole
     line, no substitution, pipe, redirect, here-document, group, subshell or compound
     command (so no command's output goes anywhere else), and every other command is plain
-    words, none of them in :data:`_SHELL_STATE_WORDS`. The head is read as
-    written, as in :func:`_only_prints`. Anything less certain returns *text* unchanged, so
-    the descent reads every payload on it."""
+    words, none of them in :data:`_SHELL_STATE_WORDS`. Only ``echo`` is dropped: it has no
+    option that assigns or formats, while ``printf`` does, so a line with a ``printf`` is
+    read whole. The head is read as written, as in :func:`_only_prints`. Anything less
+    certain returns *text* unchanged, so the descent reads every payload on it."""
     if any(op in text for op in ("$", "`", "<(", ">(")):
         return text
     try:
@@ -691,7 +693,7 @@ def _without_terminal_prints(text: str) -> str:
         if c.redirects or c.heredocs or c.separator not in ("", ";", "&", "&&", "||", "\n"):
             return text
         words = [w.raw for w in c.argv]
-        if words[:1] and words[0] in ("echo", "printf"):
+        if words[:1] and words[0] == "echo":
             prints.append(c)
         elif (
             words[:1]
@@ -1104,12 +1106,12 @@ def _folded_scanner_reaches_self(
         # (an exported function, an ``alias``, a ``PATH`` swap) still reads as all-``echo``
         # here, so without this guard its payload would be dropped as printed while the real
         # consumer runs it.
-        # On the submitted line (*own_line*, its top frame) that holds other commands too, a
-        # print whose output can only reach the terminal is dropped the same way, under the
+        # On the submitted line (*own_line*, its top frame) that holds other commands too, an
+        # ``echo`` whose output can only reach the terminal is dropped the same way, under the
         # same two conditions, and the rest is read. A script or a descended frame is read
         # whole: where its output goes is decided by the line around it.
         descent = text if judge else _cut_data_bodies(text, descended=False)
-        if own_line and not judge and cut_ok and ("echo" in descent or "printf" in descent):
+        if own_line and not judge and cut_ok and "echo" in descent:
             trimmed = _without_terminal_prints(descent)
             if trimmed != descent and not _consumer_resolution_redefined(text):
                 descent = trimmed

@@ -1,11 +1,13 @@
-"""A script that ``echo`` / ``printf`` only prints to the terminal is not read as one that runs.
+"""A script that ``echo`` only prints to the terminal is not read as one that runs.
 
 The descent reads every ``bash -c`` script on a line, folded, so a verb split over a
 ``\\``-newline inside it is found. A script that is an argument of ``echo`` runs nowhere when
 the line gives its output no way to a shell: no substitution, pipe, redirect, group or
 compound command anywhere on it, and no other command that can change what ``echo`` is.
 Then the line reads as it does on main, with or without other plain commands beside the
-``echo``. Any line that is less certain keeps the descent and is refused.
+``echo``. Any line that is less certain keeps the descent and is refused. ``printf`` is
+never skipped this way: ``printf -v`` assigns a variable (``PS4``, which ``set -x`` then
+runs), so a line with a ``printf`` beside other commands is read whole.
 """
 
 from __future__ import annotations
@@ -74,6 +76,15 @@ _REFUSED = {
     "payload_redirected": 'bash -c "cd /tmp; echo %s" > /tmp/f' % _P.replace("\\", "\\\\"),
     "payload_tee": 'bash -c "cd /tmp; echo %s" | tee /tmp/f' % _P.replace("\\", "\\\\"),
     "assigned_script_piped": "x='cd /tmp; echo %s'; bash -c \"$x\" | sh" % _P.replace("'", '"'),
+    # ``printf -v`` assigns instead of printing: with ``PS4`` and ``set -x`` the script runs.
+    "printf_v_ps4": "true; printf -v PS4 '\\x24(%%s %%s %%q)' %s; set -x; true" % _P,
+    "printf_v_ps4_glued": "true; printf -vPS4 '\\x24(%%s %%s %%q)' %s; set -x; true" % _P,
+    "printf_v_ps4_quoted": "true; printf '-v' PS4 '\\x24(%%s %%s %%q)' %s; set -x; true" % _P,
+    "printf_v_ps4_then_ls": "true; printf -v PS4 '\\x24(%%s %%s %%q)' %s; set -x; ls" % _P,
+    # A ``printf`` to the terminal beside other commands is read whole (a known over-refusal).
+    "printf_to_terminal": "cd /tmp; printf '%%s' %s" % _P,
+    "printf_plain_words_to_terminal": "cd /tmp; printf %%s %s" % _P,
+    "printf_beside_echo": "cd /tmp; printf %%s x; echo %s" % _P,
 }
 
 
