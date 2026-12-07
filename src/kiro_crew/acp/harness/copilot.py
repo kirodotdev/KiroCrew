@@ -37,6 +37,7 @@ Three things are its own:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import stat
@@ -531,6 +532,7 @@ class CopilotLaunch(ProcessAdapter):
                 *acp_tool_gate.adapter_expose_files(self.backend, hidden),
                 *((session._copilot_mcp_config_path,) if session._copilot_mcp_config_path else ()),
             ),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def session_mcp_servers(self, session: ProcessSession) -> list[dict[str, Any]]:

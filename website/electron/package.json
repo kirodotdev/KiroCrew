@@ -177,12 +177,14 @@
       "runtime/gateway/remote-switch.js",
       "runtime/gateway/respawn-owner.js",
       "runtime/gateway/user-restart.js",
+      "runtime/gateway/fallback-restart.js",
       "window-lifecycle.js",
       "runtime/window/chrome.js",
       "runtime/window/prompts.js",
       "runtime/window/session-security.js",
       "runtime/window/linux-captions.js",
       "runtime/window/browser-panels.js",
+      "runtime/window/relaunch-windows.js",
       "ipc-registrar.js",
       "app-window-error-latch.js",
       "app-menu.js",
@@ -194,6 +196,7 @@
       "text-size.js",
       "instance-guard.js",
       "singleton-lock.js",
+      "sign-in-again.js",
       "linux-desktop-integration.js",
       "context-menu.js",
       "find-bin.js",
@@ -373,6 +376,11 @@
       "icon": "icon.png",
       "target": [
         "nsis"
+      ],
+      "signExts": [
+        ".dll",
+        ".pyd",
+        ".node"
       ],
       "signtoolOptions": {
         "sign": "./scripts/sign-windows.js",

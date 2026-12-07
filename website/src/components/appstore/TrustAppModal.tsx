@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Wrench } from 'lucide-react'
+import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -32,6 +32,7 @@ import { Badge, Btn } from '../ui'
 import SessionApprovalModes from './SessionApprovalModes'
 import { chatLaunchLine, chatLaunchScopeLine, type ChatLaunchDeclaration } from './chatLaunch'
 import TrustAppDesktopBox from './TrustAppDesktopBox'
+import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
@@ -101,6 +102,20 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   mcpInventory?: boolean
   /** The app declares `permissions.sandboxedChildren`: it runs long-lived sandboxed programs of its own. */
   sandboxedChildren?: boolean
+  /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
+  githubCli?: string[]
+  /** The `permissions.awsCli` operations: the AWS commands it runs with the person's AWS profiles. */
+  awsCli?: string[]
+  /** The `permissions.workflows` ids: the workflows it ships and runs as itself. */
+  workflows?: string[]
+  /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
+  members?: boolean
+  /** The app declares `permissions.unattended`: its own agents run tasks with nobody watching. */
+  unattended?: boolean
+  /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
+  slack?: boolean
+  /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
+  hostData?: string[]
   /**
    * The manifest's `permissions.api` entries. The dialog lists the ones outside
    * the app's own namespace (`hostApiPaths`): the Kiro Crew endpoints it calls.
@@ -706,6 +721,9 @@ export default function TrustAppModal({
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
+  const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
+  const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
   const browserPreview = usePreviewFlag(PREVIEW_APP_BROWSER_SDK)
   // The badge's own rule (`sourceLabel`): a listing tag outranks the origin.
@@ -883,6 +901,26 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
+          {/* A manifest-declared request: the AWS CLI with the person's own profiles,
+              for a fixed set of operations, and a paid call only after they confirm
+              that service for the account. */}
+          {awsCli.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-aws-cli">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.aws_cli_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.aws_cli_desc')}
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {awsCli.map(op => (
+                  <code key={op} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">aws {op}</code>
+                ))}
+              </div>
+            </div>
+          )}
+          <TrustAppHostDataBox declared={app.hostData} />
           {app.hiddenSessions && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hidden-sessions">
               <div className="flex items-center gap-2 font-semibold text-text">
@@ -974,6 +1012,36 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
             </div>
           )}
+          {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}
+          {githubCli.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-github-cli">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Terminal size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.github_cli_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {githubCli.map(cmd => (
+                  <code key={cmd} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{cmd}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.github_cli_note')}</p>
+            </div>
+          )}
+          {/* `permissions.workflows`: every workflow the app ships and runs as itself, by id. */}
+          {workflows.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-workflows">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Workflow size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.workflows_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {workflows.map(id => (
+                  <code key={id} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{id}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.workflows_note')}</p>
+            </div>
+          )}
           {/* `permissions.browserRecipes`: every click in words, as it will run. Installing approves none of it; the app's page does. */}
           {browserRecipes.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-browser-recipes">
@@ -1056,6 +1124,42 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.mcp_inventory_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: Bots the app adds to the crew, runs and removes, only its own. */}
+          {app.members && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-members">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Bot size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.members_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.members_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own agents' tasks approved within their limits, never asked. */}
+          {app.unattended && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-unattended">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <ShieldAlert size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.unattended_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.unattended_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own messages in the Slack channels the owner set up. */}
+          {app.slack && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-slack">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <MessagesSquare size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.slack_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.slack_desc')}
               </p>
             </div>
           )}

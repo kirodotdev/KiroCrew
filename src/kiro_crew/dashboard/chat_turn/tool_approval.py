@@ -27,6 +27,7 @@ from kiro_crew.deny_guidance import (
     classify_deny,
     resolve_credential_tool_hint,
 )
+from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
@@ -564,7 +565,9 @@ async def _name_grant_refusal_for(event: object) -> Refusal | None:
     command = shell_command_for_event(event)
     if command is None:
         return None
-    return await _name_grant_refusal_off_loop(command)
+    return await _name_grant_refusal_off_loop(
+        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+    )
 
 
 def _audit_name_grant_refusal(
@@ -1463,7 +1466,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # canonical `mcp-trust:v1:...` identity rather than a
             # command. There is no program name to vouch for there,
             # so that tier stays unchanged.
-            _tp_shim = await _name_grant_refusal_off_loop(_tp_command)
+            _tp_shim = await _name_grant_refusal_off_loop(
+                _tp_command,
+                shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+            )
             if _tp_shim:
                 # The CODE, not the detail and not the pattern: both
                 # are derived from user/agent input, and a log sink is
@@ -1641,7 +1647,13 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # / ``core.hooksPath`` name a program there that no text
         # classifier sees. A git command falls through to the card.
         _tr_read_only = is_read_only_bash(cmd) and not command_invokes_git(cmd)
-        _tr_shim = await _name_grant_refusal_off_loop(cmd) if _tr_read_only else None
+        _tr_shim = (
+            await _name_grant_refusal_off_loop(
+                cmd, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+            )
+            if _tr_read_only
+            else None
+        )
         if _tr_shim is not None:
             logger.warning("trust-reads not applied: %s", _tr_shim.log_text)
             _audit_name_grant_refusal(
@@ -1907,6 +1919,69 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         {"slot": slot.key, "kind": "permission", "text": f"Blocked: {title} — {shown_reason}"},
     )
     _refusal_reasons.append((title, shown_reason))
+
+
+def _fold_host_refusals(turn: _ChatTurn) -> None:
+    """Take over the refusals the transport made itself and could not explain in-band.
+
+    The session handle refuses some requests before this turn sees them (a reused
+    call id, a zero-tool spec, an unreadable MCP identity). On a backend with no
+    refusal steer (codex) the model then reads a user's denial, and codex ends the
+    turn ``cancelled``, so without this the person sees an idle turn and the model
+    is told nothing. Each refusal gets the same refused row a policy refusal gets,
+    and its reason joins ``_refusal_reasons``, so the existing refusal recovery
+    delivers it. Bounded: a turn that is already the ``REFUSED_TURN_RESUME_MAX``-th
+    refusal recovery in a row shows the rows and owes no further recovery. Its
+    reasons still join ``_refusal_reasons``, because every automatic retry reads
+    that list to tell a refused turn from an empty one; ``_unowed_refusals`` is
+    what keeps them out of the recovery (:func:`_owed_refusal_reasons`).
+    """
+    refusals = getattr(turn.client, "undelivered_host_refusals", ())
+    if not isinstance(refusals, tuple) or not refusals:
+        return
+    slot = turn.slot
+    owed = slot._refusal_recovery_depth < REFUSED_TURN_RESUME_MAX
+    for title, reason, cause in refusals:
+        shown_title = _redact_display_text(title) or "unnamed tool call"
+        shown_reason = _redact_display_text(reason)
+        slot.append("tool", tool_row("refused", f"{shown_title} — {shown_reason}"), "msg msg-tool")
+        turn.state.broadcast_ws(
+            "activity_event",
+            {
+                "slot": slot.key,
+                "kind": "permission",
+                "text": f"Blocked: {shown_title} — {shown_reason}",
+            },
+        )
+        turn._refusal_reasons.append((shown_title, shown_reason))
+        # The recovery says what this cause means, not the policy wording.
+        turn._refusal_causes[(shown_title, shown_reason)] = cause
+        if not owed:
+            turn._unowed_refusals.append((shown_title, shown_reason))
+    if not owed:
+        logger.info(
+            "slot %s: %d host refusal(s) shown without a recovery: %d refusal recoveries in a row",
+            slot.key,
+            len(refusals),
+            slot._refusal_recovery_depth,
+        )
+
+
+def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
+    """The ``_refusal_reasons`` entries a refusal recovery is owed for.
+
+    That is every entry except the ones ``_fold_host_refusals`` recorded past the
+    recovery cap, each removed once, so a policy refusal is never dropped for
+    sharing its text with one of them.
+    """
+    unowed = list(turn._unowed_refusals)
+    owed = []
+    for entry in turn._refusal_reasons:
+        if entry in unowed:
+            unowed.remove(entry)
+        else:
+            owed.append(entry)
+    return owed
 
 
 def _note_override_used(slot: Any, offer: DenyOverrideOffer) -> None:

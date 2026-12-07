@@ -85,6 +85,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
+    # engine this host's Crew sign-in (access tokens only) while it is on.
+    "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
@@ -325,7 +328,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes); "
+            "writes a security log row (one per caller and path every 10 minutes; an "
+            "'unchecked' row means the check was skipped while busy, so that caller is "
+            "not yet shown clear); "
             "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
@@ -524,6 +529,23 @@ class DashboardConfig:
             "none. Names like SHA-256 or ISO-8601 have the same shape and are read "
             "as keys too, which is why this is off by default. A title you renamed "
             "by hand is never changed. Takes effect on the next title; no restart.",
+        ),
+    )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation "
+            'should read, in your own words, for example "Start with the repo name, then a verb". '
+            "It replaces only the built-in style (a short title of 3-6 words, no quotes, no "
+            "punctuation), for a dashboard chat's first title and every refresh and for a Slack "
+            "or Telegram conversation's name. The rules around it stay fixed: the conversation "
+            "is never a task, no tools, and SKIP, plus KEEP and the title language for a "
+            "dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or "
+            "Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, "
+            "and one longer than 80 characters is cut. Empty (default) keeps the built-in style. "
+            "Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you "
+            "renamed by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
     upload_max_mb: int = field(
@@ -760,7 +782,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "
@@ -854,9 +876,9 @@ class DashboardConfig:
     show_bot_sessions_in_list: bool = field(
         default=False,
         metadata=_meta(
-            "Show all bots in my Sessions",
-            "List the sessions your bots open in your Sessions list, each in its "
-            "bot's folder. While on, no bot's own switch applies.",
+            "Show every bot's sessions in Sessions",
+            "Sessions your bots open for their work also show on the Sessions "
+            "page, each in its bot's folder. While on, no bot's own switch applies.",
         ),
     )
     auto_open_conductor_board: bool = field(
@@ -1100,6 +1122,18 @@ class DashboardConfig:
             "a specific folder still goes there, and every other create path, such "
             "as apps, crons, channels and agents, keeps its own placement. Empty = "
             "new chats are unfiled.",
+        ),
+    )
+    # Read at each create, so turning it on or off needs no restart.
+    new_chat_previous_project: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the Previous Chat's Working Directory for New Chats",
+            "Open a New dashboard chat in the working directory of the chat you last "
+            "had open. A folder you pick that is linked to a project keeps its "
+            "project. A chat with a Bot, or one an agent, an app, a schedule or a "
+            "messaging channel started, lends nothing. A directory that is gone or "
+            "cannot be used falls back to where new chats start, with a notice.",
         ),
     )
     theme_mode: str = field(
@@ -1518,8 +1552,8 @@ class DashboardConfig:
             "Each listed host authenticates only from its own `gh auth login "
             "--hostname <host>` entry; the github.com token is never sent to it. "
             "A host that is also listed in gitlab_hosts or jira_hosts is refused. "
-            "The Code Review Sage app reads its own github_hosts list from its "
-            "app config, not this one; list a host in both to use it in both.",
+            "An app's own gh commands (permissions.githubCli) reach a GitHub "
+            "Enterprise host only when it is listed here as well.",
         ),
     )
     gitlab_hosts: list[str] = field(

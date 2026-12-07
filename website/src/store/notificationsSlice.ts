@@ -200,7 +200,11 @@ const capRows = (state: NotificationsState, items: Notification[]): Notification
 }
 
 const removeRow = (state: NotificationsState, ts: string) => {
-  state.items = state.items.filter(n => n.ts !== ts)
+  // A row already gone keeps the list itself, as `replaceRows` does: a note this
+  // tab deletes is removed twice, by its `notification_dismiss` frame and by its
+  // DELETE confirmation, and the second must not hand every list reader a new array.
+  const rows = state.items.filter(n => n.ts !== ts)
+  if (rows.length !== state.items.length) state.items = rows
   pruneAckStamps(state)
 }
 

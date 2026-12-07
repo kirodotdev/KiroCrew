@@ -8,6 +8,7 @@ import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import type { Artifact } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The sandboxed frames mint their document URL through the api client. The
 // automock resolves every method to `undefined`, which the component cannot
@@ -1003,6 +1004,7 @@ describe('ArtifactDetailPage', () => {
     await pickVersion('v1')
     expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
+    await waitForMenuFocusRestore()
   })
 
   it('beforeunload listener registers when dirty', async () => {

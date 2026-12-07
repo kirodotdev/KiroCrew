@@ -73,6 +73,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
   'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
+  'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
@@ -102,12 +103,14 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SsmInvite.tsx': 'the SSM tab of the People invite dialog and its row in the People list: a one-time link form with its own create and remove routes; no setting and no control writes a config path',
   'TailscaleInvites.tsx': 'the People invite dialog: a one-time invite form and the Tailscale credential connect field, both actions with their own Connect and Disconnect routes; no setting and no control writes a config path',
   'PostureDisclosure.tsx': "read-only disclosure rows for SecurityPanel's posture section (manual entry security.live-security-posture)",
+  'PromptInstructionsEditor.tsx': "the shared prompt-instructions composite; each page that mounts it is mapped and its row is indexed from that `<PromptInstructionsEditor>` use (chat.optimize-prompt-instructions, chat.title-instructions), so the editor has no tab of its own",
   'AboutPanelUpdateChanges.tsx': "read-only list of the changes an available update brings, under About > Updates; zero controls",
   'RemoteCrewWindowsNotice.tsx': "the Remote Crew Set-up tab's Windows-gateway notice in place of the AWS checklist; text and a guide link, zero controls",
   'ReportProblemCard.tsx': 'feedback action card, no settings',
   'SettingsSearch.tsx': 'the settings search box itself — indexing it would be self-referential',
   'SlackSetupWizard.tsx': "the Slack setup wizard: one-time steps that write the same slack.* fields the Slack panel's own form (indexed) holds, so it adds no searchable setting",
   'SlackWizardDiagram.tsx': "the setup wizard's non-interactive pictures of where to click in Slack; no controls",
+  'SlackUnsavedMark.tsx': 'the two status marks the Slack panel draws at a control ("Not saved yet" at an edited field, "Saved." at a flipped switch); text only, no setting',
   'SlackManifestUpdate.tsx': "the Slack Code section's update-your-Slack-app panel (install status, copy manifest, App Manifest link, Check again); it reports and acts on the installed app and holds no setting",
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
   'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
@@ -245,6 +248,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 2 },
     reason: "LinkPatternsEditor's per-row pattern/url fields — part of a composite the extractor indexes whole (chat.text-link-patterns)",
   },
+  'PromptInstructionsEditor.tsx': {
+    counts: { textarea: 1 },
+    reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
     reason:
@@ -298,6 +305,15 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { input: 6, SimpleSelect: 1 },
     reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
+  'MemoryTab.tsx': {
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 2, input: 2 },
+    reason:
+      'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
+      'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
+      'records, not settings; and the consolidation idle-hours and history-retention number ' +
+      'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
+      'indexed for search yet',
+  },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
     reason:
@@ -340,9 +356,9 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'settings search because the People tab is hidden unless the Shared Crew preview is on',
   },
   'SecretsPanel.tsx': {
-    counts: { Input: 6, textarea: 1 },
+    counts: { Input: 7, textarea: 1 },
     reason:
-      'add/edit form for one vault item (name, value, login fields, a website to add, note text) ' +
+      'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
   'SecurityPanelDeniedCommands.tsx': {

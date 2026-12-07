@@ -201,9 +201,7 @@ def test_vault_owns_sign_in_is_positive_on_both_halves(monkeypatch):
     assert vault_owns_sign_in() is False
 
 
-# ---------------------------------------------------------------------------
 # The service records the start URL an OIDC sign-in was begun against.
-# ---------------------------------------------------------------------------
 
 
 def _oidc_auth() -> builder_id.DeviceAuthorization:

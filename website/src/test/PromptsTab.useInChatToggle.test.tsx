@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { pressMouse } from './mousePress'
 
 const mockApi = vi.hoisted(() => ({
   prompts: vi.fn(),
@@ -36,9 +37,9 @@ function renderTab() {
   )
 }
 
-/** One press of a pointer: `mousedown`, then `click`. */
+/** One press of a pointer: `mousedown` and `mouseup`, then `click`. */
 function press(el: HTMLElement) {
-  fireEvent.mouseDown(el)
+  pressMouse(el)
   fireEvent.click(el)
 }
 
@@ -72,7 +73,7 @@ describe('PromptsTab Use in chat toggle', () => {
     press(toggle)
     expect(await screen.findByText('Send to…')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByText('Send to…')).toBeNull())
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })

@@ -1,0 +1,301 @@
+# Crew Hub on Kubernetes. Defaults are private and hardened: no Service, a
+# loopback-only dashboard, restricted pod security, egress limited to DNS and
+# HTTPS, and agent commands run inside the Crew's inner sandbox under a
+# Localhost seccomp profile. The Crew's identities belong in an override file
+# kept next to the deployment, not here.
+
+image:
+  repository: ghcr.io/kirodotdev/kirocrew
+  # Used only when digest is empty. Empty uses the chart's appVersion.
+  tag: ""
+  # A digest wins over the tag. The default is the multi-arch (amd64, arm64)
+  # index of ghcr.io/kirodotdev/kirocrew:0.14.0, the chart's appVersion and
+  # the first release with the workload identity (KIROCREW_WORKLOAD_IDENTITY).
+  digest: sha256:92d83f74263d1ccec7d7eb4742920c60654c5ba1bf46fee8a01f75d61aaacabc
+  pullPolicy: IfNotPresent
+
+# The namespace and service account are the Crew's identity boundary: one
+# namespace per Crew, and whoever can create pods under this service account
+# can obtain the Crew's identity. The chart creates the service account by
+# default; set create: false to use an existing one. The chart does not
+# create the namespace: label it
+#   pod-security.kubernetes.io/enforce=restricted
+# so the cluster refuses any pod in it that drops the restricted profile.
+serviceAccount:
+  create: true
+  name: kirocrew
+
+# The dashboard listens on 127.0.0.1 inside the pod, always. The chart renders
+# no Service, Ingress, LoadBalancer or NodePort. Reach the dashboard with
+#   kubectl -n <ns> port-forward deploy/<release> 5476:5476
+# which connects to the pod's loopback. Health probes run inside the pod.
+port: 5476
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 768Mi
+    ephemeral-storage: 512Mi
+  limits:
+    cpu: 1500m
+    memory: 2Gi
+    ephemeral-storage: 4Gi
+
+# The Crew's state lives in an emptyDir: it is lost when the pod is replaced.
+# Set persistence.existingClaim to keep it.
+persistence:
+  existingClaim: ""
+  emptyDirSizeLimit: 2Gi
+
+# Use the Crew's workload identity as its Kiro credential. A fetch-only sidecar
+# calls the SPIFFE Workload API's FetchJWTSVID for the audience on the socket
+# the platform injects (on EKS, the pod identity webhook adds the CSI volume and
+# SPIFFE_ENDPOINT_SOCKET), writes the JWT-SVID to a memory-backed volume and
+# refreshes it. It never calls FetchJWTBundles: Kiro verifies the SVID
+# server-side, so the pod needs no trust bundle (on EKS, no STS
+# GetTrustBundles). Crew reads that file for each use, and the relay lease uses
+# the same file.
+#
+# crew-hub mounts the volume at
+#   /home/kirocrew/.kiro/crew/kas/workload-identity/jwt_svid.token
+# inside the data home's kas folder, which Kiro Crew's sandbox masks from
+# every agent command, so a sandboxed agent command cannot read the JWT-SVID.
+# The sidecar and seed mount it at /var/run/kiro-crew/svid; no agent command
+# runs there. The pod's eks.amazonaws.com/skip-containers annotation keeps
+# the EKS Pod Identity webhook from giving seed and crew-hub the Workload API
+# socket, so an agent command cannot ask it for a JWT-SVID either (see
+# networkPolicy.podIdentityAgentCredentials for the exception, and the chart
+# README, Credentials and agent commands).
+workloadIdentity:
+  enabled: false
+  # The Crew's Kiro profile ARN (arn:aws:codewhisperer:<region>:...). Required
+  # with the workload identity; kiro.region defaults to its Region.
+  profileArn: ""
+  # One value for the sidecar's JWT audience and the Crew's check of it. Empty
+  # derives it from kiro.stage and kiro.region (see kiro below). Set it only to
+  # override that.
+  audience: ""
+  # The Crew's registered identity ID, shown in the notes only. Empty until the
+  # Crew is registered with Kiro.
+  crewIdentityId: ""
+  # The sidecar runs as its own user in the Crew's group. It replaces the file
+  # by rename on each refresh, mode 0440, so the Crew can only read it.
+  sidecar:
+    image:
+      # grpcurl 1.9.3 on Alpine 3.21 (busybox sh), multi-arch index. The chart
+      # gives it a proto with FetchJWTSVID as the only method.
+      repository: docker.io/fullstorydev/grpcurl
+      digest: sha256:4614424ed58e9b9837c48b6b8eadb9ef40491d5af3499bcc8b378e9c64a9e4a9
+      pullPolicy: IfNotPresent
+    runAsUser: 1001
+    # info, or debug to also log the request body (the audience).
+    logLevel: info
+    # The Workload API socket as a bare path, used only when the platform sets
+    # no SPIFFE_ENDPOINT_SOCKET (the sidecar strips its unix:// scheme). The
+    # default is where the EKS pod identity webhook mounts the agent's socket.
+    agentAddress: /var/run/secrets/pods.eks.amazonaws.com/workloadidentity/agent.sock
+    # How long the seed init container waits for the first JWT-SVID before
+    # failing the pod start.
+    waitSeconds: 120
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+        ephemeral-storage: 8Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
+        ephemeral-storage: 64Mi
+
+# The Kiro stage and Region the Crew belongs to. The chart derives from them
+# the workload identity audience, the relay lease service and, in alpha and
+# gamma, kiro-cli's endpoints. <host> is <stage>-<region> in alpha and gamma
+# and <region> in prod:
+#   audience       https://runtime.<host>.kiroservice.kiro.aws.dev
+#   relay lease    alpha and gamma: https://management.<host>.kiroservice.kiro.aws.dev
+#                  prod: tunnel.relay_lease_region=<region>, Kiro Crew's own
+#                  built-in lease URL. It covers us-east-1, eu-central-1 and
+#                  eu-west-1; another prod Region needs relay.leaseUrl.
+#   endpoints      alpha and gamma: runtime and control plane as above; prod:
+#                  the client defaults
+kiro:
+  # Empty uses the Region of workloadIdentity.profileArn. The render fails
+  # when a derived value needs the Region and there is none.
+  region: ""
+  # Empty is prod. alpha or gamma for Kiro's pre-production stages.
+  stage: ""
+
+# Overrides for kiro-cli's endpoints: each one set wins over the one derived
+# from kiro.stage and kiro.region. Empty region uses kiro.region.
+kiroEndpoints:
+  runtime: ""
+  controlPlane: ""
+  region: ""
+
+# Remote Control through the Kiro relay. The seed config.json stores
+# tunnel.relay_enabled true or false; left unset, Kiro Crew would host when
+# the Crew has a team key or a workload identity. Like every seed value it is
+# written on the first start only: a persistent data home keeps its own value,
+# including one changed later in Settings.
+relay:
+  enabled: false
+  # The lease service base URL (RenewCrewLease). Empty derives it from
+  # kiro.stage and kiro.region (see kiro above). Set it only to override that.
+  leaseUrl: ""
+  # Fallbacks only: a lease answer names both.
+  hostUrl: ""
+  crewDomain: ""
+  # Where the lease credential comes from:
+  #   workloadIdentity - the sidecar's JWT-SVID file (workloadIdentity.enabled must be true)
+  #   secret           - a key in an existing Kubernetes Secret, mounted in
+  #                      crew-hub at /home/kirocrew/.kiro/crew/kas/relay-lease/<secretKey>,
+  #                      inside the kas folder the sandbox masks from agent commands
+  credential:
+    source: workloadIdentity
+    # Sent as the TokenType header: API_KEY for a crew API key. Must stay empty
+    # for the workload identity, which Kiro recognizes by its absence.
+    tokenType: ""
+    # For source: secret. The chart never creates or reads the Secret's value.
+    secretName: ""
+    secretKey: credential
+
+# KIROCREW_KIRO_BIN: the kiro-cli binary KAS is spawned through. The product's
+# lookup does not accept /usr/local/bin on Linux, where the image installs it,
+# so the chart names the binary. Empty uses the product's lookup.
+kiroCliBin: /usr/local/bin/kiro-cli-chat
+
+# agent.model for the seed config; empty keeps the product default (auto).
+agentModel: ""
+
+# agent.log_level for the gateway's own loggers (stdout and gateway.log):
+# WARNING (empty keeps the product default), INFO or DEBUG.
+logLevel: ""
+
+# Agent commands run inside the Crew's inner sandbox: their own user and mount
+# namespaces, no capabilities, credential leaves of the data home masked
+# (README.md: "Credentials and agent commands" lists what they can and cannot
+# read). The container runtime's default seccomp filter (RuntimeDefault)
+# denies the unshare(CLONE_NEWUSER) the sandbox needs, so the Crew container
+# runs under the chart's Localhost profile, files/kiro-crew-sandbox.json: the containerd
+# RuntimeDefault rules for a container with no capabilities, plus unshare
+# limited to CLONE_NEWUSER|CLONE_NEWNS and mount/umount2. Only the crew-hub
+# container uses it; the seed and svid-fetcher containers stay on
+# RuntimeDefault.
+#
+# The profile file must be on every node that can run the Crew pod. Without it
+# the kubelet cannot create the crew-hub container: the pod shows
+# CreateContainerError and `helm test` fails. Pick one delivery route:
+#   install: true   the chart's installer DaemonSet writes the file (privileged
+#                   namespace; quick start)
+#   operator: true  a Security Profiles Operator (1.0 or later) SeccompProfile
+#   neither         the cluster admin writes the file at node bootstrap
+#                   (README.md: EKS AL2023 user data, Bottlerocket bootstrap
+#                   container)
+# Node path for install and node bootstrap:
+#   /var/lib/kubelet/seccomp/profiles/kiro-crew/sandbox.json
+#   (localhostProfile profiles/kiro-crew/sandbox.json)
+# Operator route: /var/lib/kubelet/seccomp/operator/<operatorProfileName>.json
+#   (localhostProfile operator/<operatorProfileName>.json)
+seccompProfile:
+  # Localhost: the chart's profile, so agent commands run sandboxed.
+  # RuntimeDefault: the runtime's filter; the inner sandbox cannot start, so
+  # agent commands are refused unless allowUnsandboxedAgentExec is true.
+  type: Localhost
+  # Quick start. Creates a namespace labeled pod-security enforce=privileged
+  # and a DaemonSet in it that runs as root with a hostPath mount of
+  # /var/lib/kubelet/seccomp/profiles/kiro-crew, writes sandbox.json there,
+  # then sleeps. No capabilities, read-only root filesystem, no service
+  # account token, deny-all NetworkPolicy. Uninstalling leaves the file on the
+  # nodes.
+  install: false
+  installer:
+    # Empty: kiro-crew-installer-<first 10 SHA-256 hex chars of namespace/release>.
+    # An override is used verbatim and must be unique to this release.
+    namespace: ""
+    image:
+      # busybox 1.37.0, multi-arch index.
+      repository: public.ecr.aws/docker/library/busybox
+      digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+      pullPolicy: IfNotPresent
+    # Empty: the Crew's nodeSelector, tolerations and affinity, so the file
+    # lands on every node the Crew can run on.
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    resources:
+      requests:
+        cpu: 5m
+        memory: 8Mi
+        ephemeral-storage: 1Mi
+      limits:
+        cpu: 50m
+        memory: 32Mi
+        ephemeral-storage: 8Mi
+  # For clusters that run the Security Profiles Operator 1.0 or later
+  # (security-profiles-operator.x-k8s.io/v1, cluster-scoped SeccompProfile).
+  # Creates a SeccompProfile with the same rules; the operator writes it to
+  # every node it runs on.
+  operator: false
+  # Empty: kiro-crew-profile-<first 10 SHA-256 hex chars of namespace/release>.
+  operatorProfileName: ""
+
+# What happens when the inner sandbox cannot start (for example under
+# seccompProfile.type=RuntimeDefault). It changes nothing while the sandbox
+# starts: agent commands then run sandboxed either way.
+#   false: agent commands are refused (fail-closed) while the gateway,
+#          dashboard and relay keep running.
+#   true:  an explicit escape hatch. Agent commands run without the inner
+#          sandbox, as the Crew's own user, and can read everything the
+#          gateway can: the whole data home, the JWT-SVID and the relay lease
+#          Secret. The container is then the only isolation boundary.
+# Kiro Crew refuses true anyway when an enterprise policy sets
+# crew_sandbox_min_level above standard (Kiro Crew LTS). It is written to
+# config.json on first start only; a persistent data home keeps its own value.
+allowUnsandboxedAgentExec: false
+
+# Defense in depth: hostUsers: false runs the pod in its own user namespace,
+# so its uids map to unprivileged host uids. Cluster-dependent: needs
+# Kubernetes 1.33 or later (UserNamespacesSupport), a CRI and kernel with
+# user-namespace and idmap-mount support (containerd 2.x, Linux 6.3 or later),
+# and nodes that advertise it. On its own it does not let the inner sandbox
+# start; it adds to the Localhost profile.
+userNamespace:
+  enabled: false
+
+networkPolicy:
+  enabled: true
+  # Ingress is denied entirely. Egress allows DNS to the cluster DNS pods and
+  # these TCP ports to any address except the EC2 instance metadata service
+  # and extraDeniedCidrs. The Kubernetes API is not excluded unless its
+  # addresses are listed in extraDeniedCidrs (the pod has no service account
+  # token). An empty list allows DNS only (plus Pod Identity credentials when
+  # enabled).
+  egressTcpPorts: [443]
+  dns:
+    namespaceSelector:
+      kubernetes.io/metadata.name: kube-system
+    podSelector:
+      k8s-app: kube-dns
+  # More CIDRs to exclude from the egress ports, for example the Kubernetes
+  # API: the kubernetes Service's ClusterIPs and the API server endpoint
+  # addresses (/32 or /128 each), including public ones.
+  extraDeniedCidrs: []
+  # The EKS Pod Identity agent's credentials endpoint (169.254.170.23 and
+  # fd00:ec2::23, TCP 80) hands out the AWS credentials of the pod's IAM role.
+  # Crew does not use it: its Kiro credential is the JWT-SVID the sidecar
+  # fetches over the agent's Unix socket, which no NetworkPolicy affects. Set
+  # true only when agent tools need the role's AWS credentials. true also
+  # drops the pod's eks.amazonaws.com/skip-containers annotation, because the
+  # EKS Pod Identity webhook must then add the Pod Identity token to crew-hub.
+  # It adds the Workload API socket with it, so with true an agent command can
+  # ask the socket for the Crew's JWT-SVID: the Crew's Kiro sign-in.
+  podIdentityAgentCredentials: false
+
+# Extra pod annotations. They must not set eks.amazonaws.com/skip-containers:
+# the chart sets it (unless networkPolicy.podIdentityAgentCredentials=true) and
+# the render fails if you do.
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

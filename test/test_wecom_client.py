@@ -14,17 +14,16 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 from aiohttp import web
+from unread_future_helpers import unread_failures
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 from kiro_crew.wecom.client import (
     WeComClient,
     WeComInbound,
     _build_subscribe_frame,
 )
 
-# ------------------------------------------------------------------
 # Helpers
-# ------------------------------------------------------------------
 
 _PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
 _WAIT_CEILING_S = 30
@@ -113,9 +112,21 @@ class FakeWS:
         raise StopAsyncIteration
 
 
-# ------------------------------------------------------------------
+class _StalledWS(FakeWS):
+    """A socket whose send parks until the connection dies under it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parked = asyncio.Event()
+        self.died = asyncio.Event()
+
+    async def send_json(self, data: dict) -> None:
+        self.parked.set()
+        await self.died.wait()
+        raise ConnectionResetError("Cannot write to closing transport")
+
+
 # Tests: send_stream builds correct aibot_respond_msg frame
-# ------------------------------------------------------------------
 
 
 class TestSendStream:
@@ -214,9 +225,7 @@ class TestSendStream:
         assert fake_ws.sent[1]["body"]["stream"]["finish"] is True
 
 
-# ------------------------------------------------------------------
 # Tests: send_reply POSTs to response_url
-# ------------------------------------------------------------------
 
 
 class TestSendReply:
@@ -373,9 +382,7 @@ class TestSendReply:
         assert result is accepted
 
 
-# ------------------------------------------------------------------
 # Tests: inbound aibot_msg_callback dispatches to on_message
-# ------------------------------------------------------------------
 
 
 class TestInboundDispatch:
@@ -494,9 +501,7 @@ class TestInboundDispatch:
         await asyncio.sleep(0.01)
 
 
-# ------------------------------------------------------------------
 # Tests: ACK/pong handling
-# ------------------------------------------------------------------
 
 
 class TestAckPongHandling:
@@ -580,9 +585,7 @@ class TestAckPongHandling:
         assert client.stream_is_dead("stream-1") is False
 
 
-# ------------------------------------------------------------------
 # Tests: disconnected_event stops reconnection
-# ------------------------------------------------------------------
 
 
 class TestDisconnectedEvent:
@@ -612,9 +615,7 @@ class TestDisconnectedEvent:
         assert fake_ws.closed is True
 
 
-# ------------------------------------------------------------------
 # Tests: reconnect backoff timing
-# ------------------------------------------------------------------
 
 
 class TestReconnectBackoff:
@@ -650,9 +651,7 @@ class TestReconnectBackoff:
         assert sleep_calls[2] == pytest.approx(4.0)
 
 
-# ------------------------------------------------------------------
 # Tests: subscribe frame structure
-# ------------------------------------------------------------------
 
 
 class TestSubscribeFrame:
@@ -710,9 +709,7 @@ class TestThresholdClamp:
         assert c.hard_threshold_pct == 100
 
 
-# ------------------------------------------------------------------
 # Tests: malformed frames are isolated from the receive loop
-# ------------------------------------------------------------------
 
 
 class TestMalformedFrames:
@@ -811,9 +808,7 @@ class TestMalformedFrames:
         assert "type=str" in caplog.text
 
 
-# ------------------------------------------------------------------
 # Tests: log sites never emit externally-derived frame content
-# ------------------------------------------------------------------
 
 
 class TestFrameLoggingOmitsContent:
@@ -952,9 +947,7 @@ class TestStatusCallback:
         assert "dns boom" in seen[0][1]
 
 
-# ------------------------------------------------------------------
 # Tests: media upload handshake + file send
-# ------------------------------------------------------------------
 
 
 def _make_client() -> WeComClient:
@@ -1121,6 +1114,31 @@ class TestUploadMedia:
             await client.upload_media(b"hi there", "file", "f.txt")
         # No pending upload waiter is left behind (leak-safe registration).
         assert not [r for r in client._pending_responses if r.startswith("aibot_upload_media-")]
+
+    async def test_a_close_while_an_upload_send_is_parked_leaves_no_unread_failure(self) -> None:
+        """``close()`` fails every upload waiter, whether or not its send went out.
+
+        The init frame's send is parked when the client closes, so its waiter is
+        failed while the send is in flight. The connection then dies under the send,
+        which raises. The failure ``close()`` set must have been read, or asyncio
+        reports it as never retrieved once the waiter is collected.
+        """
+        from kiro_crew.wecom.media_upload import WeComUploadError
+
+        stalled = _StalledWS()
+        client = _make_client()
+        client._ws = stalled  # type: ignore[assignment]
+        with unread_failures() as unread:
+            upload = asyncio.ensure_future(client.upload_media(b"hi there", "file", "f.txt"))
+            await await_until(stalled.parked, what="the init frame's send to park")
+            unread.watch(next(iter(client._pending_responses.values())))
+            await finished(client.close(), "the client to close")
+            assert not upload.done(), "the upload ended before its send failed"
+            stalled.died.set()
+            with pytest.raises(WeComUploadError, match="send failed"):
+                await await_until(upload, what="the upload the connection died under")
+            del upload
+            assert unread.collect() == []
 
     async def test_pending_responses_does_not_disturb_pending_acks(self) -> None:
         # A stream/proactive int-ACK still routes to _pending_acks even while an

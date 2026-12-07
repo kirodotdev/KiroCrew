@@ -42,12 +42,13 @@ def schemas() -> list[dict[str, Any]]:
             "name": "memory_recall",
             "description": (
                 "Retrieve relevant facts, experiences and corrections from the memory "
-                "bound to this session: Global V1 for an unowned session, or this Crew "
-                "Member's private V2. Search is on demand, not run automatically for "
+                "store this session is bound to: Global memory for a session with no bot or "
+                "a bot on the default store, otherwise its bot's store, never both. "
+                "Search is on demand, not run automatically for "
                 "every message. Ask a specific question when earlier decisions or "
                 "events are needed; skip it if the current conversation suffices. "
                 "Returns bounded context and sources. The caller cannot choose another "
-                "store; private members cannot access Global V1 or sibling memories. "
+                "store. "
                 "It returns distilled facts, not transcript text: for a past "
                 "conversation's exact words, follow up with search_chat_history. "
                 "Optional filters narrow the answer: kind (fact, episode or lesson); "
@@ -55,18 +56,24 @@ def schemas() -> list[dict[str, Any]]:
                 "half-open range, a fact by when its current value was set, so October "
                 "is since 2026-10-01, until 2026-11-01); as_of (keeps what was valid at "
                 "that moment, including facts whose validity window has since closed). "
-                "Time filters apply to facts and episodes, not lessons."
+                "Time filters apply to facts and episodes, not lessons. "
+                "mode (omit=auto): words=all words; meaning=similar; exact=an id; "
+                "latest=newest; browse=key prefix; open=[memory:<id>] with its turns."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["auto", "words", "meaning", "exact", "latest", "browse", "open"],
+                    },
+                    "id": {"type": "string", "minLength": 1, "maxLength": 512},
                     "kind": {"type": "string", "enum": ["fact", "episode", "lesson"]},
                     "since": {"type": "string", "maxLength": 64},
                     "until": {"type": "string", "maxLength": 64},
                     "as_of": {"type": "string", "maxLength": 64},
                 },
-                "required": ["query"],
                 "additionalProperties": False,
             },
         },
@@ -268,6 +275,60 @@ def schemas() -> list[dict[str, Any]]:
                     "applies": {"type": "string", "enum": ["always", "on_topic"]},
                 },
                 "required": ["rule", "current", "applies"],
+            },
+        },
+        {
+            "name": "pinned_memory",
+            "description": (
+                "Pinned memory: memories this chat must not lose. Each pinned memory "
+                "is sent to you again, as it reads now, after each compaction. Pin an "
+                "existing memory of this chat's own memory by kind and id (the id the "
+                "Memory page or memory_recall shows); remember_and_pin saves new "
+                "content as a memory first and pins it. A bot's chat pins only that "
+                "bot's own memories. Pins are sent whole after every compaction, so a "
+                "fuller set is fine; unpin a memory once it no longer applies, and "
+                "tidy the pins when asked. list shows the pins and how much of the "
+                "block they fill."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": ["list", "pin", "unpin", "remember_and_pin"],
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["fact", "directive", "episode"],
+                        "description": (
+                            "For pin, unpin and remember_and_pin: the kind of memory "
+                            "(directive is a lesson)."
+                        ),
+                    },
+                    "id": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": "For pin and unpin: the memory's id.",
+                    },
+                    "chat": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "description": (
+                            "For list, pin and unpin: act on a chat you started "
+                            "(the key session_create returned); its worker cannot "
+                            "unpin what you pin."
+                        ),
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": (
+                            "For remember_and_pin: the memory to save, one "
+                            "self-contained statement."
+                        ),
+                    },
+                },
+                "required": ["op"],
             },
         },
     ]

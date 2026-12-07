@@ -176,6 +176,9 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
         "self-protection-restart",
         "self-protection-update",
         "self-protection-gateway-restart",
+        "self-protection-stop",
+        "self-protection-service-uninstall",
+        "self-protection-service-manager",
         "self-protection-cloud",
         "self-protection-skills-authority-retire",
         "self-protection-cron-remove",
@@ -230,6 +233,27 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommands restart the gateway server. This floor has "
         "no catalog row and no opt-out."
+    ),
+    "self-protection-stop": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommand stops this gateway. This floor has no catalog "
+        "row and no opt-out. A person can stop the gateway themselves: Quit in the Kiro "
+        "Crew desktop app, or run the stop command of the kirocrew CLI in their own "
+        "terminal."
+    ),
+    "self-protection-service-uninstall": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands stop and remove this gateway's service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
+    "self-protection-service-manager": (
+        "Matched structurally on the command's argv: a service manager (systemctl or "
+        "launchctl) is asked to stop, restart or remove this gateway's own service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
     ),
     "self-protection-cloud": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "

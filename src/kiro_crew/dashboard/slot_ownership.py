@@ -579,33 +579,50 @@ def app_new_key_refusal(
     return bool(alias), alias
 
 
+#: The creator a script cron's chat routes stamp on a slot they open (``cron:<job id>``).
+CRON_CREATOR_PREFIX = "cron:"
+
+
+def gateway_key_holder(slot: Any) -> tuple[str, str]:
+    """The app or script cron that holds *slot*, and why no binder adopts it.
+
+    ``("", "")`` for a missing slot and for one neither holds: the person's own
+    tab, a tab the gateway minted, a session an agent created. Only an app and a
+    script cron open a slot under a name they choose, so only theirs can sit
+    under a key the gateway mints for a job or a run.
+    """
+    app = getattr(slot, "_app", "") if slot is not None else ""
+    if isinstance(app, str) and app:
+        return app, "an app-owned slot holds a gateway-minted key"
+    creator = getattr(slot, "_created_by", "") if slot is not None else ""
+    if isinstance(creator, str) and creator.startswith(CRON_CREATOR_PREFIX):
+        return creator, "a slot a script cron opened holds a gateway-minted key"
+    return "", ""
+
+
 def app_holds_gateway_key(state: Any, name: str, operation: str, actor: str = "gateway") -> bool:
-    """Whether an app owns the live slot under a key the gateway mints for itself.
+    """Whether an app or a script cron holds the live slot under a key the gateway mints for itself.
 
     For the binders that find a ``cron-<job_id>`` or ``workflow-<run_id>`` slot
-    by name and link it to the job's or run's own transcript. An app-owned slot
-    under such a key is never adopted by them: linking it would hand the app
-    that transcript, and the binder's rows would land in the app's session. The
-    binder stands down instead, and its result stays in the job's or run's own
-    record. Apps cannot pick these names (:func:`app_reserved_key_reason`); this
-    covers a slot that holds one anyway.
+    by name and link it to the job's or run's own transcript. A slot an app owns,
+    or one a script cron opened, under such a key is never adopted by them:
+    linking it would hand that holder the transcript, and the binder's rows
+    would land in the holder's session. The binder stands down instead, and its
+    result stays in the job's or run's own record. Neither can pick these names
+    (:func:`app_reserved_key_reason`, ``cron_creator_admission``); this covers a
+    slot that holds one anyway.
 
     The refusal is recorded under *actor*, who asked for the bind (the gateway
-    for a run, the request's caller for a to-chat click), with the holder app in
+    for a run, the request's caller for a to-chat click), with the holder in
     the resources: the holder made no request, so it is not filed as the caller.
     """
     getter = getattr(state, "get_slot", None)
     slot = getter(name) if getter is not None else getattr(state, "_slots", {}).get(name)
-    holder = getattr(slot, "_app", "") if slot is not None else ""
-    if not isinstance(holder, str) or not holder:
+    holder, reason = gateway_key_holder(slot)
+    if not holder:
         return False
-    logger.warning("not adopting the app-owned slot %s for %s", name, operation)
-    _record_isolation_denial(
-        actor,
-        operation,
-        f"slot={name} holder={holder}",
-        "an app-owned slot holds a gateway-minted key",
-    )
+    logger.warning("not adopting the slot %s held by %s for %s", name, holder, operation)
+    _record_isolation_denial(actor, operation, f"slot={name} holder={holder}", reason)
     return True
 
 

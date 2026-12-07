@@ -453,7 +453,8 @@ class IngestionPipeline:
 
     def _skip_as_duplicate(self, content_hash: str, source_id: str | None,
                            old_item_ids: list[str] | None = None,
-                           on_duplicate: Callable[[str], None] | None = None) -> str | None:
+                           on_duplicate: Callable[[str], None] | None = None,
+                           read_stamps: dict[str, str] | None = None) -> str | None:
         """Terminal job id when this exact document is already in the Library.
 
         Returns ``None`` when the write should proceed.
@@ -516,6 +517,12 @@ class IngestionPipeline:
                 self.store.db.execute("COMMIT")
                 return None
             if old_item_ids:
+                if read_stamps is not None and any(
+                        stamp != read_stamps[item_id]
+                        for item_id, stamp in self.store.items_updated_at(old_item_ids).items()
+                        if item_id in read_stamps):
+                    self.store.db.execute("COMMIT")
+                    return None
                 self.store.delete_items_batch_in_txn(
                     list(old_item_ids), owner_source_id=source_id)
             # This source HAS a copy of the document -- it just does not need a second
@@ -536,6 +543,15 @@ class IngestionPipeline:
                 "items_processed, created_at, updated_at) "
                 f"VALUES (?, ?, '{DUPLICATE_JOB_STATUS}', 0, 0, ?, ?)",
                 (job_id, source_id, now, now))
+            if source_id:
+                # An upload stamps its row 'syncing' before the ingest and leaves the
+                # terminal write to the pipeline; a refused ingest is the one end that
+                # writes none. Compare-and-set, so a pause or an error stays.
+                # shortcut: a row whose best-effort 'syncing' stamp failed still reads
+                # 'pending' and is not moved; widen only if that stamp starts failing.
+                self.store.db.execute(
+                    "UPDATE sources SET sync_status = 'synced', last_synced = ? "
+                    "WHERE id = ? AND sync_status = 'syncing'", (now, source_id))
             # The caller's terminal state row, written INSIDE this transaction.
             # After the COMMIT is too late: the row may not exist yet (a first-time
             # aggregate document), and a `delete_source_cascade` landing in the gap
@@ -630,7 +646,7 @@ class IngestionPipeline:
             logger.debug("Post-ingest dedup skipped", exc_info=True)
 
     def _record_harness_refusal(self, job_id: str, source_id: str,
-                                content_hash: str, exc: BaseException) -> None:
+                                content_hash: str, exc: BaseException, repair: bool = False) -> None:
         """Fail *job_id* on the LTS pool's harness refusal (RFC D6).
 
         The job ends ``failed`` with the refusal's remedy in ``error``, and the source
@@ -638,8 +654,17 @@ class IngestionPipeline:
         this ingest created stores it up front), so the unchanged document is
         ingested again once the harness is fixed. Nothing else is written: the
         refusal arrives before any item, so the source's old items stay.
+
+        *repair* is a re-read the caller selected (``read_stamps``): the document is
+        as it was, so the job row goes and the source keeps its status. The caller
+        tries again each sweep, and a refusal that lasts would otherwise add a
+        failed job per sweep.
         """
         db = self.store.db
+        if repair:
+            db.execute("DELETE FROM ingestion_jobs WHERE id = ?", (job_id,))
+            db.commit()
+            return
         db.execute(
             "UPDATE ingestion_jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
             (str(exc)[:2000], datetime.now().isoformat(), job_id))
@@ -741,6 +766,7 @@ class IngestionPipeline:
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
         keep_edited_group: bool = False,
+        read_stamps: dict[str, str] | None = None,
     ) -> str | None:
         """Full pipeline. Returns job_id, or None if content hash unchanged.
 
@@ -802,7 +828,8 @@ class IngestionPipeline:
         this read, so this read's chunks are dropped and ``on_committed``
         receives the kept group; the document's next read replaces it. With
         ``on_committed_in_txn`` the callback runs inside that check's
-        transaction instead.
+        transaction instead. ``read_stamps`` supplies an earlier baseline for
+        named items, so a backfill keeps edits made since its selection.
         """
         # Cross-file cost ceiling for the explicit import paths. Reserved FIRST so
         # a refused import does no filesystem read, chunking or extraction, and a
@@ -837,7 +864,7 @@ class IngestionPipeline:
                     on_committed=on_committed, on_duplicate=on_duplicate,
                     embed_priority=embed_priority, on_committed_in_txn=on_committed_in_txn,
                     include_paths=include_paths, included=included,
-                    keep_edited_group=keep_edited_group,
+                    keep_edited_group=keep_edited_group, read_stamps=read_stamps,
                 )
             finally:
                 # Reclaim the reservation on EVERY exit that did not settle it: an
@@ -865,6 +892,7 @@ class IngestionPipeline:
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
         keep_edited_group: bool = False,
+        read_stamps: dict[str, str] | None = None,
     ) -> str | None:
         p = Path(path)
         display_name = original_name or p.name
@@ -1001,9 +1029,12 @@ class IngestionPipeline:
         # of blocking SQLite on a large library.
         def _gate() -> tuple[str | None, list[str], dict[str, str] | None]:
             ids = self._resolve_old_item_ids(source_id) if resolve_old_group else _old_item_ids
-            dupe = self._skip_as_duplicate(content_hash, source_id, ids, on_duplicate=on_duplicate)
+            dupe = self._skip_as_duplicate(
+                content_hash, source_id, ids, on_duplicate=on_duplicate, read_stamps=read_stamps)
             # Taken before extraction: an edit after this read is what keeps the old group.
             stamps = self.store.items_updated_at(ids) if keep_edited_group and ids and not dupe else None
+            if stamps is not None and read_stamps is not None:
+                stamps = {i: read_stamps.get(i, stamp) for i, stamp in stamps.items()}
             return dupe, ids, stamps
 
         dupe_job, _old_item_ids, old_stamps = await run_to_completion(_gate)
@@ -1047,7 +1078,8 @@ class IngestionPipeline:
             if _is_harness_refusal(exc):
                 try:
                     await run_to_completion(functools.partial(
-                        self._record_harness_refusal, job_id, source_id, content_hash, exc))
+                        self._record_harness_refusal, job_id, source_id, content_hash, exc,
+                        repair=read_stamps is not None))
                 except Exception:  # noqa: BLE001 - never mask the original error
                     logger.warning("failed to mark ingestion job %s failed", job_id, exc_info=True)
                 raise
@@ -1514,15 +1546,14 @@ class IngestionPipeline:
                                     source_id)
                 else:
                     self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
-                if hash_keyed_source:
-                    # Restore the hash a failed attempt forgot, or every repeat
-                    # drop re-ingests; a key delta, as in _ingest_file_body.
-                    self.store.merge_source_properties(
-                        source_id, set_keys={'content_hash': content_hash},
-                        sync_status='synced', last_synced=now)
-                else:
-                    self.store.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (source_id,))
-                    self.store.update_source(source_id, last_synced=now)
+                # A hash-keyed text restores the hash a failed attempt forgot,
+                # or every repeat drop re-ingests; a key delta, as in
+                # _ingest_file_body. The store's take also keeps a pause
+                # clicked during this ingest.
+                self.store.merge_source_properties(
+                    source_id,
+                    set_keys={'content_hash': content_hash} if hash_keyed_source else None,
+                    sync_status='synced', last_synced=now)
             elif processed < total:
                 # Partial failure: remove only items created during THIS call so we
                 # never delete another item group sharing this source_id. Taken

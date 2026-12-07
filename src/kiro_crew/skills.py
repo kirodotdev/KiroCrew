@@ -86,6 +86,7 @@ from kiro_crew.sel import sel  # noqa: F401
 # The loader's rules live in these owners; the imports below them keep every public
 # name that moved, and every name a test patches here, importable from here as the
 # same object.
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 from kiro_crew.skill_runtime import auto_skills as _auto_skills
 from kiro_crew.skill_runtime import catalog as _catalog
@@ -149,7 +150,6 @@ from kiro_crew.skills_auto_model import (  # noqa: F401
 from kiro_crew.skills_body_reads import (  # noqa: F401
     _CONTENT_READ_TOOLS,
     _SHELL_READ_VERBS,
-    _SHELL_SEGMENT_RE,
     _SHELL_SKILL_PATH_RE,
     _TOOL_READ_PATH_KEYS,
     PINNED_SKILL_BODIES_CAP,
@@ -463,6 +463,9 @@ class SkillsLoader:
         #: ``(path, fingerprint) -> resolves into a shipped root``; see
         #: ``skills_selection._is_user_authored``.
         self._shipped_root_memo: dict[tuple[str, str], bool] = {}
+        #: ``(path, fingerprint) -> os.path.realpath(path)`` for the Context Budget
+        #: screen's apps test; see ``dashboard.handlers.skill_budget._origin``.
+        self._budget_realpath_memo: dict[tuple[str, str], str] = {}
         # (canonical key, allowed) pairs already audited, so the enforcement
         # record is written on first use rather than once per message.
         self._audited_projects: set[tuple[str, bool]] = set()
@@ -697,6 +700,10 @@ class SkillsLoader:
         """Walk the skills dir, extra paths, and an already-canonical project root."""
         return _catalog._iter_uncached(self, project_key)
 
+    def _project_catalog_rows(self, project_key: str) -> list[tuple[str, Path, str | None]]:
+        """The project's own rows of an uncached walk, named against the cached catalog."""
+        return _catalog._project_catalog_rows(self, project_key)
+
     def _invalidate_iter_cache(self) -> None:
         """Drop cached skill state so a just-written mutation is visible now."""
         return _catalog._invalidate_iter_cache(self)
@@ -930,6 +937,13 @@ class SkillsLoader:
         Contract and rationale: ``skill_runtime.auto_skills.find_similar``.
         """
         return _auto_skills.find_similar(self, description, threshold, exclude=exclude)
+
+    def audit(self) -> dict[str, object]:
+        """Report overlap between pending and live skills; writes nothing.
+
+        Contract and rationale: ``skill_runtime.audit.audit``.
+        """
+        return _audit.audit(self)
 
     def create_auto_skill(
         self,

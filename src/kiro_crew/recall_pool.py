@@ -629,6 +629,7 @@ def lessons_args(
     lesson_fold: str = "off",
     relevance_rule: str = "off",
     lesson_topic_index: str = "off",
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Job arguments for a lessons read.
 
@@ -665,6 +666,7 @@ def lessons_args(
         "lesson_fold": lesson_fold,
         "relevance_rule": relevance_rule,
         "lesson_topic_index": lesson_topic_index,
+        "exclude_keys": sorted(exclude_keys),
     }
 
 
@@ -787,6 +789,7 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
                 lesson_fold=args.get("lesson_fold", "off"),
                 relevance_rule=args.get("relevance_rule", "off"),
                 lesson_topic_index=args.get("lesson_topic_index", "off"),
+                exclude_keys=frozenset(args.get("exclude_keys") or ()),
             )
         else:
             return {"ok": False, "message": f"unknown job kind {kind!r}"}

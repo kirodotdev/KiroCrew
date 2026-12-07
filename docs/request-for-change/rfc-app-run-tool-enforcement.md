@@ -1,12 +1,12 @@
 ---
 title: "An app run may require a harness that holds its agent to its tools list"
-status: accepted
+status: partial
 author: keyejia, with kirocrew
 created: 2026-11-23
 last-audited: 2026-11-24
 audited-at: 37f635e3e1
 doc-pr: 41802
-implementation-prs: []
+implementation-prs: [42762]
 tracking-issues: [41479]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: App runs that require tool-allowlist enforcement
 
-- Status: accepted — by maintainer bolichen97 on [#41802](https://github.com/kirodotdev/KiroCrew/pull/41802) ([comment 7145454103](https://github.com/kirodotdev/KiroCrew/pull/41802#issuecomment-7145454103), 2026-11-24). Nothing is built yet; this document changes no code.
+- Status: partial — accepted by maintainer bolichen97 on [#41802](https://github.com/kirodotdev/KiroCrew/pull/41802) ([comment 7145454103](https://github.com/kirodotdev/KiroCrew/pull/41802#issuecomment-7145454103), 2026-11-24). Phase 0 (the capture) is on main from [#42762](https://github.com/kirodotdev/KiroCrew/pull/42762): `scripts/capture_tools_allowlist.py`, its runbook [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md) and the `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl` fixtures. Phase 1 (the claims table, the pick order and the `spec_not_bounded` rules, with no reader) is in its own pull request. Phase 2, the app path, is not built.
 - Tracking issue: [#41479](https://github.com/kirodotdev/KiroCrew/issues/41479). A maintainer confirmed the gap there and asked for a design through this process.
 - Related: [#40671](https://github.com/kirodotdev/KiroCrew/pull/40671) (merged 2026-11-22, not in v0.13.1), [#39117](https://github.com/kirodotdev/KiroCrew/issues/39117) (open), [#21910](https://github.com/kirodotdev/KiroCrew/issues/21910) (open), [rfc-subagent-backend-selection.md](rfc-subagent-backend-selection.md), [rfc-app-own-agent-tools-grant.md](rfc-app-own-agent-tools-grant.md), [harness-parity.md](../system-specs/modules/harness-parity.md) (H3, H17).
 
@@ -43,7 +43,7 @@ Verified at `37f635e3e1` (origin/main, 2026-11-24). Paths are under `src/kiro_cr
 5. App runs pass `approval_mode="auto"`. Every permission request still reaches the hook gate first (`_consult_gate` in `subagent_manager/run_turn.py`). A call the harness approves by itself never reaches it.
 6. The spec can widen `tools`. On KAS, `_project_tools` (`acp/kas_agents.py`) sends `"*"`, or a list holding `"*"`, as all tools, and expands each other row into its family of engine ids (`expand_kiro_cli_tool_names` in `platform/tool_names.py`). `to_client_custom_agent` forwards `includePowers`. `includeMcpJson` is framework-owned (`_FRAMEWORK_OWNED_AGENT_KEYS` in `apps/bridges_agents.py`): it is refreshed from the app template on every materialize, so a user edit cannot drop it. But the framework does not force it to `false`: a template that omits it materializes as absent. `includePowers` is not framework-owned, so a user hand-edit survives. `to_client_custom_agent` never forwards `includeMcpJson: true`, yet the opt-in still decides which `mcp.json` servers KAS may start, through `kas_settings_mcp.stamp_settings_mcp`. So "not on the wire" is not "not offered".
 7. KAS reports offered tools in two places, and released versions differ (`KasMcpReadiness` in `acp/mcp_session_report.py`). Captured 2.22.0 (KAS 0.66.0) lists MCP tools only in the `tools` catalog of a server's `connected` status entry; its `_kiro/tools/didChange` snapshot carries only `builtin` tags.
-8. KAS has two routes (`kas_route` in `agent_sdk/kas_bundle.py`): Crew's engine bundle, and kiro-cli's relay. The bundle has two pins of one engine release (`acp/kas_pin.py`): `KAS_PIN_VERSION`, and `KAS_PIN_AL2_VERSION` for a linux-x64 host below glibc 2.28. `host_pin_version()` picks one; `pinned_version()` returns it unless `KIROCREW_KAS_VERSION` overrides it. A session records the engine version per route (`kas_bundle_engine_version`, `kas_relay_engine_version`). `engine_discards_oauth` (`acp/kas_engine_features.py`) already gates a feature on that version, read through `parse_kiro_cli_version`, and treats an unknown version as not known.
+8. KAS has two routes (`kas_route` in `agent_sdk/kas_bundle.py`): Crew's engine bundle, and kiro-cli's relay. The bundle has two pins of one engine release (`acp/kas_pin.py`): `KAS_PIN_VERSION`, and `KAS_PIN_AL2_VERSION` for a Linux host (x64 or arm64) below glibc 2.28. `host_pin_version()` picks one; `pinned_version()` returns it unless `KIROCREW_KAS_VERSION` overrides it. A session records the engine version per route (`kas_bundle_engine_version`, `kas_relay_engine_version`). `engine_discards_oauth` (`acp/kas_engine_features.py`) already gates a feature on that version, read through `parse_kiro_cli_version`, and treats an unknown version as not known.
 9. On Claude Code, #40671 trims a named agent's built-ins to its `tools` rows plus `ToolSearch`. v0.13.1 predates it. `strictMcpConfig` is not set for a named app agent (`acp/client_claude_session.py`), so the user's `~/.claude.json` servers still mount. That is #39117. The lab capture under Evidence shows both on v0.13.1.2.
 10. `probe_backend` (`agent_sdk/backend_install.py`) caches for 30 seconds and answers `installed`, `missing` or `unknown`, with a `restart_required` flag.
 11. Manifest grants are staged at install and held back on a widening update; some are `explicit_only` (`register_permission_grants` in `apps/point_grants.py`). `APP_SDK_LEVEL` is 13.
@@ -143,7 +143,7 @@ Proposed first claims, each only if Phase 0 passes:
 | KAS, bundle | yes, after Phase 0 | `tools` is always a list or `"*"` in `_meta.kiro.customAgents`; `"*"` is refused by the spec rule. Crew pins the engine. |
 | KAS, relay | no | Same wire, but the engine is whatever kiro-cli unpacked: its version is not known before spawn, and kiro-cli can move it with no Crew change. It waits for the follow-up RFC's run-time check of the tools a session reports. |
 | kiro-cli v2 | no | Sends no tool report, is retiring, and a stored Kiro CLI pick moves onto KAS (H1). |
-| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture header reads `"agent_version": "0.0.34 (pi 1.4.0)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the capture is about MCP mounting, not built-ins. It can join with its own capture. |
+| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture headers read `"agent_version": "0.0.35 (pi 1.6.1)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the captures are about MCP mounting, not built-ins. It can join with its own capture. |
 | Claude Code | not until #39117 is released and captured | Item 9. |
 | Every other harness | no | Not captured. |
 
@@ -206,11 +206,11 @@ Each phase is one PR and can be dropped on its own. Each later phase's tests use
 **Phase 0: capture.** Add `scripts/capture_tools_allowlist.py`, modelled on `scripts/capture_acp_compaction.py`, and `docs/guides/tools-allowlist-capture.md` beside `acp-compaction-capture.md`. The runbook holds the spec variants (default, user and workspace `mcp.json` servers, absent and true `includeMcpJson`, wildcard, Powers, sub-agent, tool search, `kas_subagents` preview on), config paths, output shape and the dated verdict table per harness, route, version and variant. On KAS it reads offered tools from both sources `KasMcpReadiness` reads (the `connected` status `tools` catalog and the `didChange` tags), and states per version which one carried them. The `includeMcpJson` variants also record which `mcp.json` servers the settings stamped by `stamp_settings_mcp` let KAS start, not only what the wire carries. It also asks the model to call one tool outside the bound and records the result.
 Exit: committed fixtures under `test/fixtures/acp_frames/kas/`, and the verdict table in the runbook. A route or variant marked "no" is not claimed.
 
-**Phase 1: claims.** Blocked on open question 1. Add `HarnessGuarantee`, `GuaranteeClaim`, `HARNESS_GUARANTEES`, the pick order and the tests. No reader yet.
+**Phase 1: claims.** Open question 1 is decided for this phase (tool search stays refused). Add `HarnessGuarantee`, `GuaranteeClaim`, `HARNESS_GUARANTEES`, the pick order and the tests. No reader yet.
 Exit, as tests:
 - Each claim names fixtures that exist, and replaying them shows no offered tool outside the probe agent's projected set.
 - Each claim's `min_version` equals the lowest `parse_kiro_cli_version` of its fixtures' `agent_version`. A header that does not parse fails the test.
-- The bundle claim has a fixture at or below `parse_kiro_cli_version` of each pin in `KAS_PIN_MANIFESTS`, so a pin bump without a re-capture fails.
+- Each pin in `KAS_PIN_MANIFESTS` is, by `parse_kiro_cli_version`, at or below a bundle-claim fixture's version and at or above the claim's `min_version`, so a pin bump without a re-capture fails. (Accepted text said "a fixture at or below each pin", which a bump up always passes; Phase 1 reads it by its stated purpose.)
 - One test per `spec_not_bounded` rule.
 
 **Phase 2: the app path and continue.** The grant family, `APP_SDK_LEVEL` 14, `require=` on `SpawnSDK.run` and `build_spawn_impl`, `can_require`, the pre-gate `required_backend_pick` and the H3/H17 amendment, the session-start version check, the no-mount flag to `native_batch` and the sent-entry check, the stored `require` field and the continue re-check through `required_backend_pick`, the audit fields and the `docs/app-kit/api-reference.md` section. Continue is in this PR, not a later one, so apps that continue runs (planners, pollers) never lose that ability. It adds one call site, not a new check.
@@ -314,9 +314,14 @@ What each fact rests on:
 
 Not captured: main at `37f635e3e1`. There #40671 trims the built-ins (item 9); the user server still mounts by code reading, since `strictMcpConfig` is not set for a named app agent. The recording is not committed: an RFC changes no code, and Phase 0 owns the committed fixtures.
 
+### Phase 0 capture
+
+Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
+
 ## Open questions
 
-1. **Tool search under `TOOLS_ALLOWLIST`.** Does the frozen meaning count a search tool that finds only tools inside the bound? Until Phase 0's tool-search variant shows that on KAS, a spec granting tool search is refused (`spec_not_bounded`). Phase 1 freezes the meaning, so it is blocked on this answer.
+1. **Tool search under `TOOLS_ALLOWLIST`.** Does the frozen meaning count a search tool that finds only tools inside the bound? Until Phase 0's tool-search variant shows that on KAS, a spec granting tool search is refused (`spec_not_bounded`). Phase 1 freezes the meaning, so it is blocked on this answer. Phase 0 on 0.66.117: a `tool_search` row got no separate search tool. The engine's own loader (`load_resource`, offered in every session) refused both tools outside the bound as not in its catalogue. Whether that is enough to admit `tool_search` is the Phase 1 decision.
+   **Decided for Phase 1 (2026-12-01, by the RFC author):** not enough. `tool_search` stays refused (`spec_not_bounded`, rule `grants_tool_search`), so the frozen meaning of `TOOLS_ALLOWLIST` does not cover a search tool, and the `tool-search` capture, though BOUNDED, backs no claim. One capture on one engine version is thin evidence for admitting a tool whose job is to reach tools. Maintainers may revisit this with more captures (other engine versions, a search that is offered as its own tool).
 
 Decided in review: the KAS bundle route only (the KAS relay route and kiro-cli v2 are not claimed); a version floor with no ceiling, plus the re-capture rule on a `KAS_PIN_VERSION` bump; no owner setting for the pick order.
 

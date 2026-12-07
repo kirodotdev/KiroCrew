@@ -106,14 +106,9 @@ export const SURFACES = [
   //
   // Ordered by measured static-finding density in the backing code, so the one
   // that dominates sits at the front and a `--surface` probe reaches it first.
-  { id: 'issue-radar', url: '/issue-radar', settle: 400 },
   { id: 'dev-fleet', url: '/dev-fleet' },
-  { id: 'auto-research', url: '/auto-research' },
   { id: 'channels', url: '/channels' },
-  { id: 'file-explorer', url: '/file-explorer' },
   { id: 'workflows', url: '/workflows' },
-  { id: 'code-review-sage', url: '/code-review-sage' },
-  { id: 'crew-companion', url: '/crew-companion' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`
   // each hold more tabs than were registered: 8 of 16 settings tabs, 3 of 7

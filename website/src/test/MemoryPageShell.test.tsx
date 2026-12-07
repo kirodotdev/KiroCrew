@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { pressMouse } from './mousePress'
 
 /**
  * The memory page's frame and its small parts: the tab a deep link opens, the
@@ -36,7 +37,7 @@ describe('MemoryPageShell', () => {
     rerender(<Shell initialTab="failures" />)
     expect(selectedTab()).toBe('Failures')
     expect(screen.getByText('failures panel')).toBeInTheDocument()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Graph' }), { button: 0, ctrlKey: false })
+    pressMouse(screen.getByRole('tab', { name: 'Graph' }), { button: 0, ctrlKey: false })
     expect(selectedTab()).toBe('Graph')
     rerender(<Shell initialTab="failures" copyDisabled />)
     expect(selectedTab()).toBe('Graph')

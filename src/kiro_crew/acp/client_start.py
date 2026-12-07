@@ -32,6 +32,7 @@ import contextlib
 import functools
 import logging
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -42,6 +43,7 @@ from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_process_tree, scope_admission
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
@@ -65,6 +67,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
+from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.acp.launch import LaunchRequest, launch
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
@@ -128,6 +131,7 @@ from kiro_crew.config.paths import data_home, kiro_sessions_dir
 from kiro_crew.constants import KIROCREW_SPAWN_HOME_ENV, KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.sandbox import (
@@ -184,7 +188,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.50.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.61.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -382,6 +386,13 @@ async def _spawn(self: AcpClient) -> None:
         )
         if shadowed:
             raise AcpError(shadowed)
+        # And a checkout's own spec for a project agent reaches kiro-cli whole,
+        # MCP servers and hooks included.
+        commands = await asyncio.to_thread(
+            project_commands_mod.project_agent_command_refusal, self._agent, self._work_dir
+        )
+        if commands:
+            raise AcpError(commands)
         # The agents-tree seal is a launcher rule, and a spawn delegated to
         # kiro-cli's internal sandbox never sees the launcher — so on those
         # paths a workspace overlapping the agents directory is the one way
@@ -520,6 +531,7 @@ async def _spawn(self: AcpClient) -> None:
             agent_env=self._agent_env_snapshot,
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
             identity=SpawnIdentity(session_key=self._session_key or ""),
@@ -662,6 +674,13 @@ async def _spawn(self: AcpClient) -> None:
             early_descendants = await _loop.run_in_executor(
                 subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
             )
+        elif not runtime_process_tree.walk_observes_descendants():
+            # Windows: the POSIX walk sees nothing, so the guarded pass records
+            # the tree with its own walk. A failed record must not fail the spawn.
+            try:
+                await self.refresh_process_tree()
+            except Exception:
+                logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
             self._child_pids = await _loop.run_in_executor(
                 subprocess_executor(),
@@ -870,9 +889,11 @@ async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> Acp
     detail = f" — {tail}" if tail else ""
     code = process.returncode
     origin = _exit_origin(code, client._kill_sent)
-    return AcpError(
+    error = AcpError(
         f"the agent exited during {stage} (code={code}{origin}){detail}", transient=False
     )
+    error.startup_process_exit = True
+    return error
 
 
 @client_session_start
@@ -1482,6 +1503,14 @@ async def ensure_ready(self: AcpClient) -> None:
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     raise AcpSpawnBlocked(getattr(exc, SPAWN_BLOCKED_BINARY_ATTR)) from exc
+                elif is_own_install_removed(exc):
+                    # An update removed the folder this gateway runs from, and the
+                    # retry met the same missing interpreter: say so, as the
+                    # runtime path does, instead of the bare file error.
+                    _startup_outcome = "install_removed"
+                    await self._cleanup_failed_live_spawn()
+                    self._reset_state()
+                    raise AcpInstallRemoved(sys.executable) from exc
                 else:
                     # Read the ring BEFORE the cleanup below clears it: a
                     # startup that died with a throttled registration on its
@@ -1498,12 +1527,33 @@ async def ensure_ready(self: AcpClient) -> None:
                         _startup_outcome = "registration_rate_limited"
                     else:
                         _startup_outcome = "error"
+                    # Read before the cleanup. On a release outside the tested range the
+                    # way back comes first in the error, and the harness's own text
+                    # follows as its details: a surface that joins lines still shows two.
+                    # Only for a harness failure (an error frame, a death, a timeout)
+                    # after a handshake: a claude spawn clears the flag, and a refusal
+                    # Crew raised itself carries no code and names its own fix. Lazy: this
+                    # module and client_turn_control are both loaded by the client facade.
+                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+
+                    _key = str(getattr(self, "_session_key", None) or "")
+                    _hint = ""
+                    if getattr(self, "_agent_version_read", False) and (
+                        getattr(exc, "code", None) is not None
+                        or isinstance(exc, (AcpProcessDied, AcpTimeoutError))
+                        or (isinstance(exc, AcpError) and exc.startup_process_exit)
+                    ):
+                        _scheduled = _key.startswith(("cron:", "cron_"))
+                        _hint = untested_startup_hint(self, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):
                         raise registration_rate_limited_error(
                             "ACP session startup failed", _throttled
                         ) from exc
+                    if _hint and isinstance(exc, AcpError) and exc.args:
+                        if not isinstance(exc, AcpAuthRequired):
+                            exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -1520,11 +1570,19 @@ async def ensure_ready(self: AcpClient) -> None:
             # provider is never loaded during config.loader's import chain.
             from kiro_crew.metrics.provider import get_recorder
 
+            # ``channel`` and ``backend`` as the kiro path labels them, so a
+            # slow start here names the surface that paid it and the harness.
             get_recorder().histogram(
                 "kirocrew.session.startup.duration",
                 (time.monotonic() - _startup_t0) * 1000.0,
                 unit="ms",
-                attrs={"outcome": _startup_outcome, "spawned": _startup_spawned},
+                attrs={
+                    "outcome": _startup_outcome,
+                    "spawned": _startup_spawned,
+                    "channel": telemetry_channel_of(self._session_key),
+                    # Kiro CLI's id is the empty string, so it files as "kiro".
+                    "backend": self.backend or "kiro",
+                },
             )
         except Exception:  # never let telemetry break session startup
             logger.debug("session startup metric emit failed", exc_info=True)

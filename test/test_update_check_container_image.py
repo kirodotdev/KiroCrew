@@ -23,14 +23,15 @@ from kiro_crew.platform import update_capability
 _TOKEN = "s3cr3t-anon-pull-token"
 
 
-def _manifest(version: str, channel: str = "insider") -> bytes:
-    return json.dumps(
-        {
-            "schema": "kirocrew-cli-artifact-manifest-v1",
-            "channel": channel,
-            "version": version,
-        }
-    ).encode()
+def _manifest(version: str, channel: str = "insider", floor: str | None = None) -> bytes:
+    body = {
+        "schema": "kirocrew-cli-artifact-manifest-v1",
+        "channel": channel,
+        "version": version,
+    }
+    if floor is not None:
+        body["min_version"] = floor
+    return json.dumps(body).encode()
 
 
 class _Resp:
@@ -93,8 +94,11 @@ def container(monkeypatch):
     _feeds(monkeypatch, stable="0.1.1", insider="0.1.3rc2")
 
 
-def _feeds(monkeypatch, *, stable, insider) -> list[str]:
-    """Answer each lane's feed; a lane given an exception raises it."""
+def _feeds(monkeypatch, *, stable, insider, floor: str | None = None) -> list[str]:
+    """Answer each lane's feed; a lane given an exception raises it.
+
+    *floor* is the ``min_version`` both lanes' manifests carry.
+    """
     seen: list[str] = []
 
     async def _feed(url: str):
@@ -103,7 +107,7 @@ def _feeds(monkeypatch, *, stable, insider) -> list[str]:
         value = stable if lane == "stable" else insider
         if isinstance(value, BaseException):
             raise value
-        return 200, _manifest(value, lane)
+        return 200, _manifest(value, lane, floor)
 
     monkeypatch.setattr(updates, "_fetch_feed_bytes", _feed)
     return seen
@@ -237,3 +241,72 @@ def test_a_nightly_version_names_no_image(monkeypatch, container):
 
     assert calls == []
     assert "image_available_version" not in info
+
+
+class TestTheFeedFloorReachesAContainer:
+    """A container below the feed's ``min_version`` reads as a required update.
+
+    The floor comes from the manifest the image check already reads, under the
+    same rules as a CLI install's: the signature must verify (stubbed here, as
+    in ``TestFeedMinVersion``). It is kept only beside an image that can be
+    pulled, because a floor with nothing to pull demands what nobody can do.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _stable_container(self, _floor_monkeypatch):
+        from kiro_crew.platform import feed_trust
+
+        _floor_monkeypatch.setattr(feed_trust, "verify_manifest_signature", lambda _m: True)
+        _floor_monkeypatch.setattr(update_capability, "distribution", lambda: "docker")
+        _floor_monkeypatch.setattr(updates, "_local_version", "0.12.2")
+        _feeds(_floor_monkeypatch, stable="0.12.4", insider="0.13.0rc1", floor="0.12.3")
+
+    def test_docker_below_feed_floor_is_required_and_names_the_pull_command(self, monkeypatch):
+        info, _calls = _run(monkeypatch, {"GET": _token_ok(), "HEAD": _Resp(200)})
+
+        assert info["feed_min_version"] == "0.12.3"
+        assert info["image_available_version"] == "0.12.4"
+        fields = updates.status_update_fields()
+        assert fields["update_required"] is True
+        assert fields["update_min_version"] == "0.12.3"
+        # What the prompt offers, on the frame the prompt reads.
+        assert fields["update_image_version"] == "0.12.4"
+        assert fields["update_image_command"] == "docker pull ghcr.io/kirodotdev/kirocrew:0.12.4"
+        # Still a deferral with no verdict: the floor adds no badge and no Update button.
+        assert info["check_status"] == "deferred"
+        assert info["update_available"] is None
+
+    def test_docker_below_floor_image_not_pullable_forces_nothing(self, monkeypatch):
+        info, _calls = _run(monkeypatch, {"GET": _token_ok(), "HEAD": _Resp(404)})
+
+        assert "feed_min_version" not in info
+        fields = updates.status_update_fields()
+        assert fields["update_required"] is False
+        assert fields["update_image_version"] == "" and fields["update_image_command"] == ""
+
+    def test_a_container_at_the_floor_is_not_required(self, monkeypatch):
+        monkeypatch.setattr(updates, "_local_version", "0.12.3")
+        info, _calls = _run(monkeypatch, {"GET": _token_ok(), "HEAD": _Resp(200)})
+
+        assert info["image_available_version"] == "0.12.4"
+        assert "feed_min_version" not in info
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_an_unverified_floor_is_dropped_and_the_image_is_still_named(self, monkeypatch):
+        from kiro_crew.platform import feed_trust
+
+        monkeypatch.setattr(feed_trust, "verify_manifest_signature", lambda _m: False)
+        info, _calls = _run(monkeypatch, {"GET": _token_ok(), "HEAD": _Resp(200)})
+
+        assert info["image_available_version"] == "0.12.4"
+        assert "feed_min_version" not in info
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_a_promoted_rc_container_is_not_held_below_its_own_release(self, monkeypatch):
+        # A stable image built by promotion runs the candidate's rc stamp and IS 0.12.3.
+        monkeypatch.setattr(updates, "_local_version", "0.12.3rc2")
+        info, _calls = _run(monkeypatch, {"GET": _token_ok(), "HEAD": _Resp(200)})
+
+        assert info["image_available_version"] == "0.12.4"
+        assert "feed_min_version" not in info
+        assert updates.status_update_fields()["update_required"] is False

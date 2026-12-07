@@ -1,4 +1,5 @@
-"""Per-test resets of process-global MCP discovery and agent-rebuild state.
+"""Per-test resets of process-global MCP discovery and agent-rebuild state, and the
+bound that keeps the ``.mcp.json`` walk inside the run's temp tree.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -7,9 +8,58 @@ never collected.
 
 from __future__ import annotations
 
+import functools
+import os
 import sys
+from typing import Callable
 
 from conftest_guards import per_test_guard
+
+#: The modules that bind ``claude_mcp_json_folders``: where it is defined, and its caller,
+#: which imports it by name.
+_MCP_JSON_WALK_MODULES = (
+    "kiro_crew.project_mcp_approvals",
+    "kiro_crew.agent_sdk.project_mcp_holds",
+)
+
+
+def bounded_walk(walk: Callable[..., list[str]], root: str | os.PathLike[str]):
+    """*walk*, keeping the session folder and only the parents inside *root*.
+
+    ``claude_mcp_json_folders`` reads the ``.mcp.json`` of every folder above the session
+    folder, as Claude Code does, and leaves out only the home folder. A test points
+    ``HOME`` at a temp folder, so on a machine whose temp tree sits under the real home
+    the real home's ``.mcp.json`` would join the test's project servers.
+    """
+    walk = getattr(walk, "__wrapped__", walk)
+
+    @functools.wraps(walk)
+    def bounded(folder, *args, **kwargs):
+        folders = walk(folder, *args, **kwargs)
+        top = os.path.realpath(root)
+        prefix = top.rstrip(os.sep) + os.sep
+        return folders[:1] + [f for f in folders[1:] if f == top or f.startswith(prefix)]
+
+    return bounded
+
+
+@per_test_guard
+def _project_mcp_walk_stays_in_basetemp(request, _floor_monkeypatch):
+    """Drop each parent folder above pytest's basetemp from the ``.mcp.json`` walk.
+
+    Patched where it is defined, and in its caller when that is already imported; a
+    caller imported during a test binds the patched walk, which stays bounded by the
+    same basetemp afterwards.
+    """
+    import kiro_crew.project_mcp_approvals  # noqa: F401 -- light; the definition site
+
+    root = request.getfixturevalue("tmp_path_factory").getbasetemp()
+    for name in _MCP_JSON_WALK_MODULES:
+        walk = getattr(sys.modules.get(name), "claude_mcp_json_folders", None)
+        if walk is not None:
+            _floor_monkeypatch.setattr(
+                sys.modules[name], "claude_mcp_json_folders", bounded_walk(walk, root)
+            )
 
 
 @per_test_guard
@@ -29,6 +79,26 @@ def _reset_mcp_sources_read_snapshot():
             module = sys.modules.get(name)
             if module is not None and hasattr(module, "_mcp_sources_read"):
                 module._mcp_sources_read = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_live_broker_manager():
+    """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
+
+    The broker publishes its manager there for the KAS readiness barrier; one a test
+    published would answer the next test's spawn-gate reads.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_gateway.live_manager")
+        if module is not None:
+            module.set_live_manager(None)
 
     clear()
     try:

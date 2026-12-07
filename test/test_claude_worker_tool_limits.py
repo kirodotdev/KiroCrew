@@ -91,7 +91,7 @@ def test_the_capture_shows_every_limit_held_while_siblings_ran():
     meta, frames = _capture()
     assert meta["deny"] == [*sorted(HIDDEN), "mcp__whole-probe"]
     asked = {
-        f["params"]["toolCall"]["title"]
+        f["params"]["toolCall"]["name"]
         for f in frames
         if f.get("method") == "session/request_permission"
     }
@@ -411,7 +411,7 @@ def test_the_native_capture_withheld_the_excluded_tools_while_the_rest_ran():
     # The subagent the worker started ran on its own session with the same limits.
     assert {name for name, sid in called if sid != "claude-session-1"} <= {"ToolSearch", "Glob"}
     asked = [f for f in frames if f.get("method") == "session/request_permission"]
-    assert [f["params"]["toolCall"]["title"] for f in asked] == ["mcp__native-probe__probe_echo"]
+    assert [f["params"]["toolCall"]["name"] for f in asked] == ["mcp__native-probe__probe_echo"]
     assert "PROBE:hello" in json.dumps(frames)
     assert meta["files_after"] == [".claude", "seed.txt"]
 

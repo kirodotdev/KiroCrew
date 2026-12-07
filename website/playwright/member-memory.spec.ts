@@ -58,7 +58,7 @@ async function writeFact(request: APIRequestContext, store: string, key: string,
   expect(response.ok(), await response.text()).toBeTruthy()
 }
 
-const GLOBAL_LABEL = 'Shared · Global Memory V1'
+const GLOBAL_LABEL = 'Global memory'
 
 /** The memory page's tab list, named for the store it shows. */
 const memoryTabs = (page: Page, label: string) => page.getByRole('tablist', { name: `Memory for ${label}`, exact: true })
@@ -130,7 +130,7 @@ test('switching memory stores keeps a draft until the owner explicitly discards 
 
   const chooseMember = async () => {
     await picker.click()
-    await page.getByRole('option', { name: `${owner.name} · Member memory (V2)`, exact: true }).click()
+    await page.getByRole('option', { name: owner.name, exact: true }).click()
   }
   await chooseMember()
   const guard = page.getByRole('dialog', { name: 'Discard changes', exact: true })
@@ -145,7 +145,7 @@ test('switching memory stores keeps a draft until the owner explicitly discards 
   await chooseMember()
   await guard.getByRole('button', { name: 'Discard changes', exact: true }).click()
   await expect(memoryTabs(page, owner.name)).toBeVisible()
-  await expect(picker).toHaveAttribute('title', `${owner.name} · Member memory (V2)`)
+  await expect(picker).toHaveAttribute('title', owner.name)
   expect(await rows(request, 'default', key)).toEqual(globalBefore)
   expect(await rows(request, owner.store)).toEqual([])
 })
@@ -189,7 +189,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
   const recallRecords = recallEditor.getByTestId('memory-records-editor')
   await expect(recallRecords).toBeVisible()
   await recallRecords.getByRole('textbox', { name: 'Search memory', exact: true }).fill('blue review checklist')
-  const recallExplanation = recallEditor.getByText('Context the member would receive for this task. Search results below are for browsing and editing.', { exact: true })
+  const recallExplanation = recallEditor.getByText('Context the bot would receive for this task. Search results below are for browsing and editing.', { exact: true })
   await expect(recallExplanation).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('member-memory-recall-before.png'), fullPage: false, animations: 'disabled' })
   await recallRecords.getByRole('button', { name: 'Recall for this task', exact: true }).click()
@@ -227,7 +227,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
   await expect(list.getByText(corrected, { exact: true })).toBeVisible()
   // The kind pills carry the kinds' explanation, and each has its own (?) tip.
   const kinds = list.getByRole('radiogroup', { name: 'Memory type', exact: true })
-  await expect(kinds).toHaveAttribute('title', 'Facts save details. Lessons guide the member’s work. Experiences are events the member can recall.')
+  await expect(kinds).toHaveAttribute('title', 'Facts save details. Lessons guide the work. Experiences are events that can be recalled.')
   for (const [label, count] of [['All', 1], ['Facts', 1], ['Lessons', 0], ['Experiences', 0]] as const) {
     const pill = kinds.getByRole('radio', { name: `${label} ${count}`, exact: true })
     await pill.scrollIntoViewIfNeeded()
@@ -239,7 +239,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
 
   await openMemory(page, other)
   await expect(page.getByText(corrected, { exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Open member conversation', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: `Open chat with ${other.name}`, exact: true })).toBeVisible()
   expect(await rows(request, other.store)).toEqual([])
   await page.screenshot({ path: testInfo.outputPath('member-memory-separate-empty-member.png'), fullPage: false, animations: 'disabled' })
   await openMemory(page, target)
@@ -405,7 +405,7 @@ test('an empty private memory opens its exact member conversation and reuses the
   )
   await openMemory(page, owner)
   const opened = waitForThread()
-  await page.getByRole('button', { name: 'Open member conversation', exact: true }).click()
+  await page.getByRole('button', { name: `Open chat with ${owner.name}`, exact: true }).click()
   const response = await opened
   expect(response.ok(), await response.text()).toBeTruthy()
   const binding = await response.json() as { member: string; slug: string; slot_key: string }
@@ -519,7 +519,7 @@ test('a legacy configured default member keeps V1 while new members receive inde
     await expect(editor).toBeVisible({ timeout: 10000 })
     await editor.getByTestId('next-rail-memory').click()
     const guidance = editor.getByTestId('next-memory-status')
-    await expect(guidance).toHaveText('This bot keeps its current memory (V1). Its own memory (V2) is only available when creating a new bot.')
+    await expect(guidance).toHaveText('Uses Global memory')
     await expect(editor.getByRole('button', { name: 'Create private memory', exact: true })).toHaveCount(0)
     await expect(editor.getByText(/This member cannot return to its previous memory/)).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('legacy-member-memory-v1-preserved.png'), fullPage: false, animations: 'disabled' })
@@ -540,7 +540,7 @@ test('a legacy configured default member keeps V1 while new members receive inde
     const own = `member-${newOwner.name}`
     await expect(editor.getByRole('combobox', { name: 'Workspace', exact: true })).toContainText(own)
     await editor.getByTestId('next-rail-memory').click()
-    await expect(editor.getByTestId('next-memory-status')).toHaveText('This bot has its own memory (V2).')
+    await expect(editor.getByTestId('next-memory-status')).toHaveText('This bot has its own memory.')
     await expect(editor.getByRole('button', { name: 'Create private memory', exact: true })).toHaveCount(0)
     // The editor's Memory section edits the member's own store in place; the
     // standalone memory page shows the same store.
@@ -555,7 +555,7 @@ test('a legacy configured default member keeps V1 while new members receive inde
     const freshThread = page.waitForResponse(response =>
       response.request().method() === 'POST' && /\/api\/members\/[^/]+\/thread$/.test(new URL(response.url()).pathname),
     )
-    await page.getByRole('button', { name: 'Open member conversation', exact: true }).click()
+    await page.getByRole('button', { name: `Open chat with ${newOwner.name}`, exact: true }).click()
     const freshResponse = await freshThread
     expect(freshResponse.ok(), await freshResponse.text()).toBeTruthy()
     const fresh = await freshResponse.json() as { slot_key: string }
@@ -639,9 +639,9 @@ test('intentional bad memory configuration shows unavailable, mismatch and a rea
   }
 
   await page.goto(`/settings/memory?store=${encodeURIComponent(fixture.unavailable_store)}`)
-  const unavailable = page.getByText('This memory store’s member identity is unavailable.', { exact: true })
+  const unavailable = page.getByText('Can’t identify this memory.', { exact: true })
   await expect(unavailable).toBeVisible()
-  const retry = page.getByRole('button', { name: 'Retry member identity', exact: true })
+  const retry = page.getByRole('button', { name: 'Try again', exact: true })
   await expect(retry).toBeEnabled()
   const refreshed = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/memory/stores')
   await retry.click()
@@ -702,8 +702,13 @@ for (const lineage of ['V1', 'V2'] as const) {
     await selection.getByRole('button', { name: 'Select all 65 matching memories', exact: true }).click()
     await editor.getByText('1–50 of 65', { exact: true }).scrollIntoViewIfNeeded()
     await expect(editor.getByText('1–65 of 65', { exact: true })).toBeVisible()
-    await expect(editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })).toHaveCount(65)
-    for (const box of await editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / }).all()) await expect(box).toBeChecked()
+    // The list is windowed: only the rows in and near the view are mounted, and each
+    // says it is one of the 65 loaded rows. Every mounted one is selected.
+    const rowBoxes = editor.getByRole('checkbox', { name: /^Select memory: Contact \d+: / })
+    await expect(rowBoxes.first()).toBeVisible()
+    await expect(editor.getByRole('list', { name: 'Memories', exact: true }).locator('li[aria-setsize="65"]').first()).toBeAttached()
+    // One DOM read per try, so a window that moves while measuring cannot strand a locator.
+    await expect.poll(() => rowBoxes.evaluateAll(boxes => boxes.length > 0 && boxes.every(box => (box as HTMLInputElement).checked))).toBe(true)
     const selectedCount = selection.getByText('Selected: 65', { exact: true })
     await expect(selectedCount).toBeVisible()
     await selectedCount.scrollIntoViewIfNeeded()

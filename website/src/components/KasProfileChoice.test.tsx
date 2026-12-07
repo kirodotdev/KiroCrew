@@ -104,6 +104,11 @@ describe('KasProfileChoice', () => {
     const pick = deferred<KasLoginPollResult>()
     await startChoice(() => pick.promise)
     expect(screen.getByRole('radio', { name: /KiroProfile-us-east-1/ })).toBeChecked()
+    // The sign-in step keeps its own heading, body and Continue, and marks no row in use.
+    expect(screen.getByRole('radiogroup', { name: 'Choose a Kiro profile' })).toBeInTheDocument()
+    expect(screen.getByText(/Choose the one your agents run as\./)).toBeInTheDocument()
+    expect(screen.queryByText('In use')).toBeNull()
+    expect(screen.queryByTestId('kas-profile-choice-intro')).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: /KiroProfile-eu-central-1/ }))
     const next = screen.getByRole('button', { name: 'Continue' })
     fireEvent.click(next)

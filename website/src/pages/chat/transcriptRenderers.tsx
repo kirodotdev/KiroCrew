@@ -105,10 +105,6 @@ export interface TranscriptRendererOptions {
    *  A host showing this gateway's own session passes its key; the crew
    *  window (another gateway's rows) never does. */
   revealSlot?: string
-  /** Whether a tool row animates as "running". Default: the transcript's
-   *  running flag. ChatPage narrows it to the trailing group -- rows after the
-   *  last assistant text while the slot is in `tool_running`. */
-  toolRunning?: (m: ChatMessage, ctx: MessageRenderContext) => boolean
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
@@ -391,6 +387,25 @@ function hostSandboxIsNewest(messages: readonly ChatMessage[]): boolean {
   return meta?.code === 'host_sandbox_unavailable' && meta.retryable !== true
 }
 
+/** True when *m* is an agent start refused because an update removed the
+ *  install the gateway runs from (`install_removed`). Every start fails the
+ *  same way until Kiro Crew restarts, so the card's remedy is that restart. */
+function isInstallRemoved(m: ChatMessage): boolean {
+  return (m.meta as { notice?: unknown } | undefined)?.notice === 'install_removed'
+}
+
+/** True when the newest error row is an `install_removed` start refusal and
+ *  nothing after it opens a new turn: the composer's Resume would repeat it. */
+function installRemovedIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    const row = messages[j]
+    if (row.role === 'assistant' || opensTurn(row)) return false
+  }
+  return isInstallRemoved(messages[idx])
+}
+
 /** True when the newest error row is one of the ones above: its card has
  *  withheld Resume (a retry replays the rejection) and names a remedy of its
  *  own, so the composer must not urge the press beneath it either. The one
@@ -402,6 +417,7 @@ export function newestErrorOwnsRecovery(messages: readonly ChatMessage[]): boole
   return featureRequestRefusalIsNewest(messages) || sessionStartRepeatIsNewest(messages)
     || contextOverflowIsNewest(messages) || imageRepairIsNewest(messages) || appAgentRefusalIsNewest(messages)
     || capabilityRefusalIsNewest(messages) || hostSandboxIsNewest(messages)
+    || installRemovedIsNewest(messages)
 }
 
 /** True when the newest error row is a sign-in error (`auth_required`, or
@@ -437,7 +453,6 @@ export function createTranscriptRenderers(
     return ctx.row(
       <ToolCallLine
         message={m}
-        running={o.toolRunning ? o.toolRunning(m, ctx) : ctx.running}
         slot={o.slot}
         onFileOpen={o.onFileOpen}
         disclosure={o.toolDisclosure?.[dKey]}
@@ -506,7 +521,7 @@ export function createTranscriptRenderers(
       roles: ['notice'],
       match: m => m.meta?.kind === 'crew_paused_notice',
       render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} />,
+        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
       ),
     },
     {
@@ -843,6 +858,9 @@ export function createTranscriptRenderers(
         // A kiro-cli sign-in row is the same signed-out wall, so it never offers
         // Continue either, whether or not this surface draws its sign-in.
         const withholdContinue = authRequired || isKiroCliSignIn(m)
+        // An update removed the install this gateway runs from: every start fails
+        // the same way until Kiro Crew restarts, so Resume would only repeat it.
+        const installRemoved = isInstallRemoved(m)
         const refusal = capabilityRefusal(m)
         const capabilitiesMember = refusal ? String((m.meta as { member?: unknown } | undefined)?.member ?? '') : ''
         // The editor fix opens the named crewmate, so it needs a name to open.
@@ -887,7 +905,7 @@ export function createTranscriptRenderers(
         // again, or the same spent allowance, or the same start that already
         // failed twice, or the same model the backend refused).
         const onContinue =
-          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
+          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
             ? o.onContinue
             : undefined
         // Signed in since this row: Resume, with the kept sign-in button,

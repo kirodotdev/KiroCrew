@@ -360,8 +360,8 @@ export function useInputAreaKeyboardLift() {
   return { inputAreaRef, keyboardLift }
 }
 
-/** The strips stacked above the textarea (the terminal-mode header, staged
- *  files and folders, session refs, running uploads): their measured heights, the drag floor they raise,
+/** The strips stacked above the textarea (the terminal-mode header, the
+ *  attachment tray of staged files, folders and running uploads, session refs): their measured heights, the drag floor they raise,
  *  and the manual height's transient adjustment when one appears or leaves. */
 export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirsCount, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef }: {
   /** A leading `!` has put the composer in terminal mode, which mounts its header row. */
@@ -375,7 +375,6 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
 }) {
   const [fileStripRef, fileStripH] = useMeasuredHeight<HTMLDivElement>()
   const [sessionStripRef, sessionStripH] = useMeasuredHeight<HTMLDivElement>()
-  const [uploadStripRef, uploadStripH] = useMeasuredHeight<HTMLDivElement>()
   const [terminalHeaderRef, terminalHeaderH] = useMeasuredHeight<HTMLDivElement>()
   /** Combined height of every strip currently stacked above the textarea,
    *  MEASURED rather than predicted from the strips' Tailwind classes. The
@@ -389,7 +388,7 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
    *  is simply taller when measured, instead of needing a second predicted
    *  height, which is how the third constant came to exist in the first place.
    */
-  const stripH = terminalHeaderH + fileStripH + sessionStripH + uploadStripH
+  const stripH = terminalHeaderH + fileStripH + sessionStripH
   /** Whether `stripH` describes what is actually on screen right now.
    *
    *  A measured height arrives one commit AFTER the strip mounts: the ref
@@ -418,7 +417,7 @@ export function useStripHeights({ terminalActive, pendingFilesCount, pendingDirs
     setManualHeight(h => h !== null ? Math.max(INPUT_DRAG_MIN_H, h + (stripH - prev)) : h)
   }, [stripH, stripHSettled, setManualHeight])
 
-  return { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH }
+  return { terminalHeaderRef, fileStripRef, sessionStripRef, stripH }
 }
 
 /** Content-driven height for the textarea: every re-measure, and the paste

@@ -55,6 +55,7 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
         "plain": {"command": "p-mcp", "args": ["serve"], "env": {"MODE": "x"}},
         "slow": {"command": "s-mcp", "timeout": 200_000},  # flake-ok: server spec data
         "aliased": {"command": "a-mcp", "timeoutMs": 90_000},
+        "secs": {"command": "c-mcp", "timeout": 60},
         "modern": {"command": "m-mcp", "versionNegotiation": "auto"},
         "noop": {"command": "n-mcp", "disabled": False, "disabledTools": []},
     }
@@ -75,6 +76,7 @@ def test_a_user_stdio_server_moves_pinned_to_legacy_with_the_block_budget():
     meta = {e["name"]: e["_meta"]["kiro"] for e in array}
     assert meta["slow"] == {"versionNegotiation": "legacy", "timeout": 200_000}
     assert meta["aliased"] == {"versionNegotiation": "legacy", "timeout": 90_000}
+    assert meta["secs"] == {"versionNegotiation": "legacy", "timeout": 150_000}
     assert meta["modern"] == {"versionNegotiation": "auto", "timeout": 150_000}
     assert meta["noop"] == {"versionNegotiation": "legacy", "timeout": 150_000}
     assert STUB_SESSION_TOKEN_ENV not in json.dumps(array), "a user server gets no token"

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -21,10 +21,13 @@ import { copyToClipboard } from '../utils/clipboard'
 import { updateAffordance } from '../utils/updateAffordance'
 import { shouldNudge, snoozeRecord, skipRecord, type UpdateNudgeRecord, type UpdateNudgeVerdict } from '../utils/updateNudge'
 import { foldStableStamp } from '../utils/displayVersion'
-import { stagedConsumesOffer } from '../utils/releaseVersion'
+import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
+import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -46,7 +49,9 @@ import { reportForError } from '../utils/errorReport'
  * - Gateway: `update_available === true` on the status frame. The primary
  *   action follows `updateAffordance`: in-process apply for a checkout,
  *   host-local arm/approve for a managed venv, and the installer command only
- *   where neither in-app path is available.
+ *   where neither in-app path is available. A container never reports an
+ *   update; below the minimum version it is offered the command that pulls
+ *   the newer image.
  *
  * Download consent stays with the user in every path: nothing downloads or
  * installs from merely showing this modal.
@@ -88,6 +93,9 @@ type Candidate = {
    *  is already installed beside the running one, and only a restart is left. */
   affordance?: 'apply' | 'arm' | 'command' | 'restart'
   command?: string
+  /** Gateway only: a container image to pull. `command` is the pull command,
+   *  and there are no notes to fetch. */
+  image?: boolean
 }
 
 /**
@@ -133,6 +141,15 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // A policy `updates` provider owns this install's update (its own command).
   const gwManagedByCommand = useAppSelector(s => s.dashboard.status?.update_managed_by === 'command')
   const gwMinVersion = useAppSelector(s => s.dashboard.status?.update_min_version) || ''
+  // Only the release feed's floor requires the update. Absent reads as false:
+  // a gateway that does not say so may be under the administrator's floor.
+  const gwFeedFloorOnly = useAppSelector(s => s.dashboard.status?.update_required_by_policy === false)
+  const gwBundledByApp = useAppSelector(s => s.dashboard.status?.update_bundled_by_app === true)
+  // A container's gateway defers its check, so it never offers a build. It
+  // names the newer image it confirmed can be pulled, and the command for it.
+  const gwImagePromptDue = useAppSelector(s => containerImagePromptDue(s.dashboard.status))
+  const gwImageVersion = useAppSelector(s => s.dashboard.status?.update_image_version) || ''
+  const gwImageCommand = useAppSelector(s => s.dashboard.status?.update_image_command) || ''
   // True when the policy provider governs this bundled install.
   // Read from the main-process-confirmed update-state (useIsPolicyGoverned).
   const gwPolicyManaged = useIsPolicyGoverned()
@@ -175,8 +192,8 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const preferenceUnread = failedWithNoData(infoQ)
     || (infoQ.data !== undefined && infoQ.errorUpdatedAt > infoQ.dataUpdatedAt)
 
-  // Desktop first: when the dashboard runs inside the desktop app the gateway
-  // defers its own check (`managed_by_app`), so the two cannot both report.
+  // A required container image takes priority: a local desktop update cannot
+  // satisfy the connected container's floor.
   // When a security policy provider governs the install, the Electron feed lane
   // stands down (feed-lane.js), so the desktop candidate is skipped here too.
   // It is skipped as well when the edition's own update widget owns the prompts
@@ -186,7 +203,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // then vanishes when the current one lands.
   const preferenceSettled = foundKey !== null && readForKey === foundKey && (bridgeInfo !== undefined || preferenceUnread)
   let candidate: Candidate | null = null
-  if (!gwPolicyManaged && !editionOwnsUpdatePrompts(desktop) && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
+  if (gwImagePromptDue) {
+    // Only with an image that reaches the minimum version: a prompt that
+    // cannot be closed must name something that ends it.
+    candidate = {
+      source: 'gateway', version: gwImageVersion, displayVersion: gwImageVersion,
+      affordance: 'command', command: gwImageCommand, image: true,
+    }
+  } else if (!gwPolicyManaged && !editionOwnsUpdatePrompts(desktop) && desktop && buildFound && !desktop.replayed && desktop.version && desktopCanDownload() && preferenceSettled && (preferenceUnread || bridgeInfo?.autoDownload !== true)) {
     // Desktop-reported version never crosses the gateway, so the fold is
     // computed locally, keyed on the followed channel like the backend's.
     candidate = {
@@ -249,7 +273,13 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // waiting for the per-version verdict record, because no verdict can
   // apply. It never blocks the gateway itself; the enforcement surface is
   // this prompt staying up.
+  // The desktop app's feed is published apart from the one that declares the
+  // release feed's floor, so its build can still be below it. Installing that
+  // build would not end the prompt, so it stays an ordinary one that can be
+  // closed. Only for the app's own bundled gateway: one it does not bundle,
+  // and the administrator's floor, lock as they always did.
   const required = !!candidate && gwRequired
+    && !(gwFeedFloorOnly && gwBundledByApp && candidate.source === 'desktop' && belowFloor(candidate.displayVersion, gwMinVersion))
 
   // Waiting for the record before opening is what makes "skip 0.5.0" hold
   // across reloads: opening optimistically would flash the modal at every
@@ -279,7 +309,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const { data: gwCheck } = useQuery({
     queryKey: ['update-found-notes', candidate?.version ?? ''],
     queryFn: () => api.checkUpdate(),
-    enabled: open && candidate?.source === 'gateway',
+    enabled: open && candidate?.source === 'gateway' && !candidate.image,
     staleTime: Infinity,
   })
 
@@ -428,8 +458,8 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // closing optimistically would silently discard a failed write and produce
   // exactly that re-nag, with the user believing they answered.
   // Synchronous in-flight latch. `persist.isPending` only updates on the
-  // NEXT render, so a handler whose closure predates the click (the window
-  // Escape listener) still reads false while a PATCH is in flight — letting
+  // NEXT render, so a handler run before that render (an Escape pressed right
+  // after the click) still reads false while a PATCH is in flight — letting
   // Escape overwrite a pending skip with a snooze. A ref is immune to stale
   // closures: it is set before mutate() returns and read at call time.
   const persistInFlight = useRef(false)
@@ -453,15 +483,19 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   const dismiss = () => { if (candidate && !required) verdict(snoozeRecord(candidate.version, Date.now() / 1000)) }
   const skip = () => { if (candidate && !required) verdict(skipRecord(candidate.version)) }
 
-  // A layout effect, so Escape is armed in the commit that shows the modal: a
-  // passive effect can run a task later and miss a press made in between.
-  useLayoutEffect(() => {
-    if (!open || required) return
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, required, candidate?.version, restarting])
+  // Escape snoozes through the page-wide Escape stack (#25202): the modal
+  // opens over whatever was open, so one Escape closes only it. The layer is
+  // armed in the commit that shows the modal (useEscapeLayer registers in a
+  // layout effect), so a press made the moment it appears is not missed. A
+  // required update has no layer, as it had no listener. A press from inside
+  // another dialog in front (one that portals above this prompt) is that
+  // dialog's.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEscapeLayer(open && !required, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    dismiss()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
@@ -562,6 +596,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       onClick={e => { if (e.target === e.currentTarget && !required) dismiss() }}
     >
       <UpdateFoundDialog
+        dialogRef={dialogRef}
         label={required
           ? i18nT('components.updateFoundModal.update_required')
           : i18nT('components.updateFoundModal.update_available')}
@@ -591,7 +626,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           )}
         </div>
 
-        <div className="px-4 py-3 text-sm text-text">
+        <div className="px-4 py-3 text-sm text-text min-h-0 overflow-y-auto" data-testid="update-found-body">
           {/* No body sentence where the one button names the version (the in-app
               Update): the title and that button say it all. */}
           {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
@@ -627,9 +662,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             // gateway notes come straight from CHANGELOG.md — headers, bold,
             // nested lists — and a real release runs dozens of lines, so a
             // plain pre-wrap paragraph would print raw markdown syntax.
-            <div className="mt-2 p-3 bg-bg rounded-lg border border-border max-h-56 overflow-y-auto text-[13px] text-muted">
+            <ReleaseNotesBox testId="update-found-notes" className="mt-2 max-h-[60vh] text-[13px] text-muted">
               <MarkdownRenderer content={notes} />
-            </div>
+            </ReleaseNotesBox>
           )}
           {candidate.source === 'desktop' && (preferenceUnread ? (
             <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.aboutPanel.auto_download_unreadable')}
@@ -645,6 +680,11 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 askAgent={!required}
               />
             </div>
+          )}
+          {candidate.image && (
+            <p data-testid="update-found-image-note" className="mt-2 text-[12px] text-muted">
+              {i18nT('components.updateFoundModal.this_container_pull_then_recreate')}
+            </p>
           )}
           {candidate.source === 'gateway' && candidate.affordance === 'command' && (
             <code data-testid="update-found-command" className="block mt-2 text-[12px] bg-bg border border-border rounded-md px-2 py-1.5 overflow-x-auto whitespace-nowrap">
@@ -786,14 +826,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   )
 }
 
-// Escape stays on this modal's own window listener, which a required update
+// Escape is this modal's layer on the Escape stack, which a required update
 // never arms, so the trap is wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
 /**
  * Keep keystrokes inside the dialog away from the page's global shortcuts, as
  * `Modal` does: one of those would open a second overlay whose own trap then
- * fights this one for focus. Escape is left to travel to the window listener.
+ * fights this one for focus. Escape is left alone; the Escape stack answers it.
  */
 function isolateKeys(e: ReactKeyboardEvent) {
   if (e.key !== 'Escape') e.stopPropagation()
@@ -803,22 +843,21 @@ function isolateKeys(e: ReactKeyboardEvent) {
  * The "update found" dialog node. Mounted only while the dialog is open, so the
  * focus trap's focus-in and focus-restore run on the dialog's own open and close.
  */
-function UpdateFoundDialog({ label, children }: { label: string; children: ReactNode }) {
+function UpdateFoundDialog({ dialogRef, label, children }: { dialogRef: RefObject<HTMLDivElement>; label: string; children: ReactNode }) {
   // Tab stays inside and focus returns on close.
-  const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // Focus lands on the dialog node rather than its first control, so opening
   // it puts no focus ring on a button. Declared after the trap, so it runs
   // after the trap's focus-in and the trap still holds the element to restore.
   useEffect(() => {
     dialogRef.current?.focus()
-  }, [])
+  }, [dialogRef])
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach
     <div
       ref={dialogRef}
       tabIndex={-1}
-      className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
+      className={`${RELEASE_DIALOG_FRAME} overflow-hidden outline-hidden`}
       role="dialog"
       aria-modal="true"
       aria-label={label}

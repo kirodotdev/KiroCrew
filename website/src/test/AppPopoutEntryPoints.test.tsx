@@ -35,6 +35,7 @@ vi.mock('../apps/builtinRegistry', () => ({
 
 import { AppRowPopoutAction } from '../shell/nav/appRowPopoutAction'
 import AppPopoutTitleBar from '../components/AppPopoutTitleBar'
+import { pressMouse } from './mousePress'
 
 /** The row's app name, as the rail passes it. */
 const LABEL: Record<string, string> = { '/dev-fleet': 'Dev Fleet', '/aws-control': 'AWS Control', '/apps/my-tool': 'My Tool' }
@@ -153,7 +154,7 @@ describe('AppRowPopoutAction', () => {
     expect(popouts.openPopout).toHaveBeenCalledTimes(1)
     // Control: the same events on the row do reach the wrapper, so the
     // assertions above are about the button and not a dead harness.
-    fireEvent.mouseDown(screen.getByTestId('row'))
+    pressMouse(screen.getByTestId('row'))
     expect(wrapper.onMouseDown).toHaveBeenCalledTimes(1)
   })
 

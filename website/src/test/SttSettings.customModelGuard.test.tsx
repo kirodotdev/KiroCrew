@@ -21,6 +21,7 @@ import { store } from '../store'
 import { initI18n, i18next } from '../i18n'
 import SttSettings from '../pages/settings/SttSettings'
 import { api } from '../api/client'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -170,6 +171,7 @@ describe('SttSettings custom-model pair explanation', () => {
 
     await pickModel(/^base/i)
     expect(explanation()).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('stays silent for a caller the pair was withheld from, whose rows read empty', async () => {

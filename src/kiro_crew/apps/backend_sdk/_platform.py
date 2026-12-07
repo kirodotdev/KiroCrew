@@ -9,7 +9,9 @@ control. So the names resolve one here first, through
 ``platform.bootstrap.resolve_context_unbooted``: composed and checked by boot's own
 steps, with none of boot's registrations, and with only the edition's policy slots
 installed over the public defaults, so no edition credential provider reaches the
-app's process. This module is not exported; there is no name for an app to call.
+app's process. That context is composed again on the first call after one of the
+policy's files changed, so a changed ceiling binds without a restart. This module is
+not exported; there is no name for an app to call.
 """
 
 from __future__ import annotations
@@ -18,11 +20,13 @@ import asyncio
 
 
 def ensure_context() -> None:
-    """Resolve the process's platform context, composing it once if none is installed.
+    """Resolve the process's platform context, composing it if none is installed.
 
-    Raises ``PlatformCompositionError`` where boot would refuse the composition, so
-    the calling name refuses before anything runs. Blocking on its first call in an
-    unbooted process: :func:`ensure_context_off_loop` is the event-loop form.
+    Raises ``PlatformCompositionError`` where boot would refuse the first composition,
+    so the calling name refuses before anything runs; a later rebuild that fails keeps
+    the context in force. Blocking on its first call in an
+    unbooted process and on the first call after a policy file changed:
+    :func:`ensure_context_off_loop` is the event-loop form.
     """
     # Bound at call time: the composition root loads the edition's defaults, which a
     # spawned backend asking for a path check never needs.

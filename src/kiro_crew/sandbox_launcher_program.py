@@ -897,6 +897,8 @@ from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402
     _mode_is_link,
     _mount_or_die,
     _mount_or_warn,
+    _path_bytes,
+    _path_text,
     _pin_mount_path,
     _pin_stand_in,
     _published_by_gateway,

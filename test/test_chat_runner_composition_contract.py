@@ -480,6 +480,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
+        "_recovery_sender",
         "_steer_possibly_delivered",
         "_responsive_human",
         "_responsive_protected",
@@ -503,12 +504,14 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_mirror_reply_only",
         "_slack_voice",
         "_turn_actor",
+        "_sound_automation",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
         "_on_irreversibly_consumed",
         "monitor_completion",
         "_current_message",
+        "_queued_entries",
     ]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(sig.parameters.values())[4:])
     assert inspect.iscoroutinefunction(cr._run_chat)

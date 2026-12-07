@@ -237,8 +237,8 @@ class AcpProvider(LLMProvider):
         self.member_context = member_context
         self.memory_mode = memory_mode
         # Allocation sets the session's own mode; ``None`` leaves it to the runtime,
-        # which disables KAS memory only while orchestrator memory is on. After a
-        # start it holds the mode the session actually stated.
+        # which disables KAS memory. After a start it holds the mode the session
+        # actually stated.
         self.kas_memory_mode: str | None = None
         # A failed load creates a SID under the new request, not the saved policy.
         self.kas_memory_new_mode: str | None = self.kas_memory_mode
@@ -572,22 +572,10 @@ class AcpProvider(LLMProvider):
         Crew tested it on (goose, codex, claude, pi, deepseek and kiro-cli today, and
         the kiro-cli a KAS relay runs under), else ``""``. A warning, never a refusal.
         """
-        from kiro_crew.acp.client_turn_control import (
-            TESTED_VERSION_READ_AT_SPAWN,
-            untested_version_issue,
-        )
+        from kiro_crew.acp.client_turn_control import client_untested_version_issue
 
-        # No default: a client with no backend is not kiro-cli, whose id is "".
-        backend = getattr(self._client, "backend", None)
-        if isinstance(backend, str):
-            # A handshake that names no release is not read: its spawn's disk read is.
-            version = (
-                getattr(self._client, "harness_installed_version", "")
-                if backend in TESTED_VERSION_READ_AT_SPAWN
-                else self.agent_version
-            )
-            if notice := untested_version_issue(backend, version):
-                return notice
+        if notice := client_untested_version_issue(self._client):
+            return notice
         notice = getattr(self._client, "kas_untested_version_notice", "")
         return notice if isinstance(notice, str) else ""
 
@@ -606,6 +594,13 @@ class AcpProvider(LLMProvider):
         """The upgrade notice when the KAS this session runs drops its agent's prompt,
         else ``""``. Recorded when the session registered its ``customAgents``."""
         notice = getattr(self._client, "kas_agent_prompt_notice", "")
+        return notice if isinstance(notice, str) else ""
+
+    @property
+    def client_origin_notice(self) -> str:
+        """The upgrade notice when the relay KAS this session runs does not name Kiro
+        Crew as its client, else ``""``. Recorded at the spawn."""
+        notice = getattr(self._client, "kas_client_origin_notice", "")
         return notice if isinstance(notice, str) else ""
 
     @property
@@ -868,6 +863,21 @@ class AcpProvider(LLMProvider):
                 chat_shared=getattr(self._client, "_shared_runtime", False) is True,
             )
         return backend in ACP_BACKENDS_SESSION_SHARING
+
+    @property
+    def session_sharing_refusal(self) -> str:
+        """Why :attr:`is_session_sharing_eligible` is False, in a few words; ``""`` if True."""
+        backend = self._client.backend
+        if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
+            from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
+
+            return subagent_host_refusal(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
+        if backend in ACP_BACKENDS_SESSION_SHARING:
+            return ""
+        return f"the parent's {backend} harness hosts no sub-agent sessions"
 
     @property
     def manual_compact_unsupported_backend(self) -> str | None:
@@ -1159,6 +1169,12 @@ class AcpProvider(LLMProvider):
         # Only the shared runtime's session receives a KAS consent link, as above.
         if isinstance(self._client, AcpSessionProvider):
             self._client.set_mcp_consent_hook(hook)
+
+    def kas_mcp_app_channel(self) -> Any:
+        # Only the shared runtime's session talks to KAS, as above.
+        if isinstance(self._client, AcpSessionProvider):
+            return self._client.kas_mcp_app_channel()
+        return None
 
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         return isinstance(self._client, AcpSessionProvider) and self._client.mcp_sign_in_ended(
@@ -1511,6 +1527,16 @@ class AcpProvider(LLMProvider):
         err = getattr(self._client, "last_infra_error", None)
         return err if isinstance(err, InfraError) else None
 
+    @property
+    def undelivered_host_refusals(self) -> tuple[tuple[str, str, str], ...]:
+        """The inner session's refusals of this turn that no steer delivered.
+
+        Read through like ``last_infra_error``: only the runtime's
+        ``AcpSessionProvider`` records any, so the placeholder AcpClient answers none.
+        """
+        refusals = getattr(self._client, "undelivered_host_refusals", ())
+        return refusals if isinstance(refusals, tuple) else ()
+
     def touch_activity(self) -> None:
         """Refresh the CLIENT's activity clock.
 
@@ -1575,6 +1601,8 @@ class AcpProvider(LLMProvider):
     fast_mode_enabled = _acp_model_effort.fast_mode_enabled
     fast_mode_unavailable = _acp_model_effort.fast_mode_unavailable
     set_fast_mode = _acp_model_effort.set_fast_mode
+    auto_mode_enabled = _acp_model_effort.auto_mode_enabled
+    leave_auto_mode = _acp_model_effort.leave_auto_mode
     # A cold start on a shared ``AcpRuntime``: ``kiro_crew.providers.acp_runtime_start``.
     _start_kiro_runtime = _acp_runtime_start._start_kiro_runtime
     _emit_kiro_startup_metric = _acp_runtime_start._emit_kiro_startup_metric

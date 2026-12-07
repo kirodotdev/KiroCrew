@@ -166,6 +166,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # seal skips the directory until that first write, and a sandboxed shell could
     # create it and plant the ``kirocrew`` every later PATH lookup finds first.
     "kirocrew-bin",
+    # The cron store directory. An empty directory reads as a store with no jobs,
+    # exactly as an absent one, and the bind is live, so every save the gateway
+    # makes is seen. Without pre-creation a sandbox could create the name and put
+    # a job in it before the gateway's first save.
+    "cron-store",
     # The redaction allow-list, on the same argument: no file means no host
     # allowed, which is what an empty directory means too, and the bind is live.
     "redaction-allow",
@@ -250,6 +255,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "models",
     "kirocrew-bin",
     "redaction-allow",
+    "cron-store",
     "host-exec-grants",
     "worktree-leftovers",
     "pi-gate",
@@ -341,6 +347,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "kirocrew-bin": (
         "sealed kirocrew link",
         "the agent could choose the kirocrew every later PATH lookup runs",
+    ),
+    "cron-store": (
+        "sealed cron store",
+        "the agent could schedule work of its own choosing, with its own approval mode",
     ),
     "redaction-allow": (
         "sealed redaction allow-list",
@@ -601,6 +611,10 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, made exactly like
+    # the one above so its mask keeps a target, until a later change confirms no host
+    # still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.

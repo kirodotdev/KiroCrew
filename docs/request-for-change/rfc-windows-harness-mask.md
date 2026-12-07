@@ -1,6 +1,6 @@
 ---
 title: Run enforced harnesses on native Windows behind an integrity mask
-status: draft
+status: accepted
 author: bolichen97
 created: 2026-12-01
 last-audited: 2026-12-01
@@ -14,7 +14,10 @@ superseded-by: []
 
 # RFC: Run enforced harnesses on native Windows behind an integrity mask
 
-- Status: draft (no acceptance recorded). Phase 1 is proposed in
+- Status: accepted — by maintainer bolichen97 on
+  [#45518](https://github.com/kirodotdev/KiroCrew/pull/45518)
+  ([comment 7324790303](https://github.com/kirodotdev/KiroCrew/pull/45518#issuecomment-7324790303),
+  2026-12-01). Phase 1 is proposed in
   [#45518](https://github.com/kirodotdev/KiroCrew/pull/45518), which is open; nothing
   is on main. Where that work measured something this document had only predicted, the
   text below says so. Claims about main were checked at `bcdc3ba4af`. Every measurement is in
@@ -121,7 +124,7 @@ The harness-only shape adds one answer, read on the enforced-adapter path only:
 | new `sandbox_windows.mask_refusal(mode)` | `""` when the Windows mask can be applied on this host at that tier, else the reason. The list of harnesses it is asked for is `tool_gate.WINDOWS_MASK_STATE_FOLDERS` |
 | `tool_gate.sandbox_floor_refusal` | on Windows, for a backend in the allow-list of section 6, returns the verdict of `mask_refusal` instead of the "no backend" sentence. Its four callers follow without a change of their own |
 | `sandbox_wrap.wrap_argv` | none. No other caller can reach the mask by accident |
-| `launch` in `acp/launch.py` | on Windows, for a backend the predicate admits, calls the new `sandbox_windows.mask_argv` in place of `wrap_argv` and gets the launcher argv of 5.4 back. One function (`wrap_harness_child`) makes that call for the session host and for the version and read-back children a driver starts first, so none of them can be left unmasked. The plan carries the state-folder recipes of 5.3; the launcher resolves them from its own environment, which is the one the harness is started with |
+| `wrap_harness_child` in `acp/launch.py` | on Windows, for a backend the predicate admits, calls the new `sandbox_windows.mask_argv` in place of `wrap_argv` and gets the launcher argv of 5.4 back. One function makes that call for the session host and for the version and read-back children an adapter starts first, so none of them can be left unmasked. The masked harness's own adapter calls it; for the session host it hands it over on its plan (`SpawnPlan.wrap_child`). Every other host keeps the plan's default, which calls the sandbox wrap as it is, so the launch tail gains no branch and Kiro CLI reaches its wrap as before (harness-parity H13). The plan carries the state-folder recipes of 5.3; the launcher resolves them from its own environment, which is the one the harness is started with |
 | `sandbox_delegation.wrapped_by_crew_sandbox` | already recognises an argv token whose name starts `kirocrew_sandbox_`; the plan file is named that way |
 
 The two must not drift: the predicate and the launch read one function that decides
@@ -174,16 +177,31 @@ Rules:
 3. **Order**: write folders are labelled first, then hidden paths, so a hidden path
    inside a write folder ends hidden (the md-notebook leaves under the default
    workspace are one).
-4. **Exposed files are the union** of every enforced harness's
-   `ADAPTER_EXPOSED_*` leaves, not this harness's. Labels are one host-wide state, and
-   two sessions of different harnesses must not relabel the same file back and forth.
+4. **A plan exposes its own harness's files**: the `ADAPTER_EXPOSED_*` leaves that
+   harness is granted on every platform (`~/.aws/config` is Codex's alone), the
+   host-trust leaves, and the session's own hand-off file. Labels are one host-wide
+   state, and two sessions of different harnesses must not relabel the same file back
+   and forth, so every launcher keeps readable what any LIVE plan exposes: it reads
+   that from the plans of all live spawns in the run folder, which a Low process
+   cannot write. An earlier draft exposed the union of every harness's leaves to
+   every session; review of the implementation showed that hands `~/.aws/config` to
+   OpenCode and Copilot CLI even when no Codex session exists. A label already on a file exempts nothing: an ordinary Medium label
+   is one any tool can leave on a credential (found in review of the implementation).
+   **Every label is written through a handle** on the entry itself, opened without
+   following a link, and a folder's handle is held while its entries are walked. The
+   harness can plant a junction in a folder it may write; a walk that labelled by
+   path could be raced into labelling the junction's target (found in review of the
+   implementation). Write folders are walked on every spawn, so a file moved in since
+   the last one is writable.
 5. **Another harness's state folder is left alone once it is Low.** A hide path that
    sits inside a folder already labelled Low is skipped: that harness has run under
    the mask on this host, and hiding its sign-in file would break its running session
    (section 8, R4).
-6. **A project folder is refused** when it is a volume root, the user profile, the data
-   home, or an ancestor of either. Labelling it would make the whole profile writable
-   from Low.
+6. **A folder the harness would write is refused** when it is a volume root, the user
+   profile, the data home, or an ancestor of either. Labelling it would make the whole
+   profile writable from Low. The rule covers the project and every state folder: a
+   state folder's place comes from a variable (`CODEX_HOME`) that can point anywhere
+   (found in review of the implementation).
 7. **Verify after write.** A label that does not read back (a volume without access
    lists) is a refusal, never a silent pass.
 
@@ -203,34 +221,52 @@ came with (measured: none).
 ```
 
 The plan path is the cleanup path, so the launch's existing cleanup removes it, and the
-run-directory sweep learns the `.json` suffix. The launcher imports the standard
+run-directory sweep learns the `.json` suffix. That sweep removes a file an hour old
+whoever uses it, and the other launchers read a harness's exposed files from its plan,
+so a live launcher stamps its own plan every ten minutes. For the same reason a start
+that is cancelled while its plan is written removes the plan before the cancellation goes
+on (`shielded_prepare_off_loop`). The launcher imports the standard
 library only, like the Linux launcher, and for the same reason: it runs before the
 child's token exists.
 
 The launcher, in order: reads and validates the plan; applies the labels and refuses
 when one cannot be applied; builds the token; starts the harness suspended with the
-launcher's own stdio handles; resumes it; waits; exits with the harness's code. Its
+launcher's own stdio handles; puts it in a Job; resumes it; waits; ends the Job; exits
+with the harness's code. Its
 refusal lines start `kirocrew-sandbox(windows):` and name counts and error codes, never
 a path, because a hidden path can itself be a secret.
 
-**Keeper.** While it waits, the launcher walks the whole hide list again every two
-seconds, reading each label and writing only where one is missing. Three things carry
-no label until that walk: a hidden path that did not exist at start, a hidden *file*
-that another program replaces (an atomic rewrite of `.env`, `crons.json`, `~/.npmrc`),
-and a file *moved* into a hidden folder from outside, which keeps the label it came
-with. What is created in place inside a hidden folder inherits the label whatever DACL
-its creator writes, and needs no keeper. After a tick the keeper waits at least twenty
-times as long as the tick took, up to 30 seconds, so a large hidden tree costs a
-bounded share of one core. An earlier draft of this section had the keeper watch files
+**Keeper.** While it waits, the launcher runs a keeper four times a second (a tick
+over a real profile's 230 paths takes 3 ms). Three things
+carry no label until it acts: a hidden path that did not exist at start, a hidden
+*file* that another program replaces (an atomic rewrite of `.env`, `crons.json`,
+`~/.npmrc`), and a file *moved* into a hidden folder from outside, which keeps the
+label it came with. Every tick checks each hidden path itself, which finds the first
+two. The third is found by walking the hidden folders in full, reading each label and
+writing only where one is missing; the next walk is due after twenty times as long as
+the last one took, two seconds at least and thirty at most, so a large hidden tree
+costs a bounded share of one core (32 microseconds per entry measured: a walk every
+ten seconds on the probe host's own profile of 16,358 entries). What is created in
+place inside a hidden folder inherits the label whatever DACL its creator writes, and
+needs no keeper. A link inside a hidden folder is never followed or labelled; one
+whose target is off the mask refuses the start, because a Low process follows a link
+whatever label the link carries (measured). An earlier draft of this section had the keeper watch files
 only; the break attempt on the implementation showed a moved-in file then stays
 readable for the whole session (probe record, "Measured on the implementation").
 
-**Job.** No new Job code. The launcher is started the way every ACP host is started on
+**Job.** The launcher is started the way every ACP host is started on
 Windows today (`launch` in `acp/launch.py` calls `create_windows_cleanup_owned_process`,
 suspended, then the driver's `finish_suspended_spawn`), and the harness is its child, so it is in the same Job
-and tree-kill. If [#45297](https://github.com/kirodotdev/KiroCrew/pull/45297) lands
-first, the launch uses its `open_kill_on_close_job` so the harness ends when the
-launcher does; this document adds no second copy of that code.
+and tree-kill. That Job does not end with the launcher, and a process the harness
+leaves behind would run on with no keeper (measured on the implementation: three of
+four background children outlived the launcher). So the launcher puts the suspended
+harness in a second Job of its own, nested in the first: no breakaway, and ended when
+its one handle closes, which is when the launcher returns and when it is killed
+(`hold_harness_tree`). Stopping the harness means ending that Job. The launcher is
+stdlib-only, so it cannot call `platform_compat.open_kill_on_close_job`; it makes the
+same three Win32 calls itself. From inside the harness, WMI process creation and
+creating a scheduled task are refused at Low integrity (measured), so neither starts a
+process outside the Job.
 
 **Environment.** The parent-side scrub (`scrub_agent_subprocess_env`) already runs for
 every ACP spawn on Windows. The launcher adds `KIROCREW_SANDBOX_ACTIVE` and
@@ -247,7 +283,18 @@ the session's scratch.
 - the backend is not on the allow-list of section 6.
 
 The launcher refuses, with its own line, when a label cannot be applied or the project
-folder falls under rule 6.
+folder falls under rule 6. It also refuses a folder the harness would write that holds,
+or sits in, the program the gateway runs: its `kiro_crew` package, its interpreter's
+environment, the launcher's own folder. Those run above Low integrity, so a harness that
+could write one would run its own code outside the mask at the next start (found in
+review of the implementation: a project that is the checkout the gateway is installed
+from made the launcher's own source writable). A worktree of that checkout works.
+Every folder the harness would write is resolved to where it really is before these
+rules are asked, and the walk holds that folder by a handle that lists it and shares no
+delete, so a junction above a state folder, or one swapped in under a folder while it is
+walked, cannot move the label somewhere the rules did not see. A file with more than
+one name (a hard link) is never labelled Low: the label is shared with its other names,
+which can be the gateway's own installed files when both come from one package store.
 
 ### 5.6 An elevated gateway
 
@@ -257,7 +304,7 @@ Measured on the probe host, which is one:
 |---|---|
 | The child must not keep the gateway's privileges | 5.2 removes them always, elevated or not |
 | Folders the elevated gateway creates grant SYSTEM, Administrators and OWNER RIGHTS only, so the de-elevated child cannot enter its own scratch | the launcher adds one inherited allow entry for the user SID on each *write folder Crew created* (scratch, private state). It never edits the project's or a credential's DACL |
-| `git` in the child calls a repository owned by the Administrators group dubious | not fixed here; the refusal text of `git` names the remedy. Recorded as a known limit of an elevated gateway |
+| `git` in the child calls a repository owned by the Administrators group dubious, and refuses every command in the session's project (found by the independent live test of the implementation) | the launcher adds `safe.directory` for the project folder and what is below it, through the `GIT_CONFIG_*` variables of the harness's own environment. No git config file is written and no global `safe.directory=*` is set; `git` in any other folder keeps its check |
 
 **`github_runner.validate_provider_executable`.** `security.md` says whoever adds a
 Windows backend re-opens this validator's elevated-token decision. Re-opened, and kept:
@@ -312,10 +359,25 @@ the one before it.
 - Linux, macOS and pods: no code path changes.
 - Windows, Kiro CLI, KAS, crons, hooks, apps: unchanged; `wrap_argv` is not edited.
 - Windows, the three harnesses: from "refused" to "runs, masked".
-- On disk: labels on the hidden paths, the project folder and the harness state
-  folders. They are a two-way door. `icacls <path> /setintegritylevel (OI)(CI)M /T`
-  returns a folder to the default level, and a hide label changes nothing for a
-  Medium process while it stays.
+- On disk: **the product writes labels on the owner's real files and does not take
+  them off.** Every existing path on the credential mask gets the hide label: the
+  user's own credential folders, other agents' sign-in files and data folders, and
+  Kiro Crew's secrets in the data home. The project and the harness state folders
+  get the Low label. The labels stay when the session ends, when the gateway stops,
+  and after an uninstall.
+  - After a crash: one label is written in one call, so a launcher or gateway that
+    dies in the middle of a walk leaves each path either labelled or untouched. The
+    next spawn walks the list again. A crash can leave labels behind and cannot
+    leave a path more readable than it was.
+  - While a hide label stays, a Medium or High process (everything the owner
+    starts normally) reads and writes the path as before. Every Low-integrity
+    process of the same user is refused, a browser's sandboxed helper included.
+  - Undo, by hand: `icacls "<path>" /setintegritylevel M /T` returns a folder and
+    everything below it to the default label; without `/T`, one file. Measured: the
+    `(OI)(CI)M /T` spelling an earlier draft gave changes the folder and leaves the
+    files below hidden. No command of the product removes the labels; one is the
+    follow-up to add when a user must hand a labelled folder to a Low-integrity
+    program.
 - No config key is added.
 
 ## 8. Security considerations
@@ -328,7 +390,7 @@ design adds.
 | S1, a mask that is reported but not real | The predicate admits a backend only when the launch will mask it (one function, one test). The launcher verifies every label after writing it and refuses otherwise. The child cannot change a label: `icacls /setintegritylevel`, `/reset` and `takeown` were refused |
 | S2, same-user confinement is weak against an active child | Measured closed for the paths tried: opening a Medium process of the same user, `schtasks`, WMI process creation, `Shell.Application` and `sc create` were all refused from Low. This is narrower than the Linux namespace and is not claimed to be a full sandbox |
 | S3, elevated gateway | The child is always de-elevated (5.2) |
-| S4, persistent ACL edits on the owner's credentials | None. The DACL of a hidden path is never written. OpenSSH's key check is unaffected. The owner cannot be locked out by a label at their own level |
+| S4, persistent ACL edits on the owner's credentials | The DACL of a hidden path is never written. A mandatory label is written on each one, and it stays (section 7 says what that means and how to take it off). OpenSSH's key check is unaffected. The owner cannot be locked out by a label at their own level |
 | S5, Windows credential stores outside the floor | **Open residual.** Credential Manager answers at Low integrity (`gh auth token` returned a token). The agent's shell can ask it. The floor is POSIX-spelled and names no Windows store; widening it is a separate change to the read gate |
 | S6, Codex `external-sandbox` | Not offered by `codex-acp` 2.12.1, so `read-only` is what is written. Whether to select it on Windows is decided when an adapter that offers it is admitted (5.7) |
 | S7, provider binary planting | The masked child cannot write outside its write set (5.6) |
@@ -340,11 +402,11 @@ Residuals this design adds:
 |---|---|---|
 | R1 | The harness can write only in its write set. `HKCU`, the rest of the profile and tool caches outside it refuse (`npm cache verify` failed) | It is the price of a level-based mask, and it fails closed. Phase 3 can point caches at the scratch |
 | R2 | The project folder and the harness state folders become writable by any Low-integrity process of the same user | Those processes can already read them; the harness itself is one |
-| R3 | A hidden *file* whose folder is not itself hidden (`.env` in the data home, `~/.npmrc`) and that another program replaces, or a hidden path created while a session runs, is readable until the keeper's next walk labels it: 1.06 s measured, two seconds at most on a small tree, longer on a large one (5.4). So is a file moved into a hidden folder from outside. A harness that polls the path can win that window | A label is not a mount, so the window cannot be zero; a directory-change watch would shorten it to milliseconds. It needs another program to act while a session runs. Inside a hidden folder a new file, an owner-only file and a rewrite through a temp file in that folder all keep the label (measured) |
-| R4 | One level. Once a harness has run under the mask its state folder is Low, so another masked harness can read its sign-in file. `~/.aws/config` is readable by every masked harness, not only Codex | Cloud, SSH and Crew secrets stay hidden from all of them. The alternative that kept them apart (9.1) breaks TLS |
+| R3 | A hidden *file* whose folder is not itself hidden (`.env` in the data home, `~/.npmrc`) and that another program replaces, or a hidden path created while a session runs, is readable until the keeper's next tick labels it: a quarter of a second at most (0.13 s measured; 1.06 s and 1.49 s under the first implementation's two-second tick). A file moved into a hidden folder from outside is readable until the next full walk: ten seconds on the probe host's profile, thirty at most (5.4). A harness that polls the path can win that window | A label is not a mount, so the window cannot be zero; a directory-change watch would shorten it to milliseconds. It needs another program to act while a session runs. Inside a hidden folder a new file, an owner-only file and a rewrite through a temp file in that folder all keep the label (measured) |
+| R4 | One level. Once a harness has run under the mask its state folder is Low, so another masked harness can read its sign-in file. `~/.aws/config` is exposed to Codex alone (rule 4), and readable by the other masked harnesses while a Codex session runs | Cloud, SSH and Crew secrets stay hidden from all of them. The alternative that kept them apart (9.1) breaks TLS |
 | R5 | Kiro Crew's own MCP tools that call the gateway are refused inside the mask. Measured on the implementation: both servers connect (86 and 9 tools listed), and a gateway-backed tool answers "the gateway received no internal credential from this client". The channel that carries a capability into a masked child (the agent socket) is a Unix socket, which CPython on Windows does not have, and a Low process cannot open the owner-only gateway pipe | The harness's own tools, its shell and MCP servers that need no gateway work. No small channel is sound: it needs a new listener a Low process can open, caller checks in both directions, and an answer to the fact that one Low process of a user can open another, so a capability bound to the MCP server's process is not kept from the agent's shell. See open question 2 |
 | R7 | A hidden file that sits directly in a folder the harness may write (a masked path inside the project folder) cannot be read or renamed from Low, but can be deleted or replaced through the folder's own delete right (measured). The keeper hides the replacement | The mask promises that a credential is not read. A project folder that holds one is the owner's choice |
-| R8 | Two data-home leaves on the mask, `browser-engine` and `browser-harness`, are left unlabelled (`WINDOWS_MASK_UNHIDDEN_LEAVES`). They hold program files, and a hide label refuses every sub-Medium process of the user, which is what a browser's sandboxed helper is | A Low process cannot write an unlabelled folder, so nothing becomes writable. Whether Chromium's helpers do fail under the label was not settled by the probes; the leaves are left out as a precaution |
+| R8 | One data-home leaf on the mask, `browser-harness`, is left unlabelled (`WINDOWS_MASK_UNHIDDEN_LEAVES`). It holds program files (the Browser Harness venv and its Chromium), and a hide label refuses every sub-Medium process of the user, which is what a browser's sandboxed helper is | A Low process cannot write an unlabelled folder, so nothing becomes writable. Whether Chromium's helpers do fail under the label was not settled by the probes; the leaf is left out as a precaution |
 | R6 | The read-only seals a tier applies on Linux and macOS are not reproduced by name. Outside the write set the child cannot write at all, which covers them. Inside it, the project's MCP files are writable, where the other platforms seal them | The harness's edits still reach the permission gate; a shell write does not, on Windows as for Kiro CLI today |
 
 ## 9. Alternatives considered

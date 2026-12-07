@@ -77,8 +77,6 @@ export const DiscoverySearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
               being searched: the "Popular …" heading carries that state. */}
           <span>{providers.length > 0 && debouncedQuery.length >= 2 ? i18nT('components.discoverySearchBar.searching_2', { name: fmtList(providers, { style: 'narrow' }) }) : '\u00A0'}</span>
           {debouncedQuery.length >= 2 && !isLoading && (
-            /* This plural base is also used by file-explorer's SearchPanel — keep the
-               key alive (or re-home it) if this component is ever removed. */
             <span>{i18nT('components.discoverySearchBar.result', { count: resultCount })}</span>
           )}
         </div>

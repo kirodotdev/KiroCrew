@@ -1,6 +1,6 @@
 """Tell the person once when a team Crew first shows up in their relay Crew list.
 
-The dashboard reads ``GET /api/relay-viewer/crews`` every minute. After a read that
+The dashboard re-reads ``GET /api/relay-viewer/crews`` on a timer. After a read that
 succeeded, :func:`reconcile` compares its team Crews with a state file under the
 data home naming every team Crew already announced, by endpoint ID (the one field
 the control plane keeps stable across renames). A Crew not in the file is

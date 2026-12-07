@@ -133,26 +133,34 @@ def _mcp_apps_enabled() -> bool:
 def _inject_client_extensions(msg: dict[str, Any]) -> dict[str, Any]:
     """Return ``msg`` with ``capabilities.extensions["io.modelcontextprotocol/ui"]``
     deep-merged into an ``initialize`` frame — or ``msg`` unchanged when the
-    MCP Apps flag is off or the frame is not a well-formed initialize.
+    frame is not a well-formed initialize.
+
+    With the MCP Apps gate off, a ui-extension entry the client declared (a
+    KAS engine declaring its own MCP Apps host) is removed instead, so the
+    gate alone decides whether a stubbed server sees the extension; a frame
+    without one is returned unchanged.
 
     Copy discipline mirrors :func:`_strip_caller_meta`: every dict on the
     mutated path (``params`` → ``capabilities`` → ``extensions``) is shallow-
     copied before mutation so the stub's captured frame is never aliased.
-    Pre-existing extension entries are preserved; an existing ui-extension
-    entry is left untouched (the caller declared it deliberately).
+    Pre-existing extension entries are preserved; with the gate on, an existing
+    ui-extension entry is left untouched (the caller declared it deliberately).
     """
-    if not _mcp_apps_enabled():
-        return msg
+    enabled = _mcp_apps_enabled()
     params = msg.get("params")
     if not isinstance(params, dict):
         return msg
+    caps_raw = params.get("capabilities")
+    ext_raw = caps_raw.get("extensions") if isinstance(caps_raw, dict) else None
+    if not enabled and not (isinstance(ext_raw, dict) and MCP_APPS_EXTENSION_KEY in ext_raw):
+        return msg
     out = dict(msg)
     params = dict(params)
-    caps_raw = params.get("capabilities")
     caps = dict(caps_raw) if isinstance(caps_raw, dict) else {}
-    ext_raw = caps.get("extensions")
     extensions = dict(ext_raw) if isinstance(ext_raw, dict) else {}
-    if MCP_APPS_EXTENSION_KEY not in extensions:
+    if not enabled:
+        del extensions[MCP_APPS_EXTENSION_KEY]
+    elif MCP_APPS_EXTENSION_KEY not in extensions:
         extensions[MCP_APPS_EXTENSION_KEY] = {"mimeTypes": [MCP_APPS_MIME_TYPE]}
     caps["extensions"] = extensions
     params["capabilities"] = caps
@@ -292,8 +300,6 @@ async def _maybe_intercept_ui_result(
             self._apps_declared_uris = declared
         return False
     # Everything below is the RENDER path, which the feature gate owns.
-    if not _mcp_apps_enabled():
-        return False
     if pending.method != "tools/call":
         return False
     result = msg.get("result")
@@ -314,6 +320,11 @@ async def _maybe_intercept_ui_result(
         # SEP-1865 primary form real servers use).
         resource_uri = self._apps_declared_uris.get(pending.tool_name)
     if resource_uri is None:
+        return False
+    # The gate comes last because it loads the whole config, and almost every
+    # reply names no ui:// resource. It is still read on each reply that could
+    # render, so an off switch stops the next render without a restart.
+    if not _mcp_apps_enabled():
         return False
     task = asyncio.create_task(self._fetch_and_deliver_ui(pending, msg, resource_uri))
     self._apps_tasks.add(task)
@@ -458,6 +469,10 @@ async def _read_ui_resource(self: Backend, resource_uri: str) -> list[Any]:
         # Resolved path already popped it in _route_backend_line; this
         # covers the timeout/write-failure path so no stale entry lingers.
         self._pending_requests.pop(fid, None)
+        if fut.done() and not fut.cancelled():
+            # The backend-gone broadcast can fail the read while its frame is still
+            # being written; read that failure, or asyncio logs it as never retrieved.
+            fut.exception()
     if "error" in response:
         raise RuntimeError(f"resources/read error: {response['error']}")
     result = response.get("result")

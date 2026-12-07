@@ -176,6 +176,8 @@ class AcpSessionHandle:
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
     _handle_kas_update = _sh_kas._handle_kas_update
+    advertised_commands = _sh_kas.advertised_commands
+    _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
     _apply_kas_turn_completion = _sh_kas._apply_kas_turn_completion
@@ -319,6 +321,7 @@ class AcpSessionHandle:
     command_is_native = _sh_turn.command_is_native
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
+    close_abandoned_turn = _sh_turn.close_abandoned_turn
     # Turns the agent starts on its own: ``kiro_crew.acp.session_handle_agent_turns``.
     watch_agent_turns = _sh_agent_turns.watch_agent_turns
     _note_queued_frame = _sh_agent_turns._note_queued_frame
@@ -627,6 +630,12 @@ class AcpSessionHandle:
         # ``last_compaction_transient``: the dashboard reads it through getattr
         # on whichever client class serves the slot.
         self.last_infra_error: InfraError | None = None
+        # This turn's own refusals whose notice no steer delivered, as
+        # ``(title, reason, cause)``: ``_reject_with_host_notice`` is the writer, the
+        # consumer reads it at the turn's end, and every prompt starts it empty.
+        self.undelivered_host_refusals: list[tuple[str, str, str]] = []
+        #: How many of this turn's refusals the full record could not list.
+        self._host_refusals_dropped = 0
         # Monotonically increasing count of NOTIFICATION frames delivered to this
         # session by the shared queue. Incremented in _wait_for_response whenever
         # it consumes a notification (not a response) from the queue while
@@ -946,6 +955,9 @@ class AcpSessionHandle:
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
+        # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
+        # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
+        self.kas_client_origin_notice: str = ""
         # The notice that this chat runs on kiro-cli because the build default's
         # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
         self.kas_engine_fallback_notice: str = ""
@@ -1197,6 +1209,11 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+
+    # The command list a KAS session's ``available_commands_update`` last listed,
+    # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never
+    # mutated; empty on every other backend.
+    _advertised_commands: tuple[dict[str, str], ...] = ()
 
     @property
     def last_steer_monotonic(self) -> float:

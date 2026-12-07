@@ -200,3 +200,8 @@ def test_a_user_row_automation_wrote_is_not_person_sent():
     assert is_person_sent_row({"role": "user", "content": "[auto-nudge cycle 3]"}) is False
     assert is_person_sent_row({"role": "user", "content": "hello"}) is True
     assert is_person_sent_row({"role": "assistant", "content": "hello"}) is False
+
+
+def test_a_withdrawn_steer_is_not_person_sent():
+    withdrawn = {"steer": True, "steerState": "retracted", "human": True}
+    assert is_person_sent_row({"role": "user", "content": "", "meta": withdrawn}) is False

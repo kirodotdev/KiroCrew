@@ -226,10 +226,10 @@ export interface SlackConfigSave extends Partial<Record<SlackCodeSwitchKey, bool
   auto_link_sessions?: boolean
   /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
   show_in_session_list?: boolean
-  /** Sent only when changed; turning Code channels on never sends it. */
+  /** Sent when its switch is flipped, and with the flip that turns Code channels on. */
   code_channel_dispatch?: boolean
-  /** `slack.conductor_mode`, "Always use conductor mode". Sent only when changed;
-   *  an off is stored as false. */
+  /** `slack.conductor_mode`, "Always use conductor mode". Sent when the switch is
+   *  flipped; an off is stored as false. */
   conductor_mode?: boolean
   /** Keys sent replace the stored value (null clears); omitted keys are kept. */
   code_channel_defaults?: Partial<Omit<SlackCodeChannelDefaults, 'conductor_mode'>>

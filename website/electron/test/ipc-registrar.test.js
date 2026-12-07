@@ -980,11 +980,16 @@ test("dashboard:pick-folder rejects when the dialog fails to open, without namin
 // ── external terminal ─────────────────────────────────────────────────────
 
 /** A stand-in for external-terminal.js that records what the registrar asks. */
-function fakeExternalTerminal({ installed = ["kitty", "wezterm"], launchResult = { ok: true, app: "kitty" } } = {}) {
+function fakeExternalTerminal({
+  installed = ["kitty", "wezterm"],
+  launchResult = { ok: true, app: "kitty" },
+  platformHasTerminals = true,
+} = {}) {
   const calls = [];
   const labels = { kitty: "kitty", wezterm: "WezTerm" };
   return {
     calls,
+    platformHasTerminals: () => platformHasTerminals,
     detectTerminals: () => {
       calls.push(["detect"]);
       return installed.map((id) => ({ id, label: labels[id] || id }));
@@ -1052,6 +1057,16 @@ test("external-terminal:detect lists the installed allowlisted apps only", async
     capable: true,
   });
   assert.equal(h.store.writes.length, 0, "the pick lives in gateway config, not the shell's store");
+});
+
+// Windows has no allowlisted app, so Settings would offer a picker whose only
+// choice is None. Not capable hides the row instead.
+test("external-terminal:detect answers a platform with no allowlisted app as not capable", async () => {
+  const ext = fakeExternalTerminal({ platformHasTerminals: false });
+  const h = harness({ externalTerminal: ext });
+  h.registrar.registerShell();
+  assert.deepEqual(await h.handlers.get("external-terminal:detect")(wslEvent()), { apps: [], capable: false });
+  assert.deepEqual(ext.calls, [], "nothing is probed on a platform with no allowlisted app");
 });
 
 test("external-terminal:detect still rejects when detection itself fails on a local window", async () => {

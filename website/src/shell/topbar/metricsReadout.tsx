@@ -3,6 +3,7 @@ import { OverlayPortal, useCloseWhenCrewHidden } from '../../components/overlayR
 import { useQuery } from '@tanstack/react-query'
 import { AudioWaveform, Monitor } from 'lucide-react'
 import { api } from '../../api/client'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -184,20 +185,21 @@ export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, a
       if (metricsBtnRef.current?.contains(t) || metricsPopoverRef.current?.contains(t)) return
       closeMetricsPopover()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      closeMetricsPopover()
-      metricsBtnRef.current?.focus()
-    }
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKey)
     window.addEventListener('resize', closeMetricsPopover)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', closeMetricsPopover)
     }
   }, [metricsPopoverOpen, closeMetricsPopover])
+  // Escape closes the popover through the page-wide Escape stack (#25202), so
+  // one press closes only it, and hands focus back to the trigger.
+  useEscapeLayer(metricsPopoverOpen, e => {
+    if (e.isComposing) return 'yield'
+    closeMetricsPopover()
+    metricsBtnRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
   // Two ways the trigger stops existing under an open popover: the group widens
   // back to where the readings fit, and the capsule collapses to its bare
   // connection dot (which unmounts every readout, this trigger included).

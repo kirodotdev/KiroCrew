@@ -36,7 +36,7 @@ import { i18nT } from '../i18n/t'
 import { apiTransport } from '../api/apiTransport'
 import { withDeadline } from '../lib/withDeadline'
 import type { PasteBlock } from '../utils/pasteTokens'
-import { pathBasename } from '../utils/pathBasename'
+import { displayBasename } from '../utils/pathBasename'
 import type { PromptStashEntry } from '../utils/promptStash'
 import {
   addStashEntry,
@@ -108,7 +108,7 @@ async function stashedFilesGone(paths: string[]): Promise<Set<string>> {
   return gone
 }
 
-const fileNames = (paths: readonly string[]): string => fmtList(paths.map(p => pathBasename(p) || p))
+const fileNames = (paths: readonly string[]): string => fmtList(paths.map(p => displayBasename(p) || p))
 
 export interface UsePromptStashOptions {
   /** Chat slot the stack belongs to. Falsy disables the feature. */

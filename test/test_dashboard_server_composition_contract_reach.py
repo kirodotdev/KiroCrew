@@ -778,6 +778,9 @@ _API_HOOKS = {
 #: not reorder a step, drop one or move one across the bind; the boot phases the
 #: entrypoints now delegate to are names the base did not have, so only the calls
 #: they make count. A boot step added on purpose updates these with it.
+#: ``_strict_internal_api_paths`` is the first call each middleware installer makes: the
+#: strict set is built there, after ``_apply_builtin_adoptions`` in the dashboard boot, so
+#: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
     set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
@@ -801,8 +804,8 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred register_all subprocess_executor subprocess_executor subprocess_executor
     _register_deploy_routes
@@ -816,8 +819,8 @@ _DASHBOARD_BOOT = tuple("""
     build_allowed_origins build_allowed_origins _make_host_validation_middleware
     _make_csrf_middleware
     _make_deny_audit_middleware resolve_dashboard_host build_host_canonical_redirect
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware _relay_origin_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware _relay_origin_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_prevent_sleep_shutdown _register_listener_guard_shutdown
     _register_stt_hooks _register_own_host_warm _register_config_watch
@@ -870,8 +873,8 @@ _API_BOOT = tuple("""
     tailnet_effective_allowed_logins
     tailnet_identity_unknown degraded_config_files build_allowed_origins
     _make_host_validation_middleware _make_csrf_middleware _make_deny_audit_middleware
-    warm_auth_singletons warm_sel_singleton make_route_latency_middleware
-    relay_ingress_middleware
+    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
+    make_route_latency_middleware relay_ingress_middleware
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
@@ -889,8 +892,8 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
@@ -1003,10 +1006,13 @@ async def _traced_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[web.AppRunner, Any, list[str], list[str]]:
     """Boot the real dashboard through the startup-coverage harness, traced, with the
-    second loopback family left unbound so the boot takes one path on every host."""
+    second loopback family left unbound and no frontend build, so the boot takes one
+    path on every host."""
     import test_dashboard_server_startup_coverage as harness
 
     monkeypatch.setattr(server, "_start_secondary_loopback_site", AsyncMock(return_value=None))
+    # A local frontend build adds one traced call per app window file it holds.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     # The crewmate prune is kicked onto a worker thread a few steps before the boot
     # merges channel transcripts, and the merge kicks a deferred removal when the
     # prune has not settled yet. Which branch runs depends on the worker thread's

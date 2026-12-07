@@ -33,6 +33,35 @@ if TYPE_CHECKING:
 
 
 # -- the launcher program continues below this line --
+def _path_bytes(path):
+    """The bytes of the plan path *path*, as the gateway read them off the filesystem.
+
+    The gateway reads names as UTF-8 (the desktop app runs it with ``PYTHONUTF8=1``,
+    and a UTF-8 or C locale does the same), so a byte that is not UTF-8 arrives as a
+    lone surrogate, which a strict ``str.encode()`` refuses. Not ``os.fsencode``: this
+    program runs under ``-I``, which ignores ``PYTHONUTF8``, so under a non-UTF-8
+    locale it would spell a non-ASCII name in other bytes than the gateway read, and a
+    seal or mask would miss its target. Bytes pass through unchanged.
+    """
+    # shortcut: a gateway under a non-UTF-8 locale without UTF-8 mode reads names in
+    # that locale; carry its filesystem encoding in the plan if that setup must work.
+    if isinstance(path, bytes):
+        return path
+    return path.encode("utf-8", "surrogateescape")
+
+
+def _path_text(path):
+    """*path* as the ``str`` the plan spells it: the inverse of :func:`_path_bytes`.
+
+    Every lookup keyed by a plan path (the carried occupants, the required targets, the
+    pinned and masked names) goes through this, so a name read back from bytes matches
+    its plan key under any launcher locale. A ``str`` passes through unchanged.
+    """
+    if isinstance(path, str):
+        return path
+    return path.decode("utf-8", "surrogateescape")
+
+
 def _mount_or_die(launch, source, target, flags, what):
     """``mount(2)`` or refuse to exec, naming *what* and the errno.
 
@@ -112,7 +141,7 @@ def _retire_stage_or_die(launch, stage, what):
     precisely the exposure the mask is here to prevent, nothing downstream looks for it,
     and the payload would run believing the leaf is hidden.
     """
-    if launch.libc.umount2(stage.encode(), _MNT_DETACH) != 0:
+    if launch.libc.umount2(_path_bytes(stage), _MNT_DETACH) != 0:
         _err = ctypes.get_errno()
         sys.exit(
             "sandbox: BLOCKED -- could not retire the staging mount for %s: errno %d "
@@ -176,7 +205,7 @@ def _carried_occupant(launch, target):
     rather than leaving it to read as covered.
     """
     try:
-        ident = launch.mask_occupants.get(os.fsdecode(target))
+        ident = launch.mask_occupants.get(_path_text(target))
     except Exception:
         return None
     if not ident:
@@ -215,7 +244,7 @@ def _covered_by_own_mask(launch, target):
     name resolves into the real tree the window mounted back, so no stand-in above it
     covers the leaf, and its absence is the leaf having moved.
     """
-    name = os.fsdecode(target).rstrip("/")
+    name = _path_text(target).rstrip("/")
     while True:
         parent = os.path.dirname(name)
         if not parent or parent == name:
@@ -279,7 +308,7 @@ def _read_published_record(record):
     build could still write, vouches for nothing. Plain text rather than JSON, so the
     launcher needs no import beyond the ones it already loads before isolation.
     """
-    path = os.fsencode(record.get("record") or "")
+    path = _path_bytes(record.get("record") or "")
     nonce = record.get("nonce") or ""
     if not path or not nonce:
         return None
@@ -323,7 +352,8 @@ def _published_by_gateway(launch, target, occupant, expect_occupant, fd):
     """Whether the changed object pinned at *target* is one the gateway itself published.
 
     The one recreation the pin admits, and only for the names the plan lists (the two
-    runtime-config files). The gateway saves them through an atomic rename, so the
+    runtime-config files and ``refresh_chains.json``). The gateway saves them through an
+    atomic rename, so the
     object at the name after a save is a new inode, and a save landing between the
     pre-spawn pass and this pin is the gateway's own write rather than a substitution.
     What tells the two apart is the gateway's publication record, which lists, per name,
@@ -345,7 +375,7 @@ def _published_by_gateway(launch, target, occupant, expect_occupant, fd):
     record = launch.published_file_record
     if not record or expect_occupant is None:
         return False
-    name = os.fsdecode(target)
+    name = _path_text(target)
     if name not in record.get("names", ()):
         return False
     if bool(occupant[2]) != bool(expect_occupant[2]):
@@ -465,7 +495,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
     # The PARENT is held for the duration, and every look at the leaf happens relative
     # to that descriptor, so no component above it can be redirected in between and the
     # leaf is never reopened by name.
-    _t = os.fsencode(target)
+    _t = _path_bytes(target)
     while len(_t) > 1 and _t.endswith(b"/"):
         _t = _t[:-1]
     _parent, _leaf = os.path.split(_t)
@@ -547,7 +577,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         os.close(parent_fd)
         _refuse("%s" % exc)
     occupant = (name_st.st_dev, name_st.st_ino, _mode_is_link(name_st.st_mode))
-    launch.pinned_occupants[os.fsdecode(target)] = occupant
+    launch.pinned_occupants[_path_text(target)] = occupant
 
     if occupant[2]:
         # A link holds the name. Follow it ONCE, deliberately, because the supported
@@ -687,7 +717,7 @@ def _pin_mount_path(launch, target, kind, require_present=False):
         # The second spelling of a masked directory covers every leaf listed under it
         # exactly as the first does, so it is recorded with the stand-in it was just
         # confirmed to reach.
-        launch.masked_names[os.fsdecode(_t)] = occupant[:2]
+        launch.masked_names[_path_text(_t)] = occupant[:2]
         return None, None
     if not matched:
         os.close(fd)
@@ -732,7 +762,7 @@ def _mask_required(launch, name):
     their targets.
     """
     if isinstance(name, bytes):
-        name = os.fsdecode(name)
+        name = _path_text(name)
     return name in launch.required_mask_targets
 
 
@@ -755,7 +785,7 @@ def _pin_stand_in(stand_in):
             "sandbox: BLOCKED -- cannot pin the stand-in %s this launcher just "
             "created (%s), so the mask it is about to place could not be verified. "
             "Lower agent.sandbox to run without this control deliberately."
-            % (os.fsdecode(stand_in), exc)
+            % (_path_text(stand_in), exc)
         )
 
 
@@ -809,7 +839,7 @@ def _verify_masked_name(launch, name, stand_in_id, what):
             "sandbox: BLOCKED -- cannot confirm %s is masked after mounting over it "
             "(%s). The mask may not cover that name, so the agent could reach it. "
             "Lower agent.sandbox to run without this control deliberately."
-            % (os.fsdecode(what), exc)
+            % (_path_text(what), exc)
         )
 
     # The NAME is read no-follow first. A following ``stat`` alone would accept a link
@@ -824,7 +854,7 @@ def _verify_masked_name(launch, name, stand_in_id, what):
     except OSError as exc:
         _cannot_confirm(exc)
     if _mode_is_link(entry.st_mode):
-        pinned = launch.pinned_occupants.get(os.fsdecode(name))
+        pinned = launch.pinned_occupants.get(_path_text(name))
         if pinned is None or not pinned[2] or (entry.st_dev, entry.st_ino) != pinned[:2]:
             sys.exit(
                 "sandbox: BLOCKED -- %s is a link now and was not the link the pin "

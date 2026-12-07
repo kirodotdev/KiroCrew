@@ -747,8 +747,11 @@ async def _bang_link_to_dashboard(
         )
         return ""
     from kiro_crew.slack.code_channels.binding import AnchorHandoffRefused
-    from kiro_crew.slack.interactions import _import_thread_to_slot
-    from kiro_crew.slack.interactions_options import ChannelAgentMismatchError, import_refusal
+    from kiro_crew.slack.interactions import (
+        ChannelAgentMismatchError,
+        _import_thread_to_slot,
+        import_refusal,
+    )
 
     try:
         slot = await _import_thread_to_slot(slack, _dashboard_state, channel, reply_ts)

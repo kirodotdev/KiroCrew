@@ -17,6 +17,7 @@ import { TAB_ID } from '../api/tabId'
 import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { mergeIntoDraft } from '../utils/chatDrafts'
 import { applyGuideUpdate } from '../api/guide'
+import { patchPromptAbove } from '../api/promptAbove'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import type { Notification, TodoList, McpSessionReport } from '../types'
@@ -347,9 +348,12 @@ export function useWebSocket() {
             // A skill candidate (new or an update proposal) was just staged for
             // review. Refresh the pending queue so an already-open Skills tab
             // shows it without a reload; ['skills'] is invalidated too because
-            // the panel's visibility depends on the pending count.
+            // the panel's visibility depends on the pending count. The overlap
+            // audit is re-read as well, so the new candidate gets its
+            // related-skill hints and existing rows drop stale ones.
             queryClient.invalidateQueries({ queryKey: ['skills-pending'] })
             queryClient.invalidateQueries({ queryKey: ['skills'] })
+            queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
             break
           }
           case 'guide_update': {
@@ -424,6 +428,11 @@ export function useWebSocket() {
             if (slotKey) invalidateChatPins(queryClient, slotKey)
             break
           }
+          case 'memory_activity':
+            // Owner-only frame: memory ids a recall or a session start just read,
+            // no text. An open memory graph lights them (MemoryGraphTab).
+            window.dispatchEvent(new CustomEvent('mc:memory-activity', { detail: data }))
+            break
           case 'crew_steer_unrecorded': {
             // Owner-only frame: a steer into a Crew Mode worker was delivered but
             // its background ledger record failed. Same note a receipt's
@@ -450,8 +459,9 @@ export function useWebSocket() {
             // toast/badge, not the sound.
             // RFC Phase 3: muted-channel (silenced) and passive notes are
             // feed-only — no sound. So is a quiet replacement: a keyed note
-            // moving along its lifecycle at no higher priority.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet) {
+            // moving along its lifecycle at no higher priority. A no_sound note
+            // keeps every other surface and only plays no sound.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound) {
               dispatchMcNotification(n.kind)
             }
             // The in-app banner hears LIVE arrivals only. A reconnect catch-up
@@ -629,7 +639,10 @@ export function useWebSocket() {
             if ((data as { tool_call_id?: string }).tool_call_id) {
               dispatch(sseChatMessageUpdate(data as { slot: string; tool_call_id: string; content?: string; meta?: Record<string, unknown> }))
             } else {
-              dispatch(sseChatMessagePatchByTs(data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }))
+              const patch = data as { slot: string; ts: string; mid?: string; meta?: Record<string, unknown>; content?: string }
+              dispatch(sseChatMessagePatchByTs(patch))
+              // The prompt above a loaded page has no row in the store to patch.
+              patchPromptAbove(patch.slot, patch)
             }
             break
           case 'queue_pop':

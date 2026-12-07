@@ -238,6 +238,7 @@ class FakeTransport:
         self.pending_message_id: dict[int, str] = {}
         self.pending_original: dict[int, tuple[str, tuple[str, ...]]] = {}
         self.pending_voice_note: set[int] = set()
+        self.pending_images: dict[int, tuple[str, ...]] = {}
         #: Text and voice sends in order, so a test can see which landed first.
         self.outbound: list[str] = []
         self.voice: list[tuple[str, bytes, str]] = []
@@ -547,7 +548,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -576,7 +577,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
         def has_active_turn(self):
             return True
 
-        async def steer(self, text):
+        async def steer(self, text, *, origin: str = "user"):
             self.steered.append(text)
             return True
 
@@ -666,7 +667,7 @@ def test_persist_turn_writes_user_and_assistant_rows():
             self.rows: list[tuple[str, str]] = []
             self.title = ""
 
-        def append(self, key, role, text, mid=None):
+        def append(self, key, role, text, mid=None, ingested_images=()):
             self.rows.append((role, text))
 
         def set_title(self, key, title):
@@ -958,7 +959,7 @@ def test_a_non_operator_cannot_steer_the_running_turn():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 
@@ -980,7 +981,7 @@ def test_the_operator_can_still_steer():
         def has_active_turn(self) -> bool:
             return True
 
-        async def steer(self, text: str) -> bool:
+        async def steer(self, text: str, *, origin: str = "user") -> bool:
             self.steered.append(text)
             return True
 

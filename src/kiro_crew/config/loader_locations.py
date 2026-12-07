@@ -165,6 +165,40 @@ def workspace_root(*, create: bool = True) -> Path:
     return root
 
 
+def pending_saved_workspace_root() -> Path | None:
+    """The saved workspace root when it is not there yet, else ``None``.
+
+    "Not there yet" is a saved root, with no ``KIROCREW_WORKSPACE`` override, that is
+    absolute, does not exist and cannot be created, where nothing on its path is a
+    plain file or a link to one: what blocks it is a dangling link (a volume that is
+    not mounted yet) or an ancestor that cannot be written (a root-owned mount
+    parent). Those can clear on their own; a file in the way cannot, so it answers
+    ``None`` and :func:`workspace_root` falls back at once, as it always did. A root
+    that exists costs one read of the saved-path file and one existence check. A root
+    that can be created is created here, as :func:`workspace_root` would create it.
+    """
+    if os.environ.get("KIROCREW_WORKSPACE"):
+        return None
+    saved = _read_saved_workspace_dir(_workspace_dir_file())
+    if not saved:
+        return None
+    root = normalize_workspace_path(saved)
+    if not root.is_absolute() or os.path.exists(root):
+        return None
+    try:
+        _resolve_workspace_root(root)
+    except OSError:
+        pass
+    else:
+        return None
+    # The blocker exists by name, so one that does not exist when followed is a
+    # dangling link; a plain file, or a link to one, exists either way.
+    blocker = _first_non_directory_on_path(root)
+    if blocker is None or not os.path.exists(blocker):
+        return root
+    return None
+
+
 def _read_saved_workspace_dir(path: Path) -> str:
     """The path saved in *path* (``config_dir()/workspace_dir``), or ``""`` when there is none.
 

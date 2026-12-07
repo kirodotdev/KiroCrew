@@ -101,7 +101,7 @@ def _is_separator(line: str) -> bool:
     stripped = line.strip()
     if "-" not in stripped or "|" not in stripped:
         return False
-    return bool(stripped) and set(stripped) <= _TABLE_SEP_CHARS
+    return set(stripped) <= _TABLE_SEP_CHARS
 
 
 def _row_cells(row: str) -> list[str]:

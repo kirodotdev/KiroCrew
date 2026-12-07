@@ -5,6 +5,7 @@ import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
 import type { RootState } from '../store'
 import { api } from '../api/client'
+import { readThroughRestart } from '../api/queryClient'
 import { ApiError } from '../api/apiError'
 import ApprovalCard from '../components/ApprovalCard'
 import ErrorNotice from '../components/ErrorNotice'
@@ -17,6 +18,7 @@ import AgentSelector from '../components/AgentSelector'
 import { useAgents } from '../hooks/useAgents'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useMenuKeyboard, menuItemsOf } from '../hooks/useMenuKeyboard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { AnimatePresence } from 'framer-motion'
 import DetailPanel from '../components/DetailPanel'
 
@@ -306,7 +308,7 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
   // navigation with wrap, Home/End, Tab containment). The shared hook owns it
   // for all role="menu" surfaces rather than re-spelled here.
   // The rows are native <button>s (`Btn`), so the hook's item discovery finds
-  // them with no extra markup. Escape stays owned by the dismiss effect below:
+  // them with no extra markup. Escape stays owned by the Escape layer below:
   // what "close" means here — menu state, focus restore — is this host's
   // business. Focus ENTRY is host-owned too (`focusFirstOnOpen: false`): this
   // menu is not portalled and sits inside the agents rail's scroll container,
@@ -319,21 +321,22 @@ function AgentControlRow({ agent, onDismiss, onListenChange, onClearContext, jus
     if (menu) menuItemsOf(menuListRef.current)[0]?.focus({ preventScroll: true })
   }, [menu])
 
+  // Escape closes the menu through the page-wide Escape stack (#25202), so one
+  // press closes this menu and nothing under it.
+  useEscapeLayer(menu, () => {
+    setMenu(false)
+    // Focus lives inside the menu at this point (focus entry on open, Tab
+    // containment while open, and any outside mousedown already closed the
+    // menu) — hand it back to the trigger before its row unmounts.
+    triggerRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
     if (!menu) return
     const close = (e: MouseEvent) => { if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenu(false) }
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenu(false)
-        // Focus lives inside the menu at this point (focus entry on open, Tab
-        // containment while open, and any outside mousedown already closed the
-        // menu) — hand it back to the trigger before its row unmounts.
-        triggerRef.current?.focus()
-      }
-    }
     document.addEventListener('mousedown', close)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
+    return () => document.removeEventListener('mousedown', close)
   }, [menu])
 
   return (
@@ -834,7 +837,9 @@ export default function ChannelPage() {
   // Load channels on mount
   const reload = useCallback(async () => {
     try {
-      const res = await api.channelsList()
+      // A page opened while the gateway boots gets 503 until channels load:
+      // ride that out on the shared restart ladder before reporting a failure.
+      const res = await readThroughRestart(() => api.channelsList())
       const mapped = (res.channels || []).map(mapChannel)
       setChannels(mapped)
       setListFailed(false)

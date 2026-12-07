@@ -289,7 +289,9 @@ export function ArtifactDetailPageHeader({
     setSelectedVersion, compareWith, setCompareWith, editing, previewDuringEdit, setPreviewDuringEdit, readingWidth, toggleReadingWidth,
     saving, saveConflict, showPublish, setShowPublish, ime,
   } = stateRead
-  const { versionsQuery, versions, isCurrent, editable, dirty, usesIframe } = documentRead
+  const {
+    versionsQuery, versions, isCurrent, kindChangeable, editable, renamable, tagsEditable, revertable, dirty, usesIframe,
+  } = documentRead
   const {
     addTag, removeTag, pinning, togglePin, changingKind, changeKind, titleButtonRef, startRenaming,
     commitRename, cancelRename, startEditing, endEditing, cancelEditing, handleSave, handleSnapshotLive,
@@ -329,7 +331,7 @@ export function ArtifactDetailPageHeader({
             })}
             className="px-2 py-0.5 text-2xl font-bold tracking-tight text-text-strong w-full max-w-[36rem]"
           />
-        ) : (
+        ) : !renamable ? artifact.name : (
           <HoverTip label={i18nT('pages.artifactDetailPage.rename_this_artifact')}>
             <Btn
               ref={titleButtonRef}
@@ -365,7 +367,7 @@ export function ArtifactDetailPageHeader({
           * render in a sandboxed iframe with no editor, so switching to one
           * would strand a document the user is typing in. Choosing a type also
           * PINS it, stopping the auto-detect from re-typing it later. */}
-        {editable ? (
+        {kindChangeable ? (
           <HoverTip label={i18nT('pages.artifactDetailPage.change_how_this_document_is_rendered')}>
             <SimpleSelect
               options={USER_SELECTABLE_KINDS}
@@ -404,7 +406,7 @@ export function ArtifactDetailPageHeader({
             </button>
           </HoverTip>
         )}
-        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} stateRead={stateRead} />
+        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} readOnly={!tagsEditable} stateRead={stateRead} />
         {/* `flex-wrap`: the parent row wraps, but this group did not, so at a
             narrow window the trailing controls (Download last) ran past the
             viewport edge and became unreachable. Wrapping keeps every action
@@ -509,7 +511,7 @@ export function ArtifactDetailPageHeader({
             </>
           ) : (
             <>
-              {!isCurrent ? (
+              {!isCurrent ? revertable && (
                 <HoverTip label={i18nT('pages.artifactDetailPage.revert_to_v', { version: selectedVersion })}>
                   <button
                     type="button"

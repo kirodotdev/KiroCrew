@@ -62,8 +62,8 @@ if TYPE_CHECKING:
         is_sensitive_bash_command,
         is_unverifiable_path_refusal,
         logger,
+        mcp_deny_refs,
         mcp_identity_ref,
-        mcp_title_to_ref,
         policy_alias_split,
         policy_aliases,
         security,
@@ -377,6 +377,10 @@ class GateFacts:
             # which a rule written as ``web_fetch`` meets claude's WebFetch.
             if call.harness_builtin_tool and call.harness_builtin_tool not in targets:
                 targets.append(call.harness_builtin_tool)
+            # The name a rule on ``mcp__<server>__*`` is written in, when the
+            # harness's title does not carry it (claude's ``<server>: <tool>``).
+            if call.stated_mcp_name and call.stated_mcp_name not in targets:
+                targets.append(call.stated_mcp_name)
             # A deepseek call's own name and its kiro-cli policy name, on the
             # READ_ONLY turn that may approve it: its permission frame carries no
             # title, so a rule on ``read`` or ``fs_read`` meets dsh's ``read`` here.
@@ -866,28 +870,12 @@ def _tier_mcp_auto_deny(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     widening :attr:`GateFacts.governance_mcp_ref` forbids. Not gated on
     provenance: a deny can only ever deny.
 
-    The identity is the ``_meta.kiro`` server/tool pair when the call carries one
-    (verified or not). A call with no server whose title is ``mcp__<server>__<tool>``
-    -- the only place a harness that sends no ``_meta.kiro`` (claude) names its MCP
-    tool -- is read through ``mcp_title_to_ref``, the last-``__`` split the
-    governance ceilings use. That reading feeds this deny and nothing else: the
-    title is agent-influenced, so no grant tier ever sees it.
+    Which identity is read, and from where, is :func:`mcp_deny_refs`.
     """
-    call = facts.call
     if not facts.config.auto_deny_tools:
         return None
-    if call.mcp_server:
-        tool_ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
-        server_ref = mcp_identity_ref(call.mcp_server, "")
-    elif facts.normalized.startswith("mcp__"):
-        tool_ref = mcp_title_to_ref(facts.normalized)
-        server_ref = tool_ref.partition("/")[0]
-        if server_ref == "@":
-            return None
-    else:
-        return None
-    for ref in (tool_ref, f"Running: {tool_ref}", server_ref):
-        if ref and any(_tool_matches(pattern, ref) for pattern in facts.config.auto_deny_tools):
+    for ref in mcp_deny_refs(facts.call, facts.normalized):
+        if any(_tool_matches(pattern, ref) for pattern in facts.config.auto_deny_tools):
             return ToolHookResult.deny(f"Blocked by security policy: {ref}")
     return None
 
@@ -992,10 +980,9 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
 
         # claude states no _meta.kiro identity: its read built-in is named by
         # harness_builtin_tool, so a ceiling's deny on web_search binds it too.
-        # A title that is the harness's own name for that built-in (pi's
-        # ``read`` beside ``fs_read``) is the same ONE tool,
-        # asked as one identity as deepseek's is below; any other title is still
-        # asked on its own.
+        # A title that is the harness's own name for that built-in (pi's ``read``
+        # beside ``fs_read``) is the same ONE tool, asked as one identity as
+        # deepseek's is below; any other title is still asked on its own.
         builtin = call.harness_builtin_tool
         if not call.mcp_server and is_harness_read_alias(call.title, builtin):
             alias_groups = ((call.title, builtin),)
@@ -1015,6 +1002,11 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
                 alias_groups = ((deepseek, deepseek_alias),)
             elif deepseek != call.title:
                 identity = (*identity, deepseek)
+    # A call with no server keeps its ``mcp__`` name only where the harness stated
+    # it once the title reads ``<server>: <tool>`` (claude). Asked beside the title,
+    # so an ``mcp`` ceiling still binds it; one more name can only refuse.
+    if call.stated_mcp_name and not call.mcp_server:
+        identity = (*identity, call.stated_mcp_name)
     # A proven built-in is judged on its identity under ``tools``, so the identity
     # is passed even when it equals the title (whose ``tools`` pair is then off-scope).
     own_scopes = facts.governance_own_scopes
@@ -1034,6 +1026,7 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         call.raw_params,
         diff_path=call.diff_path,
         mcp_ref=facts.governance_mcp_ref,
+        mcp_identity_trusted=call.identity_trusted,
         extra_titles=identity,
         alias_groups=alias_groups,
         deny_aliases=deny_aliases,
@@ -1161,7 +1154,9 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
     patterns = facts.config.confirm_tools
     if patterns:
         call = facts.call
-        targets = [*grant_targets, call.title, facts.normalized]
+        # The stated ``mcp__`` name is what the title was before claude wrote it
+        # ``<server>: <tool>``, so a pattern written on that name still asks.
+        targets = [*grant_targets, call.title, facts.normalized, call.stated_mcp_name]
         if not call.mcp_server and call.mcp_tool:
             # A built-in answers to its aliases too (``run_command`` -> ``execute_bash``).
             targets += builtin_names(call.mcp_tool)
@@ -1203,10 +1198,13 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
     unproven falls back to the title, exactly as before.
 
     ``auto_approve_tool_identities`` (the grants the approval card's "Always
-    allow this tool" and the MCP tool list write) uses case-insensitive literal
-    equality against a verified identity, never glob or path normalization and
-    never the title: a shell call's title can be the model's
-    own ``description``, so one reading ``@ops/list`` must not win that grant.
+    allow this tool" and the MCP tool list write) uses literal equality against
+    a verified identity, never glob or path normalization and never the title: a
+    shell call's title can be the model's own ``description``, so one reading
+    ``@ops/list`` must not win that grant. A grant bound to the server launches it
+    was given for is matched case-sensitively and approves only those launches;
+    an unbound one keeps case-insensitive equality
+    (``tool_grant_launch_audit.identity_grant_approves``).
     ``confirm_tools`` outranks it exactly as it outranks ``auto_approve_tools``.
 
     ``classifier_only`` skips this tier (see the app-own-server tier for why).
@@ -1228,18 +1226,15 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
         identity_grant = False
     if _operator_confirms(facts, grant_targets):
         return None
-    # Observe-only launch check; imported here so the tool list stays light.
-    from kiro_crew.tool_grant_launch_audit import observe_granted_call
+    # Launch checks; imported here so the tool list stays light.
+    from kiro_crew.tool_grant_launch_audit import identity_grant_approves, observe_granted_call
 
     for pattern in facts.config.auto_approve_tools:
         if any(_grant_matches(pattern, target) for target in grant_targets):
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and any(
-        grant.lower() == identity_ref.lower() for grant in facts.config.auto_approve_tool_identities
-    ):
-        observe_granted_call(facts.call, facts.agent, "identity")
+    if identity_ref and identity_grant_approves(facts.config, call, facts.agent, identity_ref):
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern

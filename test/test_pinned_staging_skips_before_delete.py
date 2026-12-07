@@ -29,6 +29,7 @@ from pinned_staging_helpers import (
 )
 
 from kiro_crew import pinned_fs, snapshot, snapshot_restore
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 #: Windows implements only the read-only bit, so an exact permission-bit assertion is a
 #: POSIX statement. Everything else in these tests (content, mtime, which file exists)
@@ -174,13 +175,14 @@ def test_a_restore_source_that_cannot_be_copied_refuses_after_the_live_file_move
     secret = tmp_path / "credential"
     secret.write_text("token\n", encoding="utf-8")
     try:
-        os.link(secret, snap / "crons.json")
+        os.link(secret, snap / _CRONS_FILE)
     except (OSError, NotImplementedError):  # pragma: no cover - platform dependent
         pytest.skip("hard links are unavailable on this host")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    (mc / "crons.json").write_text("live\n", encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).write_text("live\n", encoding="utf-8")
     backup = mc / "backup"
     backup.mkdir()
 
@@ -188,7 +190,7 @@ def test_a_restore_source_that_cannot_be_copied_refuses_after_the_live_file_move
         snapshot._backup_and_copy(mc, backup, snap, "crons")
 
     assert "already moved or removed" in str(excinfo.value)
-    assert (backup / "crons.json").read_text(
+    assert (backup / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "live\n", "the live file must still be recoverable from the backup after the refusal"
 
@@ -243,24 +245,25 @@ def test_an_unusable_archive_member_does_not_cost_the_live_file(tmp_path: Path) 
     snap = tmp_path / "payload"
     snap.mkdir()
     try:
-        os.mkfifo(snap / "crons.json")
+        os.mkfifo(snap / _CRONS_FILE)
     except (AttributeError, OSError, NotImplementedError):  # pragma: no cover - platform
         pytest.skip("mkfifo is unavailable on this host")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    (mc / "crons.json").write_text("live\n", encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).write_text("live\n", encoding="utf-8")
     backup = mc / "backup"
     backup.mkdir()
 
     snapshot._backup_and_copy(mc, backup, snap, "crons")
 
-    assert (mc / "crons.json").read_text(
+    assert (mc / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "live\n", (
         "the live file was moved aside for an archive member that could never be restored"
     )
-    assert not (backup / "crons.json").exists()
+    assert not (backup / _CRONS_FILE).exists()
 
 
 def test_a_fifo_source_is_refused_rather_than_blocking_forever(tmp_path: Path) -> None:
@@ -338,7 +341,7 @@ def test_the_by_name_core_path_refuses_a_linked_core_filename(
     mc.mkdir()
     secret = tmp_path / "credential"
     secret.write_text("AKIA-not-real\n", encoding="utf-8")
-    _symlink_or_skip(mc / "crons.json", secret)
+    _symlink_or_skip(mc / _CRONS_FILE, secret)
 
     archive = snapshot._build_snapshot(mc, tmp_path / "out", "archive", **UNPINNED_OK)
     with tarfile.open(str(archive)) as tar:
@@ -364,24 +367,25 @@ def test_the_by_name_restore_applies_the_archive_over_a_symlinked_core_name(
 
     snap = tmp_path / "payload"
     snap.mkdir()
-    (snap / "crons.json").write_text("[]\n", encoding="utf-8")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
 
     victim = tmp_path / "victim.json"
     victim.write_text("PRECIOUS\n", encoding="utf-8")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    _symlink_or_skip(mc / "crons.json", victim)
+    _symlink_or_skip(mc / _CRONS_FILE, victim)
     backup = mc / "backup"
     backup.mkdir()
 
     snapshot._backup_and_copy(mc, backup, snap, "crons", **UNPINNED_OK)
 
-    assert (mc / "crons.json").read_text(
+    assert (mc / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "[]\n", "the archive's version was not applied -- a silent partial restore"
     assert victim.read_text(encoding="utf-8") == "PRECIOUS\n"
-    assert (backup / "crons.json").is_symlink()
+    assert (backup / _CRONS_FILE).is_symlink()
 
 
 @pinned_only
@@ -655,7 +659,7 @@ def test_the_pinned_core_loop_screens_through_the_descriptor(tmp_path: Path) -> 
     mc.mkdir()
     secret = tmp_path / "credential"
     secret.write_text("AKIA-not-real\n", encoding="utf-8")
-    _symlink_or_skip(mc / "crons.json", secret)
+    _symlink_or_skip(mc / _CRONS_FILE, secret)
     (mc / "config.json").write_text("{}\n", encoding="utf-8")
 
     archive = snapshot._build_snapshot(mc, tmp_path / "out", "archive")
@@ -729,19 +733,21 @@ def test_a_skipped_by_name_replacement_fails_loudly_instead_of_losing_the_file(
 
     snap = tmp_path / "payload"
     snap.mkdir()
-    (snap / "crons.json").write_text("[]\n", encoding="utf-8")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text("[]\n", encoding="utf-8")
     # A hardlink alias on the SOURCE is what the copy primitive refuses.
     alias_target = tmp_path / "other.json"
     alias_target.write_text("[]\n", encoding="utf-8")
-    (snap / "crons.json").unlink()
+    (snap / _CRONS_FILE).unlink()
     try:
-        os.link(alias_target, snap / "crons.json")
+        os.link(alias_target, snap / _CRONS_FILE)
     except OSError:  # pragma: no cover - platform dependent
         pytest.skip("host cannot create a hard link")
 
     mc = tmp_path / "home"
     mc.mkdir()
-    (mc / "crons.json").write_text("LIVE\n", encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).write_text("LIVE\n", encoding="utf-8")
     backup = mc / "backup"
     backup.mkdir()
 
@@ -752,7 +758,7 @@ def test_a_skipped_by_name_replacement_fails_loudly_instead_of_losing_the_file(
         caught.value
     ), f"the refusal did not name the operation it aborted: {caught.value}"
     # The live copy must still be recoverable from the backup rather than simply gone.
-    assert (backup / "crons.json").read_text(
+    assert (backup / _CRONS_FILE).read_text(
         encoding="utf-8"
     ) == "LIVE\n", "the live file was neither restored nor left recoverable in the backup"
 

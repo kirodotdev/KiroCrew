@@ -45,9 +45,10 @@ _METHOD = "post_message"
 # ``<module path relative to the kiro_crew package>``: ``(direct calls, reason)``.
 # Keep rows sorted by path. A reason says why the module posts directly today.
 BASELINE: dict[str, tuple[int, str]] = {
-    "apps/builtins/ops_mission_control/backend/slack_out.py": (
+    "apps/slack_sdk.py": (
         1,
-        "incident detail note; the app screens and clips the text itself first",
+        "ctx.slack.post: an app's own text, which the app rendered, through the outbound"
+        " scrub, into a channel the owner configured",
     ),
     "dashboard/chat_compaction_notice.py": (1, "fixed compaction notice into the linked thread"),
     "dashboard/chat_slack.py": (
@@ -99,6 +100,11 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/gateway_runtime/cron_delivery.py": (
         3,
         "overflow parts of a cron result, and a reminder's rendered parts",
+    ),
+    "slack/gateway_runtime/cron_exec.py": (
+        1,
+        "a command or script cron result's parts, rendered by render_for_slack,"
+        " to the job's channel",
     ),
     "slack/gateway_runtime/cron_failure.py": (
         1,

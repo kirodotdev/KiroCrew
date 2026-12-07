@@ -328,6 +328,7 @@ class TestPlumbing:
         # app runner that hands the gate its own app names that app at allocation.
         # AgentTurnSDK.run is the door every app's agent turns pass through.
         from kiro_crew import llm_helpers
+        from kiro_crew.apps import agent_turn_sdk
         from kiro_crew.apps.agent_turn_sdk import AgentTurnSDK
 
         judged: dict = {}
@@ -343,7 +344,17 @@ class TestPlumbing:
         )
         hooks = MagicMock()
         turns = AgentTurnSDK("meetings", lambda: sessions, lambda: hooks)
-        with patch.object(llm_helpers, "stream_and_collect", stream):
+        with (
+            patch.object(llm_helpers, "stream_and_collect", stream),
+            # ``a1`` stands for one of the app's own agents (the own-agent refusal
+            # is pinned in test_app_agent_turn_own_agents.py).
+            patch.object(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None),
+            # The registered spec's launch is pinned in test_app_agent_turn_launch.py.
+            patch.object(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _b: (None, "")),
+            patch.object(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None)),
+            patch.object(agent_turn_sdk, "_claim_refusal", lambda _app, _p, _copy: None),
+            patch.object(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None),
+        ):
             await turns.run("meetings-a1-m1", "a line", agent="a1", cancel_ack_secs=5.0)
         assert judged["app"] == "meetings"
         assert sessions.get_or_create.await_args.kwargs.get("owning_app") == judged["app"]

@@ -23,7 +23,7 @@ from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is r
     sel_rec_fixture,
 )
 
-from kiro_crew import cli_server, platform_compat
+from kiro_crew import cli_server, platform_compat, platform_compat_kill
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
 from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
@@ -49,6 +49,23 @@ class TestStopViaService:
         cli_server._stop(None)
         assert "Stopped kirocrew service" in capsys.readouterr().out
         assert sel_rec.calls[0]["resources"].endswith("via=service")
+
+    def test_a_service_stop_says_it_lasts_until_the_next_boot_or_login(
+        self, monkeypatch, sel_rec, capsys
+    ) -> None:
+        """The unit stays enabled, so the stop names when it comes back and the lasting stop."""
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
+        monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: True)
+        monkeypatch.setattr(
+            cli_server.service_controller, "current_platform", lambda: Platform.LAUNCHD
+        )
+        monkeypatch.setattr(cli_server, "_stop_mcp_gateway_daemon", lambda: None)
+        cli_server._stop(None)
+        assert capsys.readouterr().out.splitlines() == [
+            "✅ Stopped kirocrew service.",
+            "   An enabled service starts again at the next boot or login.",
+            "   To keep it stopped, remove it: kirocrew service uninstall",
+        ]
 
     def test_a_refused_service_stop_exits_1_without_signalling(
         self, monkeypatch, sel_rec, capsys
@@ -363,7 +380,7 @@ class TestRestartIndeterminateLock:
 
 
 class TestStopOnWindows:
-    """The Windows branch kills the whole tree via ``platform_compat``."""
+    """The Windows tree kill, for a gateway that refused the authenticated shutdown."""
 
     @pytest.fixture(autouse=True)
     # nosemgrep: kirocrew.test-autouse-shared-monkeypatch -- pre-existing class-scoped autouse fixture moved verbatim and no test in the cli_server coverage files calls monkeypatch.undo()
@@ -377,6 +394,7 @@ class TestStopOnWindows:
         # flake-ok: pre-existing time.sleep stub moved verbatim; the stop path's exit poll returns at once and no test waits on real time
         # nosemgrep: kirocrew.test-stdlib-clock-rebound -- pre-existing time.sleep stub moved verbatim so the stop path's exit poll returns at once
         monkeypatch.setattr("time.sleep", lambda s: None)
+        monkeypatch.setattr(cli_server, "_request_gateway_shutdown", lambda port: False)
 
     def test_tree_kill_reports_terminated(self, monkeypatch, sel_rec, capsys) -> None:
         seen: list[int] = []
@@ -453,6 +471,20 @@ class TestStopOnWindows:
         assert exc.value.code == 1
         assert "No permission to stop pid 4242" in capsys.readouterr().out
         assert sel_rec.calls[-1]["outcome"] == "denied"
+
+    def test_denied_row_carries_the_exit_code_taskkill_returned(self, monkeypatch, sel_rec) -> None:
+        """The denied audit row names taskkill's code for each denied pid, as data."""
+        with pytest.raises(PermissionError) as refused:
+            platform_compat_kill._raise_taskkill_error(4242, 5, b"ERROR: Access is denied.")
+
+        def denied(pid, sig, **_k):
+            raise refused.value
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree", denied)
+        with pytest.raises(SystemExit):
+            cli_server._stop(None)
+        assert sel_rec.calls[-1]["outcome"] == "denied"
+        assert sel_rec.calls[-1]["resources"] == "pids=[4242] port=5476 taskkill_exit=[5]"
 
     def test_permission_error_points_at_an_elevated_terminal_not_sudo(
         self, monkeypatch, capsys
@@ -1067,7 +1099,7 @@ class TestGateway:
         captured, _ = gw
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
 
-        def boom():
+        def boom(**_kwargs):
             raise OSError("read-only Application Support")
 
         monkeypatch.setattr(svc_macos, "ensure_live_program", boom)
@@ -1075,6 +1107,16 @@ class TestGateway:
             asyncio.run(cli_server._gateway(no_dashboard=True))
         assert any("live-gateway launcher" in r.message for r in caplog.records)
         assert "kw" in captured  # the gateway still started
+
+    def test_the_desktop_bundle_only_repoints_the_launchd_launcher(self, gw, monkeypatch) -> None:
+        calls: list[dict] = []
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append(kw))
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert calls == [{"restore_missing": False}]
 
 
 # --------------------------------------------------------------------------

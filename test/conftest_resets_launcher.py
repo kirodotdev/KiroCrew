@@ -5,7 +5,8 @@ in ``kiro_crew.agent_parts.kirocrew_launcher``, but ``_facade_compose`` runs tha
 owner's functions on ``kiro_crew.agent``'s globals, so the value they fill lives on
 ``kiro_crew.agent`` and the reset below clears it there. Dev Fleet's
 ``runtime._TRUSTED_BIN_CACHE`` keeps each trusted ``git``/``gh`` answer, ``None``
-included.
+included, and ``runtime._GIT_TRUSTED_HELPERS`` the credential helpers its first
+``git config`` read returned (``None`` until loaded).
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -28,6 +29,7 @@ def _forget() -> None:
     runtime = sys.modules.get(_DEV_FLEET_RUNTIME)
     if runtime is not None:
         runtime._TRUSTED_BIN_CACHE.clear()
+        runtime._GIT_TRUSTED_HELPERS = None
 
 
 @per_test_guard
@@ -42,9 +44,28 @@ def _forget_resolved_bins():
     from the PATH step where the install's own step names ``kirocrew.exe``; and with
     ``IS_WINDOWS`` patched off no ``.exe`` suffix is tried, so ``git`` caches as
     ``None`` and a later ``_run_cmd(["git", ...])`` answers "no trusted executable for
-    'git'". Read from ``sys.modules`` so a test that never imports either module pays
-    nothing.
+    'git'". The trusted credential helpers load once per process the same way, so a
+    test whose stubbed ``git config`` answered with helpers would hand them to every
+    later Dev Fleet git env on the worker. Read from ``sys.modules`` so a test that
+    never imports either module pays nothing.
     """
     _forget()
     yield
     _forget()
+
+
+@per_test_guard
+def _no_background_launcher_check(_floor_monkeypatch):
+    """No test writes and runs this install's ``kirocrew.exe`` behind its back.
+
+    With pip's console launcher stub in the interpreter's prefix (every Windows
+    install), any test that reaches ``agent._refresh_windows_forwarder``, the
+    gateway's own start among them, queues ``replace_windows_exe`` on the
+    subprocess pool. That job outlives the test: it runs the staged launcher
+    with ``--version`` into a temporary file, which the launcher's own child
+    can still hold open when the session's temp root is removed. A test of the
+    launcher path patches ``windows_exe_stub`` itself and so overrides this.
+    """
+    from kiro_crew import env_own_kirocrew
+
+    _floor_monkeypatch.setattr(env_own_kirocrew, "windows_exe_stub", lambda: None)

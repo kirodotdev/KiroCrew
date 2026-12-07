@@ -210,6 +210,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WIN_OPEN_ALWAYS _WIN_FILE_ATTRIBUTE_TAG_INFO win_fd_is_link _win_reparse_refused
         win_open_no_reparse open_create_no_reparse names_a_verbatim_only_file
         _win_check_within _win_final_path _win_unlink_within _WIN_FILE_READ_ATTRIBUTES
+        _RESOLVE_RETURNS_LOOPS _WINERROR_CANT_RESOLVE_FILENAME is_symlink_loop_error
+        resolve_refusing_loops
+        _PROBE_ABSENT_ERRNOS _PROBE_ABSENT_WINERRORS stat_unless_absent
         """.split()),
     "kiro_crew.platform_compat_files": tuple("""
         _RENAME_NOREPLACE_FN _RENAME_NOREPLACE_FLAG _SYS_RENAMEAT2_BY_MACHINE
@@ -258,6 +261,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         process_cwd get_ppid _ANCESTRY_MAX_DEPTH _PYTHON_INTERPRETER_NAME
         process_executable_path _is_python_interpreter_path is_exec_supervisor_of_this_process is_exec_supervisor_of _exec_supervisor_walk
         get_process_start_identity get_process_start_id process_namespaces_match
+        process_mount_namespaces_match_without_user_namespaces _bracketed_namespace_identities
         process_is_sandboxed process_can_read_under_sandbox ProcessIdentitySource
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS _WINDOWS_EXIT_FILETIME_POLL_SECS
         _windows_process_handle_identity process_matches process_image_name
@@ -285,7 +289,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _linux_direct_child_pids _direct_child_pids_for_identity_walk
         _atomic_process_descendant_identities _posix_process_snapshot
         _posix_process_identity_map _ordered_posix_descendant_identities _windows_chain_to_root
-        _windows_process_descendant_identities process_descendant_identities process_descendants
+        _windows_process_descendant_identities process_descendant_identities process_descendants pinned_descendants
         attributed_descendants created_after _windows_process_parent_map
         _WINDOWS_CLEANUP_ROOT_LIMIT _WINDOWS_CLEANUP_IDENTITY_LIMIT
         _WINDOWS_CLEANUP_SNAPSHOT_LIMIT WindowsCleanupCapacityError _WindowsTreeOverflow
@@ -300,7 +304,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _JOB_OBJECT_LIMIT_BREAKAWAY_OK assign_windows_tree_job _TH32CS_SNAPTHREAD
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
-        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE open_kill_on_close_job windows_lineage_tree_pids
         """.split()),
     "kiro_crew.platform_compat_wintree": tuple("""
         _WINDOWS_TERMINATE_REFUSAL_WAIT_MS terminate_process_handle process_handle_active
@@ -315,11 +319,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _advance_owned_windows_tree terminate_windows_process_tree_owned
         retry_pending_windows_process_trees terminate_windows_asyncio_tree
         windows_tree_cleanup_pending _create_windows_subprocess_owned
+        _JOB_OBJECT_BASIC_PROCESS_ID_LIST _ERROR_MORE_DATA _JOB_MEMBER_READ_CAPACITY
+        _query_job_member_pids windows_tree_job_member_pids
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
         kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned terminate_pids_pinned kill_pid_async
-        kill_process_tree_async
+        kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
         terminate_and_reap terminate_and_reap_sync
@@ -335,6 +341,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _M_ARENA_MAX
         GATEWAY_MALLOC_ARENA_MAX MALLOC_ARENA_MAX_ENV _glibc_mallopt MallocArenaCap
         limit_malloc_arenas log_malloc_arena_cap trim_heap_if_needed HeapTrimMaintainer
+        ENGINE_MALLOC_ARENA_MAX engine_malloc_arena_env
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
@@ -429,6 +436,8 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     ),
     "kiro_crew.platform_compat_kill": frozenset(
         {
+            # pinned_descendants reads the tree terminate_popen_tree_pinned stops.
+            "kiro_crew.platform_compat_descendants",
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",
@@ -629,9 +638,7 @@ def test_the_lock_and_owner_only_modules_stay_out_of_the_mirror() -> None:
     assert platform_compat.Path is real
 
 
-# --------------------------------------------------------------------------- #
 # A name rebound on the facade reaches the owner that reads it at call time.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:

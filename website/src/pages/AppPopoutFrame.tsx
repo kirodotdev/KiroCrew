@@ -20,6 +20,7 @@ import { Btn } from '../components/ui'
 import BuiltinAppRoute from '../apps/BuiltinAppRoute'
 import AppPage from './AppPage'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 /**
  * The session an app in this window activated and no exit has carried yet.
@@ -43,8 +44,8 @@ export function __resetForTests(): void { uncarriedSlotSwitch = null }
  * dashboard as a single intent: path and query, the chat slot it names, and
  * the four things an app's chat exit stages in THIS window before it
  * navigates, each of which a chat page here would have read and the main
- * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet,
- * File Explorer), the session an app activated and then left for
+ * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet),
+ * the session an app activated and then left for
  * (`uncarriedSlotSwitch`), the error prompts staged in this window's
  * sessionStorage, and the App SDK's `openChat` intent on
  * `window.__mc_chat_launch`. The main window re-stages each and performs the
@@ -257,6 +258,10 @@ export default function AppPopoutFrame({ route }: {
 
   // Reflect the app in the window/taskbar title so multiple pop-outs are
   // distinguishable at the OS level. A core page has no app record to name it.
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new label but
+  // dropping the effect that titles the window.
+  useLanguageGeneration()
   const corePage = corePopoutPage(route)
   const shownLabel = (corePage ? i18nT(corePage.labelKey) : label) || i18nT('pages.appPopoutFrame.app')
   useEffect(() => {

@@ -1219,13 +1219,16 @@
     activeField: function () {
       var active = deepActive();
       var hasFocus = !!(document.hasFocus && document.hasFocus());
-      if (!active || active === document.body) return { focused: false, password: false, asked: false, tag: "", hasFocus: hasFocus };
-      if (isFrame(active)) {
-        // Focus went into a frame: a same-origin one with nothing focused inside,
-        // or a cross-origin one this page cannot see into (the gateway asks it).
-        if (frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", hasFocus: hasFocus };
-        return { focused: true, frame: true, password: false, asked: false, tag: "iframe", hasFocus: hasFocus };
-      }
+      // Nothing focused, or focus went into a same-origin frame with nothing
+      // focused inside it.
+      if (!active || active === document.body || frameDoc(active)) return { focused: false, password: false, asked: false, tag: "", hasFocus: hasFocus };
+      // A cross-origin frame this page cannot see into (the gateway asks it).
+      if (isFrame(active)) return { focused: true, frame: true, password: false, asked: false, tag: "iframe", hasFocus: hasFocus };
+      // A rich editor's own selection: `type` clears a non-empty one with a Delete
+      // first, since some editors (Word on the web) keep only as many inserted
+      // characters as the selection held. Text fields (input, textarea) replace
+      // their selection on insert, so they never need it.
+      var s = active.isContentEditable && active.ownerDocument.getSelection();
       return {
         focused: true,
         password: inputType(active) === "password",
@@ -1234,6 +1237,7 @@
         // box: a select or copy chord there would carry its value somewhere the
         // agent reads, as it would from an asked field.
         secret: inputType(active) !== "password" && secretish(active) && !!active.value,
+        selected: !!s && !s.isCollapsed && active.contains(s.anchorNode),
         tag: (active.tagName || "").toLowerCase(),
         hasFocus: hasFocus
       };

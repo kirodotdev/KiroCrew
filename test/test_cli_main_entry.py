@@ -263,6 +263,54 @@ class TestSeedDispatch:
         line_buffer.assert_called_once_with()
         assert order == ["line-buffer", "doctor"]
 
+    def test_doctor_dispatch_prints_the_held_back_line_after_doctor_exits(self, monkeypatch):
+        """The count of records kept off doctor's terminal is its last line, also
+        when doctor exits 1 on an issue it found."""
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "doctor"])
+        order: list[str] = []
+
+        def _doctor(**_kw):
+            order.append("doctor")
+            sys.exit(1)
+
+        with (
+            patch("kiro_crew.cli._doctor", side_effect=_doctor),
+            patch(
+                "kiro_crew.cli.print_doctor_held_back_line",
+                side_effect=lambda: order.append("held-back line"),
+            ),
+            pytest.raises(SystemExit) as exited,
+        ):
+            from kiro_crew.cli import main
+
+            main()
+        assert exited.value.code == 1
+        assert order == ["doctor", "held-back line"]
+
+    def test_cloud_dispatch_prints_the_held_back_line_after_a_verb_that_exits(self, monkeypatch):
+        """The count of records kept off cloud's terminal follows the verb's output, also
+        when the verb ends in sys.exit(1) (no tag and no previous launch)."""
+        monkeypatch.setattr(sys, "argv", ["kirocrew", "cloud", "status"])
+        order: list[str] = []
+
+        def _cloud(_args):
+            order.append("cloud")
+            sys.exit(1)
+
+        with (
+            patch("kiro_crew.cli.handle_cloud", side_effect=_cloud),
+            patch(
+                "kiro_crew.cli.print_cloud_held_back_line",
+                side_effect=lambda: order.append("held-back line"),
+            ),
+            pytest.raises(SystemExit) as exited,
+        ):
+            from kiro_crew.cli import main
+
+            main()
+        assert exited.value.code == 1
+        assert order == ["cloud", "held-back line"]
+
     @pytest.mark.parametrize(
         "extra_argv, expect_replace",
         [

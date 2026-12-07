@@ -4,14 +4,15 @@
 // the single import-outcome notice mount, the single agent-switch notice mount). App.test.tsx covers routing; the
 // module mocks and the matchMedia / ResizeObserver stubs below are copied from it
 // word for word.
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, onTestFinished, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import App from '../App'
-import { ApiError } from '../api/client'
+import { ApiError, api } from '../api/client'
 import { focusModeEnabled, __resetFocusMode } from '../hooks/useFocusMode'
 import { i18nT } from '../i18n/t'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
@@ -137,6 +138,11 @@ async function mountShell() {
   await waitFor(() => expect(rendered.queryClient.isFetching()).toBe(0), namedCeiling('SHELL_QUERIES_SETTLED', 5000))
   return rendered
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('mobile nav drawer insets', () => {
   /** The drawer's className, read from source: it only renders below 768px and
@@ -664,10 +670,10 @@ describe('onCycleReasoningEffort follows the session\'s harness', () => {
     expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/takes no reasoning effort/)
 
     // An app-owned slot with no pin runs what the composer resolved its crew to, under the
-    // composer's own key (app included): a crew resolved to a no-effort model does not cycle.
+    // composer's own key (app and stamped kind included): a crew resolved to a no-effort model does not cycle.
     ;(api.chatSlotReasoningEffort as ReturnType<typeof vi.fn>).mockClear()
     store.dispatch({ type: 'chat/setAgentSwitchNotice', payload: null })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app'], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', 'my-app', ''], 'claude-haiku-4.5')
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', app: 'my-app', model: '', reasoning_effort: 'low' }] })
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'D', code: 'KeyD', altKey: true, shiftKey: true, bubbles: true }))
@@ -897,8 +903,8 @@ describe('Alt+Shift+S/X model cycling via React Query cache', () => {
     store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', model: '' }] })
     store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', ''], 'claude-haiku-4.5')
-    queryClient.setQueryData(['resolved-model', agent, 'acp', ''], 'claude-opus-4.6')
+    queryClient.setQueryData(['resolved-model', 'kirocrew', 'acp', '', ''], 'claude-haiku-4.5')
+    queryClient.setQueryData(['resolved-model', agent, 'acp', '', ''], 'claude-opus-4.6')
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-1'], { known: false, effort_supported: false, effort_levels: [] })
     queryClient.setQueryData(['slot-selection-capabilities', 'slot-2'], { known: false, effort_supported: false, effort_levels: [] })
     try {
@@ -1083,18 +1089,22 @@ describe('Kiro credits pill — edge cases', () => {
     // as if the non-Kiro verdict had been reached. A dash with its own label,
     // and behind it a notice with the retry.
     const { api } = await import('../api/client')
-    // The first read fails; the retry the modal triggers is left IN FLIGHT, so
-    // the test can see what the segment does while the query is refetching.
-    vi.mocked(api.kirocrewConfig)
-      .mockRejectedValueOnce(new ApiError(500, 'config store unreadable'))
-      .mockReturnValue(new Promise(() => {}) as never)
+    // Every read before the click fails. Lazily loaded surfaces that read the
+    // same config re-read it when they mount, and they mount sooner once an
+    // earlier test in this worker has loaded their chunks, so the test waits
+    // for those reads to settle rather than counting on how many there are.
+    vi.mocked(api.kirocrewConfig).mockRejectedValue(new ApiError(500, 'config store unreadable'))
     vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { available: false } } as never)
-    renderWithProviders(<App />, { route: '/chat' })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
 
     const CONFIG_TITLE = 'Kiro account & credits — could not read the backend setting; open to retry'
     const pill = await screen.findByRole('button', { description: CONFIG_TITLE })
     expect(pill).toHaveTextContent('—')
     expect(screen.queryByRole('button', { description: 'Kiro account & credits — no balance reading yet; open to refresh' })).not.toBeInTheDocument()
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ['kirocrewConfig'] })).toBe(0))
+    // The retry the modal triggers is left IN FLIGHT, so the test can see what
+    // the segment does while the query is refetching.
+    vi.mocked(api.kirocrewConfig).mockReturnValue(new Promise(() => {}) as never)
     // The mock keeps its history across this file's tests: count relative to now.
     const configReads = vi.mocked(api.kirocrewConfig).mock.calls.length
 

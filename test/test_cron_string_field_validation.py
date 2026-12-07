@@ -373,6 +373,9 @@ class TestAntiDrift:
             # read from the verified caller session; no caller sets either.
             "owner_member_id",
             "owner_approval_mode",
+            # Written only by the release of a job's maker, from the maker chain's
+            # app; no create or update path takes it.
+            "released_app_origin",
             # Set only by the run, from the raised error's transport tags.
             "last_error_kind",
         }

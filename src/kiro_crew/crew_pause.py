@@ -663,11 +663,66 @@ def holds_turn(slot_key: str, still_root: Callable[[], bool] | None = None) -> b
     return is_root and (still_root is None or still_root())
 
 
-def holds_slot(slot: Any) -> bool:
-    """:func:`holds_turn` for a live slot, which knows whether it is still a root."""
+def slot_is_pause_root(slot: Any) -> bool:
+    """Whether live slot *slot* may be a paused root: a conductor mode root or a Bot's thread.
+
+    A Bot's thread is told by its own slot mode (``crew_mode.slot_is_mate_thread``),
+    never by the slot frame's memory-only walk, so a restart does not free it.
+    """
     from kiro_crew import crew_mode
 
-    return holds_turn(slot.key, lambda: crew_mode.slot_is_crew_mode_root(slot))
+    return crew_mode.slot_is_crew_mode_root(slot) or crew_mode.slot_is_mate_thread(slot)
+
+
+def holds_slot(slot: Any) -> bool:
+    """:func:`holds_turn` for a live slot, which knows whether it is still a root."""
+    return holds_turn(slot.key, lambda: slot_is_pause_root(slot))
+
+
+def paused_roots() -> list[str]:
+    """Every root whose own pause stands (not released), in memory only."""
+    return sorted(root for root, rec in _live().items() if not rec.get("root_released"))
+
+
+def rename_root(old: str, new: str) -> bool:
+    """Move *old*'s pause record to root *new* (a Bot rebound to a new thread). BLOCKING.
+
+    *old* leaves every field, so its stopped turn is not continued in *new*'s
+    thread; the rest of the record (its workers, what they owe, in the file or
+    in memory only) moves as it is.
+    False, changing nothing, when *old* is not paused or *new* already is.
+    """
+    if not old or not new or old == new:
+        return False
+    with _lock:
+        _ensure_loaded()
+        records = _copy_records()
+        rec = records.pop(old, None)
+        if rec is None or new in records:
+            return False
+        for field in ("tree", "held", "stopped", "owed"):
+            rec[field] = [k for k in rec.get(field) or [] if k != old]
+        records[new] = rec
+        memory_only = _copy_memory_only()
+        moved = memory_only.pop(old, {})
+        memory_only[new] = {f: [k for k in keys if k != old] for f, keys in moved.items()}
+        _commit(records, memory_only=memory_only)
+    return True
+
+
+def forget_root(root: str) -> bool:
+    """Drop *root*'s record and its ``resuming`` entry in one write, continuing nothing. BLOCKING.
+
+    For a deleted Bot's thread; its memory-only owed turns go with the record.
+    False, changing nothing, when neither was there.
+    """
+    with _lock:
+        _ensure_loaded()
+        records = _copy_records()
+        if records.pop(root, None) is None and root not in _resuming:
+            return False
+        _commit(records, {r: keys for r, keys in _resuming.items() if r != root})
+    return True
 
 
 def blocks_create(caller_key: str, still_root: Callable[[], bool] | None = None) -> bool:

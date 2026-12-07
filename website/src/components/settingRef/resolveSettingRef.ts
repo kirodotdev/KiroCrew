@@ -16,6 +16,8 @@ export interface SchemaEntry {
   help?: string
   tags?: string[]
   enum?: string[]
+  /** The stored id the gateway's Default runs now (`knowledge.extraction_backend`); absent when it names none. */
+  defaultChoice?: string
   default?: unknown
   /**
    * The backend declares this field boot-only: it cannot take effect in a
@@ -48,7 +50,7 @@ export interface AllSettingsRecord {
   /** Registry id of the owning Settings control, for `mode: 'control'`. */
   settingId?: string
   /** The Settings page that writes the key, for `mode: 'control'` with no registry row. */
-  page?: { tab: string; sub?: string; highlight?: string }
+  page?: { tab: string; sub?: string; highlight?: string; params?: Record<string, string> }
   /** Why a `mode: 'readonly'` row cannot be changed here. */
   reason?: 'safety' | 'sign_in' | 'reach' | 'share' | 'owned' | 'marker' | 'alias' | 'text' | 'locked' | 'compound'
 }

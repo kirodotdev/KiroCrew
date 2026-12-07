@@ -24,6 +24,7 @@ from kiro_crew.cron import (
 )
 from kiro_crew.cron_service import execution
 from kiro_crew.cron_service import settlement as settlement_rules
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 _OCCURRENCE_AT = 1_767_333_600.0
@@ -531,7 +532,8 @@ def _reload(service: CronService) -> CronJob:
 
 def _rewrite_stored_job(tmp_path: Path, **fields: object) -> None:
     """Write the job's record as a build without ``user_pause_generation`` would."""
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     document = json.loads(store.read_text(encoding="utf-8"))
     for record in document["jobs"]:
         if record["id"] == "scheduled-terminal":

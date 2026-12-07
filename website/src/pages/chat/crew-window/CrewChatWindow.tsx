@@ -60,6 +60,7 @@ import { isHiddenReplyAt } from '../../../app-sdk/turnPolicyBlock'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
+import { revealComposerIn } from '../composerFocus'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated, wantsDictationNote, withDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type AnnouncementTail } from '../../../hooks/useTranscriptAnnouncement'
@@ -68,6 +69,8 @@ import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
 
 interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   key?: string; title?: string; running?: boolean; interrupted?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
   // The peer's own turn state, drawn by the composer as it draws a local one.
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
@@ -208,7 +211,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const [rewindTs, setRewindTs] = useState<string | null>(null)
   // Quote, as in the local chat: a staged whole message rides the next send
   // as its block plus `meta.quote`. Text only, so it works on the peer.
-  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key) })
+  const rootRef = useRef<HTMLDivElement>(null)
+  const revealCrewComposer = useCallback(() => revealComposerIn(rootRef.current), [])
+  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key), revealComposer: revealCrewComposer })
   // The two editors' voice keys, as the Composer below names them, so the
   // dictation record (`dictationProvenance`) follows the box it was spoken into.
   const draftVoiceKey = crewWindowSlot(instanceId, key)
@@ -538,7 +543,6 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     instanceId, slotKey: crewWindowSlot(instanceId, key), slotPath, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle,
   })
   const agentMode = useCrewWindowAgentMode({ instanceId, slotKey: key, slotPath, name, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle })
-  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const root = rootRef.current
     const cover = root?.closest('[data-crew-cover]')
@@ -614,8 +618,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           )}
           {!loadError && !detailQ.isPending && messages.length === 0 && <div className="text-muted">{i18nT('pages.chat.crewWindow.empty')}</div>}
         </div>
-        {/* Every code fence here is the peer's: copy only, never Edit or Run
-            in THIS machine's terminal. */}
+        {/* Every code fence here is the peer's: copy only, never Run in THIS
+            machine's terminal. */}
         <ReadOnlyCodeCtx.Provider value={true}>
         <JumpRevealContext.Provider value={quoteJump.reveal}>
           <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />
@@ -623,7 +627,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </ReadOnlyCodeCtx.Provider>
         {/* The footer reads the peer's turn phase from `state` and its stop
             from `stopState`, the same two fields the local chat passes. */}
-        <ChatFooter running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
+        <ChatFooter admissionQueued={!!slotQ.data?.admission_queued} running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
         <div className="px-4 flex flex-col gap-3">
           {nativeApproval && <div className="text-muted mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-window-approval-hint">{overrideCard ? i18nT('pages.chat.crewWindow.override_hint', { name }) : i18nT('pages.chat.crewWindow.approval_hint')}</div>}
           {approval?.request_id && !nativeApproval && (

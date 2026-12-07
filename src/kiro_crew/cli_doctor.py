@@ -713,6 +713,9 @@ def _doctor(
         )
         if result.skipped:
             print(f"     skipped (not found): {', '.join(result.skipped)}")
+        refused_chat_log = diagnostics.refused_chat_log_override()
+        if refused_chat_log is not None:
+            print(f"     left out: KIRO_CHAT_LOG_FILE ({refused_chat_log}) is a sensitive path")
         if result.login_residuals:
             print(f"  ⚠️  {diagnostics.diagnostics_login.residual_warning(result.login_residuals)}")
         issue_url = diagnostics.terminal_issue_url(result)
@@ -733,6 +736,7 @@ def _doctor(
         mcp,
         render,
         resources,
+        scratch,
         services,
         workload,
     )
@@ -993,6 +997,12 @@ def _doctor(
 
     # ── Runtime tmpfs headroom (sandbox mount-source roots; Linux only) ──
     resources._doctor_runtime_tmpfs(issues)
+
+    # ── Ownerless scratch folders the sweep keeps (silent unless one is on disk) ──
+    # Ahead of Temp directories, which always opens with its header: the rows printed
+    # after the installer residue section have no header of their own, so a section
+    # placed there would read as their heading.
+    scratch._doctor_unowned_scratch()
 
     # ── Temp directory in use (filesystem / tmpfs-no-swap / age-cleaned; advisory) ──
     resources._doctor_temp_directories(issues)

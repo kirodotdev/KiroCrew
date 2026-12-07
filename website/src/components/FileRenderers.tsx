@@ -16,7 +16,7 @@ import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
-import { pathBasename } from '../utils/pathBasename'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
 import {
@@ -229,7 +229,7 @@ function ZoomableImage({ filePath }: { filePath: string }) {
         <img
           ref={imgRef}
           src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
-          alt={pathBasename(filePath)}
+          alt={uploadDisplayName(filePath) ?? pathBasename(filePath)}
           className={`max-w-full max-h-full object-contain ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
           style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           draggable={false}
@@ -435,9 +435,15 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 /* ── JSONL viewer (reuses JsonViewer per line) ── */
 const JSONL_PAGE_SIZE = 100
 
-export const JsonlViewer = memo(function JsonlViewer({ content }: { content: string }) {
+/** `truncated`: `content` is a cut prefix, so a last line with no newline after
+ *  it may be cut and is left out rather than called invalid. */
+export const JsonlViewer = memo(function JsonlViewer({ content, truncated = false }: { content: string; truncated?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const lines = useMemo(() => content.split('\n').filter(l => l.trim()), [content])
+  const lines = useMemo(() => {
+    const all = content.split('\n')
+    if (truncated && !content.endsWith('\n')) all.pop()
+    return all.filter(l => l.trim())
+  }, [content, truncated])
   const [visible, setVisible] = useState(JSONL_PAGE_SIZE)
   const containerRef = useRef<HTMLDivElement>(null)
 

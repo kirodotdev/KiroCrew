@@ -79,6 +79,12 @@ from kiro_crew import (
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpError, AcpProcessDied
 from kiro_crew.agent_sdk import AgentTurnUsage
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
+    STOP_REASON_REFUSAL,
+    classify_stop_reason,
+)
 from kiro_crew.agent_sdk.mcp_problems import (
     UNATTENDED_MCP_WAIT_SECS,
     declared_mcp_not_ready_change,
@@ -163,6 +169,7 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     effective_job_approval_mode,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.dashboard import cautious_boot, start_dashboard, token_secret
 from kiro_crew.dashboard.bind_refresh import bind_refused_exit_code
 from kiro_crew.dashboard.chat_persistence import (
@@ -195,6 +202,7 @@ from kiro_crew.dashboard.cron_inject import (
     inject_cron_result_to_dashboard,
     prefetch_cron_history,
 )
+from kiro_crew.dashboard.cron_run_ending import inject_cron_run_ending_to_dashboard
 from kiro_crew.dashboard.handlers import MAX_PROMPT_BYTES
 from kiro_crew.dashboard.handlers.autonudge import (
     _redact_monitor_value,
@@ -203,7 +211,7 @@ from kiro_crew.dashboard.handlers.autonudge import (
     compose_nudge_body,
     render_nudge_message,
 )
-from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target
+from kiro_crew.dashboard.handlers.messaging import _send_to_channel_target, _vet_app_messaging
 from kiro_crew.dashboard.handlers.updates import _update_info, record_auto_update_effect
 from kiro_crew.dashboard.handlers.updates import remediation_command as _remediation_command
 from kiro_crew.dashboard.handlers.usage import (
@@ -296,6 +304,7 @@ from kiro_crew.llm_helpers import (
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    RefusalHopText,
     ToolApprovalPolicy,
     acp_error_after_tool_activity,
     acp_error_is_session_not_found,
@@ -352,6 +361,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.driver import directive_event_observer
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
+from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_WHAT
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.link import (
     CHANNEL_SESSION_NAMESPACES,
@@ -484,6 +494,7 @@ from kiro_crew.slack.gateway_runtime import cron_exec as _cron_exec
 from kiro_crew.slack.gateway_runtime import cron_failure as _cron_failure
 from kiro_crew.slack.gateway_runtime import cron_fire as _cron_fire
 from kiro_crew.slack.gateway_runtime import cron_turn as _cron_turn
+from kiro_crew.slack.gateway_runtime import cron_turn_sequence as _cron_turn_sequence
 from kiro_crew.slack.gateway_runtime import cron_verdict as _cron_verdict
 from kiro_crew.slack.gateway_runtime import delivery as _delivery
 from kiro_crew.slack.gateway_runtime import exit_path as _exit
@@ -516,6 +527,8 @@ from kiro_crew.slack.gateway_runtime.cron_delivery import (
 from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _CRON_POSTTOKEN_CONTINUE_MSG,
     _CRON_RESERVED_ENV_KEYS,
+    _CRON_STEP_NOT_REPLAYED_TEXT,
+    _CRON_STEP_SESSION_IN_USE_TEXT,
     _CRON_TRANSIENT_RETRIES,
     CronClaimAbandoned,
     CronClaimTimeDenied,
@@ -524,7 +537,14 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _await_cron_fire_time_gate,
     _claim_backstop,
     _ClaimHandoff,
+    _cron_end_run_session,
+    _cron_note_released_session,
+    _cron_reclaimed_first_turn,
     _cron_stream_with_posttoken_resume,
+    _cron_turn_backs_off,
+    _cron_turn_closing_defers,
+    _cron_turn_reloads,
+    _cron_unclaimed_released_key,
     _defer_cron_before_dispatch,
     _pre_create_cron_slot,
     _vet_at_claim_then,
@@ -534,16 +554,20 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
 from kiro_crew.slack.gateway_runtime.cron_failure import (
     _failure_alert_due,
     _log_held_alert,
+    _no_sound_bell,
     _scrubbed,
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
     _annotate_model_downgrade,
+    _app_job_lacks_agent,
     _app_job_names_bot,
     _app_job_runs_as_bot,
     _cron_extra_env,
     _CronCapture,
     _job_is_an_apps,
+    _job_owning_app,
+    _skips_for_paused_bot,
 )
 from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _CRON_FAILURE_DETAIL_CAP,
@@ -554,6 +578,7 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
     _annotate_partial_block,
+    _cron_stopped_early,
     _dedup_text,
     _GateTally,
     _result_hash,
@@ -600,9 +625,11 @@ from kiro_crew.slack.gateway_runtime.result_egress import (
 )
 from kiro_crew.slack.gateway_runtime.runtime_charge import (
     _apply_gate_verdict,
+    _apply_stopped_early_verdict,
     _charge_failure,
     _cron_auth_expiry,
     _cron_failure_attribution,
+    _record_delivered_success,
     _streak_after_charge,
 )
 from kiro_crew.slack.gateway_runtime.service_boot import (
@@ -855,6 +882,7 @@ class GatewayOrchestrator:
     _feature_video_task: "asyncio.Task[bool] | None"
     _auto_migrate_task: "asyncio.Task[None] | None"
     _update_check_task: "asyncio.Task[None] | None"
+    _app_update_task: "asyncio.Task[None] | None"
     _profile_watch_task: "asyncio.Task[None] | None"
     _update_apply_deferred: bool
     _update_pause_holder: str | None
@@ -1031,10 +1059,12 @@ class GatewayOrchestrator:
     # gateway_runtime/cron_exec.py
     _cron_run_command = _cron_exec._cron_run_command
     _deliver_script_result = _cron_exec._deliver_script_result
+    _post_to_launch_channel = _cron_exec._post_to_launch_channel
     _cron_run_script = _cron_exec._cron_run_script
     _live_internal_secret = _cron_exec._live_internal_secret
+    # gateway_runtime/cron_turn_sequence.py
+    _cron_run_sequence = _cron_turn_sequence._cron_run_sequence
     # gateway_runtime/cron_turn.py
-    _cron_run_sequence = _cron_turn._cron_run_sequence
     _cron_run_single = _cron_turn._cron_run_single
     # gateway_runtime/cron_delivery.py
     _deliver_cron_agent_result = _cron_delivery._deliver_cron_agent_result
@@ -1119,6 +1149,7 @@ class GatewayOrchestrator:
         _admission._start_subagent_dispatch_after_memory_ready
     )
     _register_child_liveness = _admission._register_child_liveness
+    _register_session_key_probe = _admission._register_session_key_probe
     _start_adaptive_controller = _admission._start_adaptive_controller
     _wire_overload_health = _admission._wire_overload_health
     _subagent_dependency_coordinator = _admission._subagent_dependency_coordinator
@@ -1301,6 +1332,7 @@ _facade_compose(
         _cron_fire,
         _cron_exec,
         _cron_turn,
+        _cron_turn_sequence,
         _cron_delivery,
         _cron_failure,
         _orch_init,

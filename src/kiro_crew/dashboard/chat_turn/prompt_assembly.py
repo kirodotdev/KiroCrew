@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     user_text_span,
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
+from kiro_crew.dashboard.responsive_chat import _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
@@ -47,7 +48,8 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -188,8 +190,8 @@ async def _session_replay_history(
             _budget = {"budget_chars": _context_cap_tail_chars(session_key)} if _trim_seed else {}
             # Merge the disk transcript and a frozen live-window tail
             # before one budget pass. Exclude this request by identity,
-            # whether or not the periodic flush has persisted it yet, and
-            # the previous reply a Regenerate turn is replacing.
+            # whether or not the periodic flush has persisted it yet, the previous
+            # reply a Regenerate replaces, and put-backs still queued for their own turns.
             compressed = (
                 await asyncio.to_thread(
                     build_session_replay,
@@ -197,7 +199,8 @@ async def _session_replay_history(
                     session_key,
                     pending_messages=list(slot.messages),
                     current_message=_current_replay_message,
-                    exclude_messages=regenerate_replaced_rows(slot),
+                    exclude_messages=regenerate_replaced_rows(slot)
+                    + [q["_responsive_row"] for q in slot._queue if _held_row(slot, q)],
                     model_window=window_for_provider_client(client),
                     **_budget,
                 )
@@ -821,17 +824,58 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
-            fresh = [notice for notice in failures if notice not in message]
+            # A requeued message carries a notice as the sender-tag scrub left it.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            fresh = [
+                notice
+                for notice in failures
+                if notice not in message and neutralize_sender_tag(notice) not in message
+            ]
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
                 _carries_other_text = True
-        # Shared Crew: tell the agent who sent this message (prompt only).
-        from kiro_crew.shared_crew.attribution import sender_line
+        # Shared Crew: tell the agent who sent this message (prompt only). On a
+        # Crew others can write in, or a turn with a sender line, the text put
+        # before the typed text so far (a cancelled turn's request, notices) loses
+        # any look-alike sender tag first, so only this one reads as a tag;
+        # build_message scrubs the typed text itself (``sender_tags``). On a shared
+        # Crew the owner is named too, so an unnamed message never stands for the
+        # owner's. Read once; it also gates the note below, which says why no
+        # writer is passed.
+        from kiro_crew.context_assembly.markers import neutralize_sender_tag
+        from kiro_crew.shared_crew.attribution import others_wrote, sender_line
+        from kiro_crew.shared_crew.contracts import Principal
+        from kiro_crew.shared_crew.memory_changes import crew_is_shared
 
-        _sender = sender_line(
-            slot, _current_replay_message, owner_id=str(getattr(state, "owner_id", "") or "")
+        _crew_shared = crew_is_shared(state, Principal.unknown())
+        # A retry of a person's request is an inject row with no author of its own:
+        # it carries the line its first attempt stamped, which ``_queue_recovery``
+        # took out of the requeued text (``turn._recovery_sender``).
+        _sender = (
+            sender_line(
+                slot,
+                _current_replay_message,
+                owner_id=str(getattr(state, "owner_id", "") or ""),
+                shared=_crew_shared,
+            )
+            or turn._recovery_sender
         )
+        turn._sender_stamp = _sender
+        # A session someone else wrote in is scrubbed even when the Crew's mode
+        # reads personal (it forgets who came in when the gateway restarts) and
+        # the turn has no line of its own (a Resume).
+        _sender_tags = (
+            _crew_shared
+            or bool(_sender)
+            or others_wrote(slot, owner_id=str(getattr(state, "owner_id", "") or ""))
+        )
+        turn._sender_tags = _sender_tags
+        _prefix_len = len(message) - _core_msg_len
+        if _sender_tags and _prefix_len > 0:
+            message = neutralize_sender_tag(message[:_prefix_len]) + message[_prefix_len:]
+            turn.message = message
         if _sender:
             message = _sender + message
             turn.message = message
@@ -844,9 +888,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         drop_session_notes_out_of_reach(state, slot)
         _turn_context = take_turn_context(state, slot, transcript_identity=_turn_identity)
         _ctx_prefix = _turn_context.prefix
+        _ctx_prefix_without_cards = _turn_context.prefix_without_cards
+        if _sender_tags:
+            # Queued context can hold a teammate's words (a note, a merge card).
+            _ctx_prefix = neutralize_sender_tag(_ctx_prefix)
+            _ctx_prefix_without_cards = neutralize_sender_tag(_ctx_prefix_without_cards)
         turn._drained_merge_contexts = _turn_context.consumed
         slot._inflight_merge_contexts = turn._drained_merge_contexts
-        _message_without_merge_cards = _turn_context.prefix_without_cards + message
+        _message_without_merge_cards = _ctx_prefix_without_cards + message
         turn._message_without_merge_cards = _message_without_merge_cards
         if _ctx_prefix:
             message = _ctx_prefix + message
@@ -1016,6 +1065,11 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
+        # A Slack Conductor thread's conductor gets that surface's patrol-reply
+        # rule in this turn's guidance. Imported here: slack imports the dashboard.
+        from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
+
+        _conductor_thread = conductor_thread_of(slot) is not None
         # Folder steering directories, resolved LIVE from the committed
         # folder tree rather than from a value cached on the slot, so a
         # folder edit or a re-file reaches the chats already inside it at
@@ -1085,6 +1139,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             quick_prompt=_is_quick_prompt,
             prompt_expanded=prompt_expanded,
         )
+        # A message its producer marked as partly context (an API request's history)
+        # is the person's only in its user segment, if that segment stands where it
+        # was handed over; the sender-tag scrub still starts where that message does.
+        _typed_segments = segments_of(turn.user_typed_message)
+        _own = [i for i, (source, _) in enumerate(_typed_segments) if source == SOURCE_USER]
+        if len(_typed_segments) > 1 and len(_own) == 1:
+            _own_text = _typed_segments[_own[0]].text
+            _own_start = _user_range[0] + sum(len(text) for _, text in _typed_segments[: _own[0]])
+            if message[_own_start : _own_start + len(_own_text)] == _own_text:
+                _user_range = (_own_start, _own_start + len(_own_text))
         if _context_is_new and not _provider_has_history and not is_slash:
             await _prewarm_startup_query(
                 state,
@@ -1113,12 +1177,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # the gateway drives) says nothing. "Shared" is the answer memory
         # notices use. No writer is passed: a stored row's author is the public
         # label with no provenance, which would read the owner as a network person.
-        _shared_crew = False
-        if turn._directive_user_origin and not _is_synthetic and not turn._turn_actor:
-            from kiro_crew.shared_crew.contracts import Principal
-            from kiro_crew.shared_crew.memory_changes import crew_is_shared
-
-            _shared_crew = crew_is_shared(state, Principal.unknown())
+        _shared_crew = bool(
+            _crew_shared
+            and turn._directive_user_origin
+            and not _is_synthetic
+            and not turn._turn_actor
+        )
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1167,6 +1231,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
+                **_context_scope_kwargs(slot),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
@@ -1176,6 +1241,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # Passed only when set, so a Crew one person uses builds its
                 # message with exactly the arguments it always did.
                 **({"shared_crew": True} if _shared_crew else {}),
+                **({"conductor_thread": True} if _conductor_thread else {}),
+                **({"sender_tags": True} if _sender_tags else {}),
+                **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)

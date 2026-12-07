@@ -1574,8 +1574,12 @@ fi
 # Node builds into one Mach-O at the record's node_bin path, probing each slice
 # through `arch`, then trims the tree to what runs (trim_for_shipping): Node's
 # binary and license, the engine minus its C sources, headers, source maps and
-# web-tree-sitter's debug build. A single-arch build stages the tree as
-# `kirocrew kas install` lays it down, untrimmed. The universal staged tree
+# web-tree-sitter's debug build. A Windows build is trimmed too: an
+# update moves every installed file into %TEMP% first, and the deepest files of
+# Node's distribution (npm's own node_modules) are too deep to move, so the
+# Windows stage is also measured against the update path budget. Any other
+# single-arch build stages the tree as `kirocrew kas install` lays it down,
+# untrimmed. The universal staged tree
 # holds only regular files and directories -- no symlink, no hardlink (the
 # macOS signing service refuses a bundle with shared trees); the gate after the
 # installer fails the universal build on either.
@@ -1622,6 +1626,7 @@ installed = kas_bundle.install_bundle(
 )
 if universal:
     installed = kas_bundle.make_universal_node(manifest, installed, source=url)
+if universal or system == "Windows":
     freed = kas_bundle.trim_for_shipping(installed)
     print(f"    trimmed {freed / 1048576:.0f} MiB the engine never runs")
 # Re-read through the same reader the gateway will use: a tree the reader
@@ -1633,7 +1638,7 @@ assert again.node_bin == installed.node_bin, "staged Node does not read back"
 print(f"    engine: {installed.acp_server.relative_to(dest)}")
 print(f"    node:   {installed.node_bin.relative_to(dest)} (v{installed.node_version})")
 PY
-  # After the staging (and a universal build's trim), so the notices name only
+  # After the staging (and any trim), so the notices name only
   # files that ship: Node's license and every npm package's license files. A
   # package with no license text fails the build.
   kas_version="$(cat "$dest/BUNDLED-VERSION")"
@@ -1642,11 +1647,16 @@ PY
   "$py" -B -I "$ROOT/packaging/kas_notices.py" --extra-licenses "$ROOT/packaging/kas-licenses" \
     --output "$dest/$kas_version/THIRD-PARTY-NOTICES.txt"
   kiro_cli_layout_gate "$dest"
+  if [ "$system" = "Windows" ]; then
+    # The update path budget the backend payload is held to (build_backend_windows).
+    "$py" -B -I "$ROOT/packaging/check_windows_path_budget.py" --root "$dest" --prefix 'resources\backend-dist\kas' \
+      || { echo "ERROR: the staged KAS tree has a path over the Windows update budget" >&2; exit 1; }
+  fi
   if [ "$universal" = "universal" ]; then
     # Only regular files and directories: a symlink or a hardlinked file inside
     # the universal app is what the macOS signing service refuses. A single-arch
-    # tree is staged as `kirocrew kas install` lays it down, Node's bin links
-    # included, and is not checked here.
+    # tree (untrimmed outside Windows, Node's bin links included) is not checked
+    # here.
     links="$(find "$dest" \( -type l -o \( -type f -links +1 \) \) -print 2>/dev/null | head -5)"
     if [ -n "$links" ]; then
       echo "ERROR: the staged KAS tree carries a symlink or hardlink the signer refuses:" >&2
@@ -1847,8 +1857,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       # process.arch cannot tell a single-arch app from the universal one
       # (both answer "arm64" on Apple Silicon), and the feed the app must
       # follow differs -- website/electron/auto-update.js reads this field
-      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml instead
-      # of the universal channel file. Universal builds leave it unset.
+      # and, when set, resolves feed/<channel>/<arch>/latest-mac.yml. Universal
+      # builds leave it unset and follow their host's arch instead.
       EB_ARGS+=(
         "--${EB_ARCH}"
         '-c.mac.artifactName=${productName}-${version}-${arch}-mac.${ext}'

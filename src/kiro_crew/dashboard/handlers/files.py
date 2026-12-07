@@ -23,6 +23,7 @@ the map.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures  # noqa: F401 - owner: path_probe
 import contextlib  # noqa: F401
 import datetime as _dt  # noqa: F401
 import errno  # noqa: F401
@@ -303,6 +304,9 @@ from kiro_crew.dashboard.file_api.sheet import (  # noqa: F401
     api_file_sheet,
 )
 from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
+    _close_late_checked_file,
+    _close_late_media,
+    _close_off_loop,
     _download_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
@@ -1237,7 +1241,7 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
             return _probe_busy_response(resource="drives", operation="browse_dirs", caller=caller)
         _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources="drives")
         return web.json_response({"path": "", "parent": "", "dirs": drives})
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.
@@ -1289,7 +1293,7 @@ async def api_browse_files(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.

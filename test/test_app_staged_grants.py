@@ -12,6 +12,10 @@ approves what its manifest declares.
 from __future__ import annotations
 
 import json
+import logging
+import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -265,8 +269,8 @@ def test_a_pre_set_record_is_fixed_once_and_its_record_cannot_widen_it(
     real_read = manager_mod._read_installed
     calls = []
 
-    def _read_then_swap(name):
-        meta = real_read(name)
+    def _read_then_swap(name, **kwargs):
+        meta = real_read(name, **kwargs)
         calls.append(meta)
         if len(calls) == 1:
             _edit_record(lambda data: data.update(approvedGrantsStored=True))
@@ -396,8 +400,8 @@ def test_detail_read_does_not_write_back_over_an_approval(tmp_path, app_home, mo
     real_read = manager_mod._read_installed
     raced = []
 
-    def _read_then_approve(app):
-        meta = real_read(app)
+    def _read_then_approve(app, **kwargs):
+        meta = real_read(app, **kwargs)
         if not raced:
             raced.append(True)
             assert enable_app(APP, grants_consent={"api": [NEW_API], "events": []}).ok
@@ -481,8 +485,8 @@ def test_a_record_that_stored_a_set_reads_a_missing_file_as_nothing_approved(
     assert _allowlist() == (OLD_API,)
     real_read = manager_mod._read_installed
 
-    def _read_then_swap(name):
-        meta = real_read(name)
+    def _read_then_swap(name, **kwargs):
+        meta = real_read(name, **kwargs)
         _grants_path(name).unlink(missing_ok=True)
         return meta
 
@@ -757,3 +761,266 @@ def test_approving_part_of_a_long_host_list_keeps_order_and_holds_the_rest(tmp_p
     assert get_app(APP)["approvedGrants"]["linkPreviewHosts"] == approved
     # Only those are granted: the hosts the owner was not shown stay held back.
     assert staged_app_grants(APP, "linkPreviewHosts", lambda: hosts) == approved
+
+
+# ``staged_app_grants`` hands its record reads a reader that only stats app.json: the
+# store and the caller's entries decide, so the consent check stats the manifest where
+# it would parse it, and opens and parses nothing. A stat that raises still fails the
+# check, as on main.
+
+
+def _count_manifest_reads(monkeypatch):
+    reads = []
+    real = manager_mod.get_app_manifest
+
+    def counting(name):
+        reads.append(name)
+        return real(name)
+
+    monkeypatch.setattr(manager_mod, "get_app_manifest", counting)
+    return reads
+
+
+def _edit_manifest(edit, name=APP):
+    path = app_dir(name) / APP_MANIFEST_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _make_consent_pending():
+    """The live manifest gains ``sessionApproval`` and the record has no consent key,
+    so the record reads as consent-pending."""
+    _edit_manifest(lambda data: data["permissions"].update(sessionApproval=True))
+    _edit_record(lambda data: data.pop(manager_mod.SESSION_APPROVAL_PENDING_KEY, None))
+    assert manager_mod._read_installed(APP).sessionApprovalConsentPending is True, "premise"
+
+
+def _manifest_stats(monkeypatch, *, raises=False):
+    """Count ``Path.is_file()`` calls on the app's ``app.json``; with *raises*, each one
+    raises EACCES, as it does on Python 3.12 and 3.13 for a symlink into a directory
+    without search permission."""
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    real_is_file = Path.is_file
+    stats = []
+
+    def is_file(path, **kwargs):
+        if path == manifest_path:
+            stats.append(path)
+            if raises:
+                raise PermissionError(13, "Permission denied", str(path))
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    return stats
+
+
+def test_a_grant_check_reads_no_manifest_for_the_consent_check(tmp_path, app_home, monkeypatch):
+    _installed_v1(tmp_path)
+    reads = _count_manifest_reads(monkeypatch)
+
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == [OLD_API]
+    assert reads == [], "the record's consent check read the manifest"
+
+    manager_mod._read_installed(APP)
+    assert reads == [APP], "premise: this record's consent check reads the manifest"
+
+
+def test_a_grant_check_logs_no_parse_warning_of_its_own(tmp_path, app_home, caplog):
+    """The removed parse took its parse-time warning with it."""
+    _installed_v1(tmp_path)
+    _edit_manifest(lambda data: data.update(links=None))
+    caplog.set_level(logging.WARNING, logger="kiro_crew.apps.store_links")
+
+    manager_mod.get_app_manifest(APP)
+    assert any("links" in r.getMessage() for r in caplog.records), "premise: a parse warns"
+    caplog.clear()
+
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == [OLD_API]
+    assert [r.getMessage() for r in caplog.records if "links" in r.getMessage()] == []
+
+
+def test_a_consent_pending_record_grants_what_its_set_approves(tmp_path, app_home):
+    """The pending flag never decided the answer: a pending record grants what its
+    stored set approves and holds back what the set lacks."""
+    _installed_v1(tmp_path)
+    _make_consent_pending()
+
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == [OLD_API]
+    assert staged_app_grants(APP, "api", lambda: [OLD_API, NEW_API]) == [OLD_API]
+
+
+_PENDING = manager_mod.SESSION_APPROVAL_PENDING_KEY
+_THREADS = manager_mod.MEMBER_THREADS_CONSENT_KEY
+
+
+@pytest.mark.parametrize(
+    ("record", "stats"),
+    [
+        ({_PENDING: False, _THREADS: False}, 1),
+        ({_PENDING: False, _THREADS: True}, 0),
+        ({_PENDING: True, _THREADS: False}, 0),
+        ({_PENDING: None, _THREADS: False}, 1),
+        ({_PENDING: None, _THREADS: True}, 1),
+    ],
+    ids=["open", "member-threads-consented", "pending", "no-key", "no-key-member-threads"],
+)
+def test_the_manifest_is_stat_ed_where_main_parsed_it(
+    tmp_path, app_home, monkeypatch, record, stats
+):
+    """The consent check calls the reader only where main read the manifest: never for a
+    record that stores ``true`` as pending, nor for one whose key is present with member
+    threads consented (``None``: the key is absent)."""
+    _installed_v1(tmp_path)
+
+    def shape(data):
+        for key, value in record.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+
+    _edit_record(shape)
+    counted = _manifest_stats(monkeypatch)
+    manager_mod.get_app_manifest(APP)
+    assert len(counted) == 1, "premise: get_app_manifest() stats this same path"
+    counted.clear()
+
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == [OLD_API]
+    assert len(counted) == stats
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["consent-open", "consent-pending"])
+def test_a_manifest_stat_error_raises_where_main_raised(tmp_path, app_home, monkeypatch, pending):
+    """A record that leaves consent open raises the stat error from the grant check,
+    and a record that stores ``true`` as pending, whose check reads no manifest on main
+    either, answers from its set."""
+    _installed_v1(tmp_path)
+    if pending:
+        _edit_record(lambda data: data.update({_PENDING: True}))
+    _manifest_stats(monkeypatch, raises=True)
+
+    if pending:
+        assert staged_app_grants(APP, "api", lambda: [OLD_API, NEW_API]) == [OLD_API]
+    else:
+        with pytest.raises(PermissionError):
+            staged_app_grants(APP, "api", lambda: [OLD_API, NEW_API])
+
+
+def test_a_flag_grant_row_reads_not_approved_when_the_manifest_stat_raises(
+    tmp_path, app_home, monkeypatch, caplog
+):
+    """A caller with fixed entries (the flag grant reads no manifest itself) still sees
+    the stat error, so its row reads not approved and logs why, as on main."""
+    from kiro_crew.apps import slack_grant
+
+    src = _source(tmp_path, "v1", api=[OLD_API])
+    manifest = json.loads((src / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["permissions"]["slack"] = True
+    (src / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    assert install_app(src).ok
+    assert enable_app(APP).ok
+    declared = {"permissions": {"slack": True}}
+    row_key = slack_grant.SLACK.row_key
+    assert slack_grant.SLACK.row(APP, declared) == {
+        row_key: {"approved": True, "staged": False}
+    }, "premise: the install approved the flag"
+
+    _manifest_stats(monkeypatch, raises=True)
+    caplog.set_level(logging.WARNING, logger="kiro_crew.apps.flag_grant")
+
+    assert slack_grant.SLACK.row(APP, declared) == {row_key: {"approved": False, "staged": True}}
+    assert any("could not be read" in r.getMessage() for r in caplog.records)
+
+
+def test_a_swap_at_the_consent_stat_withholds_the_grant(tmp_path, app_home, monkeypatch):
+    """The stat sits inside the update window, where main's parse did: a swap that
+    starts and ends while the consent check stats app.json still withholds the grant."""
+    from kiro_crew.apps import manager_records
+
+    _installed_v1(tmp_path)
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    real_is_file = Path.is_file
+
+    def is_file(path, **kwargs):
+        if path == manifest_path:
+            with manager_records._tree_swap_guard:
+                manager_records._tree_swap_mark(APP, +1)
+                manager_records._tree_swap_mark(APP, -1)
+        return real_is_file(path, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == []
+
+
+def test_the_api_allowlist_makes_no_consent_read_for_its_grants(tmp_path, app_home, monkeypatch):
+    """Through an enforcement point that reads the live manifest itself: the same
+    allowlist, and no manifest read from the consent check of its grant lookup."""
+    _installed_v1(tmp_path)
+    real = manager_mod.get_app_manifest
+    consent_reads = []
+
+    def counting(name):
+        frame, names = sys._getframe(1), set()
+        while frame is not None:
+            names.add(frame.f_code.co_name)
+            frame = frame.f_back
+        if {"staged_app_grants", "_session_approval_consent_unrecorded"} <= names:
+            consent_reads.append(name)
+        return real(name)
+
+    monkeypatch.setattr(manager_mod, "get_app_manifest", counting)
+
+    assert _allowlist() == (OLD_API,)
+    assert consent_reads == [], "the grant lookup's consent check read the manifest"
+
+    def staged_app_grants(name):  # premise: the filter sees a consent read under that name
+        return manager_mod._read_installed(name)
+
+    staged_app_grants(APP)
+    assert consent_reads == [APP], "premise: the frame filter matches a consent read"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions, not root"
+)
+def test_a_real_unreadable_manifest_answers_as_its_python_does(tmp_path, app_home):
+    """``app.json`` as a symlink into a directory without search permission. Python 3.12
+    and 3.13 re-raise the stat's EACCES from ``Path.is_file()``, so the check raises, as
+    on main; 3.14 reads it as no file, so the stored set answers, as on main."""
+    _installed_v1(tmp_path)
+    root = app_dir(APP)
+    locked = root / "locked"
+    locked.mkdir()
+    (root / APP_MANIFEST_FILENAME).rename(locked / APP_MANIFEST_FILENAME)
+    (root / APP_MANIFEST_FILENAME).symlink_to(locked / APP_MANIFEST_FILENAME)
+    locked.chmod(0)
+    try:
+        if sys.version_info < (3, 14):
+            with pytest.raises(PermissionError):
+                staged_app_grants(APP, "api", lambda: [OLD_API])
+        else:
+            assert staged_app_grants(APP, "api", lambda: [OLD_API]) == [OLD_API]
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    "record_changed", [False, True], ids=["record-unchanged", "record-changed"]
+)
+def test_the_re_read_still_compares_the_record(tmp_path, app_home, monkeypatch, record_changed):
+    """With no stored set (a branch only a patch reaches), the declared entries are
+    granted only when the record read again equals the first."""
+    _installed_v1(tmp_path)
+    _make_consent_pending()
+
+    def no_stored_set(name, meta):
+        if record_changed:
+            _edit_record(lambda data: data.update(version="1.0.1"))
+        return None
+
+    monkeypatch.setattr(manager_mod, "_effective_approved_grants", no_stored_set)
+
+    expected = [] if record_changed else [OLD_API]
+    assert staged_app_grants(APP, "api", lambda: [OLD_API]) == expected

@@ -173,16 +173,18 @@ def mcp_sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
 
     ``~/.kiro/crew/mcp.json`` and kiro-cli's ``~/.kiro/settings/mcp.json``
     (``agent.user_mcp_files``): a hand edit there reaches the agent spec the
-    rewriter wraps only through a rebuild.
+    rewriter wraps only through a rebuild. Each file's digest is the one the
+    session start compares (``agent_spec_format.mcp_file_digest``), so a
+    per-launch env nonce re-stamped into one of these files is not an edit here
+    either.
     """
-    import hashlib
-
     from kiro_crew.agent import user_mcp_files
+    from kiro_crew.agent_spec_format import mcp_file_digest
 
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(path.read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(path.read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))

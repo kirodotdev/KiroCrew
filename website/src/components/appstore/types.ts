@@ -119,7 +119,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -158,8 +158,48 @@ export interface AppAdoptionRow {
   hostTooOld?: boolean
 }
 
+/**
+ * The grant rows an installed app's record carries (``manager_lookup``) for each grant family
+ * an update can hold back: what the owner approved and what waits for them. The store's
+ * `InstalledApp` and the detail page's `AppInfo` both read them.
+ */
+export type StagedGrantRows = {
+  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
+  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.members`; absent when undeclared. */
+  membersGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.unattended`; absent when undeclared. */
+  unattendedGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.slack`; absent when undeclared. */
+  slackGrant?: { approved: boolean; staged: boolean }
+  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
+  userSessionReachGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
+  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
+  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
+  frameSourcesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
+  browserSitesGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
+  kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
+  githubCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */
+  awsCliGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
+  workflowsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.hostData` entries: approved, and held for the owner (apps/host_data_grants.py). */
+  hostDataGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
+  browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
+  /** Third-party `agentTools` the owner approved, the ones an install or update holds back, and the ones the owner turned off; absent when none. */
+  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
+  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
+  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
+}
+
 /** Installed app shape from ``GET /api/apps`` (mirrors app manager records). */
-export type InstalledApp = {
+export type InstalledApp = StagedGrantRows & {
   name: string
   version: string
   displayName: string
@@ -176,24 +216,6 @@ export type InstalledApp = {
   composerActionGrant?: ComposerActionGrantRow
   /** Approved selection-action items, and the changed ones an update holds back. */
   selectionActionGrant?: SelectionActionGrantRow
-  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
-  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
-  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
-  userSessionReachGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
-  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
-  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
-  frameSourcesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
-  browserSitesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
-  kiroOperationsGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
-  browserRecipesGrant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
-  /** Third-party `agentTools` the owner approved, the ones an install or update holds back, and the ones the owner turned off; absent when none. */
-  agentToolsGrant?: { approved: AgentToolGrant[]; staged: AgentToolGrant[]; revoked?: AgentToolGrant[] }
-  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
-  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
   installedAt: string
   source?: string
   origin?: string     // "builtin" | "registry" | "local" | "external"
@@ -295,6 +317,20 @@ export type InstalledApp = {
       mcpInventory?: boolean
       /** Long-lived sandboxed children of its own (apps/backend_sdk/children.py). */
       sandboxedChildren?: boolean
+      /** The gh commands the gateway runs for it (apps/github_cli_commands.py). */
+      githubCli?: string[]
+      /** The AWS CLI operations it runs through the gateway's chokepoint (apps/aws_cli_sdk.py). */
+      awsCli?: string[]
+      /** The workflows it ships and runs as itself (apps/app_workflows.py). */
+      workflows?: string[]
+      /** Bots of its own it creates, runs and retires (apps/app_members_sdk.py). */
+      members?: boolean
+      /** Its own agents' tasks run with nobody watching (apps/agent_turn_unattended.py). */
+      unattended?: boolean
+      /** Its own messages in the Slack channels the owner set up (apps/slack_sdk.py). */
+      slack?: boolean
+      /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
+      hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
       bots?: string[]
     }

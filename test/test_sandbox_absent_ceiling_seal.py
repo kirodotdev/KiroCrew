@@ -1056,7 +1056,29 @@ class TestMaskableDirsAreMaterializedBeforeTheSpawn:
     def test_namespace_argv_materializes_the_masked_dirs(self, crew_home):
         sandbox.namespace_argv(["/bin/true"])
 
+        assert (crew_home / "transfer-staging").is_dir()
         assert (crew_home / "aws-control-staging").is_dir()
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("mode", ["standard", "cc", "strict"])
+    def test_files_already_under_the_legacy_staging_leaf_stay_masked(self, crew_home, mode):
+        """A host that holds files under ``aws-control-staging`` keeps them hidden.
+
+        The gateway's own staging leaf is ``transfer-staging``, and the AWS Control
+        app's copies stage under the other name. Both are masked in every mode, and a
+        populated legacy directory is left as it is: nothing moves or removes it.
+        """
+        legacy = crew_home / "aws-control-staging"
+        legacy.mkdir(mode=0o700)
+        (legacy / "left-over").write_bytes(b"object bytes")
+
+        sandbox._materialize_maskable_dirs()
+        hidden = set(_namespace_plan(mode).sensitive_dirs)
+
+        assert str(legacy) in hidden
+        assert str(crew_home / "transfer-staging") in hidden
+        assert (crew_home / "transfer-staging").is_dir()
+        assert (legacy / "left-over").read_bytes() == b"object bytes"
 
     def test_a_file_squatting_the_name_refuses_the_spawn(self, crew_home):
         # A plain file where the directory should be cannot be masked by the dir

@@ -1466,6 +1466,8 @@ function createIpcRegistrar({
       } catch {
         return { apps: [], capable: false };
       }
+      // No allowlisted app for this platform (Windows): nothing to pick.
+      if (!externalTerminal.platformHasTerminals()) return { apps: [], capable: false };
       return { apps: externalTerminal.detectTerminals(), capable: true };
     });
     ipcMain.handle("external-terminal:open", async (event, grant) => {
@@ -1987,6 +1989,7 @@ function createIpcRegistrar({
 
   return Object.freeze({
     registerShell,
+    assertLocalDashboard,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

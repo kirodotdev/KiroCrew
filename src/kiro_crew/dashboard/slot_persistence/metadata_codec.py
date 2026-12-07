@@ -60,8 +60,6 @@ from kiro_crew.dashboard.chat_utils import (
     slot_transcript_key,
 )
 from kiro_crew.dashboard.slot_buffers import (
-    MAX_FORK_PARENT_KEY_CHARS,
-    bounded_transcript_created_at,
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
 )
@@ -535,6 +533,14 @@ def _read_trigger_skills(r: _Read) -> None:
     r.slot.trigger_skills = restored_trigger_skills(r.meta.get(META_KEY))
 
 
+def _read_context_withheld(r: _Read) -> None:
+    # The context groups the session's creator left out. A malformed value reads
+    # as none withheld. Lazy, as `_read_backend`'s import is.
+    from kiro_crew.session_context_scope import META_KEY, restored
+
+    r.slot.context_withheld = restored(r.meta.get(META_KEY))
+
+
 def _read_crew_mode_agent(r: _Read) -> None:
     # The conductor the chat runs in Crew Mode: it marks the chat as Crew Mode until
     # the migration moves it onto ``agent.crew_mode_agent`` (``crew_mode.runs_crew_mode``).
@@ -600,20 +606,27 @@ def _read_created_by(r: _Read) -> None:
     # log's creation records, which no sandboxed process can write, name the same
     # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
     # the rule a revive applies. A cron's stamp names no session, so the crew log
-    # holds no edge to check it against, and it is kept as written.
+    # holds no edge to check it against, and it is kept as written, except on a
+    # slot under a name the gateway gives its own tabs: no cron's chat route opens
+    # one there (``cron_creator_admission``), so that claim is fenced like any
+    # other the records do not back, and the tab stays its job's or run's.
     # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
     claimed = r.meta.get("created_by")
     if claimed:
         # circular import: session control imports the chat persistence facade.
+        from kiro_crew.dashboard.session_control_parts.caller_access import (
+            UNATTENDED_SLOT_PREFIXES,
+        )
         from kiro_crew.dashboard.session_control_parts.session_revive import (
             UNVERIFIED_CREATOR,
             _creation_parent,
         )
 
         claimed = str(claimed)
-        verified = (
-            claimed.startswith(_CRON_CREATOR_PREFIX) or _creation_parent(r.slot.key) == claimed
-        )
+        if claimed.startswith(_CRON_CREATOR_PREFIX):
+            verified = not r.slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+        else:
+            verified = _creation_parent(r.slot.key) == claimed
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
         # A fence here is a verdict on what the tree held at THIS moment. The tree can
         # learn the creation record later in the same process, so the claim is kept for
@@ -756,22 +769,27 @@ def _read_color_theme(r: _Read) -> None:
         r.slot.theme_consent_sha = normalize_theme_consent_sha(r.meta.get("theme_consent_sha"))
 
 
+def _persisted_tags(slot: Any) -> list[str]:
+    """The tags a save writes: the shown ones plus the ones `_read_tags` hid."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    return with_hidden(slot.tags, getattr(slot, "_hidden_tag_ids", ()))
+
+
 def _read_tags(r: _Read) -> None:
     raw = r.meta.get("tags")
     if not isinstance(raw, list):
         return
     # Imported here: an owner of the chat_persistence facade imports at module
     # scope only what the facade itself imports.
-    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, prune_tag_ids
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
     slot = r.slot
-    # Prune ids missing from the vocabulary: tag deletion commits the vocab
-    # write first (crash-atomic), so a crash mid-delete can leave dangling ids on
-    # the line. The one vocabulary reader decides the rule for every prune site:
-    # FAIL-OPEN only when the vocabulary is UNKNOWN (tags.json parse or I/O
-    # failure), since pruning then would wipe EVERY assignment and the next save
-    # persists the loss; a legitimately-empty vocabulary IS authoritative.
-    slot.tags = prune_tag_ids(raw, known_tag_ids(r.state))
+    # Ids the vocabulary does not list are hidden, not dropped: a restored or stale
+    # tags.json would otherwise strip them and the next save would make that final.
+    # They ride the next save (the `tags` field below) and show again once the
+    # vocabulary lists them. The one vocabulary reader decides the rule.
+    slot.tags, slot._hidden_tag_ids = split_tag_ids(raw, known_tag_ids(r.state))
     # "tags changed => revision changed" wherever tags are replaced. A resume
     # rotates through the tag module's helper, which also mints a revision for a
     # duck-typed slot without the method; the startup reads call the method only.
@@ -878,28 +896,10 @@ def _read_memory_mode(r: _Read) -> None:
         admitted[link] = strictest((mode, admitted.get(link, mode))) or mode
 
 
-def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
-    """Restore a bounded fork parent key and its transcript identity.
-
-    ``forked_from_created_at`` is that transcript's ``created_at``: a merge back
-    checks a chat on the parent's key against it.
-    """
-    forked_from = meta.get("forked_from")
-    if not isinstance(forked_from, str) or not forked_from:
-        if "forked_from" in meta:
-            logger.warning("Discarding invalid persisted forked_from: %r", forked_from)
-        return
-    if len(forked_from) > MAX_FORK_PARENT_KEY_CHARS:
-        logger.warning(
-            "Discarding invalid persisted forked_from of %d characters", len(forked_from)
-        )
-        return
-    slot.forked_from = forked_from
-    slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
-
-
 def _read_forked_from(r: _Read) -> None:
-    _restore_fork_lineage(r.slot, r.meta)
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_fork_lineage(r.slot, r.meta)
 
 
 def _refuse_foreign_link(history_key: str, link: str) -> None:
@@ -923,6 +923,16 @@ def _refuse_foreign_link(history_key: str, link: str) -> None:
         )
     except Exception:
         logger.debug("persisted-binding refusal audit failed", exc_info=True)
+
+
+# The line is agent-writable and the client draws a marker from these values, so a
+# value outside the bound reads back as none.
+def _read_fork_point(r: _Read) -> None:
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    r.slot.fork_point_mid = cp.fork_point_text(r.meta.get("fork_point_mid"))
+    r.slot.fork_point_ts = cp.fork_point_text(r.meta.get("fork_point_ts"))
+    r.slot.fork_direction = cp.fork_direction(r.meta.get("fork_direction"))
 
 
 def _read_linked_session_key(r: _Read) -> None:
@@ -1134,6 +1144,15 @@ FIELDS: tuple[Field, ...] = (
         line=_truthy(lambda s: list(s.trigger_skills or ())),
         merge=_truthy(lambda s: list(s.trigger_skills or ())),
         read=_read_trigger_skills,
+    ),
+    Field(
+        "context_withheld",
+        _ALL,
+        attr="context_withheld",
+        # Set once at creation and never cleared, as ``backend`` is: not slot-owned.
+        line=_truthy(lambda s: sorted(s.context_withheld)),
+        merge=_truthy(lambda s: sorted(s.context_withheld)),
+        read=_read_context_withheld,
     ),
     Field(
         "crew_mode_agent",
@@ -1416,8 +1435,8 @@ FIELDS: tuple[Field, ...] = (
         "tags",
         _ALL,
         attr="tags",
-        line=_truthy(lambda s: list(s.tags)),
-        merge=_always(lambda s: list(s.tags)),
+        line=_truthy(_persisted_tags),
+        merge=_always(_persisted_tags),
         read=_read_tags,
     ),
     # Once-flags (this and ``human_seen``): written when set, never cleared, and
@@ -1520,6 +1539,32 @@ FIELDS: tuple[Field, ...] = (
         line=_truthy(lambda s: s.forked_from_created_at if s.forked_from is not None else ""),
         merge=_truthy(lambda s: s.forked_from_created_at if s.forked_from is not None else ""),
         why="validated and restored with forked_from by its leading row",
+    ),
+    # Where the fork was cut, kept beside the parent it names so a restored fork
+    # still marks its point in the parent's transcript.
+    Field(
+        "fork_point_mid",
+        _ALL,
+        attr="fork_point_mid",
+        line=_truthy(lambda s: s.fork_point_mid),
+        merge=_truthy(lambda s: s.fork_point_mid),
+        read=_read_fork_point,
+    ),
+    Field(
+        "fork_point_ts",
+        _ALL,
+        attr="fork_point_ts",
+        line=_truthy(lambda s: s.fork_point_ts),
+        merge=_truthy(lambda s: s.fork_point_ts),
+        why="validated and restored with fork_point_mid by its leading row",
+    ),
+    Field(
+        "fork_direction",
+        _ALL,
+        attr="fork_direction",
+        line=_truthy(lambda s: s.fork_direction),
+        merge=_truthy(lambda s: s.fork_direction),
+        why="validated and restored with fork_point_mid by its leading row",
     ),
     # Nothing re-creates a channel slot's binding on restart (no injection
     # re-fires), so without it the slot comes back unbound, as a dashboard-only
@@ -1632,6 +1677,7 @@ LINE_ORDER: tuple[str, ...] = (
     "agent_kind",
     "backend",
     "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
     "project",
@@ -1667,6 +1713,9 @@ LINE_ORDER: tuple[str, ...] = (
     "queued_prompts",
     "forked_from",
     "forked_from_created_at",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     "channel_origin",
     "tab_id",
@@ -1704,6 +1753,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "agent_kind",
     "backend",
     "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
     "project",
@@ -1717,6 +1767,9 @@ MERGE_ORDER: tuple[str, ...] = (
     "channel_origin",
     "forked_from",
     "forked_from_created_at",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "turn_in_flight_generation",
     "turn_in_flight_prompt",
     "executor",

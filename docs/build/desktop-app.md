@@ -271,25 +271,52 @@ at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
 not the host's runs under Rosetta, whose first translation of the new binary
 can outlast the 30-second probe on a loaded runner, and the rerun starts from
-Rosetta's cache. The universal build then runs `kas_bundle.trim_for_shipping`:
+Rosetta's cache. The universal build and every Windows build then run
+`kas_bundle.trim_for_shipping`:
 the Node distribution keeps only its binary and `LICENSE` (the engine never
 spawns the distribution's npm, npx or corepack), and the engine loses its C/C++
 sources, headers, source maps and web-tree-sitter's debug build. No reader
-re-hashes the extracted tree, so the record stays valid. A single-arch build
-stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
+re-hashes the extracted tree, so the record stays valid. On Windows the trim
+keeps npm's deepest files out of the install, where an update could not move
+them (#41296), and the staged tree is then measured with
+`packaging/check_windows_path_budget.py --prefix 'resources\backend-dist\kas'`.
+Any other single-arch build stages the tree untrimmed, exactly as
+`kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
-After the staging (and a universal build's trim), `packaging/kas_notices.py`
+After the staging and any trim, `packaging/kas_notices.py`
 writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
 the engine's `node_modules` with the license and notice files at its package
 root (paths relative to the version directory). A package with no license file
 there (a `NOTICE` alone is not one) takes its license text from
 `packaging/kas-licenses/<package name>-<version>/`, which the notices file
 includes; any other fails the build. The engine's own package is listed with its
-`THIRD-PARTY-NOTICES` and is not held to that rule. The platform wheels'
-staging (`scripts/kas_platform_wheel.py`) runs the same step, and
-`test/test_kas_notices.py` pins the generator and both callers.
+`THIRD-PARTY-NOTICES` and is not held to that rule. Code from other projects
+compiled into a package's binaries keeps its license and notice texts in
+subfolders of that package's folder, one per project, and the notices file
+includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
+DirectML and node-addon-api for `onnxruntime-node`, each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
+emscripten runtime libraries built into the WebAssembly files of
+`web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
+compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
+ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
+library its build for that platform compiles into `rg`, with the license files
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
+`@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
+WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
+each version was found) and the license of the Roboto font it embeds. Each of
+those Rust-built packages' folders also keeps, in a `rust-<version>/` subfolder
+for the toolchain that built it, the Rust standard library's license and a
+`crates.txt` of what that standard library links in for its target, with the
+license files of each: the crates.io crates it compiles in (and the libm code
+a crates.io `compiler_builtins` bundles), the parts of its tree that keep
+license files of their own, LLVM's compiler-rt and, in the Linux `rg` builds,
+LLVM's libunwind and musl. The
+platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
+and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
 `BUNDLED-VERSION` and the install record beside it, and exports the root as
 `KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside
@@ -457,9 +484,11 @@ its keys and `feed/<channel>/latest-mac.yml` are byte-identical to before. A
 single-arch app knows which feed to follow from `desktopDistArch` in its own
 `package.json` (`-c.extraMetadata.desktopDistArch=<arch>`, stamped by the
 script on `TARGET_ARCH` builds only): `auto-update.js` resolves that directory
-as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link;
-the universal app carries no stamp and keeps the channel root. On `release.yml`
-the two single-arch callers are required lanes: the stable promotion bundle
+as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link.
+The universal app carries no stamp, so it follows its host instead: `arm64` on
+Apple Silicon (also when it runs under Rosetta), `x64` on Intel, and the channel
+root only when the arch cannot be read. On `release.yml` the two single-arch
+callers are required lanes: the stable promotion bundle
 carries all three zip/DMG pairs (the single-arch zip travels as
 `notarized-<arch>.zip` so the flat bundle can hold it beside the universal
 `notarized.zip`), a byte promotion republishes all three, and the GitHub
@@ -530,9 +559,12 @@ than raise the ceiling.
 
 **Trade-off:** the DMG carries two full Python backend trees, so it is
 roughly **2× the size** of a per-arch DMG. That is the price of one artifact
-for both arches. The universal app follows the channel's default feed,
-`feed/<channel>/latest-mac.yml`; the single-arch DMGs above follow their own
-`feed/<channel>/<arch>/latest-mac.yml`.
+for both arches. Once installed, a universal app updates onto the single-arch
+build for its host: it follows `feed/<channel>/<arch>/latest-mac.yml`, like the
+single-arch DMGs above, and the channel's `feed/<channel>/latest-mac.yml` stays
+for installs that predate that and any whose arch cannot be read. An install
+moves on its first update after it starts running a build that routes by host
+arch. An app later copied to a Mac of the other arch needs a reinstall.
 
 Verify a universal build:
 
@@ -564,9 +596,10 @@ include Rosetta 2)
 and uploads a single `unsigned-build-darwin-universal` artifact. Everything
 downstream (codesigning both slices, notarization, stapling, the update
 feed) is arch-indifferent: `feed/<channel>/latest-mac.yml` points at the one
-universal zip, and installed arm64 and Intel apps on the universal build
-auto-update onto it. No Intel runner is needed; the single-arch DMGs come from
-the separate `build-desktop-mac-single-arch` job and their per-arch feeds.
+universal zip, which installs that predate the per-arch routing still read, as
+does any install whose arch cannot be read. Installed universal apps follow the
+per-arch feeds, which come from the separate `build-desktop-mac-single-arch`
+job. No Intel runner is needed.
 
 #### Why no *true* universal2 backend?
 
@@ -755,8 +788,36 @@ same way). Key details:
   to the bundle root), and fails the build on a distribution with no license
   text. A wheel that carries no license file (`rjieba` 0.2.1) takes its source
   distribution's license file from `packaging/python-licenses/<normalized name>-<version>/`,
-  whose text the notices file includes. The Windows installer job in
-  `.github/workflows/build.yml` runs the same step on its payload.
+  whose text the notices file includes. The runtime also links native libraries
+  into its own extension modules (OpenSSL, SQLite, Tcl/Tk and others, per
+  platform) and ships no license file for them: `_RUNTIME_LIBRARIES` in the
+  generator names each one by the module that links it, and each one whose
+  module ships is listed with its license text from
+  `packaging/python-licenses/runtime/<folder>/`, copied from the license files
+  of the python-build-standalone release, or from the library's own source
+  release when that release ships none for it (Tk, Itcl, Thread). A library whose
+  text the runtime's own `LICENSE.txt` carries (bzip2, Tcl and Tk on Windows) or
+  that the OS provides (zlib, libedit and ncurses on macOS) has no entry. The
+  table is read from `python/PYTHON.json` in the release's full archive; on
+  Windows it also lists the modules that compile CPython's own copies of Expat,
+  mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  Code from other projects that Python's license documentation
+  (`Doc/license.rst`) and software bill of materials (`Misc/sbom.spdx.json`)
+  list as part of the runtime is listed where it ships: code compiled into the
+  interpreter (`dtoa`, SipHash, cfuhash) and standard-library code (asyncio's
+  uvloop code, `http.cookies`, `trace`, `uu`, `xmlrpc.client`) in the runtime's
+  own entry with texts from `runtime/cpython/`, and code compiled into one
+  module (the Mersenne Twister, HACL\*, libb2, SoX's G.711 code, and kqueue on
+  macOS) in the table like a native library. `macholib` (`Lib/ctypes/macholib`)
+  has no entry: its shipped `README.ctypes` offers it under the MIT or PSF
+  terms, and the runtime's `LICENSE.txt` carries the PSF terms. The Tcl/Tk
+  folders also keep the texts of the code Tcl and Tk compile in (libtommath,
+  Henry Spencer's regex code, giftoppm, and on Linux and macOS NetBSD code,
+  Info-ZIP code, TclX code and nanosvg). Each text is taken from
+  `Doc/license.rst` at the shipped version, the upstream license file, or the
+  code's own header.
+  The Windows installer job in `.github/workflows/build.yml` runs the same step
+  on its payload.
   `test/test_python_notices.py` pins the generator and its wiring.
 - **Self-containment verified** — the build script runs
   `PYTHONNOUSERSITE=1 bin/python3.12 -s -P -m kiro_crew --version` (the
@@ -878,7 +939,10 @@ restart first proves again that the same pid is still the orphan on the port
 through this decision), then runs `kirocrew stop --port <port>`, the command
 the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
 does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. The shell then waits for the port
+and refuses a gateway the desktop app runs. While that gateway reports a worktree
+removal or a cutover's writes in progress, the CLI stops nothing and exits 75
+([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
+stop that left the orphan on the port. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
 naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
@@ -1539,7 +1603,7 @@ control the band covers is an in-page bubble
 browser tab shows a `title` normally, so only a native window shows the
 difference.
 
-**On macOS and Windows the band alone cannot keep the bar draggable.** Because
+**On macOS, Windows and frameless Linux the band alone cannot keep the bar draggable.** Because
 the band is prepended, every later `no-drag` rectangle that reaches into it
 wins, including ones nobody can see there: a theme pack's decoration iframes
 (the exemption list covers every `iframe`, and a pack's top-bar strip and
@@ -1551,7 +1615,9 @@ move or zoom the window. So whenever the local header is on screen, docked or
 peeked in focus mode, `App.tsx` also renders `.host-drag-strip` divs over the
 band's control-free gaps, painted after everything else. On Windows the band
 they cover stops at the zoom-aware `--mc-win-drag-reserve` (falling back to
-`WIN_CAPTION_OVERLAY_WIDTH`), so no strip reaches the caption buttons. Being last, a strip would also turn any other surface's
+`WIN_CAPTION_OVERLAY_WIDTH`), and on frameless Linux at
+`LINUX_CAPTION_CONTROLS_WIDTH` (108px, the band's own inset), so no strip
+reaches the caption buttons. Being last, a strip would also turn any other surface's
 control in the band into a window drag (the phone nav drawer, the image
 viewer's toolbar, an in-place notice), so the gaps come from
 `computeTitleBandDragGaps` in
@@ -1698,6 +1764,17 @@ graceful, pre-update and tree-kill stops), `reconnect.js` (the liveness
 recoveries that reconnect to an external or adopted gateway instead of killing
 it), and `user-restart.js` (Settings → About's Restart gateway).
 
+The incumbent snapshot (`snapshotGatewayPortPids`) names the port's listener
+pids, or `null` when it cannot. Its callers refuse on `null`, among them the
+proven Windows home-gateway check in `holder-decision.js` and the manual-quit
+takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
+through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
+or failed run does not decide; a run that names no listener is not retried, and
+two failed runs still give `null`. The local-token mint in `token-sources.js`
+reads the port through `mintPortPids`: on Windows that is its own two attempts
+of 5 s, which reject with how the last one failed, and on macOS and Linux it is
+this snapshot.
+
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
   `["gateway", "--no-open"]`. If a real pre-move `~/.kirocrew` directory exists,
@@ -1761,7 +1838,14 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
   been reused, and a read that times out on a busy machine must not shrink the
   tree kill to the parent alone. Every other Windows kill (a port holder, an
   adopted gateway, the graceful stop's bounded tree kill) still goes through
-  `windowsTaskkill`, which refuses unless the command line is trusted.
+  `windowsTaskkill`, which refuses unless the command line is trusted. When the
+  graceful stop's tree kill rejects, the launch log gets `gateway tree kill
+  failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
+  kill, which can leave the gateway's children running. `<code>` is taskkill's
+  exit code, its spawn error code, the signal its own 5 second bound sent, or
+  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  error's message, which carries taskkill's path and output. Pinned by
+  `website/electron/test/gateway-stop.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
@@ -2274,7 +2358,12 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   failure the app records and shows says the same (a timeout reads `timed out
   after 30 minutes`): a timeout is never reported as `exited 1`. The output text itself is not logged, because an update tool can
   print credential URLs or tokens. `checkCommand` runs log no such lines, so
-  the 30 second poll stays quiet. Pinned by
+  the 30 second poll stays quiet. On Windows a timeout ends the command's
+  process tree with `taskkill /T /F`; when taskkill fails or cannot start,
+  `[update] managed command tree kill failed: <code>; single kill used` is
+  written first, for a check run too, and the single kill that follows ends
+  `cmd.exe` alone. `<code>` is taskkill's exit code, its spawn error code or
+  the signal its own 10 second bound sent, never its message or output. Pinned by
   `test/managed-apply-log.test.js`.
 
 Windows shutdown, restart and sign-out end the app without a quit, so on Windows

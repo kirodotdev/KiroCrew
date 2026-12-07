@@ -113,6 +113,7 @@ from kiro_crew.dashboard.token_auth import (
     generate_token,
     parse_duration,
 )
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
@@ -177,10 +178,10 @@ _AGENT_STREAM_HOLD_MAX = 1 << 16
 # UNAUTHENTICATED on the cold-start path (see the SECURITY CONTRACT on index());
 # no server/user/session state may be injected.
 #
-# Marker phrase embedded in the fallback body. Exported so out-of-process
-# probes (e.g. `kirocrew token`'s stale-dashboard warning) can detect that
-# the gateway is serving the fallback without duplicating the wording.
-DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
+# The marker phrase embedded in the fallback body is defined in
+# `kiro_crew.dashboard.urls` (imported above) so out-of-process probes (e.g.
+# `kirocrew token`'s stale-dashboard warning) can detect that the gateway is
+# serving the fallback without importing this module or duplicating the wording.
 _DASHBOARD_HTML_NOT_FOUND = (
     f"<h1>{DASHBOARD_HTML_NOT_FOUND_MARKER}</h1>"
     "<p>The gateway is running but could not read the dashboard's"
@@ -763,9 +764,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_kirocrew_config_patch,
     )
     from kiro_crew.dashboard.handlers.core_config_schema import (
+        _APP_AUTO_UPDATE_SPEC,
         _APP_MODEL_SPEC,
         _APP_MUTE_SESSIONS_SPEC,
         _EDITABLE_CONFIG,
+        _MODEL_PIN_MAX_LEN,
+        _MODEL_PIN_NAME_MAX_LEN,
         _MODEL_PIN_PATTERN,
         _acp_backend_patch_values,
         _agent_values,
@@ -776,6 +780,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.core_config_view import (
         _AGENT_UNTRUSTED_TEXT_FIELDS,
+        _AGENT_UNTRUSTED_TEXT_LIST_FIELDS,
         _DASHBOARD_LOCKS,
         _SENSITIVE_MASK,
         _changed_paths_need_restart,
@@ -783,6 +788,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _hot_apply_after_write,
         _kas_in_use,
         _mask_agent_free_text,
+        _mask_agent_free_text_list,
         _mask_strings,
         _masked_config_dict,
         api_kirocrew_config,

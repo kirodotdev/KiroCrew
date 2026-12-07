@@ -485,3 +485,287 @@ async def test_a_malformed_status_entry_does_not_stop_the_reader():
         await _stop_reader(task)
     assert rt.mcp_connect_progress.epoch == 1
     assert queues[_SID].qsize() == 1
+
+
+# ── the MCP gateway's spawn gate ─────────────────────────────────────────────
+
+_STUB_ARGV = ("/usr/bin/python3", "-m", "kiro_crew.mcp_gateway.stub", "--server", _CORE)
+
+
+def _gated(monkeypatch, steps, reads, *, stubbed: bool = True) -> tuple[AcpSessionHandle, list]:
+    """A handle whose required server launches as a broker stub, and whose spawn
+    gate reads answer *reads* in turn: the first is the baseline at the start, and
+    a baseline that answers None is tried once more.
+
+    Returns the handle and the list of reads still unanswered, so a test can pin
+    how many reads the barrier made.
+    """
+    from kiro_crew.acp import mcp_spawn_gate_read
+
+    handle = _handle(monkeypatch, steps)
+    handle._mcp_launches = {_CORE: (_STUB_ARGV,) if stubbed else (("/bin/kirocrew", "mcp"),)}
+    pending = list(reads)
+
+    async def counts():
+        if not pending:
+            raise AssertionError("the barrier read the spawn gate more often than scripted")
+        return pending.pop(0)
+
+    monkeypatch.setattr(mcp_spawn_gate_read, "spawn_gate_counts", counts)
+    return handle, pending
+
+
+def _no_movement() -> list:
+    """This session's own servers never settle: the epoch stays put."""
+    return [(1, _status(_crew("connecting"), *_agent_servers(0)))]
+
+
+@pytest.mark.asyncio
+async def test_the_spawn_gate_granting_with_waiters_extends_once_and_the_start_goes_on(
+    monkeypatch,
+):
+    steps = [
+        *_no_movement(),
+        (_BUDGET, None),
+        (100, _status(_crew("connected"), *_agent_servers(0))),
+    ]
+    handle, left = _gated(monkeypatch, steps, [(10, 23), (28, 5)])
+    await _wait(handle)
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_keeps_granting_extends_up_to_the_ceiling_then_fails(monkeypatch):
+    ceiling = _BUDGET + QUEUE_EXTENSION_SECS
+    steps = [*_no_movement(), (_BUDGET, None), (_BUDGET * 2, None), (_BUDGET * 3, None)]
+    steps.append((ceiling, None))
+    handle, left = _gated(monkeypatch, steps, [(10, 23), (20, 15), (30, 9), (40, 4)])
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    # Read at the start and at each deadline before the ceiling, never at it.
+    assert left == []
+    assert str(caught.value) == (
+        f"KAS managed MCP readiness timed out after {ceiling:g}s: kirocrew-core: connecting. "
+        "The MCP gateway was still starting servers a few at a time, with 4 start(s) "
+        "waiting; an agent with many servers may need a larger "
+        "`agent.session_start_timeout_secs`."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_stops_answering_is_not_named_in_the_timeout(monkeypatch):
+    # It extended once on the gate; the read at the next deadline failed, so the
+    # count of waiting starts is 90s old and the message does not repeat it.
+    steps = [*_no_movement(), (_BUDGET, None), (_BUDGET * 2, None)]
+    handle, left = _gated(monkeypatch, steps, [(10, 23), (28, 5), None])
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    assert left == []
+    assert "MCP gateway" not in str(caught.value)
+    assert str(caught.value).startswith(
+        "KAS managed MCP readiness timed out after 180s: kirocrew-core: connecting. "
+        "The host was still connecting"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_granted_nothing_fails_at_the_budget_as_before(monkeypatch):
+    handle, left = _gated(monkeypatch, [*_no_movement(), (_BUDGET, None)], [(10, 23), (10, 23)])
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    assert left == []
+    assert str(caught.value) == (
+        "KAS managed MCP readiness timed out after 90s: kirocrew-core: connecting"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_gate_whose_count_started_over_does_not_extend(monkeypatch):
+    # A restarted daemon counts from zero again: a lower count is not a grant.
+    handle, left = _gated(monkeypatch, [*_no_movement(), (_BUDGET, None)], [(10, 23), (2, 23)])
+    with pytest.raises(AcpRequestTimeout, match=r"timed out after 90s: kirocrew-core: connecting$"):
+        await _wait(handle)
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_a_gate_with_no_waiters_left_does_not_extend(monkeypatch):
+    # It granted starts, but none is queued: nothing stands between the server and a permit.
+    handle, _left = _gated(monkeypatch, [*_no_movement(), (_BUDGET, None)], [(10, 3), (14, 0)])
+    with pytest.raises(AcpRequestTimeout, match=r"timed out after 90s: kirocrew-core: connecting$"):
+        await _wait(handle)
+
+
+@pytest.mark.parametrize(
+    "reads",
+    [[None, None, (28, 5)], [(10, 23), None], [None, None, None]],
+    ids=["no-baseline", "no-deadline-read", "never-read"],
+)
+@pytest.mark.asyncio
+async def test_an_unreadable_gate_never_extends(monkeypatch, reads):
+    # None is what the reader answers for a daemon that is down, slow, raising or
+    # answering nothing (pinned by the reader's own tests below).
+    handle, _left = _gated(monkeypatch, [*_no_movement(), (_BUDGET, None)], reads)
+    with pytest.raises(AcpRequestTimeout, match=r"timed out after 90s: kirocrew-core: connecting$"):
+        await _wait(handle)
+
+
+@pytest.mark.asyncio
+async def test_a_baseline_that_missed_once_is_read_again_and_the_wait_can_extend(monkeypatch):
+    steps = [
+        *_no_movement(),
+        (_BUDGET, None),
+        (100, _status(_crew("connected"), *_agent_servers(0))),
+    ]
+    handle, left = _gated(monkeypatch, steps, [None, (10, 23), (28, 5)])
+    await _wait(handle)
+    assert left == []
+
+
+@pytest.mark.asyncio
+async def test_gate_movement_does_not_extend_a_server_that_is_not_connecting(monkeypatch):
+    hidden = {"name": _CORE, "status": "connected", "_meta": _CLIENT}
+    handle, _left = _gated(
+        monkeypatch, [(1, _status(hidden, *_agent_servers(0))), (_BUDGET, None)], [(10, 23)]
+    )
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    assert str(caught.value) == (
+        "KAS managed MCP readiness timed out after 90s: kirocrew-core: tools not advertised"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_session_not_launched_through_the_gateway_never_reads_the_gate(monkeypatch):
+    handle, left = _gated(
+        monkeypatch, [*_no_movement(), (_BUDGET, None)], [(10, 23), (28, 5)], stubbed=False
+    )
+    with pytest.raises(AcpRequestTimeout, match=r"timed out after 90s: kirocrew-core: connecting$"):
+        await _wait(handle)
+    assert len(left) == 2
+
+
+# ── reading the spawn gate ───────────────────────────────────────────────────
+
+
+class _Manager:
+    def __init__(self, reply=None, *, raises: BaseException | None = None, hangs: bool = False):
+        self._reply, self._raises, self._hangs = reply, raises, hangs
+
+    async def stats(self):
+        if self._hangs:
+            await asyncio.Event().wait()
+        if self._raises is not None:
+            raise self._raises
+        return self._reply
+
+
+def _state(monkeypatch, manager) -> None:
+    """Publish *manager* the way the broker does, through the real setter."""
+    from kiro_crew.mcp_gateway import live_manager
+
+    monkeypatch.setattr(live_manager, "_LIVE_MANAGER", None)
+    live_manager.set_live_manager(manager)
+
+
+@pytest.mark.asyncio
+async def test_the_reader_takes_the_gate_counts_off_the_existing_stats_reply(monkeypatch):
+    from kiro_crew.acp.mcp_spawn_gate_read import spawn_gate_counts
+
+    reply = {"type": "stats", "admission": {"spawn_gate": {"granted": 19, "queued": 23}}}
+    _state(monkeypatch, _Manager(reply))
+    assert await spawn_gate_counts() == (19, 23)
+
+
+@pytest.mark.parametrize(
+    "manager",
+    [
+        None,
+        _Manager({}),
+        _Manager({"type": "stats"}),
+        _Manager({"admission": {"spawn_gate": {"granted": True, "queued": 1}}}),
+        _Manager({"admission": {"spawn_gate": {"granted": "19", "queued": 1}}}),
+        _Manager(raises=OSError("socket gone")),
+    ],
+    ids=["no-manager", "empty", "no-admission", "bool", "string", "raises"],
+)
+@pytest.mark.asyncio
+async def test_the_reader_answers_none_for_anything_but_two_counts(monkeypatch, manager):
+    from kiro_crew.acp.mcp_spawn_gate_read import spawn_gate_counts
+
+    _state(monkeypatch, manager)
+    assert await spawn_gate_counts() is None
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_does_not_answer_is_no_movement_within_the_stats_bound(monkeypatch):
+    from kiro_crew.acp.mcp_spawn_gate_read import spawn_gate_counts
+    from kiro_crew.mcp_gateway import manager as manager_mod
+
+    monkeypatch.setattr(manager_mod, "_PING_TIMEOUT_SECS", 0.01)  # flake-ok: stats never answers
+    _state(monkeypatch, _Manager(hangs=True))
+    assert await spawn_gate_counts() is None
+
+
+def _orchestrator() -> SimpleNamespace:
+    """The orchestrator fields the broker's install and stop steps touch, with no
+    dashboard state and no Slack: the gateway most desktop installs run."""
+    gateway_cfg = SimpleNamespace(resource_subscriptions=SimpleNamespace(enabled=False))
+    return SimpleNamespace(
+        _cfg=SimpleNamespace(mcp_gateway=gateway_cfg),
+        _mcp_gateway_manager=None,
+        _mcp_gateway_pending=None,
+        _mcp_gateway_start_retry=None,
+        _mcp_resolve_prefetch=None,
+        _mcp_resource_subscription_task=None,
+        _background_tasks=set(),
+        _refresh_mcp_overlays=lambda *_a, **_k: None,
+        _schedule_mcp_launch_approval_persist=lambda *_a, **_k: None,
+        dashboard_state=None,
+    )
+
+
+@pytest.fixture
+def _broker(monkeypatch):
+    """The broker's install and stop steps, reached through the gateway module.
+
+    Their functions read every name from that module's globals, which it binds
+    when it is imported, so the owner module imported by itself cannot run them.
+    """
+    from kiro_crew.mcp_gateway import live_manager, overlay_refresh
+    from kiro_crew.slack.gateway import GatewayOrchestrator
+
+    monkeypatch.setattr(live_manager, "_LIVE_MANAGER", None)
+    yield GatewayOrchestrator
+    overlay_refresh.set_overlay_refresher(None)
+
+
+_REPLY = {"type": "stats", "admission": {"spawn_gate": {"granted": 7, "queued": 3}}}
+
+
+class _Stoppable(_Manager):
+    async def shutdown(self):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_without_slack_publishes_its_broker_to_the_reader(_broker):
+    from kiro_crew.acp.mcp_spawn_gate_read import spawn_gate_counts
+
+    # No set_dashboard_state call and no dashboard state: only the broker's install.
+    _broker._mark_mcp_broker_ready(
+        _orchestrator(), _Stoppable(_REPLY), None, None, frozenset(), False
+    )
+    assert await spawn_gate_counts() == (7, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_broker_reads_as_no_manager(_broker):
+    from kiro_crew.acp.mcp_spawn_gate_read import spawn_gate_counts
+    from kiro_crew.mcp_gateway import live_manager
+
+    orch = _orchestrator()
+    _broker._mark_mcp_broker_ready(orch, _Stoppable(_REPLY), None, None, frozenset(), False)
+    await _broker._stop_mcp_broker(orch)
+    assert live_manager.live_manager() is None
+    assert await spawn_gate_counts() is None

@@ -74,6 +74,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, fire_tool_hooks, get_global_hook_store
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
@@ -159,7 +160,7 @@ def _extract_text_chunk(self: AcpClient, msg: JsonRpcMessage) -> tuple[str | Non
 async def _maybe_audit_tool_call(self: AcpClient, tool_event: "AcpEvent") -> None:
     """Emit a per-tool-call SEL audit for clients with no external audit loop.
 
-    App/worker-pool clients (code-review-sage, knowledge llm_pool) run tools
+    Worker-pool clients (the knowledge llm_pool) run tools
     through this AcpClient without going through chat_runner or SubagentManager,
     so their tool calls would otherwise never reach the security audit log.
     Gated on ``audit_source`` (None for chat / subagent clients, so they never
@@ -370,7 +371,7 @@ def _note_asked_tool_call(self: AcpClient, msg: JsonRpcMessage) -> None:
 async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") -> None:
     """Fire the PreToolUse HOOK ENGINE for a tool_call, for audit-source clients.
 
-    App/worker-pool clients (code-review-sage, knowledge llm_pool) run their
+    Worker-pool clients (the knowledge llm_pool) run their
     tools through this AcpClient without going through chat_runner or
     SubagentManager, so — until this method existed — the script-hook engine
     never fired for them. That silently dropped skill-usage telemetry (a
@@ -424,6 +425,8 @@ async def _maybe_fire_pre_tool_hooks(self: AcpClient, tool_event: "AcpEvent") ->
             tool_event.title or "unknown",
             _redacted_input,
             agent_role=self._agent or None,
+            # A bot- or folder-scoped hook names its caller from this key.
+            session_key=self._session_key or None,
             raw_tool_params=getattr(tool_event, "raw_tool_params", None),
         )
     except Exception:
@@ -477,6 +480,8 @@ async def _maybe_fire_post_tool_hooks(self: AcpClient, tool_result_event: "AcpEv
             tool_name=tool_name,
             tool_response=bounded_hook_output(_redacted_output),
             agent_role=self._agent or None,
+            # The same key its PreToolUse fire names (scoped hooks).
+            session_key=self._session_key or None,
         )
     except Exception:
         logger.warning("ACP-layer PostToolUse hook failed", exc_info=True)
@@ -794,7 +799,7 @@ def _extract_tool_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None
             mcp_identity_trusted=event_mcp_trusted,
             diff_path=_diff_path,
             harness_tool_id=_event_tool_id,
-            claude_mcp_tool_name=claude_mcp_stamp(update, _stated_tool_name, backend=self.backend),
+            claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
             # Off the RAW kind: the argument naming the file this call reads, for the
             # row's thumbnail strip (``acp.read_path_arg``).
             read_path_arg=read_path_arg(self.backend, update.get("kind")),
@@ -997,7 +1002,10 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
-        tool_output_cut=final_output != _redacted,
+        hook_tool_output=(
+            _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP] if final_output != _redacted else ""
+        ),
+        hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Same contract as `_dispatch._build_tool_result_event`: only a
         # result the redactor changed can hold a credential to trace.
         tool_output_credentials=(
@@ -1150,6 +1158,7 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
         raw_tool_params=raw_input if isinstance(raw_input, dict) else None,
         is_shell=is_shell,
         diff_path=_diff_path,
+        claude_mcp_tool_name=claude_mcp_stamp(update, backend=self.backend),
     )
     # The refined input may be the first to carry the shell command, so the
     # batch window classifies the call again (``acp.batch_guard``).
@@ -1159,7 +1168,11 @@ def _extract_tool_call_refinement(self: AcpClient, msg: JsonRpcMessage) -> AcpEv
 
 
 async def _read_new_tool_results(self: AcpClient) -> list[AcpEvent]:
-    results = await asyncio.to_thread(self._read_new_tool_results_sync)
+    # The session file is kiro-cli's own: the read offset is seeded for it alone
+    # (``client_start``), so no other harness has a file here to read.
+    results: list[AcpEvent] = []
+    if self._is_kiro:
+        results = await asyncio.to_thread(self._read_new_tool_results_sync)
     if results:
         for event in results:
             batch_guard.note_settled(

@@ -44,6 +44,7 @@ import os
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.approval import approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
@@ -330,9 +331,6 @@ class TeamsRenderer(Renderer):
     ) -> None:
         """Post the Approve / Trust session / Deny card for one tool request.
 
-        ``tool_input`` is accepted and not rendered: the card already carries the
-        tool's title and purpose.
-
         The nonce is armed on the decider BEFORE the card is posted: a click can
         arrive as soon as the card renders, and a resolve against an un-armed
         prompt is refused as stale.
@@ -362,13 +360,21 @@ class TeamsRenderer(Renderer):
         # sees `AKIA**…**` as broken; the rendered card would show it whole.
         title = await asyncio.to_thread(_display_safe, title)
         purpose = await asyncio.to_thread(_display_safe, purpose) if purpose else ""
+        # The request's own arguments, so the approver sees WHAT runs, not only the
+        # tool's name. Off-loop: the screen can read a whole large write.
+        shown = await asyncio.to_thread(approval_input_text, tool_input)
         nonce = new_approval_nonce()
         self._decider.arm(rid, nonce)
         # The trusted server and tool, in backticks like the title. Not model text,
         # so no display-form scan.
         identity = mcp_identity_line(*self.prompt_mcp_identity, fmt=_identity_code_span)
         card = approval_card(
-            title=title, purpose=purpose, request_id=rid, nonce=nonce, identity=identity
+            title=title,
+            purpose=purpose,
+            request_id=rid,
+            nonce=nonce,
+            identity=identity,
+            tool_input=shown,
         )
         activity_id = await self._post_card(card)
         if not activity_id and not self._card_posted:
@@ -401,7 +407,7 @@ class TeamsRenderer(Renderer):
         ok = stop_reason != "error"
         content, choices, files = await self._display_text()
         if not content and not choices and not files:
-            content = "…" if ok else _ERROR_TEXT
+            content = self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         # Overflow past max_buttons is appended to the body as a numbered list by
         # the shared cap, so the user still learns those choices exist.
         content, kept = apply_options_cap(content, choices, self.capabilities)

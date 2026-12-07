@@ -1,8 +1,9 @@
 """Read-only views of ``crons.json`` for callers with no running scheduler.
 
 ``kirocrew doctor``, ``kirocrew restart``, the skill lifecycle, the Agent
-templates delete guard, the dashboard status count and the telemetry probe each
-read the store file directly, so they work when the gateway is down or wedged.
+templates delete guard, the dashboard status count, the telemetry probe and a
+Bot's Usage card each read the store file directly, so they work when the
+gateway is down or wedged.
 They share one read-parse-shape prologue
 (:func:`~kiro_crew.cron_service.store._read_job_records`) and the scheduler's own
 record predicates, so a record the scheduler would not load is never reported,
@@ -17,11 +18,11 @@ from typing import Any, NamedTuple
 
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.store import (
-    _CRONS_FILE,
     CronStoreUnreadable,
     _is_loadable_record,
     _read_job_records,
 )
+from kiro_crew.cron_service.store_location import store_path
 
 # ``$skill`` token pattern (mirrors skills._DOLLAR_SKILL_PATTERN; duplicated
 # here to avoid a cron<->skills import cycle).
@@ -42,7 +43,7 @@ def referenced_skill_names() -> set[str]:
 
     out: set[str] = set()
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             msg = j.get("message")
             # One malformed record (the store keeps those) must not drop every job's skills.
             if not isinstance(msg, str):
@@ -88,7 +89,7 @@ def dispatched_agents_from_disk(*, loadable_only: bool) -> list[tuple[str, str, 
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    store = seams.config_dir() / _CRONS_FILE
+    store = store_path(seams.config_dir())
     records, loadable = _read_job_records(store)
     if not records and not loadable:
         # Present but unreadable (permissions, bytes, JSON, shape): the
@@ -170,7 +171,7 @@ def bound_script_runs_from_disk(member_id: str) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             if j.get("member_id") != member_id or not j.get("script"):
                 continue
             ran = j.get("last_run_ts")
@@ -186,6 +187,27 @@ def bound_script_runs_from_disk(member_id: str) -> list[dict[str, Any]]:
     except Exception:
         return []
     return out
+
+
+def member_job_ids_from_disk(member_id: str) -> tuple[set[str], bool]:
+    """``(ids, loadable)``: every stored job bound to *member_id*, and whether the store read.
+
+    Matches the raw record's ``member_id``, fixed when the schedule was made, and
+    takes only a non-empty string ``id``. ``loadable`` is
+    :func:`~kiro_crew.cron_service.store._read_job_records`'s flag: False for a store
+    present but unusable, so the caller can tell "no jobs" from "jobs not read".
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if not member_id:
+        return set(), True
+    records, loadable = _read_job_records(store_path(seams.config_dir()))
+    ids = {
+        j["id"]
+        for j in records
+        if isinstance(j.get("id"), str) and j["id"] and j.get("member_id") == member_id
+    }
+    return ids, loadable
 
 
 class StoredSchedule(NamedTuple):
@@ -211,7 +233,7 @@ def job_schedules_from_disk() -> dict[str, StoredSchedule]:
 
     out: dict[str, StoredSchedule] = {}
     try:
-        for j in _read_job_records(seams.config_dir() / _CRONS_FILE)[0]:
+        for j in _read_job_records(store_path(seams.config_dir()))[0]:
             if not _is_loadable_record(j):
                 continue
             out[j["id"]] = StoredSchedule(

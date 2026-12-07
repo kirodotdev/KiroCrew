@@ -35,9 +35,6 @@ from kiro_crew.apps.builtins.dev_fleet import (
     fleet_state,
     http_api,
     live,
-    live_leases,
-    live_plan,
-    live_service,
     repository,
     runtime,
     server,
@@ -56,9 +53,6 @@ _DEV_FLEET_MODULES = (
     runtime,
     repository,
     live,
-    live_leases,
-    live_service,
-    live_plan,
     fleet_state,
     worktree_ops,
     worktree_ops_sync,
@@ -792,7 +786,7 @@ async def test_a_rebase_never_mutates_the_shared_base_branch_global(
 
     assert res["ok"] is True
     # It rebased onto the LOCAL base it resolved (origin/trunk)...
-    assert rebased_onto == ["origin/trunk"]
+    assert rebased_onto == ["refs/remotes/origin/trunk"]
     # ...and the shared global the sync reads was never touched.
     assert repository.BASE_BRANCH == "main"
 
@@ -847,7 +841,7 @@ async def test_a_rebase_uses_the_remote_that_verified_the_base(
 
     assert res["ok"] is True
     # Fetched and rebased from origin (the verifying remote), never upstream.
-    assert acted_on == ["origin/main"]
+    assert acted_on == ["refs/remotes/origin/main"]
     assert any(c[:2] == ("fetch", "origin") for c in fetched)
     assert not any("upstream" in c for c in acted_on)
 

@@ -84,6 +84,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/aws-access",
+        # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
+        # pinned memory of the caller's attested session. No browser caller.
+        "/api/pinned-memory",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
@@ -284,6 +287,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
     # (``strict_internal_paths``): leaf paths under that app's own namespace. The seam
     # refuses any path outside it, so a built-in cannot claim a core route or another
     # app's; each entry still admits its children here, so a row names leaf verbs only.
+    # The middleware chains read this set again through ``_strict_internal_api_paths``
+    # once the boot's adoption pass has run, for a pin row's frozen grants.
     | _builtin_strict_internal_paths()
 )
 

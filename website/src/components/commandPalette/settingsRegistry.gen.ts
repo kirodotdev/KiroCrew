@@ -26,6 +26,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Release notes"
   },
   {
+    "id": "about.update-apps-automatically",
+    "label": "Update apps automatically",
+    "labelKey": "pages.settings.appUpdates.mode_label",
+    "description": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+    "tab": "about",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "app_updates.mode"
+  },
+  {
     "id": "about.update-channel",
     "labelKey": "pages.settings.aboutPanel.update_channel",
     "tab": "about",
@@ -68,7 +78,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
     "description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.",
+    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
@@ -1150,6 +1160,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
+    "id": "chat.approval-mode-for-new-chats",
+    "label": "Approval Mode for New Chats",
+    "labelKey": "pages.settings.chatPanel.default_approval_mode",
+    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
+  },
+  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
@@ -1236,6 +1259,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     }
+  },
+  {
+    "id": "chat.compact-idle-chats-before-cache-expiry",
+    "label": "Compact Idle Chats Before Cache Expiry",
+    "labelKey": "pages.settings.chatPanel.idle_compaction",
+    "description": "Summarizes a long chat that you leave idle, so your next message in it costs less. Each summary costs about as much as one or two replies in that chat, even if you never return.",
+    "hint": "After each reply, a chat's history stays in a cache, a short-term copy that makes your next message cheaper. That copy lasts 5 minutes to 1 hour, depending on the Agent Harness. If that time is not known for the Agent Harness, its chats are not summarized. If a dashboard chat stays idle until just before the copy expires, it is summarized once. Your next message then sends the short summary instead of the full history. Only chats whose context is at least Idle Compaction Minimum Context full are summarized. The summary keeps less detail from early in the chat. Each summary is an extra model call and costs about as much as one or two replies in that chat, even if you never return. When the cost of a reply is known, it shows below the reply. The total cost is lower only for long chats that you return to. If you return just after a summary starts, you wait for it to finish, up to the Compaction Time Limit plus about 20 seconds (5 minutes by default).",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction"
   },
   {
     "id": "chat.compaction-time-limit-seconds",
@@ -1507,6 +1544,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.idle-compaction-minimum-context",
+    "label": "Idle Compaction Minimum Context (%)",
+    "labelKey": "pages.settings.chatPanel.idle_compaction_min_context",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction_min_context_pct"
+  },
+  {
     "id": "chat.include-subfolder-contents-in-folder-counts",
     "label": "Include Subfolder Contents in Folder Counts",
     "labelKey": "pages.settings.chatPanel.folder_count_includes_subfolders",
@@ -1645,7 +1694,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.optimize-prompt-effort",
     "label": "Optimize Prompt Effort",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_effort",
-    "hint": "The reasoning effort “Optimize prompt” runs at. 'Same as Background' uses your Background Effort under Model. Applies only on reasoning-capable models.",
+    "hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1654,12 +1703,36 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.optimize-prompt-instructions",
+    "label": "Optimize Prompt Instructions",
+    "labelKey": "pages.settings.chatPanel.optimize_prompt_instructions",
+    "hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    },
+    "configKey": "agent.optimizer_instructions"
+  },
+  {
     "id": "chat.optimize-prompt-model",
     "label": "Optimize Prompt Model",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_model",
-    "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
+    "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
     "tab": "chat",
     "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    }
+  },
+  {
+    "id": "chat.paste-code-as-a-code-block",
+    "label": "Paste Code as a Code Block",
+    "labelKey": "pages.settings.chatPanel.paste_code_as_code_block",
+    "tab": "chat",
+    "type": "toggle",
     "occurrence": 1,
     "params": {
       "sub": "composer"
@@ -1936,18 +2009,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.show-all-bots-in-my-sessions",
-    "label": "Show all bots in my Sessions",
-    "labelKey": "pages.membersPage.bot_sessions_all_switch",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.show_bot_sessions_in_list"
-  },
-  {
     "id": "chat.show-context-percentage",
     "label": "Show Context Percentage",
     "labelKey": "pages.settings.chatPanel.show_context_percentage",
@@ -1970,6 +2031,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.show-every-bot-s-sessions-in-sessions",
+    "label": "Show every bot's sessions in Sessions",
+    "labelKey": "pages.membersPage.bot_sessions_all_switch",
+    "description": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.show_bot_sessions_in_list"
   },
   {
     "id": "chat.show-full-titles-while-scrolling",
@@ -2215,6 +2289,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.title-instructions",
+    "label": "Title Instructions",
+    "labelKey": "pages.settings.chatPanel.title_instructions",
+    "hint": "How an auto-generated title should read, in your own words, for example “Start with the repo name, then a verb”. It replaces only the built-in style, for a dashboard chat's first title and every refresh and for the name of a Slack or Telegram conversation. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 in a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. The rules shown under See the full prompt stay fixed, and a title you renamed yourself never changes.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.title_instructions"
+  },
+  {
     "id": "chat.title-lines-on-session-cards",
     "label": "Title Lines on Session Cards",
     "labelKey": "pages.settings.chatPanel.session_title_lines",
@@ -2276,6 +2363,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "advanced"
     },
     "configKey": "agent.chat_turn_timeout_secs"
+  },
+  {
+    "id": "chat.use-the-previous-chat-s-working-directory-for-new-chats",
+    "label": "Use the Previous Chat's Working Directory for New Chats",
+    "labelKey": "pages.settings.chatPanel.new_chat_previous_project",
+    "description": "New opens in the working directory of the chat you last had open.",
+    "hint": "A folder you pick that is linked to a project keeps its project, and a default sidebar folder linked to a different project leaves the new chat out. With New Session Folders on, the new chat reuses that directory instead of a fresh folder. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.new_chat_previous_project"
   },
   {
     "id": "chat.what-enter-does-while-the-agent-is-working",
@@ -2672,6 +2773,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.session_control"
   },
   {
+    "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+    "label": "Let Dev Fleet test machines use this computer's sign-in",
+    "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
+    "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+    "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
@@ -2875,6 +2989,30 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "display.bot-status-mark",
+    "label": "Bot status mark",
+    "labelKey": "pages.settings.displayPanel.bot_indicator",
+    "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "theme"
+    }
+  },
+  {
+    "id": "display.color-the-thread-header",
+    "label": "Color the thread header",
+    "labelKey": "pages.settings.displayPanel.color_thread_header",
+    "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidebar"
+    }
+  },
+  {
     "id": "display.command-completion",
     "label": "Command completion",
     "labelKey": "pages.settings.displayPanel.terminal_completion",
@@ -2886,6 +3024,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "terminal"
     },
     "configKey": "dashboard.terminal.completion.enabled"
+  },
+  {
+    "id": "display.contrast",
+    "label": "Contrast",
+    "labelKey": "pages.settings.displayPanel.contrast",
+    "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "view"
+    }
   },
   {
     "id": "display.copy-on-select",
@@ -3496,6 +3646,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Log out of the Kiro sign-in your agents use, or sign in with another account."
   },
   {
+    "id": "memory.pinned-memory",
+    "labelKey": "pages.overview.memoryTab.pinned_memory",
+    "tab": "memory",
+    "params": {
+      "focus": "settings"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "memory.pinned_memory",
+    "label": "Pinned memory",
+    "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one."
+  },
+  {
     "id": "notifications.sound-category-approval",
     "params": {
       "sub": "percategory"
@@ -3505,7 +3668,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer"
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3517,7 +3680,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",

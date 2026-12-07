@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Ten apps ship inside the Kiro Crew package (Dev Fleet,
-Files and the rest), and almost all of them are **off
+backend process. Four apps ship inside the Kiro Crew package (Dev Fleet,
+Workflows and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -67,33 +67,21 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Dev Fleet** (`dev-fleet`) | A control panel for working on Kiro Crew itself: every feature worktree with its pull-request state, and any of them brought up as a preview pod. |
-| **Code Review Sage** (`code-review-sage`) | Deep-reviews GitHub pull requests and tells you which changes actually deserve your attention. |
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
-| **Issue Radar** (`issue-radar`) | An issue triage assistant that remembers — GitHub, GitLab and Azure DevOps items with suggested labels and a local findings ledger. |
 
 ### Run work on its own
 
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-| **Research Lab** (`auto-research`) | Multi-cycle research campaigns that keep working after you walk away. See [research-lab.md](research-lab.md). |
-| **Ops Mission Control** (`ops-mission-control`) | An autonomous ops first responder: claims what fires, investigates it, proposes a fix, and keeps what it learns. |
 
-### Your machine and your cloud
+### Your cloud
 
 | App | What it does |
 |---|---|
-| **Files** (`file-explorer`) | Browse and read files on the machine running Kiro Crew, in tabs, with git status and folder search. Read-only by design. |
 | **AWS Control** (`aws-control`) | Your cloud accounts in plain language, plus an S3-backed cloud drive with time-boxed share links. |
 
-### Company while you work
-
-| App | What it does |
-|---|---|
-| **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-
-Crew Companion needs the Kiro Crew **desktop app** for its own windows;
-enabling it from a browser works, but the window does not appear. Workflows is
+No app that ships in the package needs the Kiro Crew **desktop app**. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
 features that use it, or enable it from the CLI.
 
@@ -111,17 +99,14 @@ may ship its own. Registration happens on enable and is undone on disable.
 - **Agents.** Auto-Improvement ships four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Code Review Sage, Auto-Improvement and Dev Fleet each add one or
+- **Skills.** Auto-Improvement and Dev Fleet each add one or
   more. They behave exactly
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
-- **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
-  enable and removed on disable.
 
-An app can also declare command-line tools it wants on your `PATH` — `gh` for Code
-Review Sage, `aws` and `gh` for Ops Mission
-Control, `gh` / `glab` / `az` for Issue Radar. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH` — `gh` or
+`glab` for Auto-Improvement. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 
@@ -148,7 +133,11 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   (`/apps/detail/<name>`), also for an app already installed: a permission the install
   did not approve, or one an update added, such as a Kiro operation the app calls with
   your Kiro sign-in. The app runs without it until you approve it there, while the app
-  is enabled, with **Approve these Kiro operations** or **Approve new permissions**.
+  is enabled, with **Approve these Kiro operations**, **Approve these permissions**
+  (when only permissions an install leaves off wait and none of them is approved yet, as
+  after an install) or **Approve new permissions**. When an update leaves new
+  permissions waiting on an enabled app, the bell gets one note naming the app; it
+  opens that page and approves nothing.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -159,6 +148,15 @@ The full boundary, including what revocation cannot reach, is in
 Discover flags an app whose catalog version is newer than yours. `/apps/-/updates`
 collects every one of those into a worklist with **Update All**; Library shows a
 one-line hint pointing there, and each tile keeps its own Update button.
+
+To skip the click, turn on **Update apps automatically** in Settings → About
+(`app_updates.mode`, off by default). Kiro Crew then checks every 6 hours and
+updates each app installed from the App Store or a registry once it is idle: no
+turn in flight in its sessions, and none of its cron jobs running. It uses the
+Update button's own steps. A version that asks for a new permission is not
+installed; you get a note asking you to update it yourself. Each outcome posts
+one note. `apps.<name>.auto_update` overrides the setting for one app: `always`
+or `never`.
 
 `/apps/migrate/:name` handles a different case: an app that used to ship inside the
 package and now lives outside it. The page tells you whether to install the external
@@ -179,8 +177,9 @@ uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
-Notes, Papyrus, Spec Builder and Mochi no longer ship one. Mochi's desktop pet,
-chat panel and their windows are still drawn by the desktop app.
+Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
+Files and Issue Radar no longer ship one. Mochi's desktop pet, chat panel and their
+windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro

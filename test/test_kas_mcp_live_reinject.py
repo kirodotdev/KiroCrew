@@ -266,12 +266,9 @@ class TestTheApply:
         assert load["_meta"]["kiro"]["settings"]["memory"] == {"mode": mode, "reflection": False}
 
     @pytest.mark.asyncio
-    async def test_a_session_that_stated_no_policy_reloads_without_one_after_the_setting_turns_on(
-        self, monkeypatch
-    ) -> None:
-        """A live SID keeps its own policy: turning orchestrator memory on does
-        not make its reload ask for ``disabled`` against the engine's stored record."""
-        from kiro_crew.acp import kas_memory
+    async def test_a_session_that_stated_no_policy_reloads_without_one(self, monkeypatch) -> None:
+        """A live SID keeps its own policy: one that stated none does not make its
+        reload ask for ``disabled`` against the engine's stored record."""
         from kiro_crew.acp.harness import SessionExtras
 
         runtime, _, _ = _make_runtime()
@@ -295,7 +292,6 @@ class TestTheApply:
 
         monkeypatch.setattr(runtime, "_send_and_await", send)
         monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
         old = _handle()
         provider = AcpSessionProvider(old, runtime, session_key="dashboard:abc", kas_memory_mode="")
         provider.reclaim = MagicMock()  # type: ignore[method-assign]

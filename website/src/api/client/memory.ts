@@ -9,7 +9,7 @@
  */
 
 import type { MemoryCarveEntry, MemoryStoreSummary, RetiredMemory, MemoryBackup } from '../../types'
-import type { MemoryRecordQuery, MemoryRecord, MemoryRecordSelection, MemoryEditOperation, MemoryEditPreview, MemoryRecordRef, MemoryRecordRevision, MemoryRecordFacets, MemoryRecordFacetGroup, MemoryRecordSort, MemoryAuditQuery, MemoryAuditPage, MemoryStoreDecay } from '../../types/memoryEditing'
+import type { MemoryRecordQuery, MemoryRecord, MemoryRecordSelection, MemoryEditOperation, MemoryEditPreview, MemoryRecordRef, MemoryRecordRevision, MemoryRecordFacets, MemoryRecordFacetGroup, MemoryRecordSort, MemoryAuditQuery, MemoryAuditPage, MemoryStoreDecay, MemoryCopyJob, MemoryCopyJobReply } from '../../types/memoryEditing'
 import type { ClientTransport } from './transport'
 
 /** How the memory page orders a record list and whether it asks for facet counts. */
@@ -33,6 +33,11 @@ export function memoryRecordParams(store: string, query: MemoryRecordQuery, offs
   const filters = query.filters || {}
   for (const group of RECORD_FACET_GROUPS) for (const value of filters[group] || []) params.append(group, value)
   for (const ref of filters.ref || []) params.append('ref', ref)
+  if (filters.box) {
+    params.set('box', filters.box)
+    if (filters.box_layout) params.set('box_layout', filters.box_layout)
+  }
+  for (const kind of filters.box ? filters.box_kinds || [] : []) params.append('box_kinds', kind)
   if (filters.conf_min !== undefined) params.set('conf_min', String(filters.conf_min))
   if (filters.conf_max !== undefined) params.set('conf_max', String(filters.conf_max))
   if (filters.since) params.set('since', filters.since)
@@ -51,6 +56,48 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
   if (query.since) params.set('since', query.since)
   if (query.until) params.set('until', query.until)
   return params
+}
+
+/** A box in layout units: `[x0, y0, x1, y1]`. */
+export type GraphBbox = [number, number, number, number]
+export type GraphKind = 'episode' | 'fact' | 'lesson'
+export type GraphCluster = { id: number; x: number; y: number; r: number; count: number; label: string | null }
+/** `layout` names the full build a reply was read from; a rebuild changes it and moves positions. */
+/** A memory a graph search or recall lit: its place, its cluster and how well it matched. */
+export type GraphMatch = { id: string; x: number; y: number; cluster: number; score: number }
+export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
+  /** Moves whenever a node page could differ; an older gateway sends none. */
+  revision?: string
+  /** While `building`: how far the layout build is, from 0 to below 1
+   *  (memory_graph_progress.share). Absent before its first status write, on
+   *  Windows, and from an older gateway. */
+  progress?: number
+  /** Beside `progress`, what the build's status file says: its phase, the
+   *  store's row count, and `done`/`total` in a counted phase. */
+  phase?: GraphBuildPhase; rows?: number; done?: number; total?: number }
+/** A phase of a layout build (memory_graph_progress.PHASES). */
+export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'save' | 'titles'
+/** One node of a box page: `ref` and `record` open it in the Memories list. */
+export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
+  /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
+  links?: [string, number][] }
+
+function graphParams(store: string, extra: Record<string, string | string[] | undefined>): URLSearchParams {
+  // `store` only when one is named, as `memoryStoreQuery` sends it: an explicit
+  // store makes the request owner-only.
+  const params = new URLSearchParams(store ? { store } : {})
+  for (const [key, value] of Object.entries(extra)) {
+    if (Array.isArray(value)) for (const v of value) params.append(key, v)
+    else if (value !== undefined) params.set(key, value)
+  }
+  return params
+}
+
+/** A selection as the server takes it: `box_count` only labels the list's chip. */
+function sentSelection<T extends MemoryRecordSelection>(selection: T): T {
+  if (typeof selection !== 'object' || !selection || !('query' in selection) || !selection.query.filters?.box_count) return selection
+  const { box_count: _count, ...filters } = selection.query.filters
+  return { ...selection, query: { ...selection.query, filters } }
 }
 
 /**
@@ -166,7 +213,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
     saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
-    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
+    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.
      *
      *  Owner-gated unconditionally — it enumerates every silo — and takes no
@@ -226,24 +273,46 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryRecords: (store: string, query: MemoryRecordQuery, offset = 0, limit = 50, view: MemoryRecordView = {}) =>
       fetch('/api/memory/records?' + memoryRecordParams(store, query, offset, limit, view)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>,
     memoryEditPreview: (store: string, selection: MemoryRecordSelection, operation: MemoryEditOperation) =>
-      post('/api/memory/bulk/preview', { store: store || 'default', selection, operation }).then(j) as Promise<MemoryEditPreview>,
+      post('/api/memory/bulk/preview', { store: store || 'default', selection: sentSelection(selection), operation }).then(j) as Promise<MemoryEditPreview>,
     memoryEditPreviewPage: (store: string, previewId: string, offset: number) =>
       post('/api/memory/bulk/preview', { store: store || 'default', preview_id: previewId, offset }).then(j) as Promise<MemoryEditPreview>,
     memoryRecordsRefresh: (store: string, items: MemoryRecordRef[]) =>
       post('/api/memory/records/refresh', { store: store || 'default', items }).then(j) as Promise<{ entries: MemoryRecord[]; missing: MemoryRecordRef[] }>,
     memoryQuerySelectionRefresh: (store: string, selection: Extract<MemoryRecordSelection, { query: MemoryRecordQuery }>) =>
-      post('/api/memory/records/refresh', { store: store || 'default', selection }).then(j) as Promise<{ matched_count: number }>,
+      post('/api/memory/records/refresh', { store: store || 'default', selection: sentSelection(selection) }).then(j) as Promise<{ matched_count: number }>,
     memoryRecordHistory: (store: string, record: MemoryRecordRef, limit = 25, offset = 0) =>
       fetch('/api/memory/records/history?' + new URLSearchParams({ store: store || 'default', kind: record.kind, id: record.id, limit: String(limit), ...(offset ? { offset: String(offset) } : {}) })).then(j) as Promise<{ entries: MemoryRecordRevision[]; has_more: boolean; current_revision: number }>,
     memoryEditApply: (store: string, previewId: string) =>
       post('/api/memory/bulk/apply', { store: store || 'default', preview_id: previewId }).then(j) as Promise<{ ok: true; changed_count: number }>,
     memberMemoryPage: (store: string, kind: 'semantic' | 'episodic', offset: number, query = '') =>
       fetch('/api/memory/' + kind + '?store=' + encodeURIComponent(store) + '&limit=100&offset=' + offset + (query ? '&q=' + encodeURIComponent(query) : '')).then(j),
+    /** Copy explicit items (at most 50) into a bot's memory, without overwrite. */
     memorySeed: (sourceStore: string, store: string, items: { kind: 'fact' | 'directive' | 'episode'; id: string }[]) =>
       post('/api/memory/seed', { source_store: sourceStore, store, items }).then(j) as Promise<{
         partial?: boolean
-        results: { outcome: 'imported' | 'existing' | 'rejected' | 'unconfirmed' | 'not_attempted'; id?: string; reason?: string }[]
+        results: { outcome: 'imported' | 'existing' | 'rejected' | 'unconfirmed' | 'not_attempted' | 'unavailable'; id?: string; reason?: string; code?: string }[]
+        imported?: number
+        existing?: number
+        failed?: { kind: MemoryRecordRef['kind']; id: string; reason: string }[]
       }>,
+    /** The copy jobs a bot's memory keeps (`memory_copy_job`), newest first. */
+    memoryCopyJobs: (store: string) =>
+      fetch('/api/memory/copy-jobs?' + new URLSearchParams({ store })).then(j) as Promise<{ jobs: MemoryCopyJob[]; epoch: string }>,
+    /** One press of Copy: the server records the selection and the source's cutoff in one write.
+     *  The same `actionId` sent again returns the same job, so a retry is safe.
+     *  `epoch` is the target's copy epoch the page read (`''` before its first copy). */
+    memoryCopyJobStart: (sourceStore: string, store: string, actionId: string, epoch: string, what: { items: { kind: 'fact' | 'directive' | 'episode'; id: string }[] } | { selection: Extract<MemoryRecordSelection, { query: MemoryRecordQuery }> }) =>
+      post('/api/memory/copy-jobs/start', {
+        source_store: sourceStore, store, action_id: actionId, epoch,
+        ...('items' in what ? { items: what.items } : { selection: sentSelection(what.selection) }),
+      }).then(j) as Promise<MemoryCopyJobReply>,
+    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too. */
+    memoryCopyJobsOutgoing: (store: string) =>
+      fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store })).then(j) as Promise<{ store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[] }>,
+    /** Undo the job's unchanged copies, stopping it first while it copies; named by the run the
+     *  page showed, so `stale` means an Undo already began. */
+    memoryCopyJobUndo: (job: MemoryCopyJob) =>
+      post('/api/memory/copy-jobs/undo', { store: job.target_store, job_id: job.job_id, run: job.run, epoch: job.store_epoch }).then(j) as Promise<MemoryCopyJobReply>,
     // Vector memory
     vectorSemantic: (store?: string) => fetch('/api/memory/semantic' + memoryStoreQuery(store)).then(j),
     /** The rows whose key or value contains `q`, at most `limit` of them. */
@@ -267,7 +336,17 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     vectorImport: (data: object) => post('/api/memory/import', data).then(j),
     /** What a session start admits from this store (`session_start`), with `query` as its first message. */
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
-    memoryGraph: (store?: string) => fetch('/api/memory/graph' + memoryStoreQuery(store)).then(j),
+    /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
+    /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
+    memoryGraphOverview: (store: string, opts: { reconcile?: boolean } = {}) =>
+      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
+    memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
+      fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
+    /** The list's word-search matches for `q`, each fully lit with `score: 1`. */
+    memoryGraphSearch: (store: string, q: string, opts: { kinds?: string[] } = {}) =>
+      fetch('/api/memory/graph/search?' + graphParams(store, { q, kind: opts.kinds })).then(j) as Promise<{ status: string; matches: GraphMatch[]; total: number; meaning?: boolean; layout?: string }>,
+    memoryGraphSelect: (store: string, bbox: GraphBbox, kinds?: string[], q?: string) =>
+      fetch('/api/memory/graph/select?' + graphParams(store, { bbox: String(bbox), kind: kinds, q })).then(j) as Promise<{ status: string; count: number; layout?: string }>,
     consolidateMemory: (key: string, includeHistory: boolean) => post('/api/memory/consolidate', { key, include_history: includeHistory }).then(j),
   }
 

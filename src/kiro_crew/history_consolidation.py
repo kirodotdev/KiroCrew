@@ -121,6 +121,10 @@ _CONSOLIDATION_BACKOFF_MAX_SECS = 86400.0
 # How long a preference-only window waits after a pass whose result the live
 # conversation outran (``_CONSOLIDATION_STALE``) before the next turn may start one.
 _CONSOLIDATION_STALE_RETRY_SECS = 300.0
+# Rows a preference-only pass re-reads when the transcript records no position for
+# it: the rows past the marker it may not have read yet. Older ones are left to the
+# history pass, so a long session that lost its position does not re-read them all.
+_PREFS_RESEED_MAX_ROWS = 4 * _CONSOLIDATION_THRESHOLD
 # Seeded sessions (restored from disk after a restart) examined per idle sweep:
 # a large backlog drains a few per heartbeat instead of all at once.
 _SEEDED_PER_SWEEP = 3
@@ -251,6 +255,13 @@ class HistoryConsolidator:
         # first turn that reaches a provider releases it, once, through
         # :meth:`_release_environment_backoff`.
         self._env_backoff_pending = True
+        # Monotonic deadline of the process-wide wait a refused start of the shared
+        # consolidation session begins (see _call_llm), one base backoff window
+        # long. An answered turn and a Summarize now press end it at once. The lock
+        # makes the passes queued behind a refused start see the wait it began.
+        self._shared_session_wait_secs = _CONSOLIDATION_BACKOFF_BASE_SECS
+        self._shared_session_wait_until = 0.0
+        self._shared_session_lock = asyncio.Lock()
         # Transcript files whose rows are being counted off the loop, keyed by
         # file name like _busy so alias spellings of one transcript share one
         # claim. See _claim_count and _release_count.
@@ -283,14 +294,18 @@ class HistoryConsolidator:
         # consolidate; check_idle_sessions skips the key while the stamp is unchanged.
         # _forget_key drops it with the key, so it never holds more than _last_activity.
         self._idle_clean: dict[str, tuple[CacheIdentity, int]] = {}
-        # Separate offset for prefs-only consolidation (doesn't advance main offset)
+        # Separate offset for prefs-only consolidation (doesn't advance main offset).
+        # Each completed window is also recorded on the metadata line
+        # (``prefs_consolidated``), which the first pass after a restart reads back.
         self._prefs_offset: dict[str, int] = {}
         # key -> the rotation_generation _prefs_offset was counted under. A
         # rotation or rewrite replaces the rows it counts, so an offset from
         # another generation is dropped rather than skipped past.
         self._prefs_generation: dict[str, int] = {}
+        # Uncompleted reseed (start, generation), separate from completed progress.
+        self._prefs_seed: dict[str, tuple[int, int]] = {}
         # key -> (consecutive prefs passes with no usable answer, retry-at wall
-        # time). In memory like _prefs_offset: the preference-only window has no
+        # time). In memory only: the preference-only window has no
         # durable failure record, so this only spaces out re-sends of a prompt
         # that keeps failing instead of re-sending it on every user turn.
         self._prefs_retry: dict[str, tuple[int, float]] = {}
@@ -802,15 +817,39 @@ class HistoryConsolidator:
     async def _threshold_pass(self, key: str, claim: _CountClaim) -> None:
         """Count *key*'s rows off the loop, then run a prefs pass at the threshold."""
         try:
+            floor = self._prefs_offset.get(key)
+            floor_generation = self._prefs_generation.get(key)
+            seed = None
+            if floor is None:
+                # First pass for this key in this process: resume where the last
+                # completed window ended, as recorded on the metadata line.
+                position = await asyncio.to_thread(self._log.prefs_position, key)
+                if position is not None:
+                    floor, floor_generation = position
+                else:
+                    seed = self._prefs_seed.get(key)
+                    if seed is not None:
+                        floor, floor_generation = seed
             counted = await self._count_off_loop(
-                key,
-                claim,
-                floor=self._prefs_offset.get(key, 0),
-                floor_generation=self._prefs_generation.get(key),
+                key, claim, floor=floor, floor_generation=floor_generation
             )
             if counted is None:
                 return
-            total, pending = counted
+            total, pending, counted_generation = counted
+            if seed is not None and seed[1] != counted_generation:
+                self._prefs_seed.pop(key, None)
+                floor = None
+            if floor is None:
+                # Nothing recorded: a new session, or one from before the position
+                # was recorded. ``pending`` counted from the marker; re-read at most
+                # the newest _PREFS_RESEED_MAX_ROWS of it. The rows before stay
+                # unconsolidated for the history pass, which reads from the marker.
+                floor = max(total - pending, total - _PREFS_RESEED_MAX_ROWS)
+                floor_generation = counted_generation
+                # Keep the seed across every non-success exit. Recomputing it
+                # after new rows arrive would skip the start of a failed window.
+                self._prefs_seed[key] = (floor, floor_generation)
+                pending = total - floor
             # Re-checked after the await: an idle or session-end pass may have
             # claimed this transcript, or finished one, while the count ran.
             if self._busy(key):
@@ -830,7 +869,7 @@ class HistoryConsolidator:
             self._running.add(key)
         finally:
             self._release_count(claim)
-        window = PrefsWindow(self._prefs_offset.get(key, 0), self._prefs_generation.get(key))
+        window = PrefsWindow(floor, floor_generation)
         try:
             result = await self._consolidate(
                 key, include_history=False, prefs_window=window, defer_unattended=True
@@ -839,6 +878,12 @@ class HistoryConsolidator:
             # _consolidate has already logged it and released its claim; a
             # failed pass leaves the offset alone so the window is retried.
             return
+        finally:
+            if (
+                window.snapshot_generation is not None
+                and window.snapshot_generation != floor_generation
+            ):
+                self._prefs_seed.pop(key, None)
         # A refusal ran no pass over the window. Advancing the offset anyway
         # would mark the window consolidated, so once the backoff expires the
         # threshold test skips it until a whole new threshold of messages
@@ -881,10 +926,23 @@ class HistoryConsolidator:
             # budget leaves short of ``total``: the next threshold pass starts
             # there. ``end`` is unset only when nothing reported a span (a
             # stand-in for ``_consolidate``); the scheduled count stands then.
-            self._prefs_offset[key] = total if window.end is None else window.end
+            end = total if window.end is None else window.end
+            self._prefs_offset[key] = end
+            self._prefs_seed.pop(key, None)
+            self._prefs_retry.pop(key, None)
             if window.snapshot_generation is not None:
                 self._prefs_generation[key] = window.snapshot_generation
-            self._prefs_retry.pop(key, None)
+                try:
+                    await asyncio.to_thread(
+                        self._log.mark_prefs_consolidated, key, end, window.snapshot_generation
+                    )
+                except Exception:
+                    # The in-memory offset still holds. After a restart the window
+                    # from the last recorded end is prompted again; when its bounds
+                    # are unchanged its receipt replays without a second write.
+                    self._logger.warning(
+                        "Could not record the preference-only position for %s", key, exc_info=True
+                    )
 
     def _claim_count(self, key: str) -> _CountClaim | None:
         """Claim *key*'s transcript for one off-loop count; None when one is in flight."""
@@ -924,8 +982,8 @@ class HistoryConsolidator:
         *,
         floor: int | None,
         floor_generation: int | None = None,
-    ) -> tuple[int, int] | None:
-        """``(total, total - floor)`` for *key*, counted in a worker thread.
+    ) -> tuple[int, int, int] | None:
+        """``(total, total - floor, generation)`` for *key*, counted in a worker thread.
 
         The one row count the per-turn check and the idle sweep share. It runs
         in a worker thread, shielded: cancelling the caller leaves the thread
@@ -949,7 +1007,7 @@ class HistoryConsolidator:
 
     def _count_rows(
         self, key: str, floor: int | None, floor_generation: int | None = None
-    ) -> tuple[int, int] | None:
+    ) -> tuple[int, int, int] | None:
         """Worker thread: count *key*'s rows one line at a time.
 
         A key inside its retry deadline is refused by ``retry_eligible`` after
@@ -963,13 +1021,18 @@ class HistoryConsolidator:
         """
         if self._inside_retry_deadline(key):
             return None
+        generation = self._log.rotation_generation(key)
         if floor is not None and floor_generation is not None:
-            if self._log.rotation_generation(key) != floor_generation:
+            if generation != floor_generation:
                 floor = None  # counted rows a rotation or rewrite replaced
         if floor is None:
             floor = self._log.consolidated_offset(key)
         total = self._log._count_messages(key, hold_writer_lock=False)
-        return total, max(0, total - floor)
+        # The count takes no writer lock. Discard a read spanning a rotation
+        # rather than pairing its offset with another generation's rows.
+        if self._log.rotation_generation(key) != generation:
+            return None
+        return total, max(0, total - floor), generation
 
     async def _idle_pass(
         self, key: str, claim: _CountClaim, now: float, stamp: tuple[CacheIdentity, int] | None
@@ -985,7 +1048,7 @@ class HistoryConsolidator:
             counted = await self._count_off_loop(key, claim, floor=None)
             if counted is None:
                 return
-            total, unconsolidated = counted
+            total, unconsolidated, _generation = counted
             if stamp is not None:
                 if unconsolidated < 1:
                     self._idle_clean[key] = stamp

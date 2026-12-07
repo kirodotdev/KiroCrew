@@ -36,7 +36,8 @@ must not choose:
 * **Crew log.** :meth:`ChatSlotSDK.append_log_entry` appends an entry under this
   app's own type namespace to the crew log of its own live slot, bounded in size and
   in a per-app byte budget, and :meth:`ChatSlotSDK.read_log` reads back only those
-  entries (``chat_slot_crew_log``).
+  entries (``chat_slot_crew_log``), and, asked, the gateway-written entries of the core
+  types a former built-in's pin row names.
 
 Present on ``ctx.chat_slots`` only when the manifest declares
 ``permissions.chatSlots`` as the literal ``true`` (App Kit seam level 7). Every
@@ -363,7 +364,10 @@ class ChatSlotSDK:
         state as its own sidebar row answers it (running, queued, waiting on an
         approval or a person, interrupted), its agent, workspace and model, and the
         role of each row it holds, never a row's text
-        (``chat_slot_status.slot_status``). Answers without blocking.
+        (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
+        generation and whether the runtime wrote it, the backend's verdict on the model,
+        and whether a retry carrying a turn's consumption callbacks is queued, never the
+        entry or a callback. Answers without blocking.
         """
         slot = self.get(state, key)
         if slot is None:
@@ -436,7 +440,7 @@ class ChatSlotSDK:
 
         *project* and *model* (seam level 21) are stamped on a new slot only, as
         ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
-        check that route runs (``slot_create._resolved_birth_project``: a directory,
+        check that route runs (``slot_birth_project._resolved_birth_project``: a directory,
         no Windows share outside the gateway's roots, not a sensitive path, not
         overlapping the data home), off the event loop and before the last lookup,
         and a refusal raises :class:`ChatSlotProjectRefused` with the route's code
@@ -683,7 +687,11 @@ class ChatSlotSDK:
         it is already there. *user_origin* says a person sent this text (so a
         session directive in it may act on the user's behalf) and *typed* that
         they typed it rather than composed it from a template; both default to
-        the cautious answer. *on_consumed* and *on_irreversibly_consumed* are the
+        the cautious answer. The app's own message (no *user_origin*) finishes
+        without the turn-complete chime, and a person's message (*user_origin*,
+        typed or not) finishes with it; this marks the sound only, never the actor
+        or the authority.
+        *on_consumed* and *on_irreversibly_consumed* are the
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
@@ -704,7 +712,14 @@ class ChatSlotSDK:
         if reservation is not None and getattr(slot, "task", None) is reservation:
             slot.task = None
         if getattr(slot, "running", False):
-            self._queue(state, slot, message, meta=meta, user_origin=user_origin and typed)
+            self._queue(
+                state,
+                slot,
+                message,
+                meta=meta,
+                user_origin=user_origin and typed,
+                person_sent=user_origin,
+            )
             return None
         run_chat = _host("kiro_crew.dashboard.chat_runner", "_run_chat")
         spawn = _host("kiro_crew.dashboard.turn_dispatch", "spawn_guarded_turn")
@@ -727,6 +742,8 @@ class ChatSlotSDK:
             _directive_user_origin=user_origin,
             _message_is_typed=typed,
             _turn_actor=_APP_TURN_ACTOR,
+            # Only the app's own send is known automation; a person's chimes.
+            _sound_automation=None if user_origin else True,
             _on_consumed=on_consumed,
             _on_irreversibly_consumed=on_irreversibly_consumed,
         )
@@ -753,6 +770,7 @@ class ChatSlotSDK:
         *,
         meta: dict[str, Any] | None,
         user_origin: bool,
+        person_sent: bool,
     ) -> None:
         try:
             # An app slot is scoped, so an UNSTAMPED entry would fail the drain's
@@ -760,12 +778,18 @@ class ChatSlotSDK:
             # at admission, as every plain queue producer does.
             containment_meta = _host("kiro_crew.dashboard.session_control", "containment_meta")
             actor_key = _host("kiro_crew.dashboard.chat_delivery", "TURN_ACTOR_META_KEY")
+            sound_key = _host("kiro_crew.dashboard.chat_delivery", "SOUND_AUTOMATION_META_KEY")
+            # Sound only: the app's own send drains quietly, a person's chimes. The
+            # SDK sets the mark, so a caller's own copy of the key is dropped.
+            entry_meta = {k: v for k, v in (meta or {}).items() if k != sound_key}
+            sound = {} if person_sent else {sound_key: True}
             slot.queue_append(
                 message,
                 meta={
-                    **(meta or {}),
+                    **entry_meta,
                     **containment_meta(state, slot),
                     actor_key: _APP_TURN_ACTOR,
+                    **sound,
                 },
                 directive_user_origin=user_origin,
             )
@@ -831,7 +855,8 @@ class ChatSlotSDK:
         before they stop anything; call it yourself only to clear without stopping.
         """
         self._require_own(slot)
-        for attr in ("_queue", "_pending_steers"):
+        # ``_held_reports``: the sub-agent reports a person's Stop set aside.
+        for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
             if seq is None:
                 continue
@@ -979,7 +1004,13 @@ class ChatSlotSDK:
         return await append(self, state, key, action, data)
 
     async def read_log(
-        self, state: Any, key: str, *, since: SlotLogCursor | None = None, limit: int = 0
+        self,
+        state: Any,
+        key: str,
+        *,
+        since: SlotLogCursor | None = None,
+        limit: int = 0,
+        legacy: bool = False,
     ) -> SlotLogRead:
         """This app's own entries in the crew log of its slot *key*, oldest first (seam level 30).
 
@@ -992,11 +1023,18 @@ class ChatSlotSDK:
         (``restarted``). *limit* caps the entries returned (``0`` is the most a read
         returns), and a read it stops answers ``complete=False``
         (``chat_slot_crew_log.read_entries``).
+
+        *legacy* (seam level 53) also returns, from the same units, the entries of the
+        core types this app's adoption pin row names (``legacyLogEntryTypes``) that the
+        gateway's own writer signed: the record a former built-in's ledger appended before
+        this seam existed. Each carries its whole type as ``legacy_type``. With no such
+        row, or a row naming none, it reads what a read without it reads; a pin table or
+        row that cannot be read refuses the read as ``crew_log_unreadable`` and is audited.
         """
         read = _host("kiro_crew.apps.chat_slot_crew_log", "read_entries")
         most = int(_host("kiro_crew.apps.chat_slot_crew_log", "READ_LIMIT"))
         chosen = most if limit == 0 and not isinstance(limit, bool) else limit
-        return await read(self, state, key, since=since, limit=chosen)
+        return await read(self, state, key, since=since, limit=chosen, legacy=legacy)
 
     # ── AutoNudge ───────────────────────────────────────────────────────────
 
@@ -1204,6 +1242,42 @@ class AppNudges:
         if not loop_id or (only_loop_id is not None and loop_id != only_loop_id):
             return False
         return await self.remove(loop_id, stop_reason=stop_reason)
+
+    async def update(
+        self,
+        loop_id: str,
+        *,
+        active: bool | None = None,
+        stopped_reason: str | None = None,
+    ) -> Any | None:
+        """Pause or revive this app's loop *loop_id* (seam level 37); the loop, or ``None``.
+
+        ``active=False`` pauses it. *stopped_reason* is a marker of the app's own,
+        1 to 48 of ``a-z 0-9 _`` starting with a letter, recorded on the loop as
+        ``app:<this app>:<marker>`` and only while the loop is still running; without
+        one the host records ``manual``. ``active=True`` revives a loop stopped as a
+        plain pause (``manual``) or by the host's app-disable stop (``app_disabled``),
+        while this app's own live slot holds its key, and never resets a spent bound,
+        so a loop stopped for any other reason, the app's own markers included, stays
+        stopped: remove it and arm a new one. ``None`` when nothing was applied; a
+        refused revival also writes one denial row. Through the chokepoint
+        ``PATCH /api/autonudge/{id}`` uses, audited under ``app:<this app>`` before
+        the write (``chat_slot_nudge_update``). Raises :class:`ChatSlotRefused` for a
+        loop that is not this app's and inside :meth:`ChatSlotSDK.nudge_maintenance`,
+        ``ValueError`` for a malformed call.
+        """
+        from kiro_crew.apps.chat_slot_nudge_update import update_own_loop
+
+        return await update_own_loop(
+            sdk=self._sdk,
+            service=self._service,
+            state=self._state,
+            owns_loop=self._own,
+            maintenance=self._maintenance,
+            loop_id=loop_id,
+            active=active,
+            marker=stopped_reason,
+        )
 
     async def deactivate_and_wait(self, loop_id: str, *, stopped_reason: str | None = None) -> bool:
         """Pause this app's loop *loop_id* and wait out a fire in flight; whether it was found.

@@ -287,9 +287,13 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 (
                     "bot sessions not showing in the sidebar",
                     "en",
-                    "setting:chat.show-all-bots-in-my-sessions",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
                 ),
-                ("侧边栏看不到 bot 的会话", "zh-CN", "setting:chat.show-all-bots-in-my-sessions"),
+                (
+                    "侧边栏看不到 bot 的会话",
+                    "zh-CN",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
+                ),
                 ("show this bot in my sessions", "en", "members.bot-sessions-switch"),
                 ("where is the split view button", "en", "setting:chat.split-view-session-grid"),
                 ("two chats at once", "en", "setting:chat.split-view-session-grid"),
@@ -319,6 +323,13 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("which model do new chats use", "en", "setting:chat.default-model"),
                 ("make answers shorter", "en", "setting:chat.response-verbosity"),
                 ("how do i log out", "en", "setting:kiro-account.kiro-sign-in"),
+                # The card's own name in the product's text, and the sign-in people name.
+                ("Kiro sign-in", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Kiro sign-in company SSO", "en", "setting:kiro-account.kiro-sign-in"),
+                ("sign out", "en", "setting:kiro-account.kiro-sign-in"),
+                ("switch account", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Builder ID", "en", "setting:kiro-account.kiro-sign-in"),
+                ("kiro login", "en", "setting:kiro-account.kiro-sign-in"),
                 ("退出登录", "zh-CN", "setting:kiro-account.kiro-sign-in"),
                 (
                     "turn off notification sound",

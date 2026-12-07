@@ -56,6 +56,8 @@ from kiro_crew.apps.registry_pipeline.catalog import (
 from kiro_crew.apps.registry_pipeline.checkout import (
     _COMMIT_SHA_RE,
     _KILL_GRACE_PERIOD,
+    _STRICT_SSH_ROUTE_CODE,
+    _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _communicate_with_timeout,
     _kill_process_group,
     _resolved_clone_commit,
@@ -92,6 +94,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
 )
 from kiro_crew.apps.registry_pipeline.sources import (
     _owner_designated_repo_target,
+    _registry_grantable,
     _sel_credential_grant,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import _detect_probe_env, minimal_env
@@ -655,6 +658,36 @@ async def install_from_registry(
         )
         return {"ok": False, "name": name, "error": f"blocked by admission policy: {denied}"}
 
+    # An automatic update refuses any permission the new version adds. Asked of
+    # the prefetched manifest here only to skip a clone, build and ``onInstall``
+    # whose result would be refused anyway; ``update_app`` asks again of the
+    # cloned manifest, which is the answer that binds.
+    from kiro_crew.apps import update_consent
+
+    if update_consent.permission_widening_refused() and admission_manifest is not None:
+        from kiro_crew.apps.manager import get_app_manifest
+
+        installed_manifest = await asyncio.to_thread(get_app_manifest, name)
+        if installed_manifest is None:
+            # No baseline to compare with: refuse rather than read "unknown" as
+            # "nothing approved", which a version declaring less would pass.
+            return {
+                "ok": False,
+                "name": name,
+                "error": update_consent.UNREADABLE_BASELINE_REFUSAL,
+                "code": update_consent.NEEDS_CONSENT_CODE,
+            }
+        widened = update_consent.widened_permissions(
+            installed_manifest.permissions, admission_manifest.permissions
+        )
+        if widened:
+            return {
+                "ok": False,
+                "name": name,
+                "error": update_consent.consent_refusal(widened),
+                "code": update_consent.NEEDS_CONSENT_CODE,
+            }
+
     # NOTE: the provenance signer is computed LATER, from the identity-checked
     # CLONED manifest — not from this pre-clone prefetch. An update can pull a
     # commit whose manifest is not signed (or is signed by someone else);
@@ -686,6 +719,16 @@ async def install_from_registry(
         }
 
     is_self_managed = entry.get("resources") == "app"
+    # An automatic update never turns a gateway-managed app into one that
+    # registers itself: that path writes the new manifest through
+    # ``register_external_app`` and never reaches ``update_app``'s consent check.
+    if is_self_managed and update_consent.permission_widening_refused():
+        return {
+            "ok": False,
+            "name": name,
+            "error": "the new version registers its own resources, which needs your approval",
+            "code": update_consent.NEEDS_CONSENT_CODE,
+        }
     if log_lines is None:
         log_lines = []
 
@@ -845,6 +888,13 @@ async def install_from_registry(
             # and re-stamps outcome["log"], so no per-exit report or log join is
             # needed here.
             outcome = {**build_result}
+            if outcome.get("code") == _STRICT_SSH_ROUTE_CODE and await asyncio.to_thread(
+                _registry_grantable, str(entry.get("_registry") or "")
+            ):
+                # A grant would clone this row with the operator's ssh setup. A
+                # catalog row, a build-pinned registry and a granted one keep the
+                # plain sentence: there is nothing for them to grant.
+                outcome["error"] = _STRICT_SSH_ROUTE_REGISTRY_ERROR
             return outcome
 
         app_source = build_result["pkg_dir"]

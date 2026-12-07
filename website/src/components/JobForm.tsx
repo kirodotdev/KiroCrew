@@ -98,26 +98,33 @@ export function unroundedRunLimit(secs: number): string | null {
   return fmtDuration([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']], { dropZero: true })
 }
 
-/** Parse a CronJob into initial form state */
-function parseJobDefaults(job?: CronJob) {
-  if (!job) return { name: '', message: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
-  const isInterval = !!(job.every_secs || (job.schedule || '').match(/^every\s+\d+/))
-  const secs = job.every_secs || (() => { const m = (job.schedule || '').match(/^every\s+(\d+)\s*([smh])/); if (!m) return 3600; return parseInt(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) })()
-  // Largest unit that divides `secs` EVENLY, not the largest unit that is merely
-  // <= `secs`. The magnitude test sent 5400s to 'hours', where Math.round(1.5) is
-  // 2, and buildBody re-serialises `intVal * 3600` — so opening a 90-minute job
-  // and saving an unrelated field silently rewrote its schedule to 2 hours. That
-  // is the #8469 class on the interval side: 90 minutes IS representable here, and
-  // the magnitude choice discarded that representation before rounding ever ran.
+/** The stored interval as written, `1m 30s` or `1h 30m 30s`, when the interval
+ *  fields can only show it rounded; null when it is a whole number of minutes. */
+export function unroundedInterval(secs: number): string | null {
+  if (secs % 60 === 0) return null
+  return fmtDuration([[Math.floor(secs / 3600), 'hour'], [Math.floor(secs / 60) % 60, 'minute'], [secs % 60, 'second']], { dropZero: true })
+}
+
+/** The interval fields a stored interval opens as. The unit is the largest one
+ *  that divides `secs` evenly, not the largest one `secs` reaches: 5400 s is 90
+ *  minutes, where hours would round it to 2. When none divides it (90 s), the
+ *  nearest-magnitude unit shows it rounded, and buildBody sends the stored value
+ *  back while the fields still show that rounding. */
+function intervalFields(secs: number) {
   const evenUnit = secs % 86400 === 0 ? 'days' as const
     : secs % 3600 === 0 ? 'hours' as const
     : secs % 60 === 0 ? 'minutes' as const
     : null
-  // Nothing divides evenly (e.g. 90s): no unit offered here can represent that
-  // schedule, so keep the pre-existing nearest-magnitude choice rather than widen
-  // the unit set. Sub-minute precision is a separate question from this defect.
   const intUnit = evenUnit ?? (secs >= 86400 ? 'days' as const : secs >= 3600 ? 'hours' as const : 'minutes' as const)
-  const intVal = Math.max(1, Math.round(intUnit === 'days' ? secs / 86400 : intUnit === 'hours' ? secs / 3600 : secs / 60))
+  return { intUnit, intVal: Math.max(1, Math.round(intUnit === 'days' ? secs / 86400 : intUnit === 'hours' ? secs / 3600 : secs / 60)) }
+}
+
+/** Parse a CronJob into initial form state */
+function parseJobDefaults(job?: CronJob) {
+  if (!job) return { name: '', message: '', savedName: '', savedMessage: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, freshTab: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, savedEverySecs: 0, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
+  const isInterval = !!(job.every_secs || (job.schedule || '').match(/^every\s+\d+/))
+  const secs = job.every_secs || (() => { const m = (job.schedule || '').match(/^every\s+(\d+)\s*([smh])/); if (!m) return 3600; return parseInt(m[1]) * (m[2] === 'h' ? 3600 : m[2] === 'm' ? 60 : 1) })()
+  const { intVal, intUnit } = intervalFields(secs)
   const cronRaw = job.cron_expr || ''
   const cronParts = cronRaw.split(/\s+/)
   // Weekly mode can only represent a single plain minute/hour pair plus a day
@@ -153,7 +160,7 @@ function parseJobDefaults(job?: CronJob) {
   }
   // Only a Telegram pin is shown; a pin on another channel is left as it is.
   const telegramTarget = job.channel_type === TELEGRAM_CHANNEL ? job.target_id || '' : ''
-  return { name: job.name, message: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), schedMode, intVal, intUnit, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
+  return { name: job.name, message: job.message, savedName: job.name, savedMessage: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, freshTab: job.on_tab_close === 'fresh', jobKind: jobKindOf(job), schedMode, intVal, intUnit, savedEverySecs: isInterval ? secs : 0, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
 
 /** True when the typed cron text has the five fields the save check asks for. */
@@ -175,9 +182,13 @@ function buildBody(
   // supports: schedule, channel, silent, strict, hide-in-chat, timezone).
   if (!f.name) { setError(i18nT('components.jobForm.name_is_required')); return null }
   if (!isLlmless && !f.message) { setError(i18nT('components.jobForm.message_is_required')); return null }
-  const body: Record<string, string | number | boolean> = { name: f.name }
+  // An edit sends the name and message only when they moved. The list masks
+  // every credential in both, so the form opens on the masked copy, and sending
+  // it back unchanged would store the mask in place of the value.
+  const body: Record<string, string | number | boolean> = {}
+  if (!isEdit || f.name !== f.savedName) body.name = f.name
   if (!isLlmless) {
-    body.message = f.message
+    if (!isEdit || f.message !== f.savedMessage) body.message = f.message
     body.agent = f.agent
     // Edit mode always sends model so clearing an override ("" = inherit)
     // persists; create mode omits it when empty like other optional fields.
@@ -233,7 +244,12 @@ function buildBody(
       if (tz !== null) body.timezone = tz
     }
   } else if (f.schedMode === 'interval') {
-    body.every = f.intVal * (f.intUnit === 'minutes' ? 60 : f.intUnit === 'hours' ? 3600 : 86400)
+    // While the fields still show the stored interval as it opened, it goes back
+    // as stored: 90 s shows as 2 minutes, and an unrelated edit must not store 120 s.
+    const opened = intervalFields(f.savedEverySecs)
+    body.every = f.savedEverySecs && f.intVal === opened.intVal && f.intUnit === opened.intUnit
+      ? f.savedEverySecs
+      : f.intVal * (f.intUnit === 'minutes' ? 60 : f.intUnit === 'hours' ? 3600 : 86400)
   } else if (f.schedMode === 'weekly') {
     if (f.weekDays.length === 0) { setError(i18nT('components.jobForm.select_at_least_one_day')); return null }
     const [h, m] = f.weekTime.split(':').map(Number)
@@ -354,6 +370,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     : defaults
   const [name, setName] = useState(init.name)
   const [msg, setMsg] = useState(init.message)
+  // What the two fields opened with, held like the Telegram pick: `job` is
+  // re-fetched under an open form, and an edit sends a field only when it moved.
+  const [savedName] = useState(defaults.savedName)
+  const [savedMessage] = useState(defaults.savedMessage)
   const [agent, setAgent] = useState(defaults.agent)
   // "Runs as" (#18772): a job either opens a new session on a custom agent (a
   // template) or is a crewmate's own schedule. The Schedule page's roster holds
@@ -395,8 +415,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   }
   const runsAsLayoutId = useId()
   const [model, setModel] = useState(defaults.model)
+  // Under ['available-models'], so every re-read of the model lists (a session spawn,
+  // `models_changed`, a harness switch, a sign-in) re-reads this one with them.
   const { data: modelList = [] } = useQuery<{ name: string; description?: string }[]>({
-    queryKey: ['models'],
+    queryKey: ['available-models', 'job-form'],
     queryFn: async () => {
       const m = await api.models()
       // A row carrying neither spelling is dropped, not mapped to '': '' is
@@ -722,6 +744,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     </span>
   )
 
+  /** The stored interval as written, beside the interval fields while they still
+   *  show it rounded, since saving then keeps the stored value. */
+  const openedEvery = intervalFields(defaults.savedEverySecs)
+  const unroundedEvery = intVal === openedEvery.intVal && intUnit === openedEvery.intUnit ? unroundedInterval(defaults.savedEverySecs) : null
+
   const submit = async () => {
     setError(''); setSaving(true)
     if (!job && schedMode === 'once' && !onceAt) {
@@ -729,7 +756,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       setSaving(false)
       return
     }
-    const f = { name, message: msg, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, schedMode, intVal, intUnit, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
+    const f = { name, message: msg, savedName, savedMessage, agent: locked ?? agent, model, channel, telegramTarget, savedTelegramTarget: initialTelegramTarget, approvalMode, silent, strictSchedule, hideInChat, minimalContext, chatFolderId: submittedChatFolderId, newChatPerRun, freshTab, jobKind, schedMode, intVal, intUnit, savedEverySecs: defaults.savedEverySecs, weekDays, weekTime, cronExpr, onceAt, savedTimeoutSecs: timeLimitBase, timeLimitMin }
     const body = buildBody(f, tz, setError, !!job, job ? undefined : prefill)
     if (!body) { setSaving(false); return }
     // Sent only when changed, so an unrelated edit never rewrites the limit
@@ -995,7 +1022,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {...uiLocation('schedule.edit-when')}
         />
         {schedMode === 'interval' ? (<>
-          <Input type="number" min={1} aria-label={i18nT('components.jobForm.interval_count')} style={{ flex: '0 0 70px' }} value={intVal} onChange={e => setIntVal(Math.max(1, parseInt(e.target.value) || 1))} />
+          <Input type="number" min={1} aria-label={i18nT('components.jobForm.interval_count')} aria-describedby={unroundedEvery ? 'jobform-interval-unrounded' : undefined} style={{ flex: '0 0 70px' }} value={intVal} onChange={e => setIntVal(Math.max(1, parseInt(e.target.value) || 1))} />
           <SimpleSelect
             aria-label={i18nT('components.jobForm.every_interval')}
             options={['minutes', 'hours', 'days']}
@@ -1003,6 +1030,11 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             value={intUnit}
             onChange={v => setIntUnit(v as 'minutes' | 'hours' | 'days')}
           />
+          {unroundedEvery && (
+            <span id="jobform-interval-unrounded" className="text-[11px] text-muted/70">
+              {i18nT('components.jobForm.interval_unrounded', { interval: unroundedEvery })}
+            </span>
+          )}
         </>) : schedMode === 'weekly' ? (<>
           {/* Each day is a toggle: aria-pressed carries the state to assistive
               tech, and the check mark carries it to a reader who cannot tell the

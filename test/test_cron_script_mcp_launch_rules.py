@@ -67,7 +67,9 @@ def started(monkeypatch):
     names: list[str] = []
 
     class _Client:
-        def __init__(self, server_name: str, session_key: str = "") -> None:
+        def __init__(
+            self, server_name: str, session_key: str = "", answer_by: float | None = None
+        ) -> None:
             names.append(server_name)
 
         def call_tool(self, name: str, arguments: dict) -> str:
@@ -394,6 +396,15 @@ class TestRemoteEntry:
         assert methods[:3] == ["initialize", "notifications/initialized", "tools/call"]
         posts = [r for r in handler.seen if r["method"] != "DELETE"]
         assert all(r["headers"]["Authorization"] == f"Bearer {TOKEN}" for r in posts)
+
+    def test_a_remote_call_is_not_held_to_a_local_server_s_answer_time(self, home, remote):
+        """``answer_by`` bounds a local server only; a remote one keeps its own bound."""
+        _, url = remote
+        _write_servers(home["spec"], {"remote": _remote_entry(url)})
+        servers = KeptMcpServers(answer_by=0.0)
+
+        assert servers.call_tool("remote", "echo", {"q": "hi"}) == 'echo {"q": "hi"}'
+        servers.close()
 
     def test_a_call_returns_when_answered_on_a_stream_the_server_keeps_open(self, home, remote):
         handler, url = remote

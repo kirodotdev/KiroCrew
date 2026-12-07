@@ -201,8 +201,10 @@ function classifyNavigation(url, appOrigin) {
  * @param {(url: string) => Promise<void>|void} openExternal shell.openExternal
  * @param {string} url the target
  * @param {(msg: string) => void} log diagnostic sink
+ * @param {(url: string) => void} [onFailed] told when the OS refused the URL,
+ *   so the page can say so instead of leaving a press that opened nothing
  */
-function openExternalSafely(openExternal, url, log) {
+function openExternalSafely(openExternal, url, log, onFailed) {
   // A throwing sink must not become the failure. In the async branch below it
   // would otherwise surface as an unhandledRejection — the very thing this
   // helper exists to prevent.
@@ -213,16 +215,36 @@ function openExternalSafely(openExternal, url, log) {
       /* a diagnostic must never be load-bearing */
     }
   };
+  const failed = () => {
+    try {
+      if (onFailed) onFailed(url);
+    } catch {
+      /* telling the page is best effort, like the log line */
+    }
+  };
   try {
     const pending = openExternal(url);
     if (pending && typeof pending.catch === "function") {
-      pending.catch((err) =>
-        note(`openExternal rejected: ${err && err.message ? err.message : err}`),
-      );
+      pending.catch((err) => {
+        note(`openExternal rejected: ${err && err.message ? err.message : err}`);
+        failed();
+      });
     }
   } catch (err) {
     note(`openExternal threw: ${err && err.message ? err.message : err}`);
+    failed();
   }
+}
+
+/**
+ * Tell a window's page that the OS refused a link it asked to open, so the page
+ * shows the link itself instead of leaving a press that opened nothing.
+ *
+ * @param {{isDestroyed: () => boolean, send: (channel: string, url: string) => void}} contents
+ * @param {string} url the refused http(s) URL
+ */
+function sendOpenFailed(contents, url) {
+  if (contents && !contents.isDestroyed()) contents.send("external-open-failed", url);
 }
 
 /**
@@ -243,7 +265,10 @@ function openExternalSafely(openExternal, url, log) {
  *   share path) keys the user chose not to be asked about again; share one
  *   across windows
  * @param {(msg: string) => void} [deps.log] diagnostic sink
- * @returns {(details: {url: string}) => {action: "allow"|"deny"}}
+ * @param {(url: string, source?: object) => void} [deps.onOpenFailed] told when the
+ *   OS refused a cross-origin web URL this handler handed it, with the contents
+ *   that asked (the second argument the caller passed the handler)
+ * @returns {(details: {url: string}, source?: object) => {action: "allow"|"deny"}}
  */
 function createWindowOpenHandler(deps) {
   if (!deps || typeof deps.openExternal !== "function") {
@@ -259,13 +284,16 @@ function createWindowOpenHandler(deps) {
   // The WHOLE body is guarded, not just the classification: a throwing `log`
   // sink (a closed stdout / EPIPE) or a hostile `url` getter would otherwise
   // escape into Electron's setWindowOpenHandler. Fail closed to `deny`.
-  return function handleWindowOpen(details) {
+  return function handleWindowOpen(details, source) {
     try {
       const url = details && details.url;
       const verdict = classifyNavigation(url, deps.getAppOrigin());
       if (verdict === "allow") return { action: "allow" };
       if (verdict === "external") {
-        openExternalSafely(deps.openExternal, url, log);
+        // Only a web URL is reported back: the page shows it as a link.
+        const web = WEB_SCHEMES.includes(new URL(url).protocol);
+        const onFailed = web && deps.onOpenFailed ? (u) => deps.onOpenFailed(u, source) : undefined;
+        openExternalSafely(deps.openExternal, url, log, onFailed);
       } else if (verdict === "confirm" && remembered.has(editorTargetKey(url))) {
         openExternalSafely(deps.openExternal, url, log);
       } else if (verdict === "confirm" && typeof deps.confirmOpen === "function" && !prompting) {
@@ -364,6 +392,7 @@ module.exports = {
   createNavigationGuard,
   createRedirectGuard,
   createWindowOpenHandler,
+  sendOpenFailed,
   isEditorLink,
   openExternalSafely,
 };

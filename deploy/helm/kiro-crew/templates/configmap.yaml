@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kiro-crew.name" . }}-seed
+  labels:
+    {{- include "kiro-crew.labels" . | nindent 4 }}
+data:
+  config.json: |
+    {{- include "kiro-crew.configJson" . | nindent 4 }}
+  cli.json: |
+    {{- include "kiro-crew.cliSettingsJson" . | nindent 4 }}
+  {{- if .Values.workloadIdentity.enabled }}
+  svid-fetcher.sh: |
+    {{- .Files.Get "files/svid-fetcher.sh" | nindent 4 }}
+  workload.proto: |
+    {{- .Files.Get "files/workload.proto" | nindent 4 }}
+  {{- end }}

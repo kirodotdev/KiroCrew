@@ -20,10 +20,11 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.dashboard.state import row_mid
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import message_landed_since, messages_noted
-from kiro_crew.tool_call_title import derive_tool_call_title
+from kiro_crew.tool_call_title import derive_tool_call_title, format_raw_command
 from kiro_crew.tool_row_prefix import tool_row, tool_row_kind
 from kiro_crew.wakatime.heartbeats import is_coding_event
 
@@ -227,17 +228,88 @@ def _read_path_fields(event: "LLMEvent") -> dict[str, str]:
     return {"read_path_arg": arg} if isinstance(arg, str) and arg else {}
 
 
-def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str) -> None:
+def _session_tag(session_id: Any) -> str:
+    """A fixed-size tag for a backend session id, or ``""`` when there is none."""
+    if not isinstance(session_id, str) or not session_id:
+        return ""
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _note_turn_tool_rows(turn: _ChatTurn) -> None:
+    """Note, in memory, the backend session of each tool row *turn* appended.
+
+    A backend's ``tool_call_id`` names a call within its session, and nothing keeps
+    it apart from another session's ids, so after a session ends (a reset that keeps
+    the transcript, a crash and respawn) the next session can issue an id that an
+    earlier row holds. The turn's rows are every tool row absent from its
+    ``_rows_before_turn``: ``_on_tool_call``'s, the approval and refusal rows, and
+    any other writer's in the turn. All get the turn client's session. Called when
+    ``_on_tool_call`` appends its row (so a stop that clears the session id later
+    cannot leave that row unnoted), at each tool result, and when the turn releases
+    its session; a row keeps the first note it got. Kept on the slot by ``meta.mid``,
+    never in ``meta``, so stored rows do not change, and pruned to the rows the slot
+    still holds; a row restored from disk has no note.
+    """
+    try:
+        client = turn.client
+        before = turn._rows_before_turn
+    except (AttributeError, UnboundLocalError):
+        return
+    tag = _session_tag(getattr(client, "session_id", None))
+    notes = getattr(turn.slot, "_tool_row_sessions", None)
+    if not tag or not isinstance(notes, dict):
+        return
+    kept: dict[str, str] = {}
+    for m in turn.slot.messages:
+        mid = row_mid(m) if m.get("role") == "tool" else None
+        if mid is None or not m.get("meta", {}).get("tool_call_id"):
+            continue
+        if str(m.get("ts") or "") not in before:
+            kept[mid] = notes.get(mid, tag)
+        elif mid in notes:
+            kept[mid] = notes[mid]
+    notes.clear()
+    notes.update(kept)
+
+
+def _rows_of_other_sessions(turn: _ChatTurn, tcid: str) -> frozenset[str]:
+    """The ``meta.mid`` of the rows holding *tcid* that another backend session appended.
+
+    Empty unless a row the result's own session appended holds the id too: only then
+    is the result known to be that session's call. A row with no note counts as the
+    result's, so it stays id-wide. A ``session/load`` keeps the session id, so a
+    resumed session's rows stay its own.
+    """
+    _note_turn_tool_rows(turn)
+    tag = _session_tag(getattr(turn.client, "session_id", None))
+    notes = getattr(turn.slot, "_tool_row_sessions", None)
+    if not tag or not notes:
+        return frozenset()
+    holders = [
+        row_mid(m)
+        for m in turn.slot.messages
+        if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == tcid
+    ]
+    if all(mid is None or notes.get(mid) != tag for mid in holders):
+        return frozenset()
+    return frozenset(mid for mid in holders if mid is not None and notes.get(mid, tag) != tag)
+
+
+def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozenset[str]) -> None:
     """Clear ``read_path_arg`` from the tool rows of call *tcid*, stored and live.
 
     For a read that ended without completing (failed, refused or cancelled): it read
     no file, so its row previews none. Claude Code's own permission refusal arrives
     that way, as a ``failed`` update. Each marked row is patched by its own ``ts``
     with an empty mark, which the open tab's meta merge reads as "no file named".
+    A row whose ``meta.mid`` is in *keep_mids* holds the id for another call and
+    keeps its mark.
     """
     for row in slot.messages:
         meta = row.get("meta") if row.get("role") == "tool" else None
         if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        if row_mid(row) in keep_mids:
             continue
         if meta.pop("read_path_arg", None) is None:
             continue
@@ -351,7 +423,11 @@ def _mirror_step_title(event: Any, call: Any = None, cwd: str = "") -> str:
     with redaction_seams.output_seam(redaction_seams.CHANNELS):
         title, _ = redact_exfiltration_urls(title)
         title, _ = redact_credentials(title)
-    return title[:75]
+    # Slack shows a collapsed step's title on one line: the same cut the channel
+    # renderer gives its card titles (first line, word boundary, ``…``), taken
+    # after redaction so the cut never leaves a partial key the redactor
+    # cannot match.
+    return format_raw_command(title)
 
 
 async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
@@ -582,6 +658,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     slot.append(
         "tool", tool_row("call", str(_tool_payload["tool"])), "msg msg-tool", meta=_tool_row_meta
     )
+    _note_turn_tool_rows(turn)
     _sel_title = _redact_display_text(event.title)
     sel().log_tool_invocation(
         session_key=session_key,
@@ -613,18 +690,18 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             turn._pending_tool_ids.pop(event.tool_call_id, None)
         else:
             turn._pending_tool_ids[event.tool_call_id] = _post_identity
-        # The claim key binds the TOOL to its arguments, so only a call
-        # that resolves to a directive tool records one: trusted
-        # _meta.kiro identity first, else kiro-agent's own
-        # ``@kirocrew-core/<tool>`` WIRE title -- never event.title,
-        # which select_tool_title fills from a shell call's
-        # model-authored rawInput.description. A shell call, or any
-        # other tool, records nothing and can claim nothing.
+        # The claim key binds the tool to the arguments of the call that
+        # parked the record. Use identities from the wire, before rendering.
+        _claude_stamp = event.claude_mcp_tool_name
         _dir_for_digest = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
+            event.mcp_server_name or "",
+            event.tool_name or "",
+            event.wire_title or "",
+            claude_mcp_tool_name=_claude_stamp,
         )
-        if _dir_for_digest:
+        if _dir_for_digest or _claude_stamp:
             _pending_dir_for_digest[event.tool_call_id] = _dir_for_digest
+        if _dir_for_digest:
             if event.raw_tool_params is not None:
                 _pending_input_digest[event.tool_call_id] = session_directive.event_input_digest(
                     _dir_for_digest,
@@ -685,6 +762,8 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
             event.title,
             event.tool_input,
             session_model=hook_session_model(client, in_prompt=True),
+            # A bot- or folder-scoped hook names its caller from this key.
+            session_key=session_key or None,
             raw_tool_params=getattr(event, "raw_tool_params", None),
         )
     # Mirror tool call to linked Slack stream. Fenced like the reply
@@ -824,14 +903,22 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             wire_title=event.wire_title or "",
         )
     _dir_refresh = _pending_dir_for_digest.get(event.tool_call_id, "")
-    if not _dir_refresh:
-        # claude-agent-acp's initial tool_call carries a generic title
-        # and the refinement carries the real one, so the tool may only
-        # resolve here. The gate is the same resolver either way.
-        _dir_refresh = session_directive.directive_tool_from_call(
-            event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
+    _claude_stamp = event.claude_mcp_tool_name
+    if event.tool_call_id not in _pending_dir_for_digest or (
+        _claude_stamp and event.tool_call_id not in turn._pending_dir_tool
+    ):
+        # A Claude stamp can first arrive on a refinement and supersede the
+        # initial wire title. Cache even an empty verdict for a stamped frame.
+        _resolved = session_directive.directive_tool_from_call(
+            event.mcp_server_name or "",
+            event.tool_name or "",
+            event.wire_title or "",
+            claude_mcp_tool_name=_claude_stamp,
         )
-        if _dir_refresh:
+        if _resolved != _dir_refresh:
+            _pending_input_digest.pop(event.tool_call_id, None)
+        _dir_refresh = _resolved
+        if _dir_refresh or _claude_stamp:
             _pending_dir_for_digest[event.tool_call_id] = _dir_refresh
     from kiro_crew.dashboard import session_send_receipts
 

@@ -161,6 +161,16 @@ finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
 `dismissal_unwritable` could not be saved, and the card may come back.
 
+A planned restart, or a stop whose next start runs another build (an update),
+records the sub-agent runs it cuts off; a crash records nothing. On the next start,
+each recorded run whose conversation survived continues the way `spawn_continue`
+would, with its own model and turn limit, when its parent chat's tab was restored.
+The run is told its last tool call may not have finished. Only the parent agent is
+told, with the new run id, so it tracks that run instead of starting the work
+again. A finished, stopped or parentless run, one with a live child of its own,
+one on a shared crew, and one already resumed twice in the last day get the usual
+interrupted-run notice with its `spawn_continue` hint instead.
+
 ## Limits
 
 - **Max concurrent**: free memory bounds how many start (each start must leave `agent.spawn_min_memory_gb` free); the count is a high ceiling, `agent.subagent_auto_max` = 32 by default (`agent.max_subagents = 0`); set a positive integer (3 or more) to pin a fixed cap. See [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md)

@@ -125,12 +125,12 @@ class TestExecutionDecision:
         from kiro_crew.apps import execution
 
         monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: False)
-        shipped_root = execution.shipped_builtin_app_root("file-explorer")
+        shipped_root = execution.shipped_builtin_app_root("workflows")
         assert shipped_root is not None
         assert execution.is_builtin_app(app_root=shipped_root)
         assert (
             execution.app_execution_denied(
-                "file-explorer",
+                "workflows",
                 action="backend_spawn",
                 app_root=shipped_root,
             )
@@ -142,10 +142,10 @@ class TestExecutionDecision:
             app_root=shipped_root,
         )
 
-        mutable_root = tmp_path / "file-explorer"
+        mutable_root = tmp_path / "workflows"
         mutable_root.mkdir()
         assert execution.app_execution_denied(
-            "file-explorer",
+            "workflows",
             action="backend_spawn",
             app_root=mutable_root,
         )
@@ -238,13 +238,13 @@ class TestExecutionDecision:
             "edition-app", InstalledApp(name="edition-app", source="builtin", origin="builtin")
         )
         _write_installed(
-            "file-explorer", InstalledApp(name="file-explorer", source="builtin", origin="builtin")
+            "workflows", InstalledApp(name="workflows", source="builtin", origin="builtin")
         )
 
         names = execution.builtin_app_names()
         assert isinstance(names, frozenset)
         assert "edition-app" in names  # edition/companion source, builtin-owned
-        assert "file-explorer" in names  # core builtin, builtin-owned
+        assert "workflows" in names  # core builtin, builtin-owned
 
     def test_builtin_app_names_excludes_shadowing_user_app(self, tmp_path, monkeypatch) -> None:
         # A user-installed app that shares a builtin's name makes registration
@@ -571,7 +571,7 @@ class TestLaunchAndLifecycleBoundary:
             assert (await response.json())["pid"] == 1234
         assert calls
 
-    @pytest.mark.parametrize("name", ["forged-builtin", "file-explorer"])
+    @pytest.mark.parametrize("name", ["forged-builtin", "workflows"])
     @pytest.mark.asyncio
     async def test_forged_builtin_origin_does_not_exempt_mutable_open_command(
         self, tmp_path, monkeypatch, name

@@ -793,7 +793,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)

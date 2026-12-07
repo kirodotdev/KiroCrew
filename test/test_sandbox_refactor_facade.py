@@ -204,6 +204,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         require_unaliased_model_file _resolved_kiro_mcp_registry_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
+        _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -248,6 +249,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_argv": tuple("""
         _LAUNCHER_MAX_AGE_SECONDS _SANDBOX_ARTIFACT_PREFIX _LAUNCHER_SCRIPT_SUFFIX
         _SEATBELT_PROFILE_SUFFIX _PI_GATE_ARTIFACT_PREFIX _PI_GATE_ARTIFACT_SUFFIXES
+        _WINDOWS_MASK_PLAN_SUFFIX
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
         _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
@@ -264,7 +266,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         SANDBOX_LAYER_HARNESS wrapped_by_crew_sandbox sandbox_init_remediation
         delegated_workspace_exposes_sealed_target _spawns_kiro_cli
         _delegate_to_kiro_internal_sandbox _command_log_label _first_json_value
-        _kiro_settings_concat_warned
+        _kiro_settings_concat_warned _CONNECT_HELPER_WORKSPACE connect_helper_spawn
         """.split()),
     "kiro_crew.sandbox_probe": tuple("""
         _CLONE_NEWUSER _CLONE_NEWNS _PROBE_MS_REC _PROBE_MS_PRIVATE _TRANSIENT_PROBE_ERRNOS
@@ -385,6 +387,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _namespace_launcher_child_is_confined _NAMESPACE_LAUNCHERS
         _NAMESPACE_LAUNCHERS_LOCK remember_namespace_launcher
         _AWS_KEY_ENV_NAMES _aws_key_drop_logged _aws_key_drop_lock _log_dropped_aws_keys
+        applied_sandbox_state
         """.split()),
 }
 

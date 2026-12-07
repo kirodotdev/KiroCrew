@@ -42,9 +42,14 @@ sessionTtl
 # kiro-cli and the Kiro agent protocol
 acp_client_name
 afterFileEdit
+authorizationEndpoint
 builder_id_callback_token
+mcpSandboxing
 registryBaseUrl
-triggeringResource
+requestTimeout
+
+# KAS engine MCP OAuth provider (kiro-team/kiro-agent), cited by acp-client.md
+invalidateTokens
 
 # Other agent harnesses' plugin APIs (Codex, openclaw, hermes, grok-build),
 # cited by harness-plugin-mapping.md
@@ -273,9 +278,6 @@ zero_count
 # Antigravity settings file (onboarding-import.md)
 userSettings
 
-# Prometheus Alertmanager config (ops-mission-control.md)
-webhook_config
-
 # electron-updater (build/release.md)
 DebUpdater
 RpmUpdater
@@ -315,3 +317,9 @@ web_identity_token_file
 
 # KAS session log tombstone kind (providers.md)
 checkpoint_revert
+
+# KAS session-level turn profiling declaration, `_meta.kiro` (metrics.md)
+automaticTurnProfiling
+
+# The external Crew Tunnel app's package name (dashboard-token-auth.md)
+PdebieKiroCrewTunnelDist

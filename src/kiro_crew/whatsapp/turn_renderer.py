@@ -230,6 +230,8 @@ class WhatsAppRenderer(Renderer):
         #: under can rejoin anything with it.
         self._sent_tail = ""
         self._flush_task: asyncio.Task[None] | None = None
+        #: True once the flush is past its throttle wait and may be inside a send.
+        self._flush_sending = False
         self._last_edit_at = 0.0
         #: The approval prompt's own message id, kept so a timeout can resolve the
         #: bubble the operator is still looking at instead of leaving it answerable.
@@ -263,12 +265,14 @@ class WhatsAppRenderer(Renderer):
             return
         if self._flush_task is not None and not self._flush_task.done():
             return
+        self._flush_sending = False
         self._flush_task = asyncio.create_task(self._flush_after_throttle())
 
     async def _flush_after_throttle(self) -> None:
         wait = self._last_edit_at + _EDIT_INTERVAL_S - asyncio.get_running_loop().time()
         if wait > 0:
             await asyncio.sleep(wait)
+        self._flush_sending = True
         try:
             await self._render_live()
         except Exception:  # noqa: BLE001: progress rendering must not fail a turn
@@ -581,6 +585,24 @@ class WhatsAppRenderer(Renderer):
         # Set BEFORE the final render so a flush that is still parked on its
         # throttle returns without touching a bubble this method is finishing.
         self._finalized = True
+        # ``close`` skips a finalized turn, so a cancel landing mid-send (the
+        # client disconnecting) waits for the send instead of dropping the rest of
+        # the reply. ``WhatsAppClient.disconnect`` waits at most
+        # ``_DISCONNECT_DRAIN_GRACE_S`` for it; past that the SDK client stops and
+        # any unsent part fails.
+        delivery = asyncio.ensure_future(self._finish(stop_reason))
+        try:
+            await asyncio.shield(delivery)
+        except asyncio.CancelledError:
+            try:
+                await delivery
+            except Exception:
+                logger.warning(
+                    "whatsapp: the reply failed while its turn was cancelled", exc_info=True
+                )
+            raise
+
+    async def _finish(self, stop_reason: str) -> None:
         await self._cancel_flush()
         await self._stop_typing()
         ok = stop_reason != "error"
@@ -594,7 +616,7 @@ class WhatsAppRenderer(Renderer):
             logger.debug("whatsapp: unprompted group turn suppressed")
             return
         if not body:
-            body = "..." if ok else _ERROR_TEXT
+            body = self.empty_turn_notice or ("..." if ok else _ERROR_TEXT)
 
         # Deliver only what streaming has not already shown, counted in the same
         # chunks it delivered. Re-sending the whole body would repeat every word
@@ -725,6 +747,14 @@ class WhatsAppRenderer(Renderer):
         self._flush_task = None
         if task is None or task.done():
             return
+        if self._flush_sending:
+            # Past its throttle the flush may be inside a send, and cancelling the
+            # await cannot recall a message the platform already has: the bubble
+            # would stay on screen with its id lost here, and the final pass would
+            # open the reply a second time. Let this frame finish; ``_finalized``
+            # keeps any later one from starting.
+            await asyncio.gather(task, return_exceptions=True)
+            return
         task.cancel()
         try:
             await task
@@ -780,7 +810,11 @@ class WhatsAppRenderer(Renderer):
         Called from every event that means the agent is working again, because an
         approval pause has no completion signal of its own to restart on.
         """
-        if self._finalized:
+        if self._finalized or self._unprompted:
+            # An unprompted group turn may end up choosing silence, and "composing"
+            # is a mark the whole group sees: it stays invisible until it speaks,
+            # as it does for the reaction (``_react``) and the streamed bubble
+            # (``_schedule_flush``).
             return
         if self._typing_task is not None and not self._typing_task.done():
             return
@@ -803,4 +837,7 @@ class WhatsAppRenderer(Renderer):
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        if self._unprompted:
+            # Nothing was shown, so there is nothing to clear.
+            return
         await self._client.send_typing(self._chat, False)

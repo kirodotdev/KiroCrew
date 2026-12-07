@@ -39,6 +39,7 @@ _INTERNAL_PYTHON_SPAWN_SITES = (
     ("dashboard/handlers/computer_use.py", "_probe_permissions"),
     ("dashboard/handlers/memory_embeddings.py", "_ensure_pip_available"),
     ("dashboard/handlers/memory_embeddings.py", "api_memory_enable_embeddings"),
+    ("dashboard/memory_index_install.py", "_pip_install"),
     ("mcp_gateway/manager.py", "GatewayManager._spawn_once"),
     ("mcp_gateway/rewriter_spec.py", "_build_stub_entry"),
     ("pod/unit.py", "_kirocrew_argv"),

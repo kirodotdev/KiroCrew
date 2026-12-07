@@ -220,6 +220,7 @@ import CliPanel, {
 import { setTerminalFontSize, setTerminalCursorStyle, setTerminalCopyOnSelect, __resetTerminalFontStore } from '../hooks/useTerminalFont'
 import { setTerminalCloseFailed, useTerminalCloseFailed } from '../hooks/useBottomTerminal'
 import { ansiPaletteFromVars } from '../utils/terminalPalette'
+import { pressMouse } from './mousePress'
 
 /* ── MutationObserver delivery pin ─────────────────────────────────────────
  * CliPanel's theme observer is MODULE-level: the first mount in this file
@@ -1090,7 +1091,7 @@ describe('CliPanel selection toolbar', () => {
     term.selection = 'kept'
     endDrag(container, { x: 200, y: 100 })
     const bar = screen.getByRole('button', { name: COPY_LABEL }).parentElement as HTMLElement
-    expect(fireEvent.mouseDown(bar, { clientX: 10, clientY: 10 })).toBe(false)
+    expect(pressMouse(bar, { clientX: 10, clientY: 10 })).toBe(false)
     expect(screen.getByRole('button', { name: COPY_LABEL })).toBeInTheDocument()
   })
 

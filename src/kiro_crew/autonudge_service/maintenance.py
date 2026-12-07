@@ -269,6 +269,25 @@ def _end_maintenance_quiesce(self: AutoNudgeService, loop_id: str) -> None:
     self._maintenance_quiesce_events.pop(loop_id, None)
 
 
+def _leave_quiesce_wait(service: AutoNudgeService, loop_id: str) -> None:
+    """Count one mutation out of waiting on *loop_id*'s quiesce Event; drop it with the last.
+
+    A quiesce only begins inside the maintenance transaction, which holds the store
+    mutex, so once no mutation waits for that mutex nothing needs the Event of a loop
+    that is not quiescing: keeping it would hold one per loop id ever mutated. A
+    quiescing loop's Event stays until :func:`_end_maintenance_quiesce` pops it.
+    Synchronous, so no cancellation can skip it.
+    """
+    waiters = service._maintenance_quiesce_waiters
+    left = waiters.get(loop_id, 1) - 1
+    if left > 0:
+        waiters[loop_id] = left
+        return
+    waiters.pop(loop_id, None)
+    if loop_id not in service._maintenance_quiescing:
+        service._maintenance_quiesce_events.pop(loop_id, None)
+
+
 async def _acquire_mutation_lock(
     self: AutoNudgeService,
     loop_id: str,
@@ -282,6 +301,8 @@ async def _acquire_mutation_lock(
         return None
     lock = _maintenance_lock(self._base_dir)
     event = self._maintenance_quiesce_events.setdefault(loop_id, asyncio.Event())
+    waiters = self._maintenance_quiesce_waiters
+    waiters[loop_id] = waiters.get(loop_id, 0) + 1
     acquire_task = asyncio.create_task(lock.acquire())
     quiesce_task = asyncio.create_task(event.wait())
     try:
@@ -293,6 +314,8 @@ async def _acquire_mutation_lock(
         if acquire_task.done() and not acquire_task.cancelled():
             lock.release()
         raise
+    finally:
+        _leave_quiesce_wait(self, loop_id)
     if acquire_task in done:
         interrupted = await _cancel_and_drain_tasks(quiesce_task)
         if interrupted:

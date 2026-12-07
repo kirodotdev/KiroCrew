@@ -18,7 +18,7 @@ superseded-by: []
 - Author: iamwhatever
 - Related: [`rfc-agent-started-turns`](rfc-agent-started-turns.md) (the claude-only path this generalises), [`rfc-app-sdk-durable-jobs-and-view-state`](rfc-app-sdk-durable-jobs-and-view-state.md) (the app-scoped job record this borrows from), [`rfc-crew-log-wake`](rfc-crew-log-wake.md).
 
-Code facts were first measured at `c11cc04317` (kirodotdev/KiroCrew main, 2026-11-22) and read again at `6c870d9a41` (main, 2026-11-25), `2bc1117160` (main, 2026-11-26) and `20827a7313` (main, 2026-11-27). They cite symbols, not line numbers. Paths are under `src/kiro_crew/` unless they say otherwise. KAS facts are read in the KAS source, kiro-team/kiro-agent `main` at `92c8574f19` (mainly `packages/acp-type-covenant/JOBS.md` and `packages/kiro-agent/src/jobs/`), and checked at tag `agent-v-0.66.117`, the engine Crew pins (`KAS_PIN_VERSION` in `acp/kas_pin.py`).
+Code facts were first measured at `c11cc04317` (kirodotdev/KiroCrew main, 2026-11-22) and read again at `6c870d9a41` (main, 2026-11-25), `2bc1117160` (main, 2026-11-26) and `20827a7313` (main, 2026-11-27). They cite symbols, not line numbers. Paths are under `src/kiro_crew/` unless they say otherwise. KAS facts are read in the KAS source, kiro-team/kiro-agent `main` at `92c8574f19` (mainly `packages/acp-type-covenant/JOBS.md` and `packages/kiro-agent/src/jobs/`), and checked at tag `agent-v-0.66.117`, the engine Crew pinned when they were read (`KAS_PIN_VERSION` in `acp/kas_pin.py`, which now pins 0.66.127).
 
 ## Summary
 
@@ -44,7 +44,7 @@ This RFC adds **Crew background jobs**. The agent hands Crew one command. Crew c
 
 ### KAS
 
-- KAS has a jobs layer, on per session by the `universalBackgroundTool` setting; it is what kiro-cli turns on for its background runs. With it on, an `execute_bash` or `execute_pwsh` call still running after 60 s moves to a job (`BACKGROUND_TOOL_DELAYS_MS` in `packages/kiro-agent/src/jobs/background-tools.ts`). When the job ends on an idle session, KAS starts a turn itself with reason `job-end-wake` (`job-end-notifications.ts`). The engine Crew pins, 0.66.117, already has this code.
+- KAS has a jobs layer, on per session by the `universalBackgroundTool` setting; it is what kiro-cli turns on for its background runs. With it on, an `execute_bash` or `execute_pwsh` call still running after 60 s moves to a job (`BACKGROUND_TOOL_DELAYS_MS` in `packages/kiro-agent/src/jobs/background-tools.ts`). When the job ends on an idle session, KAS starts a turn itself with reason `job-end-wake` (`job-end-notifications.ts`). The engine Crew pinned when this was read, 0.66.117, already has this code; the current pin, 0.66.127, is a later release and was not read for this RFC.
 - The setting is off unless a client sends it, the session saved it, or the feature registry turns it on; the registry default is off (`UNIVERSAL_BACKGROUND_TOOL` in `packages/kiro-agent/src/feature-config/features.ts`). Crew never sends it: no `universalBackgroundTool`, `_kiro/job` or `job-end-wake` appears under `src/` or `website/src/`.
 - If it were on, Crew would drop the wake turn: Crew drains and drops frames that arrive between turns on KAS, kiro and codex (`_run_turn` in `acp/session_handle_turn.py`). Claude's own launch marker says the same for claude: nothing reports the end of that work to Crew (`parse_background_launch` in `acp/_dispatch_parts/adapter_signals.py`).
 

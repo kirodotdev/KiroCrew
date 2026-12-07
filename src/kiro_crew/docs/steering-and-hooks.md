@@ -391,7 +391,7 @@ get it.
 
 The agent spec hooks Kiro Crew runs in kiro-cli's place also read kiro-cli's own stdin names, so a script written for kiro-cli takes the same branch: `hook_event_name` in camelCase (`preToolUse`, `stop`), `tool_name` as kiro-cli names the tool (`shell`, `read`, `write`, or `@server/tool` for an MCP tool), `tool_tags`, and `assistant_response` on `stop`. `assistant_text` stays beside it. A `write` call's `tool_input` also carries kiro-cli's keys beside the KAS ones: `command` `create` with `content`, or `command` `strReplace` with `replaceAll`. Hooks-page hooks and `~/.kiro/hooks` files keep the names above.
 
-On `postToolUse` such a hook, and a `~/.kiro/hooks` file Kiro Crew runs beside it, gets the tool output uncut, as kiro-cli gives the hooks it runs, rather than its first 2,000 characters: `tool_response.output` holds up to the about 8,000 characters Kiro Crew keeps of a tool result, `output_length` is its length, and `truncated` is `true` when that hold cut the result. Hooks-page hooks keep the 2,000-character cut.
+On `postToolUse` such a hook, and a `~/.kiro/hooks` file Kiro Crew runs beside it, gets the tool output uncut, as kiro-cli gives the hooks it runs, rather than its first 2,000 characters. A result longer than the about 8,000 characters Kiro Crew keeps of a tool result reaches it as the redacted result up to 30,000 characters, so an MCP result of one JSON object in that range still parses. `output_length` is the length it got, and `truncated` is `true` only when that 30,000 bound cut the result. The chat's tool row keeps the about 8,000 characters, and Hooks-page hooks keep the 2,000-character cut.
 
 **A hook does not inherit the gateway's environment.** The gateway process holds
 provider keys and tokens, so a hook subprocess gets an allowlisted slice instead
@@ -400,6 +400,15 @@ The practical consequence: a command that works in your terminal can fail as a
 hook because something like `VIRTUAL_ENV`, `PYTHONPATH`, `JAVA_HOME` or
 `AWS_PROFILE` is not forwarded. Set what you need inside the command, or use
 absolute paths.
+
+A hook's `PATH` also gets the user tool directories Crew adds for kiro-cli, such
+as `~/.local/bin` and Homebrew's, after the gateway's own entries. A CLI
+installed there is found even when the desktop app or a service started the
+gateway with a bare system `PATH`. The gateway's own `PATH` keeps its order and
+the added directories come after it, so a bare-name command resolves by that
+order. A guard that must run a specific system binary names it by absolute path.
+The gateway interpreter's own directory comes last, as for kiro-cli, so a bare
+`python` or `pip` with no other copy on the `PATH` runs the gateway's.
 
 A hook's fields:
 
@@ -412,6 +421,8 @@ A hook's fields:
 | `skills` | skill keys to inject instead of running a command |
 | `timeout` | seconds, 1 to 300, default 30 |
 | `enabled` | off hooks stay on disk and never fire |
+| `scope_bot` | a bot's id: the hook fires only in that bot's own chat, the tasks it starts and their sub-agents |
+| `scope_folder` | an absolute folder: the hook fires only in a chat whose project is inside it |
 
 **A tool matcher and a message matcher are matched differently.** On
 `PreToolUse` and `PostToolUse` the matcher is compared against the tool name with
@@ -437,6 +448,59 @@ The form helps with both halves. With `SessionLaneChanged` in `glob` mode it sta
 the grammar under the matcher, and its **Insert a lane** menu lists the status tags
 (the lanes) by tag name and fills in `*added:<id>;*` with that tag's id, which no other
 screen shows.
+
+### Limiting a hook to one bot or one folder
+
+**Runs in** on the hook's form limits where it fires. Pick a bot and the hook fires
+only in that bot's own chat, in the tasks it starts (and the tasks those start), and
+in their sub-agents. Type a folder and it fires in any chat whose project is inside
+that folder. With both, it fires when either matches. With neither, it fires in
+every chat, as before. The row says where it runs in the picker's words, for example
+"Release Helper and its tasks, and chats working in /work/repo". A hook whose bot was
+deleted reads "Deleted bot" in the picker; its row says how to fix it.
+
+Kiro Crew decides this before the hook runs, from the session it runs the call
+under, never from the hook's own input. A bot is named by its id, so renaming it
+keeps the scope; a deleted bot's hook fires nowhere and its row says so. When Kiro
+Crew cannot tell which session a call belongs to, a scoped hook does not run, and
+the gateway log says so: a hook meant for one bot must not stop work in another chat.
+
+Each event decides it from the session the same way: its bot, and its chat's current
+project (`..` and symlinks resolved). A sub-agent takes the project of the chat it
+was started from, through any nesting, and a task step takes the scope of the chat
+that started the task. Every event reads the same answer: `PreToolUse`,
+`PostToolUse`, the prompt and Stop events, lane changes, the hooks KAS lists and runs,
+and `/hooks`.
+
+Known limit: a folder hook does not fire when a chat whose project is elsewhere
+touches files in that folder. The tool call's paths and its shell command are never
+read for the scope. To guard a folder from every chat, scope the hook to All chats and
+test the path in its command. The sandbox stays the boundary.
+
+**Test** runs a scoped hook too, outside any chat.
+
+### A hook an agent proposes
+
+An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
+proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
+a **Does** line first (one plain sentence the agent wrote about what the hook stops,
+shown above the warning and not saved with the hook), then the hook's matcher, its
+whole command, a **Why** line (the agent's own account of its mistake, in the first
+person), and tick boxes for where it runs: the bot
+and its tasks when the chat is a bot's, the folder of the chat's project when it has
+one, or all chats. **Create hook** stores what the card shows at that moment; the
+answer the agent gets names the scope that was created, the Hooks tab shows it in
+the row's Runs in column. The card has no Undo: the Hooks tab edits, switches off
+and deletes the hook.
+
+A hook made from a card is a hook like any other: it is listed on the Hooks tab with
+your own hooks, and you edit, switch off or delete it there.
+
+Only a message you sent in the dashboard can raise the card. A bot's task, a
+schedule, a sub-agent or a channel turn gets a refusal saying so; a task tells its
+bot, which asks you. A hook from a card runs where the gateway approves a call: on
+kiro-cli, a call kiro-cli already approved does not wait for it. The command runs
+through `sh -c`, or `cmd /c` on Windows.
 
 ### Creating, testing, enabling and deleting one
 
@@ -498,11 +562,11 @@ so a spec written for either tool loads here:
 ```
 
 Both shapes are held to the same bar: same command and matcher rules, same
-dedup, same per-event and total caps. Fourteen triggers are accepted, each in
+dedup, same per-event and total caps. Fifteen triggers are accepted, each in
 kiro-agent's own PascalCase, its IDE camelCase spelling, its CLI alias, or the
 Open Plugins alias `afterFileEdit` — the whole table from kiro-agent's
-`packages/kiro-agent/src/hooks/trigger-names.ts`, plus `PreCompact` and
-`PostCompact` from the pinned engine, matched without regard to case. The engine's
+`packages/kiro-agent/src/hooks/trigger-names.ts`, plus `PreCompact`,
+`PostCompact` and `SubagentStop` from the pinned engine, matched without regard to case. The engine's
 `PermissionRequest` trigger (`permissionRequest`) is not one of them: on the engine a
 hook there can allow or deny the permission request itself, and Kiro Crew keeps that
 answer in its own approval flow, so such a hook is skipped with an
@@ -511,7 +575,7 @@ names: `PreToolUse` to `preToolUse`, `PostToolUse` to `postToolUse`,
 `UserPromptSubmit` to `userPromptSubmit`, `SessionStart` to `agentSpawn`, `Stop`
 to `stop`. Only those five reach kiro-cli; a hook on `SessionEnd`, `PreTaskExec`,
 `PostTaskExec`, `PostFileCreate`, `PostFileSave`, `PostFileDelete`, `Manual`,
-`PreCompact` or `PostCompact` stays in your config and is not installed for that trigger. Autoimport is a
+`PreCompact`, `PostCompact` or `SubagentStop` stays in your config and is not installed for that trigger. Autoimport is a
 separate path: a script sitting in your hooks directory is still discovered there
 on its own, on the event that scan infers, unless a hook you switched off names
 it. An `action` of type `agent` has no
@@ -547,8 +611,8 @@ reads names the row and the hook; for any event but `preToolUse` it also says
 tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
-spec's hooks changes which one a name means. A `PreCompact` or `PostCompact`
-hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
+spec's hooks changes which one a name means. A `PreCompact`, `PostCompact` or
+`SubagentStop` hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
 fires the hooks (Kiro Agent, goose, opencode, Strands); on the kiro-cli
 backend kiro-cli runs them itself.
 
@@ -561,7 +625,8 @@ is judged by the policy and the profile together, so when both carry a `hooks`
 list, name the hook the same way in both. These keep only the number: a
 document with no `name`, whose `<Trigger>-<n>` name is positional too, a name
 that is all digits or holds `/`, `\`, `*`, `?` or `[`, a name two of the
-agent's hook documents share, and every hook in the object form, which has no
+agent's hook documents share (not counting a `PreCompact`, `PostCompact` or
+`SubagentStop` document), and every hook in the object form, which has no
 name. The list takes `fnmatch` globs: `my-agent/PreToolUse/*` lets
 every `preToolUse` hook of that agent run, including one a later update adds,
 and a glob meets these names too, so `*-guard` admits a document named
@@ -621,6 +686,14 @@ rejected, and the Logs page says why. Only the dashboard owner can rescan.
 
 The standalone hook-file wrapper `{"version": "v1", "hooks": [...]}` is a file
 format, not a spec value, and is rejected.
+
+The hooks directory is yours, not the agent's. An agent's file tools are refused
+there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
+agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
+`KIRO_HOME/hooks` kiro-cli reads.
+Agents still read the files. You edit them as before, outside a chat. A hook
+script runs in the sandbox too, so one that writes a file of its own (a log,
+a state file) must write it somewhere else.
 
 ## `register_hook` is a different thing
 

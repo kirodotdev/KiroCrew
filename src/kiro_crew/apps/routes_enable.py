@@ -24,6 +24,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
@@ -249,7 +250,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     server-install app the script is part of bringing the app up, so a failure
     means the app would be enabled but broken and rolling back is right. A client
     app's script instead launches a desktop application distributed SEPARATELY
-    (``crew-companion``'s ``open "$HOME/Applications/Crew Companion.app"``), so on
+    (an ``open "$HOME/Applications/<App>.app"``), so on
     a host where the user has not installed that application yet the script can
     only fail — and rolling back made the dashboard half of the app impossible to
     enable at all, reporting "onEnable script failed — app remains disabled" with
@@ -458,6 +459,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                     resources=name,
                     error="onEnable script failed" if disabled.ok else error,
                 )
+                # Rolled back to off, the app asks for nothing (``permissions_waiting_note``).
+                await permissions_waiting_note.publish(request.app.get("state"), name)
                 return web.json_response(
                     {
                         "ok": False,
@@ -568,6 +571,9 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             logger.warning("Open chats did not get %s's MCP change", name, exc_info=True)
     # A Bot chat the owner turned this app's server on for reconnects (``bot_chat_app_tools``).
     await bot_chat_app_tools.after_app_change(request.app.get("state"))
+    if grants_consent is not None:
+        # The approval: a note asking for what is now approved stops asking.
+        await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response(resp)
 
 
@@ -660,10 +666,10 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         _unregister_notification_channels(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `code-review-sage`) while `BUILTIN_NAMES` and the
+        # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin, which is all of them but `mochi`.
+        # multi-word builtin.
         module_name = name.replace("-", "_")
         from kiro_crew.apps.builtin_adoption import builtin_package_released
 
@@ -744,6 +750,8 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # Bot chat stop and after_app_change are handled inside teardown_app_runtime
     # (called with state= above) so session_consent.py and other non-handler paths
     # are covered too.  No separate calls here.
+    # Off, the app asks for nothing, so a permissions-waiting note for it goes.
+    await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response(resp)
 
 

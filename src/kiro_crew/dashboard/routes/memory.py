@@ -65,6 +65,10 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/session/archive/{name}", handlers.api_session_archive_read)
     app.router.add_get("/api/memory/observability", handlers.api_memory_observability)
     app.router.add_get("/api/memory/graph", handlers.api_memory_graph)
+    app.router.add_get("/api/memory/graph/overview", handlers.api_memory_graph_overview)
+    app.router.add_get("/api/memory/graph/nodes", handlers.api_memory_graph_nodes)
+    app.router.add_get("/api/memory/graph/search", handlers.api_memory_graph_search)
+    app.router.add_get("/api/memory/graph/select", handlers.api_memory_graph_select)
     app.router.add_post("/api/memory/promote", handlers.api_memory_promote)
 
     # Memory store administration (owner-gated; handlers/memory_admin.py).
@@ -81,6 +85,15 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/memory/restore/cancel", handlers.api_memory_restore_cancel)
     app.router.add_get("/api/memory/recall", handlers.api_memory_recall)
     app.router.add_post("/api/memory/seed", handlers.api_memory_seed)
+    app.router.add_get("/api/memory/copy-jobs", handlers.api_memory_copy_jobs)
+    app.router.add_get("/api/memory/copy-jobs/outgoing", handlers.api_memory_copy_jobs_outgoing)
+    app.router.add_post("/api/memory/copy-jobs/start", handlers.api_memory_copy_job_start)
+    app.router.add_post("/api/memory/copy-jobs/undo", handlers.api_memory_copy_job_undo)
+    # The one advancer of copy jobs: a copy goes on with no page open.
+    from kiro_crew.dashboard import memory_copy_scheduler
+
+    app.on_startup.append(memory_copy_scheduler.start_scheduler)
+    app.on_cleanup.append(memory_copy_scheduler.stop_scheduler)
 
     # Memory providers (handlers/memory_provider.py and memory_provider_migrations.py).
     # Literal sub-paths first; the revisions route before the greedy item id.

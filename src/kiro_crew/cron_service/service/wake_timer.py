@@ -26,6 +26,7 @@ from kiro_crew import host_timezone, shutdown_event
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
 from kiro_crew.cron_service.store import CronStoreBusy
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -142,6 +143,10 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
             self._save_held_run_records_locked()
     except CronStoreBusy:
         logger.debug("Cron timer tick: store busy, using in-memory snapshot")
+    except CronStoreMigrationError:
+        logger.warning(
+            "Cron timer tick: the old-location store is not moved yet, using the in-memory snapshot"
+        )
     except OSError as exc:
         logger.warning("Cron timer tick: store write failed, using in-memory snapshot: %s", exc)
     # Post-lock on purpose: the emit must never extend the store-lock hold

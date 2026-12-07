@@ -597,6 +597,40 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "sent"), [(None, "legacy"), ("auto", "auto")])
+async def test_a_target_starts_its_own_stdio_server_once_when_it_runs(agents_dir, named, sent):
+    from kiro_crew.acp._dispatch import attach_kas_custom_agents
+
+    own: dict = {"command": "own-server"}
+    if named:
+        own["versionNegotiation"] = named
+    _write(agents_dir, _delegator("helper"))
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": {"own": own}})
+
+    extras = await _extras()
+    params: dict = {"mcpServers": []}
+    attach_kas_custom_agents(params, extras.custom_agents)
+    wire = {a["id"]: a for a in params["_meta"]["kiro"]["customAgents"]}
+
+    # In its own block, so it starts only when the sub-agent runs, and with no
+    # ``server/discover`` probe unless the entry asks for one.
+    assert wire["helper"]["mcpServers"]["own"].get("versionNegotiation") == sent
+    assert "own" not in {e.get("name") for e in params["mcpServers"]}
+    assert "own" not in (wire["delegator"].get("mcpServers") or {})
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_session_agent_declares_alike_stays_one_declaration(agents_dir):
+    own = {"own": {"command": "own-server"}}
+    _write(agents_dir, {**_delegator("helper"), "mcpServers": own})
+    _write(agents_dir, {**_SLACK, "name": "helper", "tools": ["*"], "mcpServers": own})
+
+    wire = _wire(await _extras())
+
+    assert wire["helper"]["mcpServers"]["own"] == wire["delegator"]["mcpServers"]["own"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("parent_opts_in", [True, False])
 async def test_a_pooled_stub_stays_while_an_agent_in_the_batch_loads_its_server(
     agents_dir, mcp_json, parent_opts_in
@@ -1320,22 +1354,6 @@ def _open_delegator(**extra) -> dict:
     return {**spec, **extra}
 
 
-@pytest.mark.asyncio
-async def test_with_no_list_the_notice_names_each_agent_the_backend_skips(agents_dir):
-    _write(agents_dir, _open_delegator())
-    _write(agents_dir, _SLACK)
-    _write(agents_dir, {**_SLACK, "name": "kas-ready", "permissions": {"rules": []}})
-    _write(agents_dir, {"name": "plain", "prompt": "p", "tools": ["fs_read"]})
-
-    extras = await _extras()
-
-    assert _ids(extras) == ["delegator"]
-    notice = extras.withheld_credentials_notice
-    assert "agent delegator cannot hand work to slack-agent (its agent file has" in notice
-    assert "no permissions block" in notice
-    assert "kas-ready" not in notice and "plain" not in notice
-
-
 def _subagent_denies(entry: dict) -> list[dict]:
     rules = (entry.get("permissions") or {}).get("rules") or []
     return [r for r in rules if r.get("capability") == "subagent" and r.get("effect") == "deny"]
@@ -1363,7 +1381,8 @@ async def test_with_no_list_a_narrowed_agent_cannot_reach_the_engines_wide_agent
     agents_dir, narrowing
 ):
     """The engine runs its bundled ``general-task-execution`` with every tool, so a
-    parent that leaves out a built-in has it, and ``custom-agent-creator``, denied."""
+    parent that leaves out a built-in has it, and ``custom-agent-creator``, denied.
+    The person listed neither, so the notice names neither."""
     _write(agents_dir, _open_delegator(**narrowing))
 
     extras = await _extras()
@@ -1371,9 +1390,7 @@ async def test_with_no_list_a_narrowed_agent_cannot_reach_the_engines_wide_agent
     [parent] = extras.custom_agents
     assert mounts_subagent_tool(parent)
     assert _WIDE_DENY in _subagent_denies(parent)
-    notice = extras.withheld_credentials_notice
-    assert "general-task-execution (a built-in agent with more built-in tools" in notice
-    assert "custom-agent-creator (" in notice
+    assert "cannot hand work to" not in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio

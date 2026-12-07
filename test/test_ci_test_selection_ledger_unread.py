@@ -79,8 +79,21 @@ def _unread(tmp_path: Path) -> dict[int, dict[str, Any]]:
 
 
 def _asked(gh: FakeGh, run_id: int, start: int = 0) -> list[str]:
-    """The job listings of `run_id` a pass asked for, from call `start` on."""
-    return [call for call in gh.calls[start:] if f"/runs/{run_id}/attempts/" in call]
+    """The tries at `run_id`'s job listings a pass made, from call `start` on.
+
+    A try starts with the first page at the full page size; the smaller-page
+    re-read that follows a 502 (`ci_test_map_shadow.attempt_jobs`) is part of it.
+    """
+    first = f"/jobs?per_page={shadow.ATTEMPT_PAGE}&page=1"
+    return [
+        call for call in gh.calls[start:] if f"/runs/{run_id}/attempts/" in call and first in call
+    ]
+
+
+def _reread(gh: FakeGh, run_id: int) -> list[str]:
+    """The smaller-page re-reads of `run_id`'s job listings."""
+    again = f"/jobs?per_page={shadow.ATTEMPT_RETRY_PAGE}&page=1"
+    return [call for call in gh.calls if f"/runs/{run_id}/attempts/" in call and again in call]
 
 
 def _red_then_rerun(gh: FakeGh, run_id: int, conclusion: str) -> None:
@@ -521,6 +534,8 @@ def test_a_pass_that_keeps_no_notes_keeps_no_unread_runs_and_gives_up_on_none(
 
     assert not (tmp_path / causes.UNREAD_NAME).exists()
     assert len(_asked(gh, 504)) == 3
+    # Each 502 was read once more in smaller pages before the run counted as unread.
+    assert len(_reread(gh, 504)) == 3
 
 
 # -- FILES --------------------------------------------------------------------

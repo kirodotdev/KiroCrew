@@ -11,7 +11,8 @@ So on the FIRST terminal frame of a child call :func:`mark_child_call_finished`
 copies, onto that frame's activity event, the existing
 ``AcpEvent`` fields a turn loop fires ``PostToolUse`` from: ``tool_final``,
 ``tool_status``, ``tool_output``, ``is_shell``, ``tool_name``,
-``mcp_server_name`` and ``harness_tool_id``. Only on the first: a call reports
+``mcp_server_name`` and ``harness_tool_id``, and the ``mcp_app`` and
+``mcp_app_input`` a dashboard chat renders the call's MCP App from. Only on the first: a call reports
 one outcome, so a repeated terminal frame of the same call is left unmarked.
 No other frame of a child carries them, so a consumer that does not fire hooks
 sees nothing new.
@@ -145,13 +146,18 @@ def mark_child_call_finished(
     activity.tool_final = bool(result.tool_final)
     activity.tool_status = result.tool_status or ("completed" if result.tool_final else "")
     activity.tool_output = result.tool_output
-    activity.tool_output_cut = result.tool_output_cut
+    activity.hook_tool_output = result.hook_tool_output
+    activity.hook_tool_output_cut = result.hook_tool_output_cut
     activity.is_shell = bool(result.is_shell or handle._tool_call_is_shell.get(key))
     activity.tool_name = result.tool_name or handle._tool_call_tool_name.get(key, "")
     activity.mcp_server_name = result.mcp_server_name or handle._tool_call_mcp_server.get(key, "")
     activity.harness_tool_id = result.harness_tool_id or handle._tool_call_harness_tool_name.get(
         key, ""
     )
+    # The MCP App the engine names on the call (``kas_mcp_apps``): the parent
+    # chat renders it as a row of its own among the turn's steps, above the reply.
+    activity.mcp_app = result.mcp_app
+    activity.mcp_app_input = result.mcp_app_input
 
 
 __all__ = ["is_finished_child_call", "mark_child_call_finished"]

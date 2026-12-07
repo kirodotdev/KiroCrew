@@ -103,6 +103,8 @@ class TestStreamProgress:
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
 
     def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
         monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [])
         monkeypatch.setattr(wizard, "_now", mock.Mock(side_effect=[100, 110, 131, 140]))
         wizard._stream_progress(
@@ -214,6 +216,8 @@ class TestVerifyOperational:
     def _signed_out(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(login, "is_logged_in", lambda *_a, **_k: False)
         _floor_monkeypatch.setattr(login, "remote_identity_state", lambda *_a, **_k: "absent")
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
     def test_declining_the_sign_in_prompt_leaves_the_box_unsigned(self, monkeypatch):
         start = mock.Mock()
@@ -265,7 +269,8 @@ class TestVerifyOperational:
         assert "Verification code: ABCD-1234" in out
         assert ("Signed in — new chats will work now." in out) is signed
         resume.assert_called_once_with(*ARGS, target=KiroLoginTarget())
-        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget())
+        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget(), on_wait=mock.ANY)
+        wait.call_args.kwargs["on_wait"](90.0)  # the countdown callback runs
         prompt.close.assert_called_once_with()
 
 

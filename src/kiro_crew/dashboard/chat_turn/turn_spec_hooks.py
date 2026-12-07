@@ -20,6 +20,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     crew_fired_spec_hooks,
     kas_hook_checkout,
     kas_project_hooks_state,
+    kas_session_folder,
     merge_user_hook_files,
     observer_spec_hooks,
     overlong_spec_hook_commands,
@@ -112,6 +113,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _credential_tool_hint_for,
+        _owed_refusal_reasons,
         _project_hook_files_notice,
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
@@ -278,6 +280,7 @@ async def _prepare_spec_hooks(
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
                 kas_checkout=kas_hook_checkout(client),
+                kas_folder=kas_session_folder(client),
                 **by_session,
             )
         )
@@ -337,9 +340,10 @@ async def _prepare_spec_hooks(
             agent,
             spec_project_dir(client),
             by_session.get("session_key", ""),
-            # The same folder agent's hooks the firing path reads, so a too-long
-            # one the session drops is named here too.
+            # The same KAS spec the firing path reads, so a too-long hook the
+            # session drops is named here too.
             kas_checkout=kas_hook_checkout(client),
+            kas_folder=kas_session_folder(client),
         )
     if is_new:
         # A withheld project spec yields the user-level spec in its place, so
@@ -628,7 +632,12 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
         label = _redact_display_text(hook.event)[:64]
         if hook.matcher:
             label += f" (matcher {_redact_display_text(hook.matcher)[:64]})"
-        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}")
+        windows = (
+            " (what cmd.exe's 8,191-character line leaves for a hook on Windows)"
+            if hook.windows
+            else ""
+        )
+        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}{windows}")
     text = "; ".join(shown)
     more = len(hooks) - _OVERLONG_NOTICE_ENTRIES
     if more > 0:
@@ -649,11 +658,13 @@ async def _surface_overlong_hook_commands(
     session_key: str,
     *,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> None:
     """One notice row naming the spec hooks dropped for a command over the length limit.
 
-    *kas_checkout* is a KAS session's folder (``spec_hooks.kas_hook_checkout``), so a
-    folder agent's own too-long hook is named as its firing path drops it.
+    *kas_checkout* and *kas_folder* are a KAS session's ``spec_hooks.kas_hook_checkout``
+    and ``spec_hooks.kas_session_folder``, so a too-long hook in the crewmate file or
+    folder agent the session runs is named as its firing path drops it.
     Best-effort: a spec that cannot be read renders no row rather than failing the turn.
     """
     by_session = {"session_key": session_key} if session_key else {}
@@ -664,6 +675,7 @@ async def _surface_overlong_hook_commands(
                 agent,
                 project_dir,
                 kas_checkout=kas_checkout,
+                kas_folder=kas_folder,
                 **by_session,
             )
         )
@@ -871,7 +883,8 @@ async def _notice_unread_steering(
 
 def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:
     """One notice row on a new session whose adapter is too old to take a mid-turn
-    message, one whose KAS drops its agent's prompt, and one whose goose, codex, claude,
+    message, one whose KAS drops its agent's prompt, one whose relay KAS does not name
+    Kiro Crew as its client, and one whose goose, codex, claude,
     pi or deepseek adapter is outside its tested range: the chat runs, and each row names the installed version, the
     tested one and the command that installs it. One more on a session whose MCP
     servers start without part of their env or headers, naming each server and the
@@ -888,6 +901,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
     for name in (
         "steer_upgrade_notice",
         "agent_prompt_upgrade_notice",
+        "client_origin_notice",
         "tested_version_notice",
         "known_limitation_notice",
         "withheld_credentials_notice",
@@ -1193,7 +1207,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     _mirror_thread = turn._mirror_thread
     _refusal_notices = turn._refusal_notices
     _refusal_notices_settled = turn._refusal_notices_settled
-    _refusal_reasons = turn._refusal_reasons
     _stop_reason = turn._stop_reason
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _slash_withholds_mirror = turn._slash_withholds_mirror
@@ -1336,15 +1349,20 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # advertises is `cancel`, which aborts the turn with stopReason
     # "cancelled" -- the refusal's own consequence, not a Stop press, and
     # this continuation is the only channel that still reaches its model.
+    #
+    # Only the refusals still owed a recovery: a transport refusal past the
+    # recovery cap stays in ``_refusal_reasons`` so no other retry takes the turn
+    # for an empty one, and owes nothing here.
+    _owed_reasons = _owed_refusal_reasons(turn)
     if should_queue_refusal_recovery(
-        _refusal_reasons,
+        _owed_reasons,
         needs_session_reset,
         user_stopped=_stop_pressed(turn),
         notices_sent=len(_refusal_notices) + _refusal_notices_settled,
         notices_pending=len(_refusal_notices),
     ):
         _recovery_hint = ""
-        for _r_title, _r_reason in _refusal_reasons:
+        for _r_title, _r_reason in _owed_reasons:
             _recovery_hint = await _credential_tool_hint_for(_r_reason, DENY_CAUSE_POLICY, _r_title)
             if _recovery_hint:
                 break
@@ -1356,7 +1374,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             ""
             if _stop_pressed(turn)
             else build_refusal_recovery_prompt(
-                _refusal_reasons,
+                _owed_reasons,
                 credential_tool_hint=_recovery_hint,
                 answered=(
                     bool(_answer_text.strip())
@@ -1367,6 +1385,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 # tell the model the user interrupted, so the body must say
                 # otherwise.
                 turn_aborted=(_stop_reason == STOP_REASON_CANCELLED),
+                causes=turn._refusal_causes,
             )
         )
         if _recovery_body:

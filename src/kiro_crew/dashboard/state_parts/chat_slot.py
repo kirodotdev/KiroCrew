@@ -69,6 +69,7 @@ class _ChatSlot:
         "title",
         "backend",
         "trigger_skills",
+        "context_withheld",
         "app_agent_owner",
         "_model_withheld",
         "_model_withheld_for",
@@ -159,6 +160,7 @@ class _ChatSlot:
         "_channel_folder_filed",
         "_resumed_count",
         "_hook_continuation_depth",
+        "_refusal_recovery_depth",
         "_todo",
         "_todo_overrides",
         "_todo_sync_rendered",
@@ -166,6 +168,7 @@ class _ChatSlot:
         "_todo_rebuild_expected",
         "_mcp_report",
         "_mcp_report_session_id",
+        "_tool_row_sessions",
         "_mcp_banner_shown",
         "_hidden_scratch_notice_shown",
         "_mcp_sign_in_notice_shown",
@@ -221,6 +224,7 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
@@ -231,6 +235,8 @@ class _ChatSlot:
         "_synthesis_completion_turns",
         "_synthesis_final_turn_ran",
         "_subagent_deliveries_inflight",
+        "_reports_held",
+        "_held_reports",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -305,6 +311,9 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_point_mid",
+        "fork_point_ts",
+        "fork_direction",
         "_fork_lock",
         "_model_pick_lock",
         "_tab_id",
@@ -367,6 +376,7 @@ class _ChatSlot:
         "_turn_channel_narrowed",
         "_turn_channel_origin",
         "_turn_user_sent",
+        "_run_automation_started",
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
@@ -436,6 +446,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None
@@ -453,6 +464,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     backend: str
     trigger_skills: tuple[str, ...] | None
+    context_withheld: frozenset[str]
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -500,6 +512,7 @@ class _ChatSlot:
     _revived_by: str
     _mcp_report: dict[str, Any] | None
     _mcp_report_session_id: str
+    _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
     # Whether this chat already showed the hidden-scratch-folder start notice in
     # this gateway run; in memory only, so a restart shows it once more.
@@ -541,6 +554,9 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_point_mid: str | None
+    fork_point_ts: str | None
+    fork_direction: str | None
     _fork_lock: asyncio.Lock
     _model_pick_lock: asyncio.Lock
     _tab_id: str
@@ -614,6 +630,7 @@ class _ChatSlot:
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
     _hook_continuation_depth: int
+    _refusal_recovery_depth: int
     _on_message: object | None
     _on_row: object | None
     _on_card_event: object | None
@@ -691,6 +708,8 @@ class _ChatSlot:
     _synthesis_completion_turns: int
     _synthesis_final_turn_ran: bool
     _subagent_deliveries_inflight: int
+    _reports_held: bool
+    _held_reports: list[dict[str, Any]]
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -756,6 +775,9 @@ class _ChatSlot:
     _turn_channel_narrowed: bool
     _turn_channel_origin: bool
     _turn_user_sent: bool
+    # True until a turn or steer not positively established as automation runs.
+    # The final ``chat_done`` reports and resets it as ``automation_started``.
+    _run_automation_started: bool
     _turn_owner_sent: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
@@ -1508,6 +1530,7 @@ class _ChatSlot:
     queue_append = _slot_turns.queue_append
     _note_enqueue = _slot_turns._note_enqueue
     queue_insert = _slot_turns.queue_insert
+    queue_restore = _slot_turns.queue_restore
     queue_pop = _slot_turns.queue_pop
     note_pending_subagent_delivery = _slot_turns.note_pending_subagent_delivery
     owes_subagent_delivery = _slot_turns.owes_subagent_delivery

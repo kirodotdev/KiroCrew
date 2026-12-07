@@ -87,9 +87,7 @@ def _observed(*paths: Path) -> dict[str, list[int]]:
     return carried
 
 
-# --------------------------------------------------------------------------
 # The supported layout must keep working
-# --------------------------------------------------------------------------
 
 
 def test_strict_spawn_still_boots_when_the_protected_name_is_a_symlink(
@@ -168,9 +166,7 @@ def test_the_nofollow_directory_open_is_what_breaks_the_supported_layout(
         os.close(fd)
 
 
-# --------------------------------------------------------------------------
 # The substitution must refuse
-# --------------------------------------------------------------------------
 
 
 def _substitute_link_at(monkeypatch: pytest.MonkeyPatch, victim: Path, decoy: Path) -> None:
@@ -244,9 +240,7 @@ def test_a_symlink_that_was_always_there_is_not_treated_as_a_substitution(
     assert store_id in ran.libc.target_ids()
 
 
-# --------------------------------------------------------------------------
 # Enumerated by condition, not by a list of sites
-# --------------------------------------------------------------------------
 
 #: The launcher's protected-name resolutions, found by what they DO rather than
 #: by where they are: an ``os.open`` of a caller-supplied protected target. A new
@@ -505,9 +499,7 @@ def test_the_sealed_root_read_is_the_only_open_outside_the_pin_and_is_checked() 
         assert _sealed_root_read_problems(tampered), f"the ratchet passed with {what}"
 
 
-# --------------------------------------------------------------------------
 # The swap ACROSS the follow, which a by-name reopen would miss
-# --------------------------------------------------------------------------
 
 
 def _swap_the_link_during_the_follow(
@@ -609,9 +601,7 @@ def test_the_held_descriptor_keeps_answering_for_the_link_it_was_opened_on(
 _PROBE_O_PATH = getattr(os, "O_PATH", 0)
 
 
-# --------------------------------------------------------------------------
 # Each half of the mechanism has its own catch
-# --------------------------------------------------------------------------
 #
 # The two halves do different work. Carrying the identity is what catches a name
 # whose occupant was REPLACED. Taking the first look WITHOUT following is what
@@ -668,9 +658,7 @@ def test_control_the_shipped_source_refuses_both_substitutions(
     assert "DIFFERENT object" in repoint_refusal
 
 
-# --------------------------------------------------------------------------
 # The carried map must reach the child as valid PYTHON, not merely valid JSON
-# --------------------------------------------------------------------------
 #
 # The carried map is embedded in the launcher as source. ``json.dumps`` spells a
 # bool ``true``/``false``, which Python does not define, so a populated map spelled
@@ -935,9 +923,7 @@ def test_a_vanished_carried_symlink_target_refuses_rather_than_skips(tmp_path: P
     assert libc.calls == []
 
 
-# --------------------------------------------------------------------------
 # The class invariant: no protected-link follow without a carried identity
-# --------------------------------------------------------------------------
 #
 # A pin that listed the sites known to need the comparison would pass while a new
 # one was written, so the invariant is stated over every site instead: each hiding

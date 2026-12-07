@@ -1187,7 +1187,7 @@ async def test_a_report_driven_give_up_releases_a_parked_run_on_the_loop(
     """A give-up reached through ``report`` hands its hooks to the LOOP.
 
     ``report`` runs on the store's writer thread (``store.run``), and after
-    ``_fail_scope`` clears the schedule the give-up hooks are the ONLY releaser
+    ``_take_scope_failure`` clears the schedule the give-up hooks are the ONLY releaser
     left for the scope's other waiters: they set loop-affine ``asyncio.Event``s (a
     sub-agent's ``_resume_event``, the runner admission's ``_wakes`` entry). Set
     from the writer thread, the loop is not woken to see it and the parked run

@@ -627,11 +627,15 @@ def _mark_mcp_broker_ready(
     sharing: bool,
 ) -> None:
     """Publish a broker whose start succeeded, at boot or on a retry."""
+    from kiro_crew.mcp_gateway.live_manager import set_live_manager
+
     self._mcp_gateway_manager = manager
+    set_live_manager(manager)
     # Wired at boot with whatever was up then, so a broker a retry brings up
     # later reaches the dashboard only through this.
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = manager
+        self.dashboard_state._mcp_gateway_down = False
         # A retry that comes up after the bind, on a manager that never got the
         # port, announces it here. Detached, like the wire's announce.
         port = getattr(self.dashboard_state, "_listener_bound_port", 0)
@@ -926,9 +930,12 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
             await stop_active_service()
         except Exception:
             logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+    from kiro_crew.mcp_gateway.live_manager import set_live_manager
+
     managers = (self._mcp_gateway_pending, self._mcp_gateway_manager)
     self._mcp_gateway_pending = None
     self._mcp_gateway_manager = None
+    set_live_manager(None)
     for mgr in managers:
         if mgr is None:
             continue
@@ -975,19 +982,15 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     rewriter reads the sharing flag when the broker starts, so re-running it
     is what re-emits every stub WITHOUT ``--poolable`` and actually stops the
     sharing the operator just turned off.
-    The restart re-emits the stub set the broker is ALREADY serving, not the
-    configured one. A stub change is recorded for the next gateway start, so
-    consuming it here would apply it early as a side effect of an unrelated
-    sharing edit -- the operator was told that change is waiting, and the
-    broker cycle that carried it would also cancel the in-flight tool calls
-    of every session attached to the old daemon.
+    The restart re-emits the stub set the broker is ALREADY serving (read under
+    the lock), not the configured one. A stub change is recorded for the next
+    gateway start, so consuming it here would apply it early as a side effect
+    of an unrelated sharing edit -- the operator was told that change is
+    waiting, and the broker cycle that carried it would also cancel the
+    in-flight tool calls of every session attached to the old daemon.
     """
     from kiro_crew.config.loader import KiroCrewConfig
 
-    self._cfg = KiroCrewConfig.load()
-    serving = self._mcp_stub_servers_started
-    configured = frozenset(self._cfg.mcp_gateway.stub_servers)
-    restart_required = bool(configured - serving)
     # The same lock as the app-install overlay refresh: a refresh that read the
     # old broker's inputs must not publish over the overlays this restart writes.
     lock = getattr(self, "_mcp_overlay_refresh_lock", None)
@@ -995,6 +998,13 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
         lock = asyncio.Lock()
         self._mcp_overlay_refresh_lock = lock
     async with lock:
+        # Read once the lock is held: the declaration watch's stub apply changes
+        # the served set under it, and restarting a set read before the wait
+        # would put back the one that apply just replaced.
+        self._cfg = KiroCrewConfig.load()
+        serving = self._mcp_stub_servers_started
+        configured = frozenset(self._cfg.mcp_gateway.stub_servers)
+        restart_required = bool(configured - serving)
         # A start still being retried counts as a broker here: left running, it
         # would drive the old manager against the socket the new one starts on.
         if self._mcp_gateway_manager is not None or self._mcp_gateway_pending is not None:
@@ -1005,9 +1015,23 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
             await self._stop_mcp_broker()
         if serving:
             await self._init_mcp_gateway(stub_servers=serving)
-    mgr = self._mcp_gateway_manager
+        # Judged before the lock is let go: the next writer (a stub apply from the
+        # declaration watch) may stop this daemon at once, and a ping after that
+        # would report the start this call just made as failed.
+        mgr = self._mcp_gateway_manager
+        running = ping_ok = False
+        if mgr is not None:
+            running = bool(mgr.is_running)
+            ping_ok = bool(running and await mgr.ping())
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = mgr
+        # Shared servers with no broker up (a start that failed, retried or not):
+        # Apply & Restart runs this apply for them instead of reading "no broker".
+        self.dashboard_state._mcp_gateway_down = (
+            mgr is None
+            and bool(getattr(self, "_mcp_stub_servers_started", None))
+            and is_gateway_supported()
+        )
     # Rebuild the provider factory so new sessions resolve the overlay
     # path from the CURRENT config, not the value captured at boot.
     # refresh_defaults() rebuilds the factory and drains the warm pool
@@ -1027,10 +1051,6 @@ async def _apply_mcp_gateway_enabled(self: GatewayOrchestrator, enabled: bool) -
     # ever suppresses the disagreeing case.
     if self.sessions is not None and configured == serving:
         await self.sessions.refresh_defaults()
-    running = ping_ok = False
-    if mgr is not None:
-        running = bool(mgr.is_running)
-        ping_ok = bool(running and await mgr.ping())
     return {
         "enabled": enabled,
         "running": running,
@@ -1097,6 +1117,12 @@ async def _apply_mcp_stub(self: GatewayOrchestrator, *, launch_approved: bool = 
     mgr = self._mcp_gateway_manager
     if self.dashboard_state is not None:
         self.dashboard_state._mcp_gateway_manager = mgr
+        # The same down flag as the sharing apply publishes beside its manager.
+        self.dashboard_state._mcp_gateway_down = (
+            mgr is None
+            and bool(getattr(self, "_mcp_stub_servers_started", None))
+            and is_gateway_supported()
+        )
     sessions_reset = 0
     if changed and self.sessions is not None:
         if (running or serving - configured) and self.dashboard_state is not None:
@@ -1214,6 +1240,12 @@ def _wire_mcp_gateway_dashboard(self: GatewayOrchestrator) -> None:
     if self.dashboard_state is None:
         return
     self.dashboard_state._mcp_gateway_manager = self._mcp_gateway_manager
+    # The same down flag as the applies publish beside their manager.
+    self.dashboard_state._mcp_gateway_down = (
+        self._mcp_gateway_manager is None
+        and bool(getattr(self, "_mcp_stub_servers_started", None))
+        and is_gateway_supported()
+    )
     self.dashboard_state._mcp_gateway_apply = self._apply_mcp_gateway_enabled
     self.dashboard_state._mcp_gateway_apply_stub = self._apply_mcp_stub
     self.dashboard_state._mcp_resolve_refresh = self._refresh_mcp_resolutions

@@ -35,6 +35,21 @@ _TEXT_FIELDS = (
 )
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def context_line_head(row: dict, *, episodic: bool) -> str:
+    """The ``[memory:id]`` tag and, when known, the day the row's content was written.
+
+    A fact is dated by ``updated_at`` (when its current value was set), an episode by
+    ``created_at``, so two facts stating one rule with different values read apart.
+    """
+    written = row.get("created_at" if episodic else "updated_at")
+    if isinstance(written, str) and _ISO_DATE.match(written):
+        return f"[memory:{row['id']}] (recorded {written[:10]}) "
+    return f"[memory:{row['id']}] "
+
+
 def recall_terms(text: str) -> frozenset[str]:
     """Reuse memory's CJK/identifier tokenizer without question filler."""
     text = re.sub(
@@ -120,6 +135,7 @@ def recall_evidence(row: dict, snippet: str, *, episodic: bool) -> dict:
             "algorithm",
             "cosine_floor",
             "query_coverage",
+            "weighted_coverage",
             "matched_terms",
             "cosine",
             "keyword_score",
@@ -207,12 +223,17 @@ def bound_recall_payload(
     ensure_ascii: bool = False,
     mcp_envelope: bool = False,
     model_facing: bool = False,
+    kept: dict[str, list[int]] | None = None,
 ) -> dict:
     """Account for evidence, previews, metadata and JSON escaping, not just text.
 
     The input evidence has already been projected by ``recall_evidence``.
     If transport overhead exhausts the envelope, omit whole tail records and
     regenerate the matching context; an ID never claims a snippet not included.
+
+    *kept*, when given, receives the input positions of the ``facts`` and
+    ``episodes`` the result still carries, so a caller can name a returned row
+    without matching its (possibly redacted) text.
     """
     if mcp_envelope:
         from kiro_crew.validation import sanitize_string
@@ -224,24 +245,29 @@ def bound_recall_payload(
         result = dict(payload)
     retrieval = dict(result.get("retrieval") or {})
 
-    def unique_evidence(rows: list[dict]) -> list[dict]:
+    def unique_evidence(rows: list[dict]) -> list[int]:
         # Presentation-only deduplication. A stable record identity AND identical
         # evidence are required: equal prose from different sources is not a
         # duplicate, nor are different revisions of one record. Never touch storage.
         seen: set[tuple[str, str]] = set()
         selected = []
-        for row in rows:
+        for index, row in enumerate(rows):
             identity = row.get("id")
             if isinstance(identity, str) and identity:
                 key = (identity, _encoded(row))
                 if key in seen:
                     continue
                 seen.add(key)
-            selected.append(row)
+            selected.append(index)
         return selected
 
-    facts = unique_evidence(list(retrieval.get("facts") or []))
-    episodes = unique_evidence(list(retrieval.get("episodes") or []))
+    fact_rows = list(retrieval.get("facts") or [])
+    episode_rows = list(retrieval.get("episodes") or [])
+    # Input positions of the selected rows; the loop below drops rows only off the tail.
+    fact_positions = unique_evidence(fact_rows)
+    episode_positions = unique_evidence(episode_rows)
+    facts = [fact_rows[i] for i in fact_positions]
+    episodes = [episode_rows[i] for i in episode_positions]
     retrieval.update(facts=facts, episodes=episodes)
     result["retrieval"] = retrieval
     omitted = int(retrieval.get("omitted_for_payload_budget", 0))
@@ -253,7 +279,7 @@ def bound_recall_payload(
             body = row[field]
             if row.get(truncated_key) and not body.endswith("[truncated]"):
                 body += "… [truncated]"
-            lines.append(f"[memory:{row['id']}] {body}\n")
+            lines.append(f"{context_line_head(row, episodic=field == 'text')}{body}\n")
         joined = "".join(lines)
         return _PREFIX + joined + _SUFFIX if joined else ""
 
@@ -337,6 +363,8 @@ def bound_recall_payload(
             episodic_preview=episodic[:500],
         )
         retrieval["omitted_for_payload_budget"] = omitted
+    if kept is not None:
+        kept.update(facts=fact_positions[: len(facts)], episodes=episode_positions[: len(episodes)])
     return output()
 
 

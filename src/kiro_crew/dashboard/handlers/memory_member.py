@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from aiohttp import web
 
@@ -37,6 +38,10 @@ from .cron import _is_temporary_transcript, _recognize_session
 from .memory import memory_recall_deadline
 
 MAX_SEED_ITEMS = 50
+_SEED_KINDS = {"fact", "directive", "episode"}
+# The source's record metadata a copy keeps: a fact that expired at the source
+# must not come back as current in the target.
+_COPIED_METADATA = ("category", "valid_from", "valid_until")
 MAX_RECALL_QUERY = 2000
 _MARKDOWN_RECALL_LIMIT = 5
 
@@ -63,6 +68,66 @@ async def _repair_notebook_index(markdown: Any) -> int:
 
 
 _MARKDOWN_SNIPPET_CHARS = 1000
+_NOTEBOOK_NOTICE = "Notebook index unavailable; absence of results is not absence of memory."
+
+
+async def _session_notebook(state: Any, name: str, session: str, markdown: Any) -> Any:
+    """The notebook a session with no Bot searches: *markdown*, the store's own, or the one
+    of the workspace the session runs in."""
+    if not name and markdown is not None and state.context_builder:
+        slot = (getattr(state, "_slots", {}) or {}).get(session.split(":", 1)[-1])
+        workspace = getattr(slot, "workspace", None)
+        if not workspace and state.conversation_log and session:
+            metadata = await asyncio.to_thread(state.conversation_log.get_metadata, session)
+            workspace = metadata.get("workspace") if isinstance(metadata, dict) else None
+        if workspace and workspace != "default":
+            markdown = await asyncio.to_thread(state.context_builder.get_memory_for, workspace)
+    return markdown
+
+
+def _no_documents() -> Iterator[tuple[str, str]]:
+    return iter(())
+
+
+def _streamed(markdown: Any) -> Callable[[], Iterator[tuple[str, str]]]:
+    """Opens the notebook's documents for the worker that reads them; a read that fails
+    there refuses like an unreadable index, never as "none"."""
+    from kiro_crew import memory_recall_tools
+
+    def documents() -> Iterator[tuple[str, str]]:
+        try:
+            yield from markdown.iter_index_documents()
+        except (ValueError, OSError, sqlite3.Error):
+            raise memory_recall_tools.ToolModeError(
+                _NOTEBOOK_NOTICE, "notebook_index_unavailable", 503
+            ) from None
+
+    return documents
+
+
+async def _notebook_documents(markdown: Any) -> Callable[[], Iterator[tuple[str, str]]] | None:
+    """What opens the notebook's ``(path, content)`` documents once its index is up to
+    date with the files (none when there are no notebook files), or ``None`` when the
+    index can be neither read nor rebuilt, which a mode must not answer "none" from."""
+    try:
+        count = await asyncio.to_thread(markdown.index_row_count)
+        if not count:
+            count = await _repair_notebook_index(markdown)
+        if not count:
+            # A readable index of a notebook with no files is empty, not unavailable.
+            readable = await asyncio.to_thread(markdown.index_row_count) == 0
+            empty = readable and await asyncio.to_thread(markdown.notebook_is_empty)
+            return _no_documents if empty else None
+        try:
+            await asyncio.to_thread(markdown.catch_up_index)
+        except (ValueError, OSError, sqlite3.Error):
+            # A failed catch-up is the same fault seen later: rebuild once and try again.
+            if not await _repair_notebook_index(markdown):
+                return None
+            await asyncio.to_thread(markdown.catch_up_index)
+        return _streamed(markdown)
+    except (ValueError, OSError, sqlite3.Error):
+        return None
 
 
 def _error(message: str, code: str, status: int = 400) -> web.Response:
@@ -71,7 +136,7 @@ def _error(message: str, code: str, status: int = 400) -> web.Response:
 
 async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Response | None]:
     if not name:
-        return None, _error("Select a member's V2 memory.", "member_memory_required")
+        return None, _error("Choose a bot's memory.", "member_memory_required")
     try:
         tier = await vector_memory_for_store(request.app["state"], name)
     except (ValueError, OSError, sqlite3.Error):
@@ -80,7 +145,7 @@ async def _private_tier(request: web.Request, name: str) -> tuple[Any, web.Respo
         return None, _store_unavailable(name)
     if tier.algorithm_version != "v2":
         return None, _error(
-            "This memory is V1. Create member memory first; no migration was performed.",
+            "This action is not available for this memory.",
             "member_memory_required",
             409,
         )
@@ -258,6 +323,69 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
     record_memory_recalled("tool", hit=recall_payload_hit(payload))
 
 
+def _filters_refused() -> web.Response:
+    """The refusal of a recall filter on any mode but ``auto``."""
+    return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
+async def _answer_tool_mode(
+    state: Any, name: str, session: str, mode: str, query: str, filtered: bool
+) -> web.Response:
+    """One already-authorized recall in a ``memory_recall_tools`` mode.
+
+    The caller has passed every gate ordinary recall runs, and *name* is the store
+    resolved from its session. The rows are redacted before the reply is bounded.
+    *filtered* says the request carried a recall filter, well formed or not.
+    """
+    from kiro_crew import memory_recall_tools
+
+    if mode not in memory_recall_tools.MODES:
+        return _error(
+            "mode must be one of " + ", ".join(memory_recall_tools.MODES) + ".",
+            "invalid_memory_query",
+        )
+    if filtered:
+        return _filters_refused()
+    try:
+        tier = await vector_memory_for_store(state, name)
+        if tier is None:
+            return _store_unavailable(name)
+        documents = None
+        if tier.algorithm_version != "v2":
+            # Ordinary recall also reads this memory's notebook, so a mode reads it too:
+            # "none" is a statement about all of this session's memory only then.
+            markdown = await _session_notebook(
+                state, name, session, await markdown_memory_for_store(state, name)
+            )
+            if markdown is None or markdown._memory_version != 1:
+                return _error(
+                    f"mode={mode} needs a Bot's memory; this session's memory supports mode=auto.",
+                    "memory_mode_not_supported",
+                    409,
+                )
+            documents = await _notebook_documents(markdown)
+            if documents is None:
+                return _error(_NOTEBOOK_NOTICE, "notebook_index_unavailable", 503)
+        project = requesting_slot_project(state, session)
+        result = await run_in_embed_pool(
+            memory_recall_tools.run,
+            tier,
+            mode,
+            query,
+            str(project) if project else None,
+            _redact_memory_field,
+            documents,
+        )
+    except memory_recall_tools.ToolModeError as exc:
+        return _error(str(exc), exc.code, exc.status)
+    except (ValueError, OSError, sqlite3.Error):
+        return _store_unavailable(name)
+    # Not ASCII-escaped, like ordinary recall: an escaped body can be twice the bounded text.
+    return web.json_response(
+        {"store": name, **result}, dumps=functools.partial(json.dumps, ensure_ascii=False)
+    )
+
+
 @memory_recall_deadline
 async def api_memory_recall(request: web.Request) -> web.Response:
     """GET /api/memory/recall: explicit recall from the caller's V1 or V2 store."""
@@ -287,8 +415,9 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             return _error("The member's recorded memory is unavailable.", "store_unavailable", 503)
     if refusal is not None:
         return refusal
+    mode = request.query.get("mode", "auto")
     query = request.query.get("q", "").strip()
-    if not query or len(query) > MAX_RECALL_QUERY:
+    if mode != "open" and (not query or len(query) > MAX_RECALL_QUERY):
         return _error("A query of 1–2000 characters is required.", "invalid_memory_query")
     filters, filter_warning = parse_recall_filters(request.query)
     from kiro_crew.memory_provider import chokepoints as _memory_provider
@@ -296,6 +425,26 @@ async def api_memory_recall(request: web.Request) -> web.Response:
 
     session = request.headers.get("X-Session-Key", "")
     memory_route = await asyncio.to_thread(_memory_provider.session_route, name, session or None)
+    if mode != "auto":
+        if memory_route.replaces or memory_route.augments:
+            # A mode reads Crew's store only, so it answers where that store is all
+            # of the session's memory: a provider's rows are not in the read.
+            does = "replaces" if memory_route.replaces else "adds to"
+            return _error(
+                f"mode={mode} is not supported while a memory provider {does} Crew's memory; "
+                "use mode=auto.",
+                "memory_mode_not_supported",
+                409,
+            )
+        # Read off the request: a malformed filter parses to no filter at all.
+        filtered = any(request.query.get(key) for key in ("kind", "since", "until", "as_of"))
+        if mode == "open":
+            if filtered:
+                return _filters_refused()
+            from .memory_recall_open_route import open_response
+
+            return await open_response(request, state, name, vector_memory_for_store)
+        return await _answer_tool_mode(state, name, session, mode, query, filtered)
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
         project = requesting_slot_project(state, session)
@@ -343,15 +492,10 @@ async def api_memory_recall(request: web.Request) -> web.Response:
             if tier is None or tier.algorithm_version == "v1"
             else None
         )
-        if not name and markdown is not None and state.context_builder:
-            key = request.headers.get("X-Session-Key", "")
-            slot = (getattr(state, "_slots", {}) or {}).get(key.split(":", 1)[-1])
-            workspace = getattr(slot, "workspace", None)
-            if not workspace and state.conversation_log and key:
-                metadata = await asyncio.to_thread(state.conversation_log.get_metadata, key)
-                workspace = metadata.get("workspace") if isinstance(metadata, dict) else None
-            if workspace and workspace != "default":
-                markdown = await asyncio.to_thread(state.context_builder.get_memory_for, workspace)
+        if not name and markdown is not None:
+            markdown = await _session_notebook(
+                state, name, request.headers.get("X-Session-Key", ""), markdown
+            )
         if tier is None and (markdown is None or markdown._memory_version != 1):
             return _store_unavailable(name)
         project = requesting_slot_project(state, request.headers.get("X-Session-Key", ""))
@@ -364,16 +508,20 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         session = request.headers.get("X-Session-Key", "")
         enter_work_phase("admission")
         # A private collection names the lessons the recall rendered for the shadow
-        # trace's outcome line; it is read only by that line, and opened only while
-        # a stage is on, so a recall with every flag off pays nothing for it.
-        from kiro_crew import injection_receipts
+        # trace's outcome line and for the owner's memory graph; it is read only by
+        # those two, and opened only while a stage is on or an owner dashboard is
+        # open, so a recall with neither pays nothing for it.
+        from kiro_crew import injection_receipts, memory_graph_activity
         from kiro_crew import memory_shadow_trace as trace
         from kiro_crew import memory_usage
 
         tracing = bool(session) and tier is not None and trace.observing()
+        watched = tier is not None and memory_graph_activity.owner_watching(state)
         filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
         with (
-            injection_receipts.collect() if tracing else contextlib.nullcontext({}) as sink,
+            (
+                injection_receipts.collect() if tracing or watched else contextlib.nullcontext({})
+            ) as sink,
             memory_usage.collect() as uses,
         ):
             result = (
@@ -448,9 +596,7 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                     else:
                         result["markdown_status"] = "index_unavailable"
             if result["markdown_status"] == "index_unavailable":
-                result["recall_notice"] = (
-                    "Notebook index unavailable; absence of results is not absence of memory."
-                )
+                result["recall_notice"] = _NOTEBOOK_NOTICE
             retrieval = dict(result.get("retrieval") or {})
             facts = list(retrieval.get("facts") or [])
             episodes = list(retrieval.get("episodes") or [])
@@ -492,24 +638,237 @@ async def api_memory_recall(request: web.Request) -> web.Response:
     # here and handing the RESULT to the response keeps one payload: `recall_json` bounds
     # an already-bounded payload to itself, which is the same second pass the bounding
     # walk's own comment describes for the post-redaction call.
+    kept: dict[str, list[int]] = {}
     payload = bound_recall_payload(
         _redact_memory_field({"store": name, **result}),
         context_cap=_RECALL_CONTEXT_CAP,
         ensure_ascii=False,
+        kept=kept,
     )
     await _commit_and_record_recall(session, decision_pending, payload)
     if session and request.get("internal_auth") is True and "store" not in request.query:
         await _record_recall_outcome(state, session, name or "", payload, recalled_lessons)
         # Only an agent's own recall counts; a dashboard search or Test recall does not.
         await _record_recall_use(state, session, uses, payload)
+    if watched:
+        # The graph keys a node by its stored id, so the frame takes the stored ids of
+        # the rows the reply kept, by position: two stored ids can redact to one text.
+        # The activity worker redacts them for the browser.
+        source = result.get("retrieval") or {}
+        delivered = {group: [source[group][i] for i in at] for group, at in kept.items()}
+        stored = memory_graph_activity.recalled_ids({"retrieval": delivered})
+        # Bounding can drop the whole lesson block; its lessons then never reached the caller.
+        lessons = list(recalled_lessons) if payload.get("lessons_context") else []
+        memory_graph_activity.announce(
+            state,
+            name or "",
+            memory_graph_activity.RECALL,
+            lessons + stored,
+        )
     return web.json_response(
         payload,
         dumps=lambda body: recall_json(body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP),
     )
 
 
+def _seed_items(
+    items: Any, limit: int = MAX_SEED_ITEMS
+) -> tuple[list[tuple[str, str]], web.Response | None]:
+    """The explicit ``items`` of a copy request, at most *limit*, validated at the boundary."""
+    if not isinstance(items, list) or not 1 <= len(items) <= limit:
+        return [], _error(f"Select between 1 and {limit} memory items.", "invalid_seed_items")
+    selections: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            return [], _error(
+                "Each selection requires a kind and an item id.", "invalid_seed_items"
+            )
+        kind, identity = item.get("kind"), item.get("id")
+        if not isinstance(kind, str) or kind not in _SEED_KINDS or not isinstance(identity, str):
+            return [], _error(
+                "Each selection requires a valid kind and item id.", "invalid_seed_items"
+            )
+        if not identity or len(identity) > 200 or (kind, identity) in selections:
+            return [], _error(
+                "Item ids must be unique, nonempty and at most 200 characters.",
+                "invalid_seed_items",
+            )
+        selections.append((kind, identity))
+    return selections, None
+
+
+_UNAVAILABLE_REASONS = {
+    "source_forgotten": "Forgotten since it was selected.",
+    "kind_mismatch": "The selected kind does not match this memory.",
+    "metadata_unreadable": "Its validity window could not be read, so it was not copied.",
+    "receipt_unreadable": "The copy could not be confirmed for undo, so it was not kept.",
+}
+
+
+def _unavailable(code: str, identity: str) -> dict[str, str]:
+    """A source row that cannot be copied: it fails alone, with a code and a reason."""
+    return {
+        "outcome": "unavailable",
+        "code": code,
+        "reason": _UNAVAILABLE_REASONS[code],
+        "id": identity,
+    }
+
+
+def _copied_metadata(tier: Any, kind: str, identity: str) -> tuple[dict[str, str], str]:
+    """The source row's metadata a copy keeps, and the row's metadata status.
+
+    Only a missing metadata row means the defaults. A read that fails raises:
+    copying without the window could bring back a fact that expired.
+    """
+    from kiro_crew.memory_record_metadata import get_record_metadata, record_id_for
+
+    with tier._db_lock:
+        meta = get_record_metadata(tier.db, record_id_for(kind, identity))
+    # Every field is sent, an empty window too, so a copy written over a
+    # forgotten row never keeps that row's old window or category.
+    kept = {key: str(meta.get(key) or "") for key in _COPIED_METADATA}
+    if not kept["category"]:
+        # The default the metadata layer gives a row with none.
+        kept["category"] = "episode" if kind == "episode" else identity.split(".")[0]
+    return kept, str(meta.get("status") or "active")
+
+
+def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, Any]:
+    """One source row a copy reads, with its metadata, in one source snapshot.
+
+    Returns ``{"row", "metadata"}`` for a row that can be copied, else
+    ``{"unavailable": code}``. Reads only, with no target transaction open.
+    """
+    from kiro_crew import memory_edit as edit
+
+    if kind != "episode" and (identity.startswith("lesson.") != (kind == "directive")):
+        return {"unavailable": "kind_mismatch"}
+    try:
+        # Holding the lock keeps both reads on the shared connection, inside
+        # the one read transaction.
+        with source_tier._db_lock, edit._read_snapshot(source_tier):
+            row = (
+                source_tier._get_episodic(identity)
+                if kind == "episode"
+                else source_tier.get_semantic(identity)
+            )
+            if row is None:
+                return {"unavailable": "source_forgotten"}
+            metadata, status = _copied_metadata(source_tier, kind, identity)
+    except sqlite3.DatabaseError as exc:
+        from kiro_crew.memory_copy_job import retryable
+
+        if retryable(exc):
+            # Busy, locked or I/O: a later try can read it, so the group stays pending.
+            raise
+        # A broken source database (corruption, "file is not a database"): not one
+        # bad row but an unreadable source. Raise so the scheduler stops the copy
+        # as source_gone, rather than settling every row as failed and marking done.
+        raise
+    except ValueError:
+        # One row's stored metadata could not be decoded: that row fails; the group goes on.
+        logger.warning("source metadata for %s could not be read", identity, exc_info=True)
+        return {"unavailable": "metadata_unreadable"}
+    if row.get("is_deleted") or status != "active":
+        return {"unavailable": "source_forgotten"}
+    return {"row": dict(row), "metadata": metadata}
+
+
+def copy_source_row(
+    target_tier: Any,
+    source_name: str,
+    kind: str,
+    identity: str,
+    read: dict[str, Any],
+    **write: Any,
+) -> dict[str, Any]:
+    """Write one row *read_copy_source* read into the target, without overwrite.
+
+    *write* passes on to ``seed_item_if_absent`` (a copy job's id, receipt
+    callback and post-commit list). Returns the seed result.
+    """
+    from kiro_crew.vector_memory_member import CopyReceiptError
+
+    if "unavailable" in read:
+        return _unavailable(read["unavailable"], identity)
+    try:
+        return target_tier.seed_item_if_absent(
+            read["row"],
+            source_store=source_name,
+            source_id=identity,
+            kind=kind,
+            metadata=read["metadata"],
+            **write,
+        )
+    except CopyReceiptError:
+        logger.warning("copy of %s rolled back", identity, exc_info=True)
+        return _unavailable("receipt_unreadable", identity)
+
+
+async def copy_stores(
+    request: web.Request, body: dict, action: str
+) -> tuple[tuple[str, str, Any, Any] | None, web.Response | None]:
+    """The owner checks every copy request passes, and the two stores it names.
+
+    The target is a bot's own V2 memory, owned by this owner, that no memory
+    provider replaces; the source is any other store the owner may read.
+    Returns ``(target, source_name, target_tier, source_tier)``.
+    """
+    from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
+
+    target, refusal = await _admin_store(request, action, body)
+    if refusal is not None:
+        return None, refusal
+    refusal = await provider_active_refusal(target or "")
+    if refusal is not None:
+        return None, refusal
+    if not isinstance(body.get("source_store"), str) or not body["source_store"].strip():
+        return None, _error("Choose the source memory explicitly.", "invalid_seed_source")
+    source, refusal = await _admin_store(
+        request, f"{action}.source", {"store": body["source_store"]}
+    )
+    if refusal is not None:
+        return None, refusal
+    if source == target:
+        return None, _error("Choose a different source memory.", "same_memory_store")
+    target_tier, refusal = await _private_tier(request, target)
+    if refusal is not None:
+        return None, copy_unavailable(target) if refusal.status == 503 else refusal
+    try:
+        source_tier = await vector_memory_for_store(request.app["state"], source)
+    except (ValueError, OSError, sqlite3.Error):
+        return None, copy_unavailable(source or "default")
+    if source_tier is None:
+        return None, copy_unavailable(source or "default")
+    return (target, source or "default", target_tier, source_tier), None
+
+
+def copy_unavailable(store: str) -> web.Response:
+    """The 503 for a store a copy cannot open, naming it only in a ``store`` field.
+
+    The page names the store by its bot's display name, or as "the source
+    memory" when the stores list does not hold it, never by this key.
+    """
+    return web.json_response(
+        {
+            "error": "A memory store this copy uses could not be opened. Try again in a moment.",
+            "code": "store_unavailable",
+            "store": store or "default",
+        },
+        status=503,
+    )
+
+
 async def api_memory_seed(request: web.Request) -> web.Response:
-    """POST /api/memory/seed copies only explicitly selected items, without overwrite."""
+    """POST /api/memory/seed copies explicit items (at most 50) into a bot's
+    memory, without overwrite.
+
+    The source is never changed, a row the target already has is skipped,
+    and a source row forgotten since it was selected fails alone. A copy of
+    any size, with progress and whole-run undo, is a copy job instead
+    (``handlers/memory_copy_jobs.py``).
+    """
     refusal = await require_owner_dashboard_request(request, "memory.seed")
     if refusal is not None:
         return refusal
@@ -517,71 +876,30 @@ async def api_memory_seed(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     assert body is not None
-    items = body.get("items")
-    if not isinstance(items, list) or not 1 <= len(items) <= MAX_SEED_ITEMS:
-        return _error("Select between 1 and 50 memory items.", "invalid_seed_items")
-    selections: list[tuple[str, str]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            return _error("Each selection requires a kind and an item id.", "invalid_seed_items")
-        kind, identity = item.get("kind"), item.get("id")
-        if (
-            not isinstance(kind, str)
-            or kind not in {"fact", "directive", "episode"}
-            or not isinstance(identity, str)
-        ):
-            return _error("Each selection requires a valid kind and item id.", "invalid_seed_items")
-        if not identity or len(identity) > 200 or (kind, identity) in selections:
-            return _error(
-                "Item ids must be unique, nonempty and at most 200 characters.",
-                "invalid_seed_items",
-            )
-        selections.append((kind, identity))
-    target, refusal = await _admin_store(request, "memory.seed", body)
+    selections, refusal = _seed_items(body.get("items"))
     if refusal is not None:
         return refusal
-    from kiro_crew.dashboard.handlers.memory_provider import provider_active_refusal
-
-    refusal = await provider_active_refusal(target or "")
+    stores, refusal = await copy_stores(request, body, "memory.seed")
     if refusal is not None:
         return refusal
-    if not isinstance(body.get("source_store"), str) or not body["source_store"].strip():
-        return _error("Choose the source memory explicitly.", "invalid_seed_source")
-    source, refusal = await _admin_store(
-        request, "memory.seed.source", {"store": body["source_store"]}
-    )
-    if refusal is not None:
-        return refusal
-    if source == target:
-        return _error("Choose a different source memory.", "same_memory_store")
-    target_tier, refusal = await _private_tier(request, target)
-    if refusal is not None:
-        return refusal
-    try:
-        source_tier = await vector_memory_for_store(request.app["state"], source)
-    except (ValueError, OSError, sqlite3.Error):
-        return _store_unavailable(source)
-    if source_tier is None:
-        return _store_unavailable(source)
+    assert stores is not None
+    target, source_name, target_tier, source_tier = stores
 
     def copy_selected() -> list[dict[str, Any]] | None:
         # Read and validate the entire selection before writing any item. A stale
         # selection is a conflict, never a request to copy an empty replacement.
-        rows = []
+        reads: list[dict[str, Any]] = []
         for kind, identity in selections:
-            row = (
-                source_tier._get_episodic(identity)
-                if kind == "episode"
-                else source_tier.get_semantic(identity)
-            )
-            if row is None or row.get("is_deleted"):
-                return None
-            if kind != "episode" and (identity.startswith("lesson.") != (kind == "directive")):
-                return None
-            rows.append(dict(row))
-        outcomes = []
+            try:
+                reads.append(read_copy_source(source_tier, kind, identity))
+            except Exception as exc:  # noqa: BLE001 -- reported on its item below
+                reads.append({"read_error": exc})
+        # A row whose stored metadata cannot be decoded still fails alone.
+        if any(read.get("unavailable") in ("source_forgotten", "kind_mismatch") for read in reads):
+            return None
+        outcomes: list[dict[str, Any]] = []
         stopped = False
-        for (kind, identity), row in zip(selections, rows):
+        for (kind, identity), read in zip(selections, reads):
             details = {"kind": kind, "source_id": identity}
             if stopped:
                 outcomes.append(
@@ -594,9 +912,9 @@ async def api_memory_seed(request: web.Request) -> web.Response:
                 )
                 continue
             try:
-                result = target_tier.seed_item_if_absent(
-                    row, source_store=source or "default", source_id=identity, kind=kind
-                )
+                if "read_error" in read:
+                    raise read["read_error"]
+                result = copy_source_row(target_tier, source_name, kind, identity, read)
             except Exception as exc:
                 # Each store helper commits its own item. A later failure cannot
                 # erase earlier success, and the failing commit itself may be
@@ -610,6 +928,10 @@ async def api_memory_seed(request: web.Request) -> web.Response:
                         "Refresh this item before retrying."
                     ),
                 }
+            result.pop("revision", None)
+            if result["outcome"] == "kept_own":
+                # This route reports only whether the target has the key or episode.
+                result["outcome"] = "existing"
             outcomes.append({**details, **result})
         return outcomes
 
@@ -623,15 +945,30 @@ async def api_memory_seed(request: web.Request) -> web.Response:
             "seed_source_changed",
             409,
         )
+    imported = sum(result["outcome"] == "imported" for result in results)
+    existing = sum(result["outcome"] == "existing" for result in results)
+    failed = [
+        {
+            "kind": result["kind"],
+            "id": result["source_id"],
+            "reason": (result["code"] if result["outcome"] == "unavailable" else result["outcome"]),
+        }
+        for result in results
+        if result["outcome"] not in {"imported", "existing"}
+    ]
     partial = any(result["outcome"] in {"unconfirmed", "not_attempted"} for result in results)
-    await _audit(request, "memory.seed", "partial" if partial else "ok", target)
+    resources = f"{source_name}->{target}:{imported}/{existing}/{len(failed)}"
+    await _audit(request, "memory.seed", "partial" if partial or failed else "ok", resources)
     return web.json_response(
         _redact_memory_field(
             {
                 "store": target,
-                "source_store": source or "default",
+                "source_store": source_name,
                 "results": results,
                 "partial": partial,
+                "imported": imported,
+                "existing": existing,
+                "failed": failed,
             }
         )
     )

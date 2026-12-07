@@ -5,7 +5,7 @@ Paths come from the request, so a caller can point at an unresponsive mount wher
 every endpoint, and past ``dashboard.loop_stall_exit_after_secs`` the watchdog kills the
 gateway.
 
-Guards, mirroring ``test_auto_research_onloop_fs.py``:
+Guards:
 
 1. a static AST ratchet, so a new inline ``realpath`` / ``isfile`` / ``open`` in
    one of these ``async def`` bodies fails here rather than in production;

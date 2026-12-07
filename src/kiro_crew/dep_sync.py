@@ -271,7 +271,7 @@ def rejected_specs(specs: list[str]) -> list[str]:
     bad: list[str] = []
     for spec in specs:
         head = _NAME_END.split(spec.strip(), 1)[0].strip()
-        if not _PLAIN_NAME.match(head):
+        if not _PLAIN_NAME.fullmatch(head):
             bad.append(f"{spec!r} is not a plain requirement name")
         elif head.lower().endswith(_ARCHIVE_SUFFIXES):
             # A bare `foo.whl` is a legal NAME by character set, but pip resolves it

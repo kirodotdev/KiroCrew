@@ -267,6 +267,16 @@ class Gateway:
         assert len(ids) == 1, f"the new grant is not listed once\n{self.diagnostics()}"
         return str(ids[0])
 
+    def paused_grant(self) -> str:
+        """The id of a grant of its own that the owner has paused."""
+        grant_id = self.revocable_grant()
+        self._must(
+            self._owner_call("PATCH", f"/v1/crew/owner/grants/{grant_id}", {"status": "paused"}),
+            200,
+            "the owner's pause of the grant",
+        )
+        return grant_id
+
     def kept_response(self) -> str:
         """The id of a turn the owner ran, which the gateway keeps to be read back."""
         ran = self._must(
@@ -280,6 +290,17 @@ class Gateway:
         """The id of a conversation the owner made, with no turn in it."""
         made = self._must(
             self._owner_call("POST", "/v1/conversations", {}), 200, "POST /v1/conversations"
+        )
+        return str(json.loads(made.body)["id"])
+
+    def artifact(self) -> str:
+        """The id of a markdown artifact the owner made."""
+        made = self._must(
+            self._owner_call(
+                "POST", "/v1/crew/artifacts", {"name": "Contract notes", "content": "# notes"}
+            ),
+            201,
+            "POST /v1/crew/artifacts",
         )
         return str(json.loads(made.body)["id"])
 
@@ -388,6 +409,18 @@ class Gateway:
         ]
         assert agents, f"the seeded gateway lists no agent\n{self.diagnostics()}"
         return str(agents[0])
+
+    @functools.cached_property
+    def bot(self) -> str:
+        """A Bot the owner can name as ``bot_id``."""
+        listed = self._must(
+            self._http("GET", "/v1/crew/bots", headers={"Authorization": f"Bearer {self._owner}"}),
+            200,
+            "GET /v1/crew/bots",
+        )
+        bots = [row["id"] for row in json.loads(listed.body)["data"]]
+        assert bots, f"the seeded gateway lists no Bot\n{self.diagnostics()}"
+        return str(bots[0])
 
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""

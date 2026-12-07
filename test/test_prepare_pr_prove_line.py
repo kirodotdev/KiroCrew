@@ -541,6 +541,7 @@ def test_frontend_only_means_every_production_path_is_under_website() -> None:
     only = prove.is_frontend_only
     assert only(["website/src/a.ts", "website/src/a.test.ts"])
     assert only(["website/src/a.test.ts", "website/package.json", "docs/x.md"])
+    assert only(["website/src/a.test.ts", "temp-screenshots/after.png"])
     assert only(["website/src/a.test.ts"])
     assert not only(["src/kiro_crew/x.py", "website/src/a.test.ts"])
     assert not only(["website/src/a.ts", "website/src/a.test.ts", "scripts/build.sh"])

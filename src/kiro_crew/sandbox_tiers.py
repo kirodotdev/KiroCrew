@@ -1370,6 +1370,19 @@ _AGENT_DENIED_ENV_KEYS: list[str] = [
     "KIROCREW_POLICY_MAX_CACHE_AGE_SECS",
     "KIROCREW_POLICY_ON_UNAVAILABLE",
     "KIROCREW_POLICY_CACHE_ONLY",
+    # The operator's client secret for each pre-registered Connections provider
+    # (``connections.oauth_clients.client_secret_env_name``); only the gateway reads
+    # one. Concrete names for the reason above; ``test_connections_oauth_clients``
+    # pins them against the registry's pre-registered providers.
+    "KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_ASANA_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GMAIL_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GOOGLE_DRIVE_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GOOGLE_CALENDAR_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GOOGLE_SHEETS_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GOOGLE_DOCS_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_GOOGLE_SLIDES_CLIENT_SECRET",
+    "KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET",
 ]
 
 

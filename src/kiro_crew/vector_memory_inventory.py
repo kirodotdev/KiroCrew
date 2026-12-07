@@ -151,6 +151,7 @@ def count_by_facet(
 def memory_stats(self: VectorMemoryStore) -> dict:
     """Return counts and sizes for dashboard display."""
 
+    from kiro_crew import memory_self_repair
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _HAS_FAISS = vm._HAS_FAISS
@@ -188,4 +189,6 @@ def memory_stats(self: VectorMemoryStore) -> dict:
         # faiss and numpy); without it, retrieval falls back to an exact
         # stdlib cosine scan over the same stored embeddings.
         "faiss_available": _HAS_FAISS and _HAS_NUMPY,
+        # What the gateway's model-free row repairs have done in this store.
+        "self_repair": memory_self_repair.stats(self),
     }

@@ -190,6 +190,54 @@ def test_one_gate_call_tokenizes_each_text_once(monkeypatch, command):
     )
 
 
+_COMMIT_LINE = "Keep the shell reader cheap when a commit body is long and wrapped.\n"
+_COMMIT_BODY = _COMMIT_LINE * (8192 // len(_COMMIT_LINE) + 1)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git commit -m \"$(cat <<'EOF'\n{_COMMIT_BODY}EOF\n)\"",
+        f"gh pr create --title t --body \"$(cat <<'EOF'\n{_COMMIT_BODY}EOF\n)\"",
+    ],
+    ids=["commit-8k", "pr-body-8k"],
+)
+def test_an_8k_heredoc_body_is_paren_walked_a_bounded_number_of_times(monkeypatch, command):
+    """Agents write commit and PR bodies as ``"$(cat <<'EOF' ... EOF)"``. Each floor asks
+    where that substitution closes; inside one judgement the answer is read once, not once
+    per asking floor (an unshared judgement walks the 8 KB body over a hundred times).
+    A count, not a clock: the number of walks is fixed by the code, not the runner."""
+    from kiro_crew.security import shell_normalizer_walk as walk
+
+    walked: list[int] = []
+    real = walk._close_paren_walk
+
+    def counting(text, *args):  # type: ignore[no-untyped-def]
+        walked.append(len(text))
+        return real(text, *args)
+
+    monkeypatch.setattr(walk, "_close_paren_walk", counting)
+    assert is_denied(command) is None
+    assert walked
+    assert len(walked) <= 32
+
+
+def test_a_marked_reader_keys_on_every_argument_and_keyword():
+    asked: list[tuple] = []
+
+    @once_per_call(fresh=list)
+    def reader(text: str, start: int = 0, *, flag: bool = False) -> list[str]:
+        asked.append((text, start, flag))
+        return [text[start:], str(flag)]
+
+    @sharing_views
+    def call() -> list[list[str]]:
+        return [reader("ab"), reader("ab", 1), reader("ab", flag=True), reader("ab", 1)]
+
+    assert call() == [["ab", "False"], ["b", "False"], ["ab", "True"], ["b", "False"]]
+    assert asked == [("ab", 0, False), ("ab", 1, False), ("ab", 0, True)]
+
+
 def test_outside_a_call_a_marked_reader_computes_every_time():
     asked: list[str] = []
 

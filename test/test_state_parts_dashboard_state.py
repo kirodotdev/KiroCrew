@@ -109,6 +109,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_flush_dirty_slots": ("function", False, False, "(self) -> 'None'"),
     "_flush_loop": ("function", True, False, "(self) -> 'None'"),
     "_has_generic_slots_audience": ("function", False, False, "(self) -> 'bool'"),
+    "alink_slack": (
+        "function",
+        True,
+        False,
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', *, app: 'str') -> 'None'",
+    ),
     "answer_slots_resync": (
         "function",
         False,
@@ -798,6 +804,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "update_last_checked_at: "
         "'float | None' = None, update_check_interval_secs: 'int' = 43200, "
         "update_required: 'bool' = False, update_min_version: 'str' = '', "
+        "update_required_by_policy: 'bool' = False, "
+        "update_image_version: 'str' = '', update_image_command: 'str' = '', "
         "update_can_arm: 'bool' = False, update_auto_effect: 'str' = 'unknown', "
         "update_auto_manual_only: 'bool' = False, "
         "update_bundled_by_app: 'bool' = False, update_restart_ready: 'bool' = False, "

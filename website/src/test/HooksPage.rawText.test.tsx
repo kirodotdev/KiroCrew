@@ -4,7 +4,7 @@
  * entities (`&gt;&gt;`, `&amp;`) literally.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -55,7 +55,10 @@ describe('hooks table — raw hook text', () => {
     const commandCell = row.getByText(COMMAND)
     expect(nameCell.textContent).toBe(NAME)
     expect(commandCell.textContent).toBe(COMMAND)
-    expect(commandCell).toHaveAttribute('title', COMMAND)
+    // The full command is in the instant tip, as typed, not in a native title.
+    expect(commandCell).toHaveAttribute('title', '')
+    fireEvent.focus(commandCell)
+    expect(screen.getByRole('tooltip').textContent).toBe(COMMAND)
     expect(row.getByText(MATCHER).textContent).toBe(MATCHER)
     expect(nameCell.closest('tr')!.textContent).not.toMatch(/&(gt|lt|amp);/)
   })

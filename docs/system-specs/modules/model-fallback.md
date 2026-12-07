@@ -471,7 +471,8 @@ State follows the engine, through `EngineFallbackTracker` on the handle and on
 - Every usage row bills an engine move to the model the engine ran, through one
   rule, `llm_helpers.engine_attributed_model(pin, provider)`: the dashboard row
   (`dashboard/chat_turn/turn_stats.py`), cron sequential and isolated
-  (`slack/gateway_runtime/cron_turn.py`) and sub-agent rows (`subagent_manager/usage_row.py`). A
+  (`slack/gateway_runtime/cron_turn_sequence.py`, `cron_turn.py`) and sub-agent rows
+  (`subagent_manager/usage_row.py`). A
   turn-scoped hop leaves a pinned `slot.model` on the pin, so the row cannot
   read the pin; Crew's own fallback keeps its separate
   `provider_fallback_active` check.

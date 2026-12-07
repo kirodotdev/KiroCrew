@@ -44,6 +44,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.constants import strip_control_comments
+from kiro_crew.messaging.approval import approval_input_block, approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
@@ -240,7 +241,9 @@ def _card_tool_label(label: str) -> str:
     clickable target in the one card the user is asked to trust. A word joiner
     after every ``:`` and ``&`` and before every dot breaks each link shape (and
     any HTML entity) while the text reads the same. Card only: the text prompt wraps the label in a code span,
-    which no client links.
+    which no client links. The card's copy of the tool's arguments gets the same
+    joiners, but not the label's NFKC fold, so a compatibility dot (``．``, ``｡``)
+    in them keeps none.
     """
     return _AUTOLINK_SEP_RE.sub(
         lambda m: m.group() + _WJ if m.group() in ":&" else _WJ + m.group(), label
@@ -367,6 +370,12 @@ class WebexRenderer(Renderer):
             *self.prompt_mcp_identity, fmt=lambda name: _card_tool_label(_safe_tool_label(name))
         )
         asked = f"🔐 Approve `{tool}`?\n{identity}" if identity else f"🔐 Approve `{tool}`?"
+        # The request's own arguments, so the operator sees WHAT runs: a code block
+        # in the text, a monospace run on the card. Off-loop: the screen can read a
+        # whole large write.
+        shown = await asyncio.to_thread(approval_input_text, tool_input)
+        if shown != "":
+            asked = f"{asked}\n{approval_input_block(shown)}"
         text = f"{asked}\n\nReply **1** to approve or **2** to deny."
         attachments = None
         if self.capabilities.rich_blocks and self._mint_approval_nonce is not None:
@@ -382,6 +391,7 @@ class WebexRenderer(Renderer):
                     nonce=self._mint_approval_nonce(rid),
                     request_id=rid,
                     identity=card_identity,
+                    tool_input=None if shown is None else _card_tool_label(shown),
                 )
             ]
         await self._client.send_message(
@@ -438,7 +448,7 @@ class WebexRenderer(Renderer):
         uploads: list[Any] = []
         if self._uploads_enabled():
             body, uploads = await self._extract_uploads(body)
-        content = webex_display_safe(body) or ("…" if ok else _ERROR_TEXT)
+        content = webex_display_safe(body) or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         if self._steered:
             content = f"{content}\n\n{_STEER_NOTE}"
         # Byte-aware (Webex caps messages in UTF-8 bytes and tail-truncates the

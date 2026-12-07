@@ -10,6 +10,7 @@ import { api } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
 import { resolveDefaultMemoryMode } from '../../api/queryClient'
 import { crewModeCatalogKnown, crewModeEnabled, newChatCrewModeAgent, setCrewModeCatalog } from '../../lib/crewMode'
+import { getSplitPaneFocus } from '../../lib/splitPaneFocus'
 import { featurePreviewLockKnown, whenFeaturePreviewLockKnown } from '../../utils/editionLocks'
 import { addSlotOptimistic, updateSlot } from '../dashboardSlice'
 import { paletteSize, resolveDefaultColor } from '../../utils/sessionColors'
@@ -22,7 +23,8 @@ import type { HistoryDeleteRefusal } from '../../utils/historyDeleteRefusal'
 import { removePromptStashKeys, snapshotPromptStash } from '../../utils/promptStash'
 import { stripDashboardSessionPrefixes } from '../../monitoring/automation'
 import { entryActivityOpen, type ChatState } from './state'
-import { filterMessages, safeKey } from './wire'
+import { filterMessages, normalizeQueueEntries, safeKey, type SlotQueueItem } from './wire'
+import { hydrateQueuedBubbles } from './queue'
 import { enterActiveSlot, pushHistory } from './runState'
 import { parkActiveTranscript, setPagingCursor } from './slotCache'
 import { abortActiveOlderFetch } from './paging'
@@ -44,7 +46,7 @@ export const fetchHistory = createAsyncThunk(
   },
 )
 
-type NewChatConfig = { default_memory_mode?: unknown; new_chat_crew_mode?: unknown }
+type NewChatConfig = { default_memory_mode?: unknown; new_chat_crew_mode?: unknown; new_chat_previous_project?: unknown }
 
 /**
  * `dashboard.new_chat_crew_mode`: turn conductor mode on for a just-created New chat
@@ -108,7 +110,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -168,12 +170,27 @@ export const createSlot = createAsyncThunk<
     // another tab), or went to one and came back, the new slot must NOT
     // take the view.
     const origin = captureForkOrigin(getState() as RootState)
+    // A Split View pane's focus is not `activeSlot`: the focused pane lends its directory.
+    const paneFocus = getSplitPaneFocus()
+    const lendingSlot = paneFocus !== undefined ? paneFocus : origin.activeSlot
     // An explicit Incognito/Temporary menu choice wins. All other dashboard chat
     // entry points resolve the persisted preference here, before the first turn
     // can read or write memory.
     let config: NewChatConfig | undefined
     const memory_mode = requestedMemoryMode || await resolveDefaultMemoryMode(async () => (config = await api.dashboardConfig() as NewChatConfig))
-    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...(projectAtCreate ? [project as string] : []))
+    // `dashboard.new_chat_previous_project`: the person's own New asks (`previousProject`,
+    // OPT-IN like `defaultFolder`) to open in the working directory of the chat they had
+    // open when it started. Sent only when this create already read the config and it
+    // says on, or when it passed its own non-persistent memory mode, which never takes
+    // the deferred publication path, so an unread setting costs nothing there; the
+    // server reads the setting again and ignores the key when it is off. A create that
+    // names a project or recreates a chat keeps that directory.
+    const previousSlot = typeof opts === 'object' && opts.previousProject === true && !project && !opts.projectFromSlot && lendingSlot
+      && ((config as NewChatConfig | undefined)?.new_chat_previous_project === true || (!!requestedMemoryMode && requestedMemoryMode !== 'persistent'))
+      ? lendingSlot
+      : undefined
+    const projectArgs: [string?, string?] = previousSlot ? [projectAtCreate ? project as string : undefined, previousSlot] : projectAtCreate ? [project as string] : []
+    const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...projectArgs)
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on
     // the conductor.
@@ -299,7 +316,7 @@ export const createSlot = createAsyncThunk<
 export const PENDING_OPEN_LEASE_MS = 10_000
 
 export const resumeFromHistory = createAsyncThunk<
-  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; hasMore: boolean; total: number; folderId: string },
+  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string },
   { key: string; title: string; leaveSplit?: boolean },
   { pendingMeta: { startedAt: number }; fulfilledMeta: Required<OriginMeta> }
 >(
@@ -325,7 +342,7 @@ export const resumeFromHistory = createAsyncThunk<
     // silently-unusable resume apart from a genuinely failed one (#3624) --
     // the request succeeds either way, so `ok` alone cannot distinguish them.
     return fulfillWithValue(
-      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '' },
+      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), queue: normalizeQueueEntries(d.queue), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '' },
       originMeta(origin),
     )
   },
@@ -845,7 +862,9 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
           state.revealNonce += 1
           state.revealRequest = { kind: 'session', target: action.payload.key, nonce: state.revealNonce, openFoldersOnly: true, folderId: action.payload.folderId }
         }
-        state.messages = mergePreservedPastes(state.messages, action.payload.messages)
+        // The answer's queued cards ride with its rows, as a slot read's do: a revived
+        // chat's restored cards, or the live ones of a chat resumed while on screen.
+        state.messages = hydrateQueuedBubbles(mergePreservedPastes(state.messages, action.payload.messages), action.payload.queue)
         state.slotState = 'idle'
         state.pendingTurnSlot = null
         setPagingCursor(state, action.payload.hasMore, action.payload.nextBefore)

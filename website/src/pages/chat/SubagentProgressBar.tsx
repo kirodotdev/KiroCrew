@@ -4,6 +4,7 @@ import { Bot, X, AlertTriangle, Loader2, CheckCircle, AlertCircle, Square, Rotat
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, selectSubagent, sseSubagentDone, isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, reconcileSubagentApprovalGone } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { isBenignSupersededRetry } from '../../api/apiError'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -287,12 +288,13 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
     dispatch(selectSubagent(id))
     dispatch(openActivityToTab('subagents'))
   }, [dispatch])
-  // 30s reconciliation to clear phantom agents. The elapsed and idle figures
+  // 30s reconciliation to clear phantom agents. The read runs only while the page
+  // is on screen, and once when it is shown again. The elapsed and idle figures
   // tick in their own leaves (RowElapsed, StallText), not here.
   useEffect(() => {
     if (!hasActive || !slot) return
     let cancelled = false
-    const reconcile = setInterval(() => {
+    const stopPolling = pollWhileVisible(() => {
       const read = api.spawnList()
       read.then(d => {
         if (cancelled) return
@@ -330,7 +332,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
         )
       }
     }, 30_000)
-    return () => { cancelled = true; clearInterval(reconcile) }
+    return () => { cancelled = true; stopPolling() }
   }, [hasActive, slot, dispatch])
   if (!hasActive) return null
   return (

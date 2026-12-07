@@ -25,7 +25,10 @@ Two things about a :class:`Permit` are deliberately separate:
 
 * ``settle(outcome)`` records what the spawn told us about the host --
   ``success`` (initialize completed), ``failure`` (fork or initialize failed
-  for a reason that looks like congestion) or ``neutral`` (nothing learned: the
+  for a reason that looks like congestion), ``refused`` (the backend started
+  and ANSWERED ``initialize`` with an error, such as an app server whose
+  upstream sign-in expired: that server's own fault, so it is counted but is
+  never pressure evidence) or ``neutral`` (nothing learned: the
   caller was cancelled, a prewarmed backend nobody initialised, a client that
   never sent ``initialize``). It is exactly-once: the first outcome sticks.
 * ``release()`` frees the slot. Idempotent, and it settles ``neutral`` first
@@ -114,7 +117,8 @@ QUEUED_KEEPALIVE_SECS = 5.0
 OUTCOME_SUCCESS = "success"
 OUTCOME_FAILURE = "failure"
 OUTCOME_NEUTRAL = "neutral"
-_OUTCOMES = frozenset({OUTCOME_SUCCESS, OUTCOME_FAILURE, OUTCOME_NEUTRAL})
+OUTCOME_REFUSED = "refused"
+_OUTCOMES = frozenset({OUTCOME_SUCCESS, OUTCOME_FAILURE, OUTCOME_NEUTRAL, OUTCOME_REFUSED})
 
 #: Extra time the initialize watcher grants beyond the backend's own deadline
 #: once a handshake is known to be in flight: the backend's timer fires at the
@@ -201,11 +205,20 @@ class QueuePosition:
 class Permit:
     """One admitted spawn. See the module docstring for settle vs release."""
 
-    __slots__ = ("_gate", "label", "granted_at", "_outcome", "_released")
+    __slots__ = ("_gate", "label", "server", "granted_at", "_outcome", "_released")
 
-    def __init__(self, gate: "SpawnGate", label: str, granted_at: float) -> None:
+    def __init__(
+        self,
+        gate: "SpawnGate",
+        label: str,
+        granted_at: float,
+        server: Optional[Hashable] = None,
+    ) -> None:
         self._gate = gate
         self.label = label
+        # The server this spawn starts, whatever chat asked: one server started
+        # with several env or work-dir variants is several labels but one server.
+        self.server: Hashable = label if server is None else server
         self.granted_at = granted_at
         self._outcome: Optional[str] = None
         self._released = False
@@ -218,14 +231,22 @@ class Permit:
     def released(self) -> bool:
         return self._released
 
-    def settle(self, outcome: str) -> None:
-        """Record the outcome exactly once. A second call is ignored."""
+    def settle(self, outcome: str, *, host_pressure: bool = False) -> None:
+        """Record the outcome exactly once. A second call is ignored.
+
+        ``host_pressure`` marks a failure that is the host's whichever pool
+        asked (the OS refused the fork for want of memory, processes or files),
+        so it is counted as a pool and a server of its own.
+        """
         if outcome not in _OUTCOMES:
             raise ValueError(f"unknown permit outcome {outcome!r}")
         if self._outcome is not None:
             return
         self._outcome = outcome
-        self._gate._note_outcome(outcome)
+        if host_pressure:
+            self._gate._note_outcome(outcome, object(), object())
+        else:
+            self._gate._note_outcome(outcome, self.label, self.server)
 
     def release(self) -> None:
         """Free the slot. Idempotent; settles ``neutral`` if nothing was recorded."""
@@ -255,6 +276,8 @@ class _Waiter:
 
 OnQueued = Callable[[QueuePosition], Awaitable[None]]
 OnSettle = Callable[[str], None]
+#: (settle time, pool label, server) of one failed spawn or slow init.
+_Settled = tuple[float, Hashable, Hashable]
 
 
 class SpawnGate:
@@ -286,8 +309,11 @@ class SpawnGate:
         self._granted = 0
         self._timeouts = 0
         self._cancelled = 0
-        # Settle times of slow successful inits, one window deep.
-        self._slow_inits: deque[float] = deque()
+        # (settle time, permit label, permit server) of failed spawns and of slow
+        # successful inits, one window deep: the controller reads how many pools
+        # and servers they span.
+        self._failures: deque[_Settled] = deque()
+        self._slow_inits: deque[_Settled] = deque()
 
     # -- capacity ------------------------------------------------------------
 
@@ -334,6 +360,7 @@ class SpawnGate:
         self,
         *,
         label: str,
+        server: Optional[Hashable] = None,
         deadline: Optional[float] = None,
         on_queued: Optional[OnQueued] = None,
         keepalive_secs: float = QUEUED_KEEPALIVE_SECS,
@@ -341,6 +368,8 @@ class SpawnGate:
     ) -> Permit:
         """Wait for a slot in start order and return its :class:`Permit`.
 
+        ``server`` names the server the spawn starts, across every pool variant
+        of it; ``None`` treats the label as the server.
         ``priority`` is the caller's place in that order (module docstring).
         ``deadline`` is an absolute time on this gate's clock; ``None`` waits
         until admitted or closed. ``on_queued`` runs every ``keepalive_secs``
@@ -354,7 +383,7 @@ class SpawnGate:
         if not self._order.waiting() and self._in_flight < self._capacity:
             self._in_flight += 1
             self._granted += 1
-            return Permit(self, label, now)
+            return Permit(self, label, now, server)
 
         loop = asyncio.get_running_loop()
         waiter = _Waiter(loop.create_future(), label, now, priority)
@@ -400,7 +429,7 @@ class SpawnGate:
         # The grant future may carry SpawnGateClosed.
         waiter.future.result()
         self._granted += 1
-        return Permit(self, label, self._clock())
+        return Permit(self, label, self._clock(), server)
 
     def _queue_position(self, waiter: _Waiter) -> QueuePosition:
         return QueuePosition(
@@ -437,8 +466,10 @@ class SpawnGate:
             self._in_flight += 1
             waiter.future.set_result(None)
 
-    def _note_outcome(self, outcome: str) -> None:
+    def _note_outcome(self, outcome: str, pool: Hashable, server: Hashable) -> None:
         self._outcomes[outcome] = self._outcomes.get(outcome, 0) + 1
+        if outcome == OUTCOME_FAILURE:
+            self._recent(self._failures).append((self._clock(), pool, server))
         if self._on_settle is not None:
             try:
                 self._on_settle(outcome)
@@ -447,10 +478,22 @@ class SpawnGate:
 
     def slow_init_count(self) -> int:
         """Slow successful inits settled in the last ``SLOW_INIT_WINDOW_SECS``."""
+        return len(self._recent(self._slow_inits))
+
+    def _recent(self, settled: deque[_Settled]) -> deque[_Settled]:
+        """``settled`` with entries older than ``SLOW_INIT_WINDOW_SECS`` dropped."""
         cutoff = self._clock() - SLOW_INIT_WINDOW_SECS
-        while self._slow_inits and self._slow_inits[0] < cutoff:
-            self._slow_inits.popleft()
-        return len(self._slow_inits)
+        while settled and settled[0][0] < cutoff:
+            settled.popleft()
+        return settled
+
+    def _pools_in(self, settled: deque[_Settled]) -> int:
+        """How many distinct pools (permit labels) the recent ``settled`` came from."""
+        return len({pool for _t, pool, _server in self._recent(settled)})
+
+    def _servers_in(self, settled: deque[_Settled]) -> int:
+        """How many distinct servers the recent ``settled`` came from."""
+        return len({server for _t, _pool, server in self._recent(settled)})
 
     # -- initialize watcher --------------------------------------------------
 
@@ -463,6 +506,7 @@ class SpawnGate:
         process_exited: Callable[[], Awaitable[Any]],
         timeout: float,
         deadline: Optional[float] = None,
+        init_refused: Callable[[], bool] = lambda: False,
     ) -> asyncio.Task[None]:
         """Hold ``permit`` through the backend's first ``initialize``.
 
@@ -476,7 +520,10 @@ class SpawnGate:
         in flight then settles ``neutral`` and frees the slot, and the backend
         keeps its own longer deadline.
         Outcomes: ``ready`` settles ``success``; a failed handshake settles
-        ``failure`` and, because a failed backend is being reaped and may
+        ``failure`` -- or ``refused`` when ``init_refused()`` says the backend
+        answered ``initialize`` with an error, since a server that starts and
+        answers is not a host that cannot start servers -- and, because a
+        failed backend is being reaped and may
         survive SIGKILL, holds the permit until ``process_exited`` returns or
         one more ``timeout`` passes; no handshake at all settles ``neutral``
         (an unused prewarm or a client that never initialised is not
@@ -485,7 +532,7 @@ class SpawnGate:
         """
         task = asyncio.create_task(
             self._watch_initialize(
-                permit, init_done, init_state, process_exited, timeout, deadline
+                permit, init_done, init_state, process_exited, timeout, deadline, init_refused
             ),
             name=f"mcp-gateway-spawn-gate-watch-{permit.label[:24]}",
         )
@@ -506,6 +553,7 @@ class SpawnGate:
         process_exited: Callable[[], Awaitable[Any]],
         timeout: float,
         deadline: Optional[float],
+        init_refused: Callable[[], bool],
     ) -> None:
         # The process exiting is the other way the handshake provably never
         # arrives: a private backend is shut down the moment its stub leaves, and a
@@ -527,10 +575,10 @@ class SpawnGate:
                 permit.settle(OUTCOME_SUCCESS)
                 now = self._clock()
                 if now - permit.granted_at >= SLOW_INIT_FRACTION * float(timeout):
-                    self._slow_inits.append(now)
+                    self._recent(self._slow_inits).append((now, permit.label, permit.server))
                 return
             if done and state == "failed":
-                permit.settle(OUTCOME_FAILURE)
+                permit.settle(OUTCOME_REFUSED if init_refused() else OUTCOME_FAILURE)
                 with contextlib.suppress(asyncio.TimeoutError, Exception):
                     await asyncio.wait_for(process_exited(), timeout=timeout)
                 return
@@ -589,6 +637,14 @@ class SpawnGate:
             "cancelled": self._cancelled,
             "outcomes": dict(self._outcomes),
             "slow_inits": self.slow_init_count(),
+            # One server failing or slow is that server, not the host: the
+            # controller cuts the gate on these only when they span servers.
+            # A server started from several chats is several pools, so the
+            # pool counts are kept for display and for older readers only.
+            "failing_pools": self._pools_in(self._failures),
+            "slow_init_pools": self._pools_in(self._slow_inits),
+            "failing_servers": self._servers_in(self._failures),
+            "slow_init_servers": self._servers_in(self._slow_inits),
             "closed": self._closed,
         }
 

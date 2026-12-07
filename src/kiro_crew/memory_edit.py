@@ -18,6 +18,7 @@ import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from kiro_crew import memory_decay, memory_record_facets, memory_record_meaning, memory_schema
@@ -75,6 +76,23 @@ def _normalized(value: str) -> str:
     return unicodedata.normalize("NFKC", value).casefold()
 
 
+def folded_search_text(row: Any) -> str:
+    """The text of *row* a search word is looked for in, folded for comparison.
+
+    The key, the value decoded from its JSON (an experience's text as stored), the
+    tags, and the record's category, subject and predicate. *row* carries ``key``,
+    ``text``, ``value_json``, ``tags`` and the three ``_m_`` metadata columns.
+    """
+    text = row["text"]
+    if row["value_json"] is not None:
+        try:
+            text = _search_text(json.loads(row["value_json"]))
+        except (ValueError, TypeError, RecursionError):
+            pass
+    searchable = f"{row['key'] or ''} {text} {row['tags']} {row['_m_category'] or ''} {row['_m_subject'] or ''} {row['_m_predicate'] or ''}"
+    return _normalized(searchable)
+
+
 _FILTER_KEYS = {
     *memory_record_facets.FACET_GROUPS,
     "ref",
@@ -83,6 +101,9 @@ _FILTER_KEYS = {
     "since",
     "until",
     "date_field",
+    "box",
+    "box_layout",
+    "box_kinds",
 }
 
 
@@ -113,6 +134,54 @@ def _query(raw: Any) -> dict:
     if filters:
         result["filters"] = filters
     return result
+
+
+def _with_box(store: Any, filters: dict, q: str = "") -> dict:
+    """*filters* with a memory graph ``box`` resolved against *store*'s layout.
+
+    With search words *q*, the box takes only the matches the graph lights
+    (``memory_graph_selection.lit``), so the graph's count, the list it hands off
+    to and a copy of it name the same rows.
+    """
+    if "box" not in filters:
+        return filters
+    from kiro_crew import memory_graph_selection
+    from kiro_crew.memory_graph_service import graph_for
+
+    graph = graph_for(Path(store._db_path))
+    kinds = filters.get("box_kinds") or None
+    # Read before the layout lock: a reader that holds the store's lock takes this
+    # one, so the store's lock is never taken under it.
+    shown = memory_graph_selection.lit(graph, _word_matches(store, q), kinds) if q else None
+    # Adoption and box resolution must use the same build.
+    with graph._lock:
+        if filters.get("box_layout") != graph.sidecar.revision():
+            raise MemoryEditError(
+                "The graph changed since this box was drawn. Draw it again.",
+                "stale_memory_box",
+                409,
+            )
+        resolved = memory_record_facets.resolve_box(
+            filters,
+            lambda box, kinds: graph.sidecar.ids_in_box(
+                (box[0], box[1], box[2], box[3]), kinds or None
+            ),
+        )
+    if shown is not None:
+        inside = resolved[memory_record_facets.BOX_IDS]
+        resolved = {**resolved, memory_record_facets.BOX_IDS: inside & shown}
+    return resolved
+
+
+def _word_matches(store: Any, q: str) -> dict[str, float]:
+    """Every row search words *q* match, of any kind, as the graph search scores
+    them (each 1.0); the same set :func:`matching_scores` returns with no filter."""
+    with store._db_lock, _read_snapshot(store):
+        return {
+            summary["id"]: 1.0
+            for summary in _cached_summaries(store, {"q": q, "kind": "all"})
+            if isinstance(summary["id"], str) and summary["id"]
+        }
 
 
 def _identity(item: Any, *, revision: bool = False) -> tuple[str, str]:
@@ -200,9 +269,10 @@ def _operation(raw: Any) -> dict:
     raise MemoryEditError("Unsupported editing operation.")
 
 
-def _record(row: Any) -> dict:
+def _record(row: Any, facets: dict | None = None) -> dict:
+    """*row* with its revision hash, which also covers *facets*, axes the record does not carry."""
     value = dict(row)
-    value["revision"] = hashlib.sha256(_json(value).encode()).hexdigest()
+    value["revision"] = hashlib.sha256(_json({**value, **(facets or {})}).encode()).hexdigest()
     return value
 
 
@@ -214,11 +284,20 @@ def _rows(
     page: range | set[int] | None = None,
     summaries: bool = False,
     now: datetime | None = None,
+    window: tuple[str, int, int] | None = None,
+    deleted: bool = False,
 ):
     """Yield every record *query* matches, in ``kind, id`` order.
 
     *now* is the clock strength is read on; a caller that also refreshes cached
     summaries passes its own, so the list and its rows agree.
+
+    *window* ``(table, after, upto)`` (summaries only) reads just the rows whose
+    rowid lies in ``(after, upto]`` of one physical table (``items`` on the crew
+    lineage, ``semantic`` or ``episodic`` on v1), in rowid order, and each summary
+    carries its ``rowid``: a copy job steps through its source this way, so one
+    step never reads past its window. With *deleted*, forgotten rows are read
+    instead of live ones.
 
     With *summaries*, each match is yielded as a light summary instead (kind, id,
     facets, dates, confidence, importance and the search match score) and no
@@ -243,17 +322,51 @@ def _rows(
             return ""
         return f" AND {column} IN ({','.join('?' for _ in values)})" if values else " AND 0"
 
+    if window is not None and (not summaries or identities is not None):
+        raise ValueError("a rowid window reads summaries of a whole range only")
+    crew = store._lineage == memory_schema.LINEAGE_CREW
+    live = "is_deleted = 1" if deleted else "is_deleted = 0"
     tokens = _normalized(query["q"]).split()
     # One clock for the pass, so every row's strength is read on the same day.
     now = now or datetime.now(timezone.utc)
     decays = memory_decay.applies(store)
-    sql = (
-        "SELECT CASE WHEN key LIKE 'lesson.%' THEN 'directive' ELSE 'fact' END AS kind, "
-        "key AS id, key, value_json, value_json AS text, source, created_at, updated_at, '' AS tags, "
-        f"confidence AS importance FROM semantic_memory WHERE is_deleted = 0{clause('key', sem_ids)} UNION ALL "
-        "SELECT 'episode', id, NULL, NULL, text, '', created_at, created_at, tags, importance "
-        f"FROM episodic_memories WHERE is_deleted = 0{clause('id', epi_ids)}"
-    )
+    if window is not None and crew:
+        # The crew views have no rowid, and filtering them by one would scan every
+        # row of a kind: the window reads its rows from memory_items by rowid, in
+        # the columns the two views give the UNION below (memory_schema.CREW_SCHEMA_SQL).
+        sql = (
+            "SELECT CASE WHEN kind = 'episode' THEN 'episode' "
+            "WHEN key LIKE 'lesson.%' THEN 'directive' ELSE 'fact' END AS kind, "
+            "CASE WHEN kind = 'episode' THEN id ELSE key END AS id, "
+            "CASE WHEN kind = 'episode' THEN NULL ELSE key END AS key, "
+            "CASE WHEN kind = 'episode' THEN NULL ELSE value_json END AS value_json, "
+            "CASE WHEN kind = 'episode' THEN text ELSE value_json END AS text, "
+            "CASE WHEN kind = 'episode' THEN '' ELSE source END AS source, created_at, "
+            "CASE WHEN kind = 'episode' THEN created_at ELSE updated_at END AS updated_at, "
+            "CASE WHEN kind = 'episode' THEN tags ELSE '' END AS tags, "
+            "CASE WHEN kind = 'episode' THEN importance ELSE confidence END AS importance "
+            f"FROM memory_items WHERE rowid > ? AND rowid <= ? AND {live}"
+        )
+        sem_params: list = [window[1], window[2]]
+        epi_params: list = []
+    else:
+        # A v1 window restricts the one branch of its table in SQL.
+        rowid_column = sem_window = epi_window = ""
+        if window is not None:
+            rowid_column = ", rowid AS _rowid"
+            sem_window = " AND rowid > ? AND rowid <= ?" if window[0] == "semantic" else " AND 0"
+            epi_window = " AND rowid > ? AND rowid <= ?" if window[0] == "episodic" else " AND 0"
+        sql = (
+            "SELECT CASE WHEN key LIKE 'lesson.%' THEN 'directive' ELSE 'fact' END AS kind, "
+            "key AS id, key, value_json, value_json AS text, source, created_at, updated_at, '' AS tags, "
+            f"confidence AS importance{rowid_column} FROM semantic_memory "
+            f"WHERE {live}{clause('key', sem_ids)}{sem_window} UNION ALL "
+            "SELECT 'episode', id, NULL, NULL, text, '', created_at, created_at, tags, importance"
+            f"{rowid_column} FROM episodic_memories WHERE {live}{clause('id', epi_ids)}{epi_window}"
+        )
+        span: list = [window[1], window[2]] if window is not None else []
+        sem_params = sem_ids + (span if window is not None and window[0] == "semantic" else [])
+        epi_params = epi_ids + (span if window is not None and window[0] == "episodic" else [])
     # A search matches on three metadata fields too. One join reads them for every
     # row; a query per row cost most of a searched listing. The join key is
     # record_identity_or_none in SQL: no metadata for a NULL, empty or non-text id.
@@ -269,17 +382,25 @@ def _rows(
             " WHEN b.kind = 'episode' OR substr(b.id, 1, 4) = 'key:' THEN b.id"
             " ELSE 'key:' || b.id END"
         )
-    if store._lineage == memory_schema.LINEAGE_CREW:
+    if crew:
+        # Only a window reads the rowid: it is not part of a record, or of its revision.
+        order, rowid = (
+            ("p.rowid", ", p.rowid AS _rowid") if window is not None else ("b.kind,b.id", "")
+        )
         sql = (
             f"SELECT b.*, p.derived_from, p.source AS _source, p.updated_at AS _updated, "
-            f"p.surface AS _surface, p.crew AS _crew{search_meta} "
+            f"p.surface AS _surface, p.crew AS _crew, p.scope AS _scope, "
+            f"p.session_key AS _session_key{rowid}{search_meta} "
             f"FROM ({sql}) b JOIN memory_items p ON p.id = "
-            f"CASE WHEN b.kind='episode' THEN b.id ELSE 'key:' || b.id END{search_join} ORDER BY b.kind,b.id"
+            f"CASE WHEN b.kind='episode' THEN b.id ELSE 'key:' || b.id END{search_join} ORDER BY {order}"
         )
     else:
-        sql = f"SELECT b.*, '' AS derived_from{search_meta} FROM ({sql}) b{search_join} ORDER BY b.kind,b.id"
-    cursor = _scan(store, sql, sem_ids + epi_ids, packable=identities is None)
-    filters: dict = query.get("filters") or {}
+        order = "b._rowid" if window is not None else "b.kind,b.id"
+        sql = f"SELECT b.*, '' AS derived_from{search_meta} FROM ({sql}) b{search_join} ORDER BY {order}"
+    cursor = _scan(
+        store, sql, sem_params + epi_params, packable=identities is None and window is None
+    )
+    filters: dict = _with_box(store, query.get("filters") or {}, query.get("q") or "")
     matched = -1
     try:
         for row in cursor:
@@ -290,18 +411,16 @@ def _rows(
             folded = ""
             # A summary carries the search text too, so the page can search a loaded store itself.
             if tokens or summaries:
-                text = row["text"]
-                if row["value_json"] is not None:
-                    try:
-                        text = _search_text(json.loads(row["value_json"]))
-                    except (ValueError, TypeError, RecursionError):
-                        pass
-                searchable = f"{row['key'] or ''} {text} {row['tags']} {row['_m_category'] or ''} {row['_m_subject'] or ''} {row['_m_predicate'] or ''}"
-                folded = _normalized(searchable)
+                folded = folded_search_text(row)
                 if tokens and not all(token in folded for token in tokens):
                     continue
             if summaries or filters:
                 summary = _summary(store, row, tokens, folded, now if decays else None)
+                if window is not None:
+                    summary["rowid"] = row["_rowid"]
+                if window is not None or deleted:
+                    # When the record last changed: a copy counts a forget made after its Start.
+                    summary["meta_updated_at"] = row["_m_updated"] or ""
                 if summaries:
                     yield summary
                     continue
@@ -321,10 +440,15 @@ def _rows(
                 "_m_revision",
                 "_m_updated",
                 "_m_source_ref",
-                "_surface",
-                "_crew",
             ):
                 record.pop(column, None)
+            # A facet stamp can change these without touching the value or updated_at,
+            # so the revision covers them; the record itself does not carry them.
+            facets = {
+                column: record.pop(column)
+                for column in ("_surface", "_crew", "_scope", "_session_key")
+                if column in record
+            }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
             if (
@@ -335,7 +459,7 @@ def _rows(
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
-            assembled = _record(record)
+            assembled = _record(record, facets)
             # After the revision hash: strength moves with the day, the record does not.
             if decays and row["kind"] == "episode":
                 assembled["decay"] = memory_decay.record_decay(store, row, now)
@@ -538,9 +662,15 @@ _FACET_CACHE_SIZE = 32
 
 
 def _cached_facets(everything: list[dict], filters: dict, kind: str, bands: int = 0) -> dict:
-    """Facet counts over *everything*, reused while the list and its strength
-    *bands* (``memory_decay.refresh``'s digest) are unchanged."""
-    key = (id(everything), kind, json.dumps(filters, sort_keys=True), bands)
+    """Facet counts over *everything*, reused while the list, its strength *bands*
+    (``memory_decay.refresh``'s digest) and the ids a box resolved to are unchanged."""
+    shown = {k: v for k, v in filters.items() if k != memory_record_facets.BOX_IDS}
+    # A rebuilt layout can move rows across the same box with no store write.
+    boxed = filters.get(memory_record_facets.BOX_IDS)
+    box_digest = (
+        hashlib.sha256("\0".join(sorted(boxed)).encode()).hexdigest() if boxed is not None else ""
+    )
+    key = (id(everything), kind, json.dumps(shown, sort_keys=True), bands, box_digest)
     with _CACHE_LOCK:
         hit = _FACET_CACHE.get(key)
         if hit is not None and hit[0] is everything:
@@ -609,6 +739,33 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
     return everything
 
 
+def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
+    """The list's word-search matches, each fully lit on the memory graph.
+
+    Use the same query, row matcher and filters as :func:`list_records` across
+    all pages. The graph has no meaning-mode control, so it must not add the
+    matches from the list's separate meaning search. Scores describe brightness
+    only; every word match scores 1 and the bool reports that meaning did not run.
+    Reads the cached light summaries, so no full record is built under the lock.
+    """
+    query = _query(query)
+    if not query["q"]:
+        raise MemoryEditError("Search needs search words.")
+    filters = _with_box(store, query.get("filters", {}), query["q"])
+    with store._db_lock, _read_snapshot(store):
+        everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
+        # The strength filter reads today's band, as the list does.
+        memory_decay.refresh(everything, datetime.now(timezone.utc))
+        return {
+            summary["id"]: 1.0
+            for summary in everything
+            if (query["kind"] == "all" or summary["kind"] == query["kind"])
+            and memory_record_facets.matches(summary, filters)
+            and isinstance(summary["id"], str)
+            and summary["id"]
+        }, False
+
+
 def list_records(
     store: Any,
     query: dict,
@@ -664,7 +821,7 @@ def list_records(
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
-    filters = query.get("filters", {})
+    filters = _with_box(store, query.get("filters", {}), query.get("q") or "")
     with store._db_lock, _read_snapshot(store):
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.

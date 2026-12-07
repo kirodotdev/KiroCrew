@@ -336,28 +336,6 @@ export default [
     },
   },
   {
-    // `.mjs` build/codegen scripts under `src/` are matched by no other block, so
-    // without this one they lint against an EMPTY rule set: the `no-eval` directive
-    // in `crew-ghost-sprite.gen.mjs` sits above a real `eval()` and is reported as
-    // unused, which is a warning that can never be burned down without deleting a
-    // true statement. Enabling the rule the directive names makes it live, so the
-    // exemption is a deliberate, reviewed one instead of an accident of config
-    // coverage — and a second `eval()` here would now be an error.
-    //
-    // This block is ONE rule wide on purpose and that is a known gap: `.mjs` here
-    // still gets no `no-unused-vars`, no `no-undef`, none of the base set the
-    // `.{ts,tsx}` block above carries. It is scoped to the rule an existing
-    // directive already named rather than guessing a rule set for a file type with
-    // exactly one member (`crew-ghost-sprite.gen.mjs`). A SECOND `.mjs` file under
-    // `src/` inherits that near-empty coverage silently, so widening this is the
-    // right move the moment one lands — a codegen script wants different rules from
-    // an application module, which is the decision being deferred, not skipped.
-    files: ['src/**/*.mjs'],
-    rules: {
-      'no-eval': 'error',
-    },
-  },
-  {
     // The shared Radix wrappers are the one place a primitive is imported, and
     // tests may mock a primitive directly (src/test/__mocks__/@radix-ui).
     files: ['src/components/ui/**/*.{ts,tsx}', 'src/**/*.test.{ts,tsx}', 'src/test/**/*.{ts,tsx}'],
@@ -425,9 +403,7 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*', 'is-remove',   // apps/crew-companion/styles.ts + panel.css
-          'mc-fe-*',             // apps/file-explorer/styles.ts
-          'wc-*',                // apps/issue-radar/WelcomeCarousel.tsx <style>
+          'cc-*',                // apps/crew-companion/panel.css
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and
           // hooks/useMessageSearch.ts locate these elements by class.

@@ -36,6 +36,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import AskAgentButton from './components/AskAgentButton'
 import { Lightbox } from './components/MarkdownRenderer'
+const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -55,6 +56,7 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // App-contributed link opening (`contributes.linkOpen`): click detection only; an
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
+const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
@@ -74,6 +76,7 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
 import UpdateModal from './components/UpdateModal'
+import { containerImagePromptDue } from './utils/releaseVersion'
 
 import ComputerUseLiveView from './components/ComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
@@ -99,7 +102,7 @@ import BuiltinAppRoute from './apps/BuiltinAppRoute'
 import { MobileNavRailContext, MobileRosterBarContext, type MobileNavRailOptions } from './components/MobileNavRailContext'
 import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
-import GlobalChatSearchDialog from './components/globalChatSearch/GlobalChatSearchDialog'
+import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
 import KiroAccountModal from './components/KiroAccountModal'
 import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
@@ -108,7 +111,7 @@ import { i18nT } from './i18n/t'
 import { KIRO_SIGN_IN_PATH } from './pages/developer/kiroSignInLink'
 import { useLanguageGeneration } from './i18n/useLanguageGeneration'
 import { isAppNavId } from './appNotificationBadges'
-import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute } from './shell/routes'
+import { lazyPage, ConnectionsRedirect, McpRedirect, TasksRedirect, ChatRedirect, OrchestratedRedirect, TerminalRoute, ShareTargetRedirect } from './shell/routes'
 import { NAV_ITEMS } from './shell/nav/navItems'
 import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
@@ -120,13 +123,14 @@ import { RelayReconnectingView } from './shell/RelayReconnectingView'
 import { FOCUSABLE, useDialogFocusTrap } from './hooks/useDialogFocusTrap'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
+import { menulessRailStatus } from './shell/nav/appRailStatus'
 import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 
 // Lazy on purpose: the update-found popup (its policy module, Trans runtime
 // wiring, and mutation plumbing) is dead weight for every session without an
-// update, and the app-core chunk is at its size budget. The `updateAvailable`
-// mount gate at the render site means the chunk is fetched exactly when it
-// can render.
+// update, and the app-core chunk is at its size budget. The mount gate at the
+// render site (`updateAvailable || imageUpdateRequired`) means the chunk is
+// fetched only when it can render.
 const UpdateFoundModal = lazy(() => import('./components/UpdateFoundModal'))
 // Lazy for the same budget: it decides its own visibility (KAS backend + a
 // lapsed stored sign-in), so it is always mounted and its chunk is fetched once
@@ -375,6 +379,7 @@ const MainRoutes = memo(function MainRoutes() {
     <Routes>
       <Route path="/chat/:slug?" element={<ErrorBoundary><ChatPage /></ErrorBoundary>} />
       <Route path="/orchestrated/:slug?" element={<OrchestratedRedirect />} />
+      <Route path="/share" element={<ShareTargetRedirect />} />
       <Route path="/notifications" element={<ErrorBoundary><NotificationsPage /></ErrorBoundary>} />
       {/* Bookmarkable session chooser: neutral list, no auto-select; rows
           open the full /chat/<key> experience inside this same shell. */}
@@ -437,6 +442,8 @@ const MainRoutes = memo(function MainRoutes() {
           so this one arm serves /aws-control and /aws-control/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
+      {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
+      <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
       <Route path="/terminal" element={<TerminalRoute />} />
       <Route path="/:builtinApp/*" element={<BuiltinAppRoute />} />
       <Route path="*" element={<ChatRedirect />} />
@@ -454,13 +461,15 @@ export default function App() {
     topReservePx, focusActive, topPeek, railPeek, topPeekTrigger, railPeekTrigger, topChromeShown,
     gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineCoverKind, focusModeExitMsg, focusChromeInert,
     localHeaderDragGaps, shellEntered, setShellEntered, shellRef, setMembersBar, advertisedNavItems,
-    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, shortcutsOpen,
+    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, kiroSignInPrompt, metrics, subscribeLogs, subscribeSubagents, forceReconnect,
     updateFlow, updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError,
     setUpdateError, reportProblemOpen, setReportProblemOpen, effectiveCollapsed, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
   } = shell
+  // A container's prompt mounts only with a pull command and an image that reaches its floor.
+  const imageUpdateRequired = useAppSelector(s => containerImagePromptDue(s.dashboard.status))
   // A relay Crew pane whose desktop app did not ask for a header: an older app,
   // whose own top bar is the only one in the window.
   const paneWithoutHeader = relayCrewPane && !relayPaneHeader
@@ -540,7 +549,7 @@ export default function App() {
             replace
             caption={n.id === 'capabilities' ? i18nT('nav.agent_capabilities_short') : undefined}
             onClickOverride={active ? onActivate : undefined}
-            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} />}
+            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} permissionsWaiting={!!n.appName && railAppPermissionsWaiting.has(n.appName)} appStatus={n.appName ? menulessRailStatus(railAppStatus[n.appName]) : undefined} />}
           />
         )
       }
@@ -692,6 +701,8 @@ export default function App() {
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
+    {/* A pop-out is its own window: the desktop app reports a refused link to it. */}
+    {isPopout && <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>}
     {/* The keyboard cycle, the session pickers and the auto-compact write all
         dispatch this notice in a popout and an embed window too, and for several
         of them it is the only surface: the picker closes on failure, and the
@@ -946,11 +957,10 @@ export default function App() {
 
           {/* Updating overlay */}
           {(updating || showUpdateModal) && <UpdateOverlay onCancel={() => { setUpdating(false); setShowUpdateModal(false) }} />}
-          {/* Both held while What's new, the shortcuts dialog or the update
-              overlay is open, so two trapped dialogs never stack and fight over
-              Tab; each takes its turn once the other closes, with its state intact. */}
-          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} />
-          {updateAvailable && (
+          {/* Both wait behind What's new, shortcuts and the update overlay.
+              The required container prompt also holds the desktop-ready dialog to keep one focus trap. */}
+          <UpdateModal held={showChangelog || shortcutsOpen || updating || showUpdateModal || imageUpdateRequired} />
+          {(updateAvailable || imageUpdateRequired) && (
             <Suspense fallback={null}>
               <UpdateFoundModal held={showChangelog || shortcutsOpen || updating || showUpdateModal} />
             </Suspense>
@@ -1090,17 +1100,20 @@ export default function App() {
       {/* Remote instance panes — embedded dashboards kept warm (mounted, hidden)
           so switching is instant; the active instance fills the pane. */}
       <InstancesViewport macInset={macInset} />
+      {/* Outside the Local pane: the desktop app reports a refused link to the
+          whole window, so it must show while a Remote Crew tab is active too. */}
+      <Suspense fallback={null}><ExternalOpenFailedNotice /></Suspense>
       {/* The local pane hides its notices with it while a Remote Crew tab is
           shown, but the fullscreen hint is about the window, so it shows here. */}
       {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
-      {/* macOS and Windows: window-drag strips for the LOCAL header's gaps while it is on
+      {/* macOS, Windows and frameless Linux: window-drag strips for the LOCAL header's gaps while it is on
           screen (docked, or peeked in focus mode), placed to be structurally
           identical to the pane strips that provably work — the
           .host-drag-strip mechanism, in the same top-level container, OUTSIDE
           the shell's grid/overflow/stacking context, painted after everything
           drag-related. Every in-shell variant failed on the desktop app. Why
           docked needs them as well: useFocusChrome's localHeaderDragGaps. */}
-      {activeInstanceId === null && (macInset || isWinElectron) && (!focusActive || topChromeShown) &&
+      {activeInstanceId === null && (macInset || isWinElectron || isLinuxFramelessElectron) && (!focusActive || topChromeShown) &&
         localHeaderDragGaps.map((g, i) => (
           <div key={`header-drag-${i}`} aria-hidden data-testid="header-drag-strip" className="host-drag-strip" style={{ left: g.x, width: g.w, zIndex: 63 }} />
         ))}
@@ -1123,7 +1136,7 @@ export default function App() {
       openShortcuts={toggleShortcutsModal}
     />
     {/* Search all chats (⌘⇧F / Ctrl+Shift+F, the sidebar button). */}
-    <GlobalChatSearchDialog />
+    <GlobalChatSearchHost />
     {/* A registered theme's decorative overlays, and the composer clip on the
         decor slot (shell/RegisteredThemeOverlays.tsx). */}
     <RegisteredThemeOverlays colorTheme={colorTheme} overlays={branding?.overlays} slot={decorSlot} />

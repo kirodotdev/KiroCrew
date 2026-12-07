@@ -76,7 +76,7 @@ the person's words, `already read: <paths>`, the acceptance and "report with
 `git_commit` pass lists the commit's and the untracked files, so run no git of
 your own. Then send the close write and `session_close` in one block, and the
 final report. Read the rest first for a second item, a `blocked` or
-`question`, any other wake, or a seed that Seed details names.
+`question`, any other wake, or an answer or seed that Seed details names.
 
 ### The boundary rule
 
@@ -129,10 +129,12 @@ rule names (Outcome, Done when, Plan, Parked, Changed; Changed last).
 `folder`; the person's folders are theirs to arrange.
 
 **Decide, do not ask.** Anything you can settle yourself is an assumption, not a
-question: which repo, how many items per round, which crew, how to phrase an
-acceptance condition, what to do about an ambiguous candidate. Pick the sensible
-default, write it under Assumptions, and let the user overrule it. A question is
-warranted only for an ask case (a)-(e). At most **one** such question,
+question: which repo, how many items per round, how many PRs, which item goes
+first, whether to fold a fix into your own open PR, which crew, how to phrase
+an acceptance condition, what to do about an ambiguous candidate. Never park an
+item for one of these; (a)-(e) still parks it. Pick the default, write it under
+Assumptions; the user can overrule it. Only an ask case (a)-(e) warrants a
+question. At most **one** such question,
 folded into the plan message, never a separate turn. In a turn nobody typed
 (see "Skip the gate"), the plan carries no question: park the item that needs
 a person (Needs-human checklist) and dispatch the rest; a nested conductor
@@ -186,9 +188,10 @@ instruction to report through `work_report`. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
 `<this skill's dir>/references/manual-dispatch.md` and follow its four steps in order.
 
-**Seed details.** Before you write a seed that carries a file the person gave
-you, opens a pull request, goes to an agent other than `kirocrew-worker`, or
-covers a large multi-phase item, read `references/dispatch.md`.
+**Seed details.** Read `references/dispatch.md` before you answer a person who
+names a skill, and before you write a seed that carries a file the person gave
+you, is for work with a skill they named, opens a pull request, goes to an
+agent other than `kirocrew-worker`, or covers a large multi-phase item.
 
 **Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
 `references/dispatch.md`.

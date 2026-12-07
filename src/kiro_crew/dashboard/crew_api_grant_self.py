@@ -9,10 +9,12 @@ machine owner, and a person the owner let into this Kiro Crew alike. The owner l
 every grant with ``GET /v1/crew/owner/grants``.
 
 The answer holds the fields of the contract's ``GrantSelf`` and nothing else: no token,
-no secret, and none of the fields the owner's view adds. Local authorization knows no
-pause, throttle, entitlement or quota, so ``status`` is ``active``, ``pause`` is null,
-``entitlements`` is empty and ``quota`` is left out. A grant the owner revoked is never
-read here: its token does not verify, and token auth answers that request.
+no secret, and none of the fields the owner's view adds. ``status`` is ``active`` or
+``paused``: this is the one route a paused grant's credential still reaches
+(``crew_api_auth.PAUSED_SERVED_ROUTES``), and ``pause`` then says who paused it and
+when. Local authorization knows no throttle, entitlement or quota, so ``entitlements``
+is empty and ``quota`` is left out. A grant the owner revoked is never read here: its
+token does not verify, and token auth answers that request.
 
 A caller ``require_scope`` refuses gets its audit row here. An app credential's own
 decision row is token auth's.
@@ -57,7 +59,8 @@ def grant_self(view: dict[str, Any]) -> dict[str, Any]:
         "entitlements": [],
         "bots": view["bots"],
         "status": view["status"],
-        "pause": None,
+        # ``by`` and ``at`` while the owner has it paused; the owner gives no reason.
+        "pause": view["pause"],
         "created_at": view["created_at"],
     }
 

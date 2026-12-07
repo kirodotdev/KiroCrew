@@ -118,7 +118,7 @@ Read the app's own grant.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
 
-Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants.
+Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused, and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
 
 Request headers:
 
@@ -162,7 +162,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 |---|---|---|
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |

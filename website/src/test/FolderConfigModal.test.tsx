@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
 import { ChatFolder } from '../types'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -988,7 +989,7 @@ describe('FolderConfigModal', () => {
     fireEvent.click(screen.getByTestId('folder-config-browse'))
     const combo = await screen.findByRole('combobox', { name: /project directory path/i })
     fireEvent.change(combo, { target: { value: '/proj/root' } })
-    fireEvent.mouseDown(screen.getByText('Select'))
+    pressMouse(screen.getByText('Select'))
     fireEvent.click(screen.getByTestId('folder-config-submit'))
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     const submitted = onSubmit.mock.calls[0][0]
@@ -1237,7 +1238,7 @@ describe('FolderConfigModal', () => {
       // Type an absolute path into the picker's combobox and commit it.
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
       fireEvent.change(combo, { target: { value: path } })
-      fireEvent.mouseDown(screen.getByText('Select'))
+      pressMouse(screen.getByText('Select'))
     }
 
     it('renders no directory rows for a folder with none', () => {
@@ -1319,6 +1320,22 @@ describe('FolderConfigModal', () => {
       expect(inherited.textContent).toContain('/org/standards')
       // Read-only: no editable control (remove button) inside the inherited group.
       expect(inherited.querySelector('button')).toBeNull()
+    })
+
+    it('shows a cut-off own or inherited directory in the tip on keyboard focus, never in a native title', () => {
+      const folders = [
+        folder('org', { name: 'Org', steering_dirs: ['/org/standards'] }),
+        folder('repo', { name: 'Repo', parent_id: 'org', steering_dirs: ['/repo/rules'] }),
+      ]
+      open({ mode: 'edit', folder: folders[1], folders })
+      for (const dir of ['/repo/rules', '/org/standards']) {
+        const line = screen.getByText(dir)
+        expect(line).toHaveAttribute('title', '')
+        expect(line).toHaveAttribute('tabindex', '0')
+        fireEvent.focus(line)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(dir)
+        fireEvent.blur(line)
+      }
     })
 
     it('does not list an ancestor owned by another principal as inherited', () => {

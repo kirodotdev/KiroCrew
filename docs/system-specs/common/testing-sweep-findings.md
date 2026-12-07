@@ -1190,7 +1190,10 @@ went red, or the fix lands in the wrong file and the leak stays.
   it through an inert `_InertDatagramSocket` at the module's `socket` binding (datagram
   construction only; every other socket kind passes through) that records the peer and
   answers a documentation address from `getsockname`, and asserts the peers it WOULD have
-  used -- rewriting the production peer to `8.8.8.8` fails it by name. The AF_UNIX connect
+  used -- rewriting the production peer to `8.8.8.8` fails it by name. Every other test is
+  kept off that probe and the own-host DNS worker by the rootdir floor
+  `_pin_own_host_names` (`test/conftest_floor_seams.py`), which pins the own-host set to
+  the hostname and loopback forms and never starts the worker. The AF_UNIX connect
   to `./dashboard/app.sock` was the TEST: it dodged the `sun_path` cap with
   `monkeypatch.chdir` and a relative root of `.`, which no production caller ever spells;
   `test/conftest.py`'s `short_sock_dir` passed as an ABSOLUTE root is the fix.

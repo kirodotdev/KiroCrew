@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ChatFolder } from '../../types'
 
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The Command Bar's FOLDERS VIEW.
@@ -204,7 +205,7 @@ const openFoldersView = async (
 /** Walk an ALREADY-MOUNTED bar from the root into the folders view. */
 const enterFoldersView = async () => {
   await waitFor(() => expect(hasRow('Search Folders')).toBe(true))
-  fireEvent.mouseDown(rowByText('Search Folders'))
+  pressMouse(rowByText('Search Folders'))
   await waitFor(() => expect(screen.getByPlaceholderText('Search all folders…')).toBeTruthy())
 }
 
@@ -254,7 +255,7 @@ describe('command bar — the root', () => {
     type('sydney')
     // The tail row for the corpus the typed word did not reach in the root.
     await waitFor(() => expect(hasRow('Search folders for')).toBe(true))
-    fireEvent.mouseDown(rowByText('Search folders for'))
+    pressMouse(rowByText('Search folders for'))
     // The query survives the hand-off: the view opens already narrowed, so the
     // reader does not retype what they just typed.
     await waitFor(() => expect(hasRow('Sydney Property')).toBe(true))
@@ -414,7 +415,7 @@ describe('command bar — folders view', () => {
     const { onClose } = await openFoldersView()
     type('trading')
     await waitFor(() => expect(hasRow('Trading Desk')).toBe(true))
-    fireEvent.mouseDown(rowByText('Trading Desk'))
+    pressMouse(rowByText('Trading Desk'))
     await waitFor(() =>
       expect(dispatch).toHaveBeenCalledWith({ type: 'requestFolderReveal', folderId: 'f-trade' }),
     )
@@ -430,7 +431,7 @@ describe('command bar — folders view', () => {
     await waitFor(() => expect(hasRow('Trading Desk')).toBe(true))
     dispatch.mockClear()
     navigate.mockClear()
-    fireEvent.mouseDown(rowByText('Trading Desk'))
+    pressMouse(rowByText('Trading Desk'))
     await waitFor(() => expect(navigate).toHaveBeenCalled())
     // Ordering is the guarantee: the store holds the request precisely because the
     // sidebar may mount only as a result of the navigate.
@@ -477,7 +478,7 @@ describe('command bar — folders view', () => {
     dispatch.mockClear()
     const input = screen.getByRole('combobox')
     fireEvent.change(input, { target: { value: 'trading' } })
-    fireEvent.mouseDown(rowByText('Sydney Property'))
+    pressMouse(rowByText('Sydney Property'))
     await waitFor(() =>
       expect(dispatch).toHaveBeenCalledWith({ type: 'requestFolderReveal', folderId: 'f-syd' }),
     )
@@ -497,7 +498,7 @@ describe('command bar — folders view', () => {
     type('zzzznope')
     // A dead end is a ROW, so the keyboard can act on it without leaving the list.
     await waitFor(() => expect(hasRow('No folders match')).toBe(true))
-    fireEvent.mouseDown(rowByText('No folders match'))
+    pressMouse(rowByText('No folders match'))
     await waitFor(() => expect(hasRow('Sydney Property')).toBe(true))
   })
 
@@ -694,7 +695,7 @@ describe('command bar — folders view', () => {
     expect(hasRow('Search failed')).toBe(false)
     // A failure is not an empty corpus, and the way out is reachable by keyboard.
     chatFolders.mockResolvedValue(FOLDERS)
-    fireEvent.mouseDown(rowByText('Retry'))
+    pressMouse(rowByText('Retry'))
     await waitFor(() => expect(hasRow('Sydney Property')).toBe(true))
   })
 

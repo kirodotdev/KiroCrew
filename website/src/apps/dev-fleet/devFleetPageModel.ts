@@ -90,13 +90,16 @@ export function syncFailureTail(out: string[]): string {
 }
 
 /* ─── Restart identity handshake ─── */
-// POST /restart-gateway and /make-live return the unit's start identity
-// captured BEFORE the bounce; GET /apps/dev-fleet/api/health reports the CURRENT
-// one. (It must be the /api/ path: the gateway only proxies /apps/dev-fleet/api/*
+// The cutover (POST /api/gateway/live-target/cutover) returns the unit's start
+// identity captured BEFORE the bounce; the restart (POST /api/restart) names none,
+// so the page reads it first (`gatewayStartId`). GET /apps/dev-fleet/api/health
+// reports the CURRENT one. (It must be the /api/ path: the gateway only proxies /apps/dev-fleet/api/*
 // to the backend -- the bare /health is the gateway's own internal liveness
 // poll and never reaches the browser.) The UI holds "Restarting — reconnecting"
 // until it observes a DIFFERENT identity, so a 200 from the OLD process still
-// winding down never counts as recovered (the re-click trap this prevents).
+// winding down never counts as recovered (the re-click trap this prevents). A
+// restart that re-execs in place keeps the identity; the dashboard reloads the tab
+// itself once the gateway is back, on the `restarting` step that restart pushes.
 const RESTART_TIMEOUT_MS = 60000
 
 // Recovered iff we captured an identity AND the gateway now reports a different

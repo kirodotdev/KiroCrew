@@ -43,6 +43,7 @@ export const CARD_KINDS = [
   'folder.steering',
   'workflow.save',
   'workflow.update',
+  'hook.create',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -292,12 +293,22 @@ export function wroteWorkflowLibrary(card: Pick<Card, 'kind' | 'status'>): boole
   return card.kind.startsWith('workflow.') && (card.status === 'applied' || card.status === 'partial')
 }
 
+/** The Hooks tab's list query (`pages/HooksPage`), which a hook card's create changes. */
+export const HOOKS_QUERY_KEY = ['hooks'] as const
+
+/** Whether *card* is a hook card whose create has changed the hook list. */
+export function changedHooks(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return card.kind === 'hook.create' && (card.status === 'applied' || card.status === 'partial')
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
   queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
   // The library list is cached without expiry; a save another tab pressed must
   // show there without a reload.
   if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
+  // The Hooks list is cached without expiry too: a hook another tab created or undid must show there.
+  if (changedHooks(card)) void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
   if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
     void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
     void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })

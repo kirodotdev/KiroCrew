@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -120,8 +121,10 @@ class TurnMcpStatesReader:
     and still waits on, a prompt that carries the mark goes out without waiting
     for them (``session_handle_mcp.hold_untold_first_turn``). A read alone
     records nothing, and a block that was built and never sent exempts no other
-    prompt. :meth:`not_tracked` is how many servers the session's report does
-    not track, which the block says once.
+    prompt. :meth:`block_built` is called with the block and the call that
+    builds it again, so the session can send what is true when it writes the
+    prompt (``acp.mcp_block_refresh``). :meth:`not_tracked` is how many servers
+    the session's report does not track, which the block says once.
     """
 
     def __init__(self, sessions: Any) -> None:
@@ -143,6 +146,22 @@ class TurnMcpStatesReader:
                 report.note_turn_told(mark, named)
         except Exception:
             logger.debug("MCP session report unreadable", exc_info=True)
+
+    def block_built(self, session_key: str, block: str, again: Callable[[], str]) -> None:
+        """Hand *session_key*'s session the built *block* and the call that builds it again.
+
+        *again* answers the block for the session's states as they are when it
+        is called.
+        The session calls it when it writes the prompt that carries *block*.
+        Never raises: a provider whose report keeps no block sends it as built.
+        """
+        try:
+            provider = self._sessions.get_provider(session_key)
+            report = provider.mcp_session_report() if provider is not None else None
+            if report is not None:
+                report.note_turn_block(block, again)
+        except Exception:
+            logger.debug("MCP session report keeps no turn block", exc_info=True)
 
 
 #: How long one ``mcp_server_wait`` call waits for a server that is still

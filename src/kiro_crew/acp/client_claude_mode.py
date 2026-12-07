@@ -14,15 +14,17 @@ mid-session uses one registered deny hook and a weak live-client registry to sto
 captured process and then record its unsettled unasked calls. ``ClaudeAcpClient`` owns
 the transport, start-drain, readiness and model-push overrides that place the requested
 mode steps in ``client_claude_mode_seams``, so the shared ``AcpClient`` paths remain
-unchanged.
+unchanged. The dashboard's Auto mode switch moves a session confirmed in ``auto`` to
+``default`` at the user's request (:func:`leave_claude_auto_mode`); nothing here moves
+a live session into ``auto`` after its start.
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_auto_withdrawn``, ``_claude_confirmed_mode``,
-``_claude_mode_restore_due``, ``_claude_mode_settling``, ``_claude_mode_watched``,
-``_claude_policy_deny_due``, ``claude_mode_pinned_notice``.
+Instance fields written: ``_claude_auto_mode_turned_off``, ``_claude_auto_withdrawn``,
+``_claude_confirmed_mode``, ``_claude_mode_restore_due``, ``_claude_mode_settling``,
+``_claude_mode_watched``, ``_claude_policy_deny_due``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_mcp_notifications``, ``_process``, ``_session_id``.
 """
@@ -483,6 +485,7 @@ def _track_claude_starting_mode(
     self._claude_mode_restore_due = False
     self._claude_policy_deny_due = False
     self._claude_auto_withdrawn = False
+    self._claude_auto_mode_turned_off = False
     self._claude_mode_settling = True
     self._claude_mode_watched = _claude_requested_auto_has_callable_surface(self)
     if self._claude_mode_watched:
@@ -784,6 +787,53 @@ async def _leave_claude_approving_mode_for_model_switch(self: ClaudeAcpClient) -
     )
     self._claude_confirmed_mode = _CLAUDE_PINNED_MODE
     self._claude_mode_restore_due = False
+
+
+def claude_auto_mode_confirmed(self: ClaudeAcpClient) -> bool:
+    """Whether this session is confirmed in Claude's ``auto`` mode.
+
+    Read from ``_claude_confirmed_mode``, which every session records at its start
+    (:func:`_track_claude_starting_mode`), so it also covers an ``auto`` inherited from
+    the user's own Claude settings; a session that requested ``auto`` follows its mode
+    reports from then on.
+    """
+    return getattr(self, "_claude_confirmed_mode", None) == CC_PERMISSION_MODE_AUTO
+
+
+def claude_auto_mode_turned_off(self: ClaudeAcpClient) -> bool:
+    """Whether the user turned this session's Auto mode off (:func:`leave_claude_auto_mode`).
+
+    Holds until the session starts again (:func:`_track_claude_starting_mode` clears
+    it), so the dashboard keeps showing the switch off rather than dropping it.
+    """
+    return bool(getattr(self, "_claude_auto_mode_turned_off", False))
+
+
+async def leave_claude_auto_mode(self: ClaudeAcpClient) -> None:
+    """Move a session confirmed in ``auto`` to ``default``, because the user asked.
+
+    The dashboard's Auto mode switch calls this between turns while it holds the
+    session's turn lease, so no prompt reads stdout during the wait. The move is the
+    one a model switch makes (:func:`_leave_claude_approving_mode_for_model_switch`):
+    ``session/set_mode`` ``default``, and a move that is refused or unanswered stops
+    the session. Only the confirmed mode changes; the request (``_permission_mode``) is
+    kept, so a restart or resume applies ``auto`` again. A move that is answered marks
+    the session turned off (``_claude_auto_mode_turned_off``) until it starts again.
+    Nothing is sent for a session in any other mode, and nothing here ever asks for
+    ``auto``.
+    """
+    if not claude_auto_mode_confirmed(self):
+        return
+    await _set_claude_pinned_mode_or_stop(
+        self,
+        self._session_id,
+        "could not move a claude session out of auto mode at the user's request; the "
+        "session was stopped",
+        stop=_stop_requested_mode_session,
+    )
+    self._claude_confirmed_mode = _CLAUDE_PINNED_MODE
+    self._claude_mode_restore_due = False
+    self._claude_auto_mode_turned_off = True
 
 
 async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> None:

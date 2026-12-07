@@ -44,6 +44,10 @@ from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.handlers.cron_app_agent import (
+    _app_tool_schedule_lacks_agent,
+    _session_app,
+)
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
@@ -272,8 +276,13 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         return error
     assert body is not None
     from kiro_crew import mcp_cron
-    from kiro_crew.dashboard.session_control import is_person_tab
+    from kiro_crew.dashboard.session_control import (
+        helper_bot_thread_key,
+        is_person_tab,
+        runs_as_bot_of,
+    )
     from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
+    from kiro_crew.mcp_shared import call_tool_with_logging
 
     name, arguments = body.get("name"), body.get("arguments")
     if (
@@ -305,13 +314,19 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # ``agent``). Such a job carries no ``app:`` tag, so this is the only point
     # that judges it. Answered as the tool answers any refused create.
     app_caller = _app_caller(request)
-    if app_caller and name in {"cron_add", "cron_update"}:
+    # The app a schedule is made for: the caller's claim, else the app the calling
+    # session's record was captured for. A scheduled run of a job that ``cron_add``
+    # made from an app's session carries no ``app:`` tag, so only its record names it.
+    schedule_app = app_caller
+    if not schedule_app and name in {"cron_add", "cron_update"}:
+        schedule_app = await asyncio.to_thread(_session_app, actual)
+    if schedule_app and name in {"cron_add", "cron_update"}:
         try:
             # Judge the same normalized values that the tool will store.
             arguments = mcp_cron._validate_args(name, arguments)
         except ValidationError:
             # Let dispatch return its usual validation error without judging identity.
-            app_caller = ""
+            app_caller = schedule_app = ""
     if app_caller and (name == "cron_add" or (name == "cron_update" and "agent" in arguments)):
         from kiro_crew.cron_service.identity import app_schedule_names_bot
 
@@ -346,11 +361,36 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                     "result": "Error: an app's schedule cannot run as a Bot; name an agent of the app's own"
                 }
             )
+    if schedule_app and (name == "cron_add" or (name == "cron_update" and "agent" in arguments)):
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT
+
+        refused = await _app_tool_schedule_lacks_agent(state, name, arguments, actual)
+        if refused:
+            _audit_app_cron(schedule_app, "cron.tools", "denied", APP_JOB_NEEDS_AGENT)
+            return web.json_response({"result": f"Error: {APP_JOB_NEEDS_AGENT}"})
 
     presented_token = request.headers.get("X-Session-Token", "")
-    # Read while the verified caller's tab is open; cron_add records the answer.
-    caller_is_person_tab = name == "cron_add" and is_person_tab(state, actual)
+    # Read while the verified caller's tab is open; cron_add records the answer. A
+    # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
+    # that is the tab judged.
+    bot_thread = helper_bot_thread_key(state, actual) if name == "cron_add" else ""
+    if bot_thread and not await asyncio.to_thread(runs_as_bot_of, actual, bot_thread):
+        bot_thread = ""
+    caller_is_person_tab = name == "cron_add" and is_person_tab(state, bot_thread or actual)
     loop = asyncio.get_running_loop()
+    # An unreadable store loads as an EMPTY list, which the tools would answer as
+    # "No cron jobs." or "job not found". Refresh first, then probe, so the probe
+    # reads the latch that this same refresh set or cleared. cron_add already
+    # refuses an unreadable store itself, after its channel-agent containment and
+    # capability gate, so it keeps that order.
+    store_refusal = ""
+    crons = getattr(state, "crons", None)
+    if crons is not None and name != "cron_add":
+        await crons.list_jobs_async(True)
+        try:
+            crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            store_refusal = f"Error: {exc}"
 
     def dispatch() -> str:
         # A tool that calls back into the gateway (cron_add creating a missing
@@ -374,12 +414,24 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 from_gateway=True,
                 session_token=token,
                 person_tab=caller_is_person_tab,
+                bot_thread_key=bot_thread,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
         # tab moved on this route's loop, which this call reaches through here.
         route_call = mcp_cron.set_route_call(request, loop)
         try:
+            if store_refusal:
+                # The same validated, audited boundary the tool call takes, so the
+                # refusal is recorded as a failed invocation by this caller.
+                return call_tool_with_logging(
+                    name,
+                    arguments,
+                    mcp_cron._validate_args,
+                    lambda _name, _args: store_refusal,
+                    session_key=actual,
+                    downstream_service="kirocrew-cron",
+                )
             return mcp_cron._call_tool_locally(name, arguments)
         finally:
             mcp_cron.reset_route_call(route_call)
@@ -917,7 +969,12 @@ async def api_crons_create(request: web.Request) -> web.Response:
     # reply path cannot bind. An explicit ``member_id`` is left as the caller set it.
     # The split reads the member roster from the configuration on disk, so it runs
     # on a worker thread and never holds the event loop.
-    from kiro_crew.cron_service.identity import app_schedule_names_bot, split_cron_agent_member
+    from kiro_crew.cron_service.identity import (
+        APP_JOB_NEEDS_AGENT,
+        app_schedule_lacks_agent,
+        app_schedule_names_bot,
+        split_cron_agent_member,
+    )
 
     # An app does not reach a Bot's own memory or chat by naming the Bot, the rule
     # the App Kit SDK's create holds (``apps.cron_sdk``). Refused before the split
@@ -932,6 +989,13 @@ async def api_crons_create(request: web.Request) -> web.Response:
             app_caller, "crons.create", "denied", "an app's schedule cannot run as a Bot"
         )
         return _owner_denial_response(request)
+    # Every job this route makes starts a model turn, and one that names no agent
+    # would run on the owner's default agent with all of the owner's tools.
+    if app_caller and app_schedule_lacks_agent(agent_id or "", member_id or ""):
+        _audit_app_cron(app_caller, "crons.create", "denied", APP_JOB_NEEDS_AGENT)
+        return web.json_response(
+            {"error": APP_JOB_NEEDS_AGENT, "code": "app_cron_agent_required"}, status=400
+        )
     agent_id, member_id = await asyncio.to_thread(
         split_cron_agent_member, agent_id or "", member_id or ""
     )
@@ -1382,6 +1446,14 @@ async def api_cron_update(request: web.Request) -> web.Response:
                 app_caller, "crons.update", "denied", "an app's schedule cannot run as a Bot"
             )
             return _owner_denial_response(request)
+        # Nor does it clear its job's agent, the rule create holds.
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_update_lacks_agent
+
+        if "agent_id" in kwargs and app_update_lacks_agent(current, kwargs["agent_id"]):
+            _audit_app_cron(app_caller, "crons.update", "denied", APP_JOB_NEEDS_AGENT)
+            return web.json_response(
+                {"error": APP_JOB_NEEDS_AGENT, "code": "app_cron_agent_required"}, status=400
+            )
     if "model" in body:
         model_raw = body["model"]
         if model_raw is not None and not isinstance(model_raw, str):

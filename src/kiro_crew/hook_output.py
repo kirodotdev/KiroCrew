@@ -8,6 +8,10 @@ from __future__ import annotations
 #: The longest ``tool_response.output`` a Hooks-page hook is handed.
 HOOK_OUTPUT_CHAR_CAP = 2000
 
+#: The longest ``tool_response.output`` a hook Kiro Crew runs in kiro-cli's place is
+#: handed, the figure kiro-cli is reported to hand such a hook of an MCP result.
+SPEC_HOOK_OUTPUT_CHAR_CAP = 30000
+
 
 def bounded_hook_output(text: str) -> dict[str, object]:
     """``text`` cut to the cap, with ``truncated`` and the uncut ``output_length``."""
@@ -19,8 +23,8 @@ def bounded_hook_output(text: str) -> dict[str, object]:
 
 
 def spec_hook_output(text: str, cut: bool) -> dict[str, object]:
-    """``text`` uncut, for a hook Kiro Crew runs in kiro-cli's place: kiro-cli hands it all.
+    """``text`` as given, for a hook Kiro Crew runs in kiro-cli's place: kiro-cli hands it all.
 
-    *cut* is ``AcpEvent.tool_output_cut``: the ACP layer kept only part of the result.
+    *cut* says *text* holds only part of the redacted result.
     """
     return {"output": text, "truncated": cut, "output_length": len(text)}

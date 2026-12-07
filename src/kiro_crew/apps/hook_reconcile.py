@@ -563,6 +563,15 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
         return
     done, pending = await asyncio.wait(app_tasks.keys(), timeout=PER_APP_PASS_WATCHDOG_SECS)
     for task in done:
+        if task.cancelled():
+            # An app's own hook can end its task cancelled (an ``on_shutdown`` that
+            # awaits a task it cancelled). ``task.exception()`` raises for such a
+            # task, and that error would leave the pass and end the poll loop.
+            logger.error(
+                "hook reconcile: %s was cancelled this tick; other apps unaffected, will retry",
+                app_tasks[task],
+            )
+            continue
         exc = task.exception()
         if exc is not None:
             logger.error(
@@ -595,8 +604,10 @@ async def _reconcile_loop() -> None:
             # The gate's own-server sets, for a CLI install, uninstall or adoption
             # this process never saw (in-process changes refresh them at once).
             await asyncio.to_thread(refresh_gate_app_trust)
-            # list_apps walks the apps dir + reads two files per app — off loop.
-            installed = await asyncio.to_thread(list_apps)
+            # list_apps walks the apps dir + reads two files per app — off loop. The
+            # pass reads only name, enabled and manifest, so the per-family grant rows
+            # it would discard are left out.
+            installed = await asyncio.to_thread(list_apps, grant_rows=False)
             # Run the pass as a tracked task and await it SHIELDED: if the loop is
             # cancelled (gateway shutdown / in-process restart) while a teardown's
             # async on_shutdown is mid-flight, the shield keeps that pass running

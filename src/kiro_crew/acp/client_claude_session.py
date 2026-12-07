@@ -2,8 +2,8 @@
 
 Adapter version floors, leaving a project-owned ``settings.local.json`` out of the
 setting sources (carrying its deny and ask rules inline instead), the ``_meta`` envelope
-of ``session/new``, a Side Chat session's sensitive-path deny rules, and the starting-
-mode pin.
+of ``session/new``, a Side Chat session's sensitive-path deny rules, every session's
+credential-path ask rules, and the starting-mode pin.
 
 Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -16,7 +16,8 @@ Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``, ``_include_memory``,
+Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
+``_claude_credential_asks``, ``_claude_write_asks``, ``_include_memory``,
 ``_launch_mcp_servers``, ``_mcp_mount_servers``, ``_permission_mode``, ``_session_id``,
 ``_session_key``, ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``,
 ``_side_read_only``, ``_spec_shell_allowlist``, ``_spec_write_allowlist``,
@@ -30,12 +31,20 @@ import json
 import logging
 import os
 import re
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     read_claude_settings_bytes,
+)
+from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surface)
+    _GITIGNORE_PATTERN_CHARS,
+    _carry_own_file_asks,
+    _claude_root_pattern,
+    _fit_inline_own_file_asks,
+    _own_claude_file_asks,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_timeouts import _INIT_TIMEOUT
@@ -141,12 +150,26 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
 #: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
 _CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
 
+#: The file tools whose calls on a host credential path ask
+#: (:func:`_claude_credential_ask_rules`). Claude Code applies a ``Read`` rule to
+#: Grep and Glob as well, and an ``Edit`` rule to every built-in that edits a file.
+_CLAUDE_CREDENTIAL_ASK_TOOLS: tuple[str, ...] = ("Read", "Edit")
+
+#: How long a session launch waits for its credential ask rules before it starts
+#: without them (:func:`_prepare_claude_credential_asks`).
+_CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S = 5.0
+
+#: The most UTF-8 bytes of envelope ``settings`` that may carry Crew's file ask
+#: rules: the SDK passes ``settings`` to the CLI as ONE argument, and a spawn past
+#: the platform's argument limit fails with ``E2BIG``.
+_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET = 12_000 if platform_compat.IS_WINDOWS else 96_000
+
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
 #: allow would pre-approve it, so each gets a READ_ONLY decision and an SEL row.
 #: Without the file-read rules, ``default`` mode runs Read, Grep and Glob inside
 #: the session's cwd with no ``session/request_permission`` at all (captured on
-#: claude-agent-acp 0.107.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
+#: claude-agent-acp 0.113.0, ``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl``).
 _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
     "Read",
     "Grep",
@@ -163,25 +186,6 @@ _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
 #: incognito or temporary session, and for a sub-agent spawned with
 #: ``include_memory=false``.
 _CLAUDE_DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
-
-#: gitignore's pattern characters. A rule written from a real path escapes them, as
-#: Claude Code does for a path the user approves, so a directory named ``[x]`` is
-#: fenced as that name rather than read as a character class.
-_GITIGNORE_PATTERN_CHARS = re.compile(r"[\\*?\[\]]")
-
-
-def _claude_root_pattern(path: str, *, windows: bool = os.name == "nt") -> str:
-    """*path* as a Claude Code ``//`` rule pattern: absolute from the filesystem root.
-
-    Claude Code matches POSIX spellings, and writes a Windows drive path as
-    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``.
-    """
-    if windows:
-        win = PureWindowsPath(path)
-        path = win.as_posix()
-        if len(win.drive) == 2 and win.drive[1] == ":":
-            path = f"/{win.drive[0].lower()}{path[2:]}"
-    return "/" + _GITIGNORE_PATTERN_CHARS.sub(lambda m: "\\" + m.group(0), path)
 
 
 def _claude_side_read_deny_rules() -> tuple[str, ...]:
@@ -201,12 +205,53 @@ def _claude_side_read_deny_rules() -> tuple[str, ...]:
     and under each override root. Each is denied as itself and as everything
     under it. Blocking (resolves the roots); call it off the loop.
     """
-    rules: list[str] = []
+    return tuple(f"Read({pattern})" for pattern in _claude_credential_rule_patterns())
+
+
+def _claude_credential_rule_patterns() -> tuple[str, ...]:
+    """Each :func:`~kiro_crew.security.sandbox_credential_targets` entry as rule patterns.
+
+    Every target as itself and as everything under it, spelled from the
+    filesystem root (:func:`_claude_root_pattern`). Blocking (resolves the
+    roots); call it off the loop.
+    """
+    patterns: list[str] = []
     for target in sandbox_credential_targets():
         pattern = _claude_root_pattern(target)
-        rules.append(f"Read({pattern})")
-        rules.append(f"Read({pattern}/**)")
-    return tuple(rules)
+        patterns.extend((pattern, f"{pattern}/**"))
+    return tuple(patterns)
+
+
+def _claude_credential_ask_rules() -> tuple[str, ...]:
+    """The ``permissions.ask`` rules that bring a file-tool call on a credential path to Crew.
+
+    One per :data:`_CLAUDE_CREDENTIAL_ASK_TOOLS` tool and credential rule
+    pattern. Claude Code puts an ask rule ahead of every allow rule, its
+    read-only auto-allow inside the work dir and the ``auto`` classifier, so
+    such a call arrives as ``session/request_permission`` and meets the
+    sensitive-path floor at Crew's gate. Blocking; call it off the loop.
+    """
+    patterns = _claude_credential_rule_patterns()
+    return tuple(
+        f"{tool}({pattern})" for tool in _CLAUDE_CREDENTIAL_ASK_TOOLS for pattern in patterns
+    )
+
+
+def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
+    """Whether envelope *settings* stays within :data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`.
+
+    A lone surrogate, such as a held project server name, counts as the three bytes of
+    the U+FFFD the frame carries in its place (``transport_framing.encode_frame``).
+    """
+    text = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
+    return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+
+
+def _log_credential_asks_over_argv_budget() -> None:
+    logger.warning(
+        "the credential-path ask rules would make this claude session's options too "
+        "long for the command line, so its options go without them"
+    )
 
 
 #: The project settings files whose ``permissions.deny`` the exclusion carries
@@ -225,9 +270,9 @@ CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION = (0, 84, 0)
 
 #: The claude-agent-acp release the Real Adapter Contract lane pins in
 #: ``test/real_adapters/package.json``, which the live claude captures report. Its
-#: releases are 0.x, where each minor line can break, so the tested range is 0.107.x.
-CLAUDE_ACP_TESTED_VERSION = "0.107.0"
-CLAUDE_ACP_TESTED_RANGE = ((0, 107, 0), (0, 108, 0))
+#: releases are 0.x, where each minor line can break, so the tested range is 0.113.x.
+CLAUDE_ACP_TESTED_VERSION = "0.113.0"
+CLAUDE_ACP_TESTED_RANGE = ((0, 113, 0), (0, 114, 0))
 #: The command that installs it, which the tested-version notice and the withheld
 #: tools' remedy both name, so a chat never shows two upgrade commands.
 CLAUDE_ACP_TESTED_INSTALL = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}@{CLAUDE_ACP_TESTED_VERSION}"
@@ -336,6 +381,19 @@ def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
     return found
 
 
+def _project_settings_restrictions_for(
+    client: ClaudeAcpClient, path: Path
+) -> list[tuple[str, str]] | None:
+    """:func:`_project_settings_restrictions`, less the session's own credential and
+    write-protected asks when *path* is another open Crew session's seed: there they
+    are Crew's rules, not the project's, so the command-line budget may leave them out."""
+    found = _project_settings_restrictions(path)
+    own = _own_claude_file_asks(client)
+    if not found or not own or not client._foreign_settings_is_crew_seed(path):
+        return found
+    return [(kind, rule) for kind, rule in found if kind != "ask" or rule not in own]
+
+
 def _exclude_foreign_local_settings(
     self: ClaudeAcpClient, local_settings: Path, payload: str
 ) -> bool:
@@ -423,7 +481,7 @@ def _exclude_foreign_local_settings(
         return False
     project_rules: list[tuple[str, str]] = []
     for name in _CLAUDE_PROJECT_SETTINGS_FILES:
-        found = _project_settings_restrictions(local_settings.parent / name)
+        found = _project_settings_restrictions_for(self, local_settings.parent / name)
         if found is None:
             logger.warning(
                 "%s %s and %s could not be examined, or sets "
@@ -447,6 +505,17 @@ def _exclude_foreign_local_settings(
             merged.extend(r for k, r in project_rules if k == kind and r not in merged)
             if merged:
                 permissions[kind] = merged
+    # Inline settings ride the command line, and a Side Chat adds deny rules for the
+    # credential paths to them. Crew's own copies of its file asks go as they must, a
+    # sibling Crew seed's copy with them (_project_settings_restrictions_for).
+    _fit_inline_own_file_asks(
+        self,
+        inline,
+        {rule for kind, rule in project_rules if kind == "ask"},
+        side=getattr(self, "_side_read_only", False),
+        fits=_fits_credential_ask_argv_budget,
+        log_credential_over=_log_credential_asks_over_argv_budget,
+    )
     self._claude_inline_settings = inline
     self._claude_local_settings_excluded = True
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
@@ -630,6 +699,32 @@ async def _prepare_claude_side_read_denies(self: ClaudeAcpClient) -> None:
     self._claude_side_read_denies = rules
 
 
+async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
+    """Build the session's credential-path ask rules before its launch, off the loop.
+
+    Read by the seed payload and the session envelope; :func:`_seed_session_settings`
+    runs it first, so every launch path builds them before either reads them.
+    Built for every session, a Side Chat one too: every seed carries them, so two
+    sessions in one folder render the same seed and can share it. Fail open: rules
+    that cannot be built in time (a root that cannot be resolved, a stalled disk)
+    leave the session without them, with one warning, and the session still starts.
+    """
+    client._claude_credential_asks = ()
+    try:
+        rules = await asyncio.wait_for(
+            asyncio.to_thread(_claude_credential_ask_rules),
+            timeout=_CLAUDE_CREDENTIAL_ASK_BUILD_TIMEOUT_S,
+        )
+    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        logger.warning(
+            "the credential-path ask rules of a claude session could not be built "
+            "(%s), so this session's file tools reach those paths without asking Crew",
+            type(exc).__name__,
+        )
+        return
+    client._claude_credential_asks = rules
+
+
 async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     """Read the session's project-server holds and its Bot's held-limit asks off the loop.
 
@@ -681,13 +776,16 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
     of the seed's ownership and the session's setting sources, and so do the
     scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
-    zero-tool or Side Chat one, which mounts no scheduler tool.
+    zero-tool or Side Chat one, which mounts no scheduler tool. The credential-path
+    and write-protected ask rules ride it on such a session only when Crew's seed does
+    not govern it, as far as they fit the command line
+    (:data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`), the write-protected ones left out first.
 
-    Otherwise empty options, unless this session leaves a project-owned
-    ``settings.local.json`` out: then ``settingSources`` is ``user`` alone,
-    Crew's payload rides ``settings``, and ``allowDangerouslySkipPermissions``
-    is off so no settings file can start the session in
-    ``bypassPermissions``. The exclusion is read from the
+    Otherwise only the settings' delivery (``claude_mod.name_settings_delivery``),
+    unless this session leaves a project-owned ``settings.local.json`` out: then
+    ``settingSources`` is ``user`` alone, Crew's payload rides ``settings``, and
+    ``allowDangerouslySkipPermissions`` is off so no settings file can start the
+    session in ``bypassPermissions``. The exclusion is read from the
     projection's record as well as the live flag, so an array delivered
     under it always ships beside it; excluding the tier is never the
     widening direction.
@@ -775,7 +873,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         getattr(self, "_spec_shell_allowlist", None),
         getattr(self, "_spec_write_allowlist", None),
     )
-    if not getattr(self, "_spec_zero_tools", False) and not getattr(self, "_side_read_only", False):
+    full_toolset = not getattr(self, "_spec_zero_tools", False) and not getattr(
+        self, "_side_read_only", False
+    )
+    if full_toolset:
         carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
     if carried_asks:
         carried_settings = dict(options.get("settings") or {})
@@ -785,6 +886,23 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         carried_permissions["ask"] = ask
         carried_settings["permissions"] = carried_permissions
         options["settings"] = carried_settings
+    own_file_asks = getattr(self, "_claude_credential_asks", ()) or getattr(
+        self, "_claude_write_asks", ()
+    )
+    if own_file_asks and full_toolset and not self._permission_surface_governed:
+        # The credential-path and write-protected asks, built off the loop as the
+        # seed starts, for a session whose seed Crew does not govern (declined,
+        # refused, not shared) and that mounts more than the read built-ins: a seed
+        # Crew governs, and the exclusion's inline settings, carry them already, and
+        # every copy here lengthens the command line.
+        carried_settings = _carry_own_file_asks(
+            self,
+            dict(options.get("settings") or {}),
+            _fits_credential_ask_argv_budget,
+            _log_credential_asks_over_argv_budget,
+        )
+        if carried_settings:
+            options["settings"] = carried_settings
     bridged = _bridged_server_asks(self)
     if bridged:
         # A Crew-owned Connection's call reaches the vendor only against the
@@ -900,6 +1018,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         flag = dict(options.get("settings") or {})
         flag["env"] = {**dict(flag.get("env") or {}), _CLAUDE_DISABLE_AUTO_MEMORY_ENV: "1"}
         options["settings"] = flag
+    claude_mod.name_settings_delivery(options)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
     # moves the live inline settings without reaching the session.
@@ -987,7 +1106,8 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
     was created. Re-reading both project files now, before the first prompt,
     closes that window: every deny or ask rule either file holds must be among the ones
     the envelope shipped (recorded by :meth:`_claude_session_meta` as it was
-    built, not re-derived: a re-seed since then never reached the session).
+    built, not re-derived: a re-seed since then never reached the session),
+    read as the exclusion read it (:func:`_project_settings_restrictions_for`).
     A file that gained one, or that cannot be examined now, stops the
     harness. A change after this point is the residual the spec names: the
     session's settings are fixed at creation, and the next session reads
@@ -998,7 +1118,7 @@ async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None
 
     def _gained() -> bool:
         for name in _CLAUDE_PROJECT_SETTINGS_FILES:
-            found = _project_settings_restrictions(directory / name)
+            found = _project_settings_restrictions_for(self, directory / name)
             if found is None or not set(found) <= carried:
                 return True
         return False

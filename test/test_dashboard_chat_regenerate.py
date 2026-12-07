@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state
 from redaction_structured_cases import github_classic
 
@@ -50,6 +50,35 @@ class TestRegenerateAndVariants:
         assert [m["role"] for m in slot.messages] == ["user", "assistant"]
         assert len(captured) == 1
         assert captured[0]["content"] == "hello v1"
+
+    @pytest.mark.asyncio
+    async def test_app_regenerate_keeps_its_actor_and_chimes(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_regenerate import api_chat_slot_regenerate
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        slot._app = "some-app"
+        slot.append("user", "hi")
+        slot.append("assistant", "hello")
+        slot.drain()
+        request = make_mocked_request(
+            "POST",
+            "/api/chat/slots/s1/regenerate",
+            match_info={"slot": "s1"},
+            app=_make_app(state),
+        )
+        request["app"] = "some-app"
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            resp = await api_chat_slot_regenerate(request)
+            assert resp.status == 200, resp.text
+            await slot.task
+
+        # The app relays a person's Regenerate: the app actor stays, with no quiet mark.
+        assert run_chat.await_args.kwargs["_turn_actor"] == "app"
+        assert "_sound_automation" not in run_chat.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_regenerate_rejects_when_running(self, tmp_path, monkeypatch):
@@ -447,7 +476,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _empty_turn(*a, **kw):
             # The turn's end, as ``_end_turn_tail`` runs it, with no reply.
@@ -477,7 +506,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _turn(*a, **kw):
             # A reply the turn recorded, then the turn's own append-only save.
@@ -512,7 +541,7 @@ class TestRegenerateAndVariants:
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
 
         async def _notice_only_turn(*a, **kw):
             chat_runner.note_regenerate_notice(slot, "Compacting...")
@@ -557,7 +586,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         key = _history_key_for(slot.key)
         persisted = state.conversation_log.read_messages(key)
         ai = [m for m in persisted if m.get("role") == "assistant"][0]
@@ -760,7 +789,7 @@ class TestRegenerateAndVariants:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history, restore_recent_sessions
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Clear in-memory state and restore via production path
         state._slots.clear()
         restore_recent_sessions(state, window_minutes=9999)
