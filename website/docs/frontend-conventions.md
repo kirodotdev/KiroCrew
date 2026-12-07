@@ -945,6 +945,7 @@ Four habits belong to the same concern:
 - Do NOT add a new CSS `@keyframes`. The existing ones in the `src/styles/`
   partials back specific low-level effects (skeleton pulse, caret blink,
   indeterminate progress); a new component animation goes through Framer Motion.
+  `src/test/cssKeyframesRatchet.test.ts` holds every file to its current count.
 - **Hover PAINTS; it never moves or resizes.** A hover state may change colour,
   border, brightness or shadow, but not `scale` or `translate` — growing a row
   under the cursor nudges its neighbours and reads as a layout change rather
