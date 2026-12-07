@@ -312,9 +312,9 @@
             "GRAPHQL mutation disablePullRequestAutoMerge"
           ],
           "agentTools": [
-            "issue_radar_record_investigation@81390e307611",
-            "issue_radar_crew_read@2f3f1cfbcf3c",
-            "issue_radar_crew_record@aaec88986d42"
+            "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+            "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+            "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f"
           ]
         },
         "agentTools": {
@@ -649,7 +649,7 @@
             "/api/chat/slots"
           ],
           "agentTools": [
-            "design_tweak_update_thread@5a64bf635d64"
+            "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
           ]
         },
         "agentTools": {
@@ -1070,7 +1070,7 @@
             "configuredChannels"
           ],
           "agentTools": [
-            "ops_mission_control_api@f9ca1fe71886"
+            "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
           ]
         },
         "agentNames": [
