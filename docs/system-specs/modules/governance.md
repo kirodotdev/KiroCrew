@@ -2178,8 +2178,9 @@ canonical taxonomy parser — never re-implemented). Resolution is:
 `resolve_task_bound_profile(agent)` reads only the `task` bind for one agent,
 with no app or surface fallback (an unloaded store denies). A caller that already
 resolved the active profile uses it to narrow that by a second agent's own
-profile without re-applying the surface default; the one caller is a Bot
-stub's app callback (`mcp_gateway/app_call.py`).
+profile without re-applying the surface default; its callers are a Bot stub's
+app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
+(`kas_workflows/policy.py`).
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —

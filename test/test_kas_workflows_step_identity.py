@@ -3,10 +3,10 @@
 The chat turn passes its agent and app to the tool gate and its agent to a moved
 Bot's held rules (``dashboard/chat_turn/tool_approval.py``). ``policy.step_gate``
 judges a step's call with the owning chat's ``(agent, app)``, read from the reader
-its turn gave ``note_chat_session``, then with the step's agent and no app: either
-refusal refuses, either hold holds, and a chat with no reader is refused. The
-inputs are the table "The step gate's inputs" in
-``docs/system-specs/modules/kas-workflows.md``.
+its turn gave ``note_chat_session``, then, when a profile is bound to the step's
+agent itself, with that agent and no app: either refusal refuses, either hold
+holds, and a chat with no reader is refused. The inputs are the table "The step
+gate's inputs" in ``docs/system-specs/modules/kas-workflows.md``.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ TABLE_ROWS = {
     "deny_waivers": "`deny_waivers`",
     "**_deny_waiver_kwargs": "`deny_waivers`",
 }
+#: The table's rows for what the turn's gate reads besides its calls' keywords.
+OTHER_ROWS = ("`unattended_turn`", "`held_for`", "`_operator_confirms_call`")
 
 
 def _edit_event() -> Any:
@@ -96,23 +98,65 @@ async def test_a_step_is_refused_when_its_chats_turn_or_its_own_agent_would_be(p
     event = _edit_event()
     chat = refusal_for(event, session_key=KEY, agent=CHAT_AGENT, app=CHAT_APP, security_only=False)
     step = refusal_for(event, session_key=KEY, agent=STEP_AGENT, security_only=False)
-    # The stricter of the chat turn's verdict and the step agent's alone.
-    assert (await _judge(event)).refusal == (chat or step)
+    own = step if bind == ("task", STEP_AGENT) else None
+    # The stricter of the chat turn's verdict and the step agent's own profile's.
+    assert (await _judge(event)).refusal == (chat or own)
     assert ((chat or step) is None) == (bind is None), "only the bound profile refuses"
 
 
-@pytest.mark.parametrize("bot", [CHAT_AGENT, STEP_AGENT])
+@pytest.mark.parametrize("step_bound", [False, True])
 @pytest.mark.asyncio
-async def test_a_bots_held_rule_on_either_agent_holds_the_step(tmp_path, monkeypatch, bot):
+async def test_a_step_gets_its_chats_verdict_unless_its_own_agents_profile_refuses(
+    profiles, monkeypatch, step_bound
+):
+    from kiro_crew.permission_floor import refusal_for
+    from kiro_crew.platform import governance_profiles as gp
+
+    profiles("surface", ("surface", gp._infer_surface(KEY)), ["write_file"])
+    profiles("app", ("app", CHAT_APP), [])  # looser than the surface's
+    if step_bound:
+        profiles("step", ("task", STEP_AGENT), ["write_file"])
+    event = _edit_event()
+    chat = refusal_for(event, session_key=KEY, agent=CHAT_AGENT, app=CHAT_APP, security_only=False)
+    assert chat is None, "the chat's own call is judged by its app's profile"
+    rows: list[dict[str, Any]] = []
+
+    class _Sel:
+        def log_governance_decision(self, **kw: Any) -> None:
+            rows.append(kw)
+
+        def __getattr__(self, _name: str) -> Any:
+            return lambda *_a, **_kw: None
+
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: _Sel())
+    assert ((await _judge(event)).refusal is None) != step_bound
+    # A refusal by the step agent's own profile writes its row, under that agent.
+    assert [row["agent"] for row in rows] == ([STEP_AGENT] if step_bound else [])
+
+
+@pytest.mark.parametrize(
+    "bot, step_bound, held",
+    [(CHAT_AGENT, False, True), (STEP_AGENT, False, False), (STEP_AGENT, True, True)],
+)
+@pytest.mark.asyncio
+async def test_a_bots_held_rule_holds_the_step_on_the_chats_agent_or_a_bound_step_agent(
+    tmp_path, monkeypatch, profiles, bot, step_bound, held
+):
+    # held_for reads the Bot record by the Bot's name, never a profile bind; the
+    # step's agent is asked only when a profile is bound to it, as the gate is.
     from kiro_crew import mate_held_rules
     from kiro_crew.config import paths as paths_mod
 
-    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: tmp_path / "mates")
+    bots = tmp_path / "bots"  # apart from the profiles the store reads
+    bots.mkdir()
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: bots / "mates")
     rules = {bot: {"rules": [{"text": "ask before a write", "capability": "fs_write"}]}}
-    (tmp_path / "migrated.json").write_text(json.dumps({mate_held_rules.HELD_KEY: rules}))
+    (bots / "migrated.json").write_text(json.dumps({mate_held_rules.HELD_KEY: rules}))
+    if step_bound:
+        profiles("step", ("task", STEP_AGENT), [])
     event = _edit_event()
     assert mate_held_rules.held_for(event, session_key=KEY, agent=bot), "a turn of it is held"
-    assert await _judge(event) == policy.StepGate(held=True)
+    assert await _judge(event) == policy.StepGate(held=held)
 
 
 def _started(router) -> tuple[FakeRuntime, Any]:
@@ -166,15 +210,19 @@ async def test_the_chats_agent_and_app_are_read_when_its_step_asks():
     assert seen == [(CHAT_AGENT, CHAT_APP)]
 
 
-def _keywords(path: Path, name: str) -> list[set[str]]:
-    """The keywords of each call in *path* to *name*, or handing *name* on first."""
+def _calls(path: Path, name: str) -> list[tuple[int, set[str]]]:
+    """Each call in *path* to *name*, or handing *name* on first: the number of its
+    positional arguments after *name*, and its keywords."""
 
     def named(node: ast.AST) -> str:
         node = node.func if isinstance(node, ast.Call) else node
         return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
 
     return [
-        {kw.arg or f"**{named(kw.value)}" for kw in node.keywords}
+        (
+            len(node.args) - (named(node.func) != name),
+            {kw.arg or f"**{named(kw.value)}" for kw in node.keywords},
+        )
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Call) and name in (named(node.func), *map(named, node.args[:1]))
     ]
@@ -182,14 +230,17 @@ def _keywords(path: Path, name: str) -> list[set[str]]:
 
 def test_every_input_of_the_chat_turns_gate_has_a_row_and_the_step_gate_passes_its_identity():
     turn = _ROOT / "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
-    calls = _keywords(turn, "on_tool_call") + _keywords(turn, "held_for")
+    calls = _calls(turn, "on_tool_call") + _calls(turn, "held_for")
     assert len(calls) == 3, f"the chat turn's gate calls moved; read them against {_WHERE}"
-    missing = set().union(*calls) - TABLE_ROWS.keys()
+    # The title or the event is the one positional input the table reads.
+    assert [n for n, _ in calls] == [1, 1, 1], f"a positional input has no row in {_WHERE}"
+    missing = set().union(*(kws for _, kws in calls)) - TABLE_ROWS.keys()
     assert not missing, f"the chat turn's gate passes {sorted(missing)}: add its row to {_WHERE}"
     spec = (_ROOT / "docs/system-specs/modules/kas-workflows.md").read_text(encoding="utf-8")
     table = spec.split("#### The step gate's inputs")[1].split("\n### ")[0]
-    assert all(f"| {row} |" in table for row in TABLE_ROWS.values()), f"a row left {_WHERE}"
+    rows = (*TABLE_ROWS.values(), *OTHER_ROWS)
+    assert all(f"| {row} |" in table for row in rows), f"a row left {_WHERE}"
     step = _ROOT / "src/kiro_crew/kas_workflows/policy.py"
     for name, owed in (("refusal_for", {"agent", "app"}), ("held_for", {"agent"})):
-        found = _keywords(step, name)
+        found = [kws for _, kws in _calls(step, name)]
         assert found and all(owed <= kws for kws in found), f"policy.py {name}: {found}; {_WHERE}"
