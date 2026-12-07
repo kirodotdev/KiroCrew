@@ -25,7 +25,7 @@ shared 30-second monotonic deadline before each page request, for both discovere
 credentials and a caller-supplied vault credential. An expired deadline returns
 an uncached miss; an in-flight request retains its 15-second transport timeout.
 
-The Usage page's session statistics count kiro-cli and KAS sessions by reading
+The Usage page's session statistics read
 two transcript stores under kiro-cli's home: kiro-cli's flat
 `sessions/cli/<id>.jsonl` files and the KAS harness's
 `sessions/<id>/sess_<uuid>/messages.jsonl` records. A transcript's day is the
@@ -64,7 +64,19 @@ same today, week, month, daily and total figures. A row counts when its
 (`ACP_BACKENDS_KNOWN`) whose `SessionCapabilities.writes_crew_readable_transcript`
 is false, which today is every backend but kiro-cli and KAS (Antigravity, Claude, Codex,
 Copilot, DeepSeek, goose, MiMo Code, OpenCode, Pi, Strands), so a new backend is
-counted rather than missed. Every ACP harness other than Claude
+counted rather than missed, plus KAS (`usage_store._RECORD_KEEPING_HARNESSES`).
+The KAS engine deletes a session's record (an incognito or temporary chat, a
+sub-agent, a background op, a cron run, a chat a person deletes), so a KAS
+session is counted from its rows and keeps its activity once its record is gone.
+A KAS row counts only with its `acp_session_id`, which is the name of the
+record's `sess_<uuid>` directory. A KAS record whose id any such row names is not
+counted as a session of its own: when the rows count that session, the record
+adds only the tool calls it holds beyond the sum of the rows' `tool_calls`, to
+the session's day (the record holds every turn, the rows only those written
+since the field, so a session with older rows keeps them); when the rows leave it out (a
+sub-agent, a background one-liner) it adds nothing. A KAS record no row names (a
+turn written before the `harness` or `acp_session_id` field) is still counted
+from the record as above. Every ACP harness other than Claude
 records `provider: acp`, the same value kiro-cli does, so it is the row's
 `harness` that tells their turns apart. A row is parsed only when its text holds
 one of those providers or a counted `"harness": "<id>"` member, so on an install
@@ -80,9 +92,10 @@ the two rows a kiro-cli turn's transcript holds), or one when the row says
 `delivered: false`. A row whose slot is not a session in its own right
 (`is_session_slot`: a subagent) is left out, and so is a background one-liner's
 row (a `surface` starting `bg:`: a title, a tag, a folder suggestion), which is
-no turn of any session. Usage rows carry no tool-call
-count, so such a session adds no tool calls. Both sets are positive: kiro-cli and KAS,
-whose sessions do write those transcripts, are counted from them and never twice,
+no turn of any session. A session's tool calls are the sum of its rows'
+`tool_calls` (the per-turn count the provider reports); a row written before
+that field, or by a provider that reports none, adds no tool calls. Both sets are positive: kiro-cli,
+whose sessions do write those transcripts, is counted from them and never twice,
 and `test_every_known_harness_is_counted_from_rows_or_from_its_transcripts` makes
 each id in `ACP_BACKENDS_KNOWN` sit in exactly one of the two. A row written
 before the `harness` field records only `provider: acp` and is not counted, as
