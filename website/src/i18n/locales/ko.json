@@ -865,7 +865,11 @@
         "sessionHint": "작업이 끝났을 때 보내는 짧은 알림.",
         "sessionLabel": "세션이 끝나면 알려 주기",
         "settingsTitle": "설정",
-        "skip": "건너뛰기"
+        "skip": "건너뛰기",
+        "loadFailed": "저장된 설정을 읽지 못했습니다. 표시된 값이 최신이 아닐 수 있습니다.",
+        "saveFailedBreaks": "‘휴식 알림’을 저장하지 못했습니다. 이전 상태로 되돌아갔습니다.",
+        "saveFailedInterval": "휴식 간격을 저장하지 못했습니다. 이전 값으로 되돌아갔습니다.",
+        "saveFailedSession": "‘세션이 끝나면 알려 주기’를 저장하지 못했습니다. 이전 상태로 되돌아갔습니다."
       }
     },
     "devFleet": {

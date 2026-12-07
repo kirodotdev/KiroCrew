@@ -825,7 +825,11 @@
         "sessionHint": "Un aviso breve cuando una tarea termina.",
         "sessionLabel": "Avísame cuando las sesiones terminen",
         "settingsTitle": "Configuración",
-        "skip": "Omitir"
+        "skip": "Omitir",
+        "loadFailed": "No se pudo leer tu configuración guardada. Es posible que estos valores no estén actualizados.",
+        "saveFailedBreaks": "No se pudo guardar Recordatorios de descanso. El interruptor volvió a su posición anterior.",
+        "saveFailedInterval": "No se pudo guardar el intervalo de descanso. Volvió a su valor anterior.",
+        "saveFailedSession": "No se pudo guardar \"Avísame cuando las sesiones terminen\". El interruptor volvió a su posición anterior."
       }
     },
     "devFleet": {

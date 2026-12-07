@@ -887,7 +887,11 @@
         "sessionHint": "Ein kurzer Hinweis, wenn eine Aufgabe fertig ist.",
         "sessionLabel": "Sag mir Bescheid, wenn Sitzungen fertig sind",
         "settingsTitle": "Einstellungen",
-        "skip": "Überspringen"
+        "skip": "Überspringen",
+        "loadFailed": "Deine gespeicherten Einstellungen konnten nicht gelesen werden. Die angezeigten Werte sind eventuell nicht aktuell.",
+        "saveFailedBreaks": "Pausenerinnerungen konnten nicht gespeichert werden. Der Schalter wurde zurückgesetzt.",
+        "saveFailedInterval": "Das Pausenintervall konnte nicht gespeichert werden. Es wurde zurückgesetzt.",
+        "saveFailedSession": "„Sag mir Bescheid, wenn Sitzungen fertig sind“ konnte nicht gespeichert werden. Der Schalter wurde zurückgesetzt."
       }
     },
     "devFleet": {

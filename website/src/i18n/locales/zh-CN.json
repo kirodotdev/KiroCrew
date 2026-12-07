@@ -783,7 +783,11 @@
         "sessionHint": "任务完成时给你一个小提醒。",
         "sessionLabel": "会话完成时告诉我",
         "settingsTitle": "设置",
-        "skip": "跳过"
+        "skip": "跳过",
+        "loadFailed": "无法读取已保存的设置。当前显示的值可能不是最新的。",
+        "saveFailedBreaks": "无法保存“休息提醒”。开关已恢复原状。",
+        "saveFailedInterval": "无法保存休息间隔。已恢复为原来的值。",
+        "saveFailedSession": "无法保存“会话完成时告诉我”。开关已恢复原状。"
       }
     },
     "devFleet": {

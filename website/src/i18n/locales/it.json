@@ -825,7 +825,11 @@
         "sessionHint": "Un breve avviso quando un’attività finisce.",
         "sessionLabel": "Avvisami quando le sessioni sono finite",
         "settingsTitle": "Impostazioni",
-        "skip": "Salta"
+        "skip": "Salta",
+        "loadFailed": "Impossibile leggere le impostazioni salvate. I valori mostrati potrebbero non essere aggiornati.",
+        "saveFailedBreaks": "Impossibile salvare Promemoria per le pause. L’interruttore è tornato alla posizione precedente.",
+        "saveFailedInterval": "Impossibile salvare l’intervallo delle pause. È tornato al valore precedente.",
+        "saveFailedSession": "Impossibile salvare «Avvisami quando le sessioni sono finite». L’interruttore è tornato alla posizione precedente."
       }
     },
     "devFleet": {
