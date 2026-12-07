@@ -6368,8 +6368,8 @@ once `_marked_group_members` finds it carrying this spawn's
 one thing a fresh runtime on a recycled root pid cannot share) together with
 `KIROCREW_SPAWNED` and a runtime argv identity.  This is the tree the snapshot
 cannot cover — a root that died before its first scan — and the tracked sweep
-cannot either, since nothing was recorded.  Linux only; see
-[acp-client](acp-client.md).
+cannot either, since nothing was recorded.  Linux and macOS, where
+`group_vouching_available` answers; see [acp-client](acp-client.md).
 
 Every `/proc/<pid>/stat` and `status` read on these teardown, sweep and reclaim
 paths is a BYTES read through `platform_compat` (`read_proc_stat`,

@@ -40,6 +40,7 @@ from kiro_crew.session_pid_orphan_scan import (
     _env_spawn_instance,
     _is_marked_mcp_launcher,
     _is_orphan_mcp,
+    _read_env_has_kirocrew_marker,
 )
 from kiro_crew.session_pid_rss import (
     SessionLeftovers,
@@ -460,14 +461,42 @@ def _pgroup_has_member_besides(pgid: int, root_pid: int, *, proc_root: Path | No
 def group_vouching_available() -> bool:
     """Whether the instance-vouched group read can reach a tree on this host.
 
-    The vouch reads ``/proc/<pid>/environ`` for the per-spawn incarnation token,
-    which exists on Linux alone. Everywhere else :func:`_marked_group_members`
-    answers ``{}`` and a teardown whose root identity is not proven reaches
-    NOTHING -- a bounded leak the orphan sweep reports, never a signal to a
-    stranger. Callers need to be able to SAY that, so the platform test lives
-    here once rather than being re-derived at each reader.
+    The vouch lists a group's members with their start ids and reads each one's
+    exec-time environment for the per-spawn incarnation token: ``/proc`` on
+    Linux; on macOS ``sysctl KERN_PROC_PGRP`` (:func:`platform_compat.darwin_pgroup_members`)
+    and ``sysctl KERN_PROCARGS2`` (:func:`platform_compat.darwin_process_environ`),
+    available when both answer for this process's own group and environment.
+    Everywhere else, and on a macOS host where either read is refused,
+    :func:`_marked_group_members` answers ``{}`` and a teardown whose root identity
+    is not proven reaches NOTHING -- a bounded leak the orphan sweep reports, never
+    a signal to a stranger. Callers need to be able to SAY that, so the platform
+    test lives here once rather than being re-derived at each reader.
     """
+    if sys.platform == "darwin":
+        return (
+            platform_compat.darwin_pgroup_members(os.getpgrp()) is not None
+            and platform_compat.darwin_process_environ(os.getpid()) is not None
+        )
     return sys.platform == "linux"
+
+
+def _group_members_with_starts(
+    pgid: int, proc_root: Path | None
+) -> Mapping[int, int | str | None] | None:
+    """``{pid: start}`` for every running member of *pgid*, or None when unreadable.
+
+    Linux reads ``/proc`` (:func:`platform_compat.linux_pgroup_members`, start ticks);
+    macOS reads the kernel's group listing (:func:`platform_compat.darwin_pgroup_members`),
+    whose start ids are formatted as :func:`platform_compat.get_process_start_id`
+    formats them, with zombies left out as Linux leaves them out. An explicit
+    *proc_root* always takes the ``/proc`` path, so a fixture never depends on the host.
+    """
+    if proc_root is None and sys.platform == "darwin":
+        listed = platform_compat.darwin_pgroup_members(pgid)
+        if listed is None:
+            return None
+        return {member.pid: member.start_id for member in listed if not member.zombie}
+    return platform_compat.linux_pgroup_members(pgid, proc_root=proc_root)
 
 
 def _marked_group_members(
@@ -501,15 +530,16 @@ def _marked_group_members(
     inherited the marker is excluded by the argv identity check, the same pair
     the tracked sweep's systemd arm requires.
 
-    The start id is the one ``platform_compat.linux_pgroup_members`` read
-    alongside the group and state, so it names the process that was admitted;
+    The start id is the one the group listing (:func:`_group_members_with_starts`)
+    read alongside the group and state, so it names the process that was admitted;
     a member whose start cannot be read is left out. *proc_root* substitutes a
     fixture process table.
 
-    Linux only. The environ read is Linux-only and fail-closed everywhere else,
-    so the answer is ``{}`` on macOS and Windows and the caller signals nothing
-    -- a missed reap there, never a wrong kill. Zombies are skipped: they hold
-    no memory and cannot be signalled into exiting.
+    Linux and macOS (:func:`group_vouching_available`). The reads are fail-closed:
+    on Windows, and on a host or call where a read is refused, the answer is
+    ``{}`` and the caller signals nothing -- a missed reap there, never a wrong
+    kill. Zombies are skipped: they hold no memory and cannot be signalled into
+    exiting.
 
     *require_runtime_identity* is the ARGV gate
     (:func:`_tracked_child_has_runtime_identity`), on by default because it is the
@@ -527,19 +557,33 @@ def _marked_group_members(
     """
     if not group_vouching_available() or pgid <= 1 or not instance:
         return {}
-    group = platform_compat.linux_pgroup_members(pgid, proc_root=proc_root)
+    group = _group_members_with_starts(pgid, proc_root)
     members: dict[int, str | None] = {}
+    unreadable = 0
     for member, start_ticks in (group or {}).items():
         # The start id comes from the read that admitted the member: one read
         # later, the pid may already name another process.
         if start_ticks is None:
             continue
+        spawn_instance = _env_spawn_instance(member, proc_root)
+        if spawn_instance is None and _read_env_has_kirocrew_marker(member, proc_root) is None:
+            # Its environment could not be read, so it cannot vouch: skipped, and
+            # counted so the leak it may be is reported rather than silent.
+            unreadable += 1
+            continue
         if (
-            _env_spawn_instance(member, proc_root) == instance
+            spawn_instance == instance
             and _env_has_kirocrew_marker(member, proc_root)
             and (not require_runtime_identity or _tracked_child_has_runtime_identity(member))
         ):
             members[member] = str(start_ticks)
+    if unreadable:
+        logger.warning(
+            "_marked_group_members: %d member(s) of group %d skipped because their "
+            "environment could not be read; they are left to the orphan sweep",
+            unreadable,
+            pgid,
+        )
     return members
 
 
@@ -563,9 +607,9 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
     number no matter how long the descriptor is held. The order is open, then
     verify, then signal -- opening first is what makes the verification binding.
 
-    ``pidfd_open`` needs Linux 5.3 and this whole path is Linux-only, but a
-    kernel without it must still be reachable, so there the re-verified
-    ``os.kill`` stands: the same narrow window as before, never a wider one.
+    ``pidfd_open`` needs Linux 5.3, and macOS has none, but a host without it
+    must still be reachable, so there the re-verified ``os.kill`` stands: the
+    same narrow window as before, never a wider one.
     """
 
     def _by_number() -> bool:

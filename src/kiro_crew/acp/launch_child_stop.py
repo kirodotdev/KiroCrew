@@ -127,12 +127,23 @@ async def _stop_child(
     # included while it runs, are found by the spawn's instance token and each is
     # signalled pinned to its start (``signal_orphaned_spawn_group``, off the loop);
     # with no token or no vouching member, that signals nothing.
-    from kiro_crew.session_pid_provider_kill import signal_orphaned_spawn_group
+    from kiro_crew.session_pid_provider_kill import (
+        group_vouching_available,
+        signal_orphaned_spawn_group,
+    )
 
     if instance:
         await asyncio.to_thread(
             signal_orphaned_spawn_group, process.pid, platform_compat.SIGKILL, instance
         )
+        if not await asyncio.to_thread(group_vouching_available):
+            # No member's group or environment can be read here, so nothing vouched
+            # for a helper the child forked: it is reported, never guessed at.
+            log.warning(
+                "agent-scratch: the stopped child %d's process group could not be read; "
+                "a helper it forked is left to the orphan sweep",
+                process.pid,
+            )
     if process.returncode is not None:
         return
     # The direct child once more through asyncio's own handle, which refuses a child

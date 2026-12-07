@@ -367,20 +367,26 @@ def _read_env_has_kirocrew_marker(pid: int, proc_root: Path | None = None) -> bo
 def _env_spawn_instance(pid: int, proc_root: Path | None = None) -> str | None:
     """*pid*'s ``KIROCREW_SPAWN_INSTANCE``, or ``None`` when absent or unreadable.
 
-    Same read as :func:`_read_env_has_kirocrew_marker`, same Linux-only,
-    fail-closed posture. The value is the per-spawn token the runtime put on its
-    root's environment; every descendant inherits it, and a runtime spawned
-    later carries a different one -- which is the whole point of reading it.
+    Same read and the same two production arms as
+    :func:`_read_env_has_kirocrew_marker`: ``/proc/<pid>/environ`` on Linux and
+    the exec-time environment from ``sysctl KERN_PROCARGS2`` on macOS
+    (:func:`platform_compat.darwin_process_environ`); every other platform, and a
+    read that fails, answers ``None``. The value is the per-spawn token the runtime
+    put on its root's environment; every descendant inherits it, and a runtime
+    spawned later carries a different one -- which is the whole point of reading it.
     """
-    if sys.platform != "linux" and proc_root is None:
-        return None
-    root = proc_root if proc_root is not None else Path("/proc")
     prefix = f"{KIROCREW_SPAWN_INSTANCE_ENV}=".encode()
-    try:
-        environ = (root / str(pid) / "environ").read_bytes()
-    except OSError:
+    if proc_root is None and sys.platform == "darwin":
+        entries = platform_compat.darwin_process_environ(pid)
+    elif sys.platform != "linux" and proc_root is None:
         return None
-    for entry in environ.split(b"\x00"):
+    else:
+        root = proc_root if proc_root is not None else Path("/proc")
+        try:
+            entries = (root / str(pid) / "environ").read_bytes().split(b"\x00")
+        except OSError:
+            return None
+    for entry in entries or ():
         if entry.startswith(prefix):
             value = entry[len(prefix) :]
             return value.decode("ascii", "replace") if value else None

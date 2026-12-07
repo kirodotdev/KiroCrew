@@ -800,7 +800,7 @@ class TestDeadLeaderOrphanedGroup:
         assert backend_mod._read_pidfile() == {}, "no later start could act on this row"
 
     def test_a_host_that_cannot_vouch_signals_nothing(self, pidfile, monkeypatch):
-        """The vouch reads /proc/<pid>/environ, which is Linux-only.
+        """A platform with no vouch reader (neither Linux nor macOS) signals nothing.
 
         The row is dropped rather than kept: the platform is the same on the next
         start, so no retry could do better and an accumulating pidfile would be the
@@ -810,6 +810,9 @@ class TestDeadLeaderOrphanedGroup:
             {"app": {"pid": 4321, "start_time": "ST-1", "port": 9100, "spawn_instance": "inst-a"}}
         )
         self._dead_leader(monkeypatch)
+        from kiro_crew import platform_compat
+
+        monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         monkeypatch.setattr(backend_mod, "group_vouching_available", lambda: False)
         signal_group = MagicMock()
         monkeypatch.setattr(backend_mod, "signal_orphaned_spawn_group", signal_group)
@@ -818,6 +821,24 @@ class TestDeadLeaderOrphanedGroup:
 
         signal_group.assert_not_called()
         assert backend_mod._read_pidfile() == {}
+
+    def test_a_macos_vouch_read_that_fails_keeps_the_row(self, pidfile, monkeypatch):
+        """On macOS the vouch is a live read a later start may get, so a failed read
+        keeps the row: it is the only handle to the group's survivors."""
+        from kiro_crew import platform_compat
+
+        row = {"pid": 4321, "start_time": "ST-1", "port": 9100, "spawn_instance": "inst-a"}
+        backend_mod._write_pidfile({"app": row})
+        self._dead_leader(monkeypatch)
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(backend_mod, "group_vouching_available", lambda: False)
+        signal_group = MagicMock()
+        monkeypatch.setattr(backend_mod, "signal_orphaned_spawn_group", signal_group)
+
+        assert backend_mod._reap_stale_app_backends() == 0
+
+        signal_group.assert_not_called()
+        assert backend_mod._read_pidfile() == {"app": row}
 
     def test_one_app_failing_does_not_end_the_sweep(self, pidfile, monkeypatch):
         backend_mod._write_pidfile(
