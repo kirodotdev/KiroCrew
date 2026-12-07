@@ -1257,11 +1257,12 @@ refuse to stop if that refresh fails.
   `dev_fleet_auto_prune`. Cancelled on `dev_fleet_cleanup`.
 - **Fleet cache** — 10s TTL. Cold requests block on fresh data; warm requests serve stale
   and background-refresh. Concurrent rebuilds (the background revalidate plus any number
-  of `?fresh=1` requests) coalesce onto a single in-flight build, so a rebuild costs at
-  most one batched PR lookup per `_PR_BATCH_HEADS` stale branches, plus one `gh pr list`
-  per branch the batch did not answer. A successful `_worktree_remove` evicts that
-  worktree from the cached snapshot and zeroes the timestamp, so the next response stops
-  listing a removed worktree without waiting for a rebuild. An eviction also tombstones the
+  of `?fresh=1` requests sent before it begins) coalesce onto a single in-flight build,
+  so a rebuild costs at most one batched PR lookup per `_PR_BATCH_HEADS` stale
+  branches, plus one `gh pr list` per branch the batch did not answer. A successful
+  `_worktree_remove` evicts that worktree from the cached snapshot and zeroes the
+  timestamp, so the next response stops listing a removed worktree without waiting for
+  a rebuild. An eviction also tombstones the
   name against an eviction counter: a rebuild that started before the removal still read the
   worktree from git, so it re-applies any eviction recorded after it began rather than
   storing a snapshot that would resurrect the row. Tombstones are reaped by the first build
@@ -1269,7 +1270,11 @@ refuse to stop if that refresh fails.
   The dashboard refreshes with
   `?fresh=1` after every mutating action (and on the Refresh item of the toolbar's More
   actions menu) so it never
-  renders the pre-mutation snapshot.
+  renders the pre-mutation snapshot. So a `?fresh=1` request joins only a build that
+  has not begun reading (`_FLEET_INFLIGHT_BEGUN`). A build that began earlier read git
+  and the pods before the action finished: the request lets it land and answers from a
+  build that starts after it (`_fleet_refresh(after_action=True)`). The cold first load,
+  the startup warm build and the status refresher still join any build in flight.
 
 ## Async Runs
 
