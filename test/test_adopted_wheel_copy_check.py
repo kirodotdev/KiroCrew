@@ -535,10 +535,12 @@ class TestCli:
         pins: list[str],
         cwd: Path,
         base_tip: str,
+        ns: str = "",
+        body: str = "",
     ) -> tuple[int, str]:
         """Run the script's ``main`` in this interpreter; env and cwd revert on teardown."""
-        argv = cls._argv(tmp_path, "", pins)
-        monkeypatch.setenv("PR_BODY", "")
+        argv = cls._argv(tmp_path, ns, pins)
+        monkeypatch.setenv("PR_BODY", body)
         monkeypatch.setenv("BASE_TIP", base_tip)
         monkeypatch.chdir(cwd)
         code = mod.main(argv)
@@ -628,7 +630,11 @@ class TestCli:
         assert r.returncode == 1 and "cannot be compared" in r.stdout, r.stdout
 
     def test_a_branch_cut_before_the_deletion_cannot_add_to_the_copy(
-        self, tmp_path: Path, wheel_repo: Path
+        self,
+        tmp_path: Path,
+        wheel_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """A brand-new file merges cleanly after the deletion; the merge base still holds the copy."""
         backend, frontend = mod.wheel_copy_dirs("papyrus")
@@ -640,17 +646,25 @@ class TestCli:
         ns = _git(wheel_repo, "diff", "--name-status", "--no-renames", merge_base, head)
         pins = [_table(_row("papyrus")), _table(_deleted_row("papyrus")), _table(_row("papyrus"))]
         body = f"App repo: {PAPYRUS}@{SHA}\n"
-        r = self._run(tmp_path, ns, pins, body, cwd=wheel_repo, revs={"BASE_TIP": tip})
-        assert r.returncode == 1 and "already deleted" in r.stdout, r.stdout
-        assert f"{backend}new.py" in r.stdout and f"send the change to {PAPYRUS}" in r.stdout
-        r = self._run(tmp_path, ns, pins, body, cwd=wheel_repo, revs={"BASE_TIP": merge_base})
-        assert r.returncode == 0, r.stdout
+        code, out = self._main(monkeypatch, capsys, tmp_path, pins, wheel_repo, tip, ns, body)
+        assert code == 1 and "already deleted" in out, out
+        assert f"{backend}new.py" in out and f"send the change to {PAPYRUS}" in out
+        code, out = self._main(
+            monkeypatch, capsys, tmp_path, pins, wheel_repo, merge_base, ns, body
+        )
+        assert code == 0, out
 
-    def test_an_added_file_with_no_base_tip_fails_closed(self, tmp_path: Path) -> None:
+    def test_an_added_file_with_no_base_tip_fails_closed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
         ns = _ns(("A", f"{mod.wheel_copy_dirs('meetings')[0]}new.py"))
         body = f"App repo: {MEETINGS}@{SHA}"
-        r = self._run(tmp_path, ns, [_table(_deleted_row("meetings"))], body)
-        assert r.returncode == 1 and "cannot be compared" in r.stdout, r.stdout
+        pins = [_table(_deleted_row("meetings"))]
+        code, out = self._main(monkeypatch, capsys, tmp_path, pins, tmp_path, "", ns, body)
+        assert code == 1 and "cannot be compared" in out, out
 
     def test_body_is_data_not_code(self, tmp_path: Path) -> None:
         body = '$(touch pwned) `touch pwned` "; import os; os.system("touch pwned")'
