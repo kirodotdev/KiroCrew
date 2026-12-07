@@ -1254,6 +1254,9 @@ def _jsonl_tool_results(line: bytes) -> list[AcpEvent]:
         if not isinstance(tr_content, list):
             continue
         output_parts: list[str] = []
+        # An image part renders no text. Tracked separately from ``output_parts``
+        # so an image-only result still emits a row rather than vanishing.
+        saw_image = False
         for rc in tr_content:
             if not isinstance(rc, dict):
                 continue
@@ -1264,10 +1267,14 @@ def _jsonl_tool_results(line: bytes) -> list[AcpEvent]:
                     if isinstance(out, str) and out:
                         output_parts.append(out[:4000])
                 else:
-                    output_parts.append(_dumps_degraded(d, indent=2)[:4000])
+                    dumped = _dumps_degraded(d, indent=2)
+                    output_parts.append(dumped[:4000])
             elif rc.get("kind") == "text":
-                output_parts.append(str(rc.get("data", ""))[:4000])
-        if output_parts:
+                text = str(rc.get("data", ""))
+                output_parts.append(text[:4000])
+            elif rc.get("kind") == "image":
+                saw_image = True
+        if output_parts or saw_image:
             joined = "\n".join(output_parts)
             results.append(
                 AcpEvent(
