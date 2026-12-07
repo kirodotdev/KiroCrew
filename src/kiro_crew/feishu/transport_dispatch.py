@@ -85,6 +85,7 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.pre_turn import resolve_pre_turn
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_lifecycle import (
@@ -159,6 +160,7 @@ class FeishuDispatcher:
         # Per-conversation agent picked with /agent, keyed by ROUTE like _conv,
         # because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[tuple[str, str]] = ChannelAgentPicks()
+        self._turn_chats = TurnPlaces()  # the chat a held turn answers in
         # Held on self: the watcher holds the owner WEAKLY.
         self._config_sub = live.watch_section(
             self, "feishu", "messaging", target="transport", name="FeishuDispatcher"
@@ -328,6 +330,17 @@ class FeishuDispatcher:
         # download; the temp files go when the turn that reads them ends.
         temp_paths: list[str] = []
         images: list[str] = []
+
+        def _answering() -> bool:  # this turn's token for the chat record
+            return not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_chats.hold(session_key, _answering, route[1], provider)
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         try:
             if inbound.resources:
                 ingested = await self._ingest(inbound)
@@ -392,11 +405,9 @@ class FeishuDispatcher:
                     minimal_context=inbound.chat_type == CHAT_GROUP,
                     # Images upload only from the provider's OWN resolved cwd and its
                     # `$KIROCREW_SCRATCH`, read when the provider binds: on a session's
-                    # first turn there is no provider before this point.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    # first turn there is no provider before this point. It also records
+                    # this turn's route for the mid-turn steer check.
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
@@ -408,6 +419,7 @@ class FeishuDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._turn_chats.release(session_key, _answering)
             if temp_paths:
                 # In a worker: one unlink per file, on a temp dir that may not be local.
                 await asyncio.to_thread(cleanup, temp_paths)
@@ -468,6 +480,9 @@ class FeishuDispatcher:
         steer = getattr(provider, "steer", None)
         steered = bool(
             live
+            # Under ``dm_scope = "unified"`` the running turn can be another person's
+            # chat: a message from another route gets the resend reply instead.
+            and self._turn_chats.steers(session_key, self._route(inbound)[1], provider)
             and not inbound.resources
             and getattr(provider, "supports_steer", False)
             and steer is not None

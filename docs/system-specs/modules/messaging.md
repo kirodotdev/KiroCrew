@@ -2322,16 +2322,20 @@ turn records once it holds the session (in its `prepare` hook) and only that tur
 removes. It is not the published renderer: that is built before the acquire, so a
 turn still waiting for the key has one too. A message from another channel queues,
 and on a `unified` key a turn with no record (another channel's, a dashboard turn,
-an injected event) or one a reset replaced is not steered into either. Teams and
-Webex keep the same record in one channel-neutral `TurnPlaces`
+an injected event) or one a reset replaced is not steered into either. Teams,
+Webex and Feishu keep the same record in one channel-neutral `TurnPlaces`
 (`messaging/turn_places.py`): Teams as `_turn_conversations`, keyed by conversation
 id and written in `_bind_provider`; Webex as `_turn_rooms`, keyed by room id and
 written in the turn's `bind_provider` hook, since its `prepare` hook runs only for a
-message with files. Each writes once the turn holds the session. The pipeline gives
-the session back before the dispatcher's own cleanup removes the record, so the
-record's token also says whether its turn is still answering (its renderer started
-and not finished); once it is not, the record counts as none, and another channel's
-turn that took the key in between is not steered into from the old place.
+message with files; Feishu as `_turn_chats`, keyed by the DM's `open_id` or the
+group's `chat_id` and written in the turn's `bind_provider` hook, where a message
+from another chat gets the resend reply because Feishu is steer-only. Each writes
+once the turn holds the session. The pipeline gives the session back before the
+dispatcher's own cleanup removes the record, so the record's token also says
+whether its turn is still answering (its renderer started and not finished; Feishu's
+renderer records no start, so its token is only "not finished"); once it is not,
+the record counts as none, and another channel's turn that took the key in between
+is not steered into from the old place.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
