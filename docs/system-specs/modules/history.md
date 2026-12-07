@@ -1309,7 +1309,8 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   and checked against the cut after redaction and sanitizing by `fit_page_reply`, and a line under
   the title names the newer ones left out and the `max_messages` that reads them (a message added
   between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
-  a one-message read, are not fitted.
+  a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
+  `_transcript_reply`, under its own title.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
