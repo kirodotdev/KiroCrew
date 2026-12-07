@@ -11054,6 +11054,9 @@ copy): `mark_needs_reinjection` copies it to the
 session map (`session_map.COMPACTED_FLAG`), `consume_needs_reinjection` reads it
 once per session record, a landed turn (`note_turn_landed`) clears it, and a fresh
 claim (`note_session_head`) drops it.
+The `[SESSION RESUMED` marker does not say where the session start sits: an
+engine that holds the agent prompt as its own (`template://<agent>#prompt`, a
+session head) never had it in the history.
 A direct `build_session_context(resumed=True)` call only skips thread history;
 it is not the public turn's slim-resume path.
 
@@ -11064,7 +11067,7 @@ it is not the public turn's slim-resume path.
 | Owner preferences, lessons, steering resources, folder steering | Re-sent under the post-compaction gates |
 | Date, runtime, UI language | Refreshed minimal header |
 | Member essentials/rules | Existing lifecycle delivery retained |
-| Critical rules | Existing restored context; no full duplicate |
+| Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
 | Cross-tab history | Not injected |
 
 Post-compaction reinjection separately refreshes bounded skill discovery,

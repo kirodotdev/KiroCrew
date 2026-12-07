@@ -605,16 +605,18 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
+                # Names no place for the session start: an engine that holds the
+                # agent prompt as its own never had it in the history, and a head
+                # re-send puts it before this note.
                 parts.append(
-                    "[SESSION RESUMED — the agent system prompt, memory and "
-                    "skills index were injected at the original session start "
-                    "and sit in the restored conversation history above, which "
-                    "may have been compacted. The critical rules and date/identity "
-                    "follow, and the owner's preferences, standing lessons and "
-                    "steering, when there are any, are re-sent after them.]\n"
-                    + _resume_rules
-                    + session_ctx
-                    + _resume_member
+                    "[SESSION RESUMED — this conversation continues from its "
+                    "stored history, which may have been compacted. What this "
+                    "session was given when it started (the agent system prompt, "
+                    "and memory and the skills index where this session carries "
+                    "them) is not repeated, except what this message carries "
+                    "again. The critical rules and date/identity follow, and the owner's "
+                    "preferences, standing lessons and steering, when there are "
+                    "any, are re-sent after them.]\n" + _resume_rules + session_ctx + _resume_member
                 )
                 # Preferences, lessons and steering carry rules the user set, and a compacted
                 # restored transcript may have lost them: re-send them under the
