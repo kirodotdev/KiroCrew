@@ -313,7 +313,7 @@ class KnowledgeWatcher:
                     # an mtime that never advanced, so the gate reports 'unchanged'
                     # about a file it has not read. Deletion is exactly the event
                     # that breaks the mtime heuristic, so read the content instead.
-                    if mtime > stored_mtime or row["sync_status"] == "missing":
+                    if mtime != stored_mtime or row["sync_status"] == "missing":
                         # The gate is held from the hash hop through the pipeline
                         # call: those awaits are where an itemless row with a
                         # terminal status ('missing', or 'error' from an earlier
