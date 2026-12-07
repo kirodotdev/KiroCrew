@@ -73,6 +73,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
   'ComputerUseSetupStatus.tsx': "the Computer Use tab's setup summary and the setup details under More (status, one primary action, Restart driver / Run check, diagnostics); it reports and acts on the driver and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
+  'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
@@ -355,9 +356,9 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'settings search because the People tab is hidden unless the Shared Crew preview is on',
   },
   'SecretsPanel.tsx': {
-    counts: { Input: 6, textarea: 1 },
+    counts: { Input: 7, textarea: 1 },
     reason:
-      'add/edit form for one vault item (name, value, login fields, a website to add, note text) ' +
+      'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
   'SecurityPanelDeniedCommands.tsx': {
