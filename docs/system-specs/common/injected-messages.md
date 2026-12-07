@@ -491,8 +491,12 @@ refuses the call and steers the person's own words into the turn, tagged
 tag, because this refusal IS a user action. It goes through
 `deny_notice.steer_notice_into_refused_turn`, the probe-and-bounded-send half of
 `steer_refusal_notice`, so the capability gate (`supports_refusal_steer`) and
-the bound (`STEER_NOTICE_BOUND_SECS`) have one spelling. Audit first, then the
-steer, then the reject. When the steer is not delivered the CLI sends the reply
+the bound (`STEER_NOTICE_BOUND_SECS`) have one spelling. The steer names who
+wrote it (`agent_sdk/steer_origin.py`): the typed reply goes as
+`STEER_ORIGIN_USER`, while Crew's own refusal notices and the dashboard's
+repeat-loop notice (`dashboard/chat_turn/deny_chokepoints.py`) go as
+`STEER_ORIGIN_AUTOMATION`, which KAS frames as from the host application rather
+than as a new message from the user. Audit first, then the steer, then the reject. When the steer is not delivered the CLI sends the reply
 as the next message instead (see `modules/cli.md`).
 
 **The messaging surfaces steer the same notice.** The native Slack handler

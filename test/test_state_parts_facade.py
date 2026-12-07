@@ -771,6 +771,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "trigger_skills": ("value", "None"),
     "context_withheld": ("value", "frozenset()"),
     "app_agent_owner": ("value", "''"),
+    "session_title_notice": ("value", "None"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),
     "color_index": ("value", "None"),

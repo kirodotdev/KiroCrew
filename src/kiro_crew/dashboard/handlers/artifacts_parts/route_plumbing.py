@@ -16,6 +16,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import sel as _sel_mod
+from kiro_crew.artifact_store_pool import artifact_store_executor
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
     ArtifactError,
@@ -33,7 +34,6 @@ from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_audit_metadata,
     _redact_text,
 )
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.notifications.bus import _finite_json
 from kiro_crew.publish_governance import bind_egress_session, publish_denied_reason
 from kiro_crew.validation import infer_use_case
@@ -343,17 +343,17 @@ async def _resolve_folder_ref_off_loop(
     """
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        subprocess_executor(),
+        artifact_store_executor(),
         lambda: _resolve_folder_ref(ref, create_missing=create_missing, as_parent=as_parent),
     )
 
 
 async def _run_off_loop(fn):  # type: ignore[no-untyped-def]
-    """Run a blocking store call (small filesystem read/write) in the shared
-    executor so its ``os.fsync``/``os.replace`` never blocks the event loop.
+    """Run a blocking store call (a read, a listing or a write) in the artifact
+    store's pool so its ``os.fsync``/``os.replace`` never blocks the event loop.
     Exceptions raised by ``fn`` propagate to the caller unchanged."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(subprocess_executor(), fn)
+    return await loop.run_in_executor(artifact_store_executor(), fn)
 
 
 def _set_folder_and_reload(slug: str, folder_id: str) -> Any:

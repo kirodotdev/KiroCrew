@@ -69,6 +69,7 @@ import { isSessionSendTool, parseSessionSend } from './sessionRelay'
 import { i18nT } from '../../i18n/t'
 import CrewmateMessage, { type CrewmateIdentity } from './CrewmateMessage'
 import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '../../components/chat/crewmateBubbles'
+import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
 import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
@@ -76,6 +77,9 @@ import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
 import { isToolCallRow } from '../../lib/toolRowContract'
+
+/** `withTimeBreak`'s shape for a surface that draws no time line. */
+const keepNode = (_m: ChatMessage, _ctx: MessageRenderContext, node: React.ReactNode): React.ReactNode => node
 
 /** Disclosure-map identity for a tool row (#8204). messageRowKey is
  *  `${role}-${clientTs ?? ts}` and tool rows are never clientTs-stamped, so a
@@ -820,12 +824,16 @@ export function createTranscriptRenderers(
               // The heading inside the bubble names the same speaker as the
               // group around it, not the product.
               speakerName: crewmate.label || crewmate.name,
+              // Time is a line between messages here (`withTimeBreak`), and
+              // the action row sits to the right of the bubble.
+              hideTimestamp: true,
+              actionsBeside: true,
             })
             if (bubble === null) return null
-            return ctx.row(
+            return withTimeBreak(m, ctx, ctx.row(
               <CrewmateMessage pos={pos} author={crewmate.label || crewmate.name}>{bubble}</CrewmateMessage>,
               true,
-            )
+            ))
           },
         } satisfies MessageRenderer]
       : []),
@@ -974,12 +982,13 @@ export function createTranscriptRenderers(
       ? [{
           id: 'user',
           roles: ['user'],
-          render: (m: ChatMessage, ctx: MessageRenderContext) => ctx.wrapper(
+          // A crewmate's chat shows time as a line between messages instead.
+          render: (m: ChatMessage, ctx: MessageRenderContext) => (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.wrapper(
             <>
               <UserMessage
                 content={m.content}
                 meta={m.meta}
-                timestamp={formatTs(m.ts)}
+                timestamp={crewmate ? undefined : formatTs(m.ts)}
                 timestampTitle={fmtMessageTimeFull(m.ts)}
                 // A message another session delivered names its sender as a
                 // link; the same gate the body's session chips use.
@@ -1016,7 +1025,7 @@ export function createTranscriptRenderers(
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,
-          ),
+          )),
         } satisfies MessageRenderer]
       : []),
     // A host showing this gateway's own session (not a crewmate's chat, which

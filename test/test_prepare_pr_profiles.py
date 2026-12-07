@@ -735,6 +735,18 @@ def test_setup_installs_the_electron_shell_packages_its_gate_requires():
     ), "the install must leave an existing node_modules alone"
 
 
+def test_the_website_install_is_checked_before_the_first_website_gate():
+    """A worktree installed before main added a package fails every website gate on
+    that import, which reads as a defect in the branch. The install check names the
+    real cause, so it has to come first."""
+    gates = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
+    check = gates.index("python3 scripts/check_website_install.py")
+    website_gates = [
+        i for i, gate in enumerate(gates) if re.search(r"\bwebsite\b|--surface frontend", gate)
+    ]
+    assert website_gates and check < min(website_gates)
+
+
 # A whole-tree scan: CI's surface selector and the related-set checks read every
 # test file, about 37 s of CPU alone and 86-90 s on a loaded shard, so the
 # suite-wide 120 s is no margin. The tree_scan group gives it that group's 300 s.

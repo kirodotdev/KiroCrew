@@ -28,9 +28,9 @@ Four parts, in the order you will need them:
   declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
-  code give you the shape of it: `acp/runtime_liveness.py` recycles a long-lived
-  multiplexed backend once it passes 500 MiB RSS
-  (`_DEFAULT_MAX_RSS_MB = 500.0`), and the embedding model is loaded in-process
+  code give you the shape of it: `session_background.py` recycles the shared
+  background runtime once its process tree passes 1536 MiB RSS
+  (`BACKGROUND_RSS_FALLBACK_MB`), and the embedding model is loaded in-process
   from a ~610MB GGUF file. Measure your own steady state, then leave headroom:
   MCP cold starts and heavy tool calls spike well above it.
 - **CPU**: a couple of vCPUs is fine for a single user; extra cores help with
@@ -350,7 +350,7 @@ the same and the difference is the whole security story:
   internet, you get TLS and a stable MagicDNS hostname, and who can reach it is
   governed by your tailnet ACLs. This is the better answer for the phone case.
 
-  The guided path is in **Settings → Overview → Phone access**. It supports
+  The guided path is in **Settings → Remote Crew → Phone access**. It supports
   Windows, macOS, and Linux gateway hosts, but it does not pretend that
   tailnet-wide administrator consent is a local setting. Before the one-click
   action appears, Tailscale must be installed and signed in, MagicDNS must be on,
@@ -800,7 +800,7 @@ Safari's address bar.
 
 **The installed app can reopen the last page it showed.** iOS opens the
 manifest's `/`, not the page you added, so the app opens at Sessions. To change
-that on one device, turn on **Settings > Display > Reopen where I left off**.
+that on one device, turn on **Settings > General > Reopen where I left off**.
 The switch is off by default and shows only in the installed app. With it on, a
 launch at `/` replaces it with the last dashboard page the app was on on that
 device, such as one crewmate's chat. A link or notification that names a page

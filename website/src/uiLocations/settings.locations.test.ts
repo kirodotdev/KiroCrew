@@ -22,11 +22,11 @@ type Expect = { labelKey: string; aliasKeys?: string[]; source: string; en: stri
 const EXPECTED: Record<string, Expect> = {
   'backup.export': {
     labelKey: 'pages.overview.portabilityTab.download_export_zip', source: PORTABILITY_SRC,
-    en: 'Download Export (.zip)', zh: '下载导出文件（.zip）', tab: 'settings.tab.imports', route: '/settings/imports',
+    en: 'Download Export (.zip)', zh: '下载导出文件（.zip）', tab: 'settings.tab.general', route: '/settings/general',
   },
   'backup.import-file': {
     labelKey: 'pages.overview.portabilityTab.choose_file', source: PORTABILITY_SRC,
-    en: 'Choose file', zh: '选择文件', tab: 'settings.tab.imports', route: '/settings/imports',
+    en: 'Choose file', zh: '选择文件', tab: 'settings.tab.general', route: '/settings/general',
   },
 }
 

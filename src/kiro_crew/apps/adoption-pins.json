@@ -609,11 +609,11 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2",
-      "version": "1.0.3",
-      "treeSha256": "5b8647bce56b26c5fe7e440c85c42d30013168d45f04d28bbc3908bd417ef457",
-      "archiveSha256": "624d2681fc0ba9ac8edbe9791e03da3b4247f04cdcd2b0ee9f0958e760d02355",
-      "minAppSdkLevel": 2,
+      "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
+      "version": "1.0.12",
+      "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
+      "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
+      "minAppSdkLevel": 36,
       "legacyNav": {
         "route": "/auto-improvement",
         "icon": "Brain"
@@ -795,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "9eb46b5fa9ce4409a9de87027b02620588cecef3",
-      "version": "1.0.1",
-      "treeSha256": "d23805a2bb02bd372e45f14cfeb0b8cc9cf6857ba82e8eea1a84d25699ff76ce",
-      "archiveSha256": "03a7a476e1d52a3fc58819d9489d77eb42147efb08c99187255c6e217ec5c7d6",
-      "minAppSdkLevel": 7,
+      "commit": "03dd8a8162b23c4696d781bed3161f2fc756022a",
+      "version": "1.0.3",
+      "treeSha256": "44851bebf6d84fc21334f86911dc4d9d1c2d0947e7cdfd6f1fdcd0da3f3ff6a6",
+      "archiveSha256": "e35b9af1d576fe1e58d74d2298f4f5929d42db172f914edc812afbdebf396586",
+      "minAppSdkLevel": 62,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"

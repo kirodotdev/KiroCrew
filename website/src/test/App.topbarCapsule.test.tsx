@@ -7,11 +7,12 @@
  * (The activity-panel open toggle lives in the ChatTitleOverlay session header, not
  * the top bar — see ChatPage.responsivePanel.test.tsx for its coverage.)
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { safeSetItem } from '../utils/safeStorage'
-import { setDesktopUpdateAvailable } from '../store/dashboardSlice'
+import { setDesktopUpdateAvailable, sseStatus } from '../store/dashboardSlice'
+import type { StatusData } from '../types'
 import { MAC_FULLSCREEN_TOP_RESERVE_PX } from '../lib/electron'
 import { api } from '../api/client'
 import { namedCeiling } from './namedCeiling'
@@ -152,6 +153,35 @@ describe('App top bar — update pill shifts the collapse-ladder budget', () => 
     act(() => { store.dispatch(setDesktopUpdateAvailable(false)) })
     expect(group.classList.contains('tb-has-update')).toBe(false)
     expect(screen.queryByTestId('update-pill')).toBeNull()
+  })
+
+  describe('with "Remind me about updates" off', () => {
+    const REMINDERS_OFF = { dashboard: { update_reminders: false } }
+    beforeEach(() => {
+      vi.mocked(api.kirocrewConfig).mockResolvedValue(REMINDERS_OFF as Awaited<ReturnType<typeof api.kirocrewConfig>>)
+    })
+    // Back to the file's own default, which rejects: the answer stays in this block.
+    afterEach(() => { vi.mocked(api.kirocrewConfig).mockReset() })
+
+    it('makes no room for the pill, and makes it for a required update', async () => {
+      // Class and pill still move together: with reminders off (Settings > About)
+      // an update that exists draws no pill, so the group must not carry the
+      // class that evicts readouts for it. A required update draws both.
+      const { container, store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+      await screen.findByLabelText(/Gateway connected/i)
+      // The shell has read the switch before the update arrives.
+      await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toEqual(REMINDERS_OFF))
+      const group = container.querySelector('.tb-right') as HTMLElement
+
+      act(() => { store.dispatch(setDesktopUpdateAvailable(true)) })
+      expect(group.classList.contains('tb-has-update')).toBe(false)
+      expect(screen.queryByTestId('update-pill')).toBeNull()
+
+      act(() => { store.dispatch(sseStatus({ ...store.getState().dashboard.status, update_required: true, update_min_version: '9.0.0' } as StatusData)) })
+      expect(group.classList.contains('tb-has-update')).toBe(true)
+      // The required status mounts ShellHeader's lazy UpdatePill chunk.
+      expect(await screen.findByTestId('update-pill', {}, namedCeiling('REQUIRED_UPDATE_PILL_IN_APP', 5000))).toBeTruthy()
+    })
   })
 
   it('keeps the nowrap backstop on the capsule segments', async () => {

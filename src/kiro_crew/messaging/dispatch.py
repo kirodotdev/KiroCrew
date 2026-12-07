@@ -338,7 +338,7 @@ class _TransientCompactionRetryGuard(Renderer):
     that method does on the way (``current_tool_name``) lands on the object
     whose handlers read it. The ``on_*`` delegates below exist because the
     contract declares them abstract; the driver itself reaches its renderer
-    through ``dispatch`` and ``on_turn_start`` only.
+    through ``dispatch``, ``on_turn_start`` and ``localize_notice`` only.
     """
 
     def __init__(self, renderer: Any) -> None:
@@ -363,6 +363,10 @@ class _TransientCompactionRetryGuard(Renderer):
 
     async def on_turn_start(self) -> None:
         await self.inner.on_turn_start()
+
+    def localize_notice(self, notice: str) -> str:
+        localize = getattr(self.inner, "localize_notice", None)
+        return localize(notice) if callable(localize) else notice
 
     async def close(self) -> None:
         await self.inner.close()

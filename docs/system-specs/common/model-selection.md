@@ -141,9 +141,11 @@ not yet read is looked for again at the following turn; a `set_model` that lands
 first ends the wait, since the session runs that model.
 
 KAS sends no `models` object; its list is only the `configOptions` `model`
-select, and it defaults a new session to `auto`. From engine 0.66.117 the
+select, and it defaults a new session to `auto`. On engines 0.66.117 to 0.66.127 the
 `session/new` answer carries no `model` select: the engine sends it in a
-`config_option_update` about 0.3 s later. A config option update is read by one
+`config_option_update` about 0.3 s later. Engine 0.66.157 (measured) puts the select
+in the answer too and still sends the update, so the wait below has nothing to wait
+for. A config option update is read by one
 reader, `absorb_config_options`, on the live stream and in the start path's
 notification drain; on KAS it runs `store_config_options` (served ids, served
 model, engine catalog). After its drain, KAS's managed-MCP start step

@@ -34,7 +34,8 @@ KIND_ROUTING_MODES = ("off", "enforce")
 EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
 
 #: ``memory.lesson_origin_gate`` values; :mod:`kiro_crew.memory_origin_gate` says what each does.
-LESSON_ORIGIN_GATE_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``lesson_origin_gate_mode_from``).
+LESSON_ORIGIN_GATE_MODES = ("off", "enforce")
 #: ``memory.fact_origin_gate`` values; :mod:`kiro_crew.memory_fact_origin_gate` says what each does.
 FACT_ORIGIN_GATE_MODES = ("off", "shadow", "enforce")
 
@@ -51,6 +52,17 @@ RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
 #: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
 #: Any other stored value, ``shadow`` included, reads as the default (``relevance_rule_mode_from``).
 RELEVANCE_RULE_MODES = ("off", "enforce")
+
+#: Memory stages whose ``shadow`` mode was removed once ``enforce`` became the
+#: default. The config check reads a stored ``shadow`` on any of them as ``enforce``
+#: before its enum check, so an old config loads with no warning.
+SHADOW_RETIRED_STAGES = (
+    "kind_routing",
+    "lesson_fold",
+    "rule_authority_order",
+    "relevance_rule",
+    "lesson_origin_gate",
+)
 
 #: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
 MEMBER_LESSON_DEDUP_MODES = ("off", "shadow", "enforce")
@@ -607,15 +619,15 @@ class MemoryConfig:
         ),
     )
     lesson_origin_gate: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Lesson Origin Gate",
             "Whether a lesson learned from turns no person sent (another session's "
             "message, an auto-nudge, a cron or heartbeat run) may become a standing "
-            "rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes "
-            "every lesson as before and only counts, within fixed size caps, what "
-            "the gate would demote. 'enforce' stores such a lesson as an on_topic "
-            "finding instead, and gives an agent-triggered learn_add its own source. "
+            "rule. 'enforce' (default) stores such a lesson as an on_topic finding, "
+            "never dropping it, and gives an agent-triggered learn_add its own source. "
+            "'off' lets such a lesson keep the tier it was given. A stored 'shadow' "
+            "reads as 'enforce'. "
             "A span with a message from you keeps its tiers; judging each lesson by "
             "your own words is memory.lesson_tier_policy. Stored lessons are never "
             "changed. Whether a kirocrew learn add run counts as an agent's is "
@@ -649,7 +661,8 @@ class MemoryConfig:
             "once 120 rows are waiting or the oldest waiting row is 24 hours old. Off "
             "(default) consolidates as before. A manual consolidate and "
             "messaging-channel sessions are never deferred. Nothing waits while "
-            "memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+            "memory.fact_origin_gate or memory.lesson_origin_gate is enforce "
+            "(memory.lesson_origin_gate's default, so set it to off to use this).",
         ),
     )
     lesson_tier_policy: str = field(
@@ -717,8 +730,8 @@ class MemoryConfig:
             "lists rules saved as yours (learn_add, dashboard, CLI) first, then rules "
             "inferred from sessions; inside each group the relevance order holds. "
             "'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. "
-            "Set memory.lesson_origin_gate to 'enforce' "
-            "too, or a learn_add an agent made on its own counts as yours. The rule "
+            "With memory.lesson_origin_gate at 'off', a learn_add an agent made "
+            "on its own counts as yours. The rule "
             "budget is unchanged and no stored lesson is changed.",
             enum=list(RULE_AUTHORITY_ORDER_MODES),
         ),
@@ -758,8 +771,8 @@ class MemoryConfig:
         metadata=_meta(
             "Dreaming",
             "Whether an offline pass looks over stored lessons and facts for "
-            "copies, near-copies, work status and old untagged rules while no chat "
-            "turn is running. 'off' (default) schedules and reads nothing. 'propose' "
+            "copies, near-copies, work status, old untagged rules and experiences "
+            "no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' "
             "runs at most once a day per store, 200 rows and 10 minutes at a time, "
             "and writes an approval list (kirocrew memory dream list); nothing in "
             "it is applied, and lessons you taught are never proposed for change.",
@@ -894,7 +907,10 @@ def extraction_instructions_from(raw: object) -> str:
 
 
 def lesson_origin_gate_mode_from(raw: object) -> str:
-    """A stored ``memory.lesson_origin_gate``, or the field default for anything unknown."""
+    """A stored ``memory.lesson_origin_gate``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in LESSON_ORIGIN_GATE_MODES:
         return raw
     return str(field_default(MemoryConfig, "lesson_origin_gate"))

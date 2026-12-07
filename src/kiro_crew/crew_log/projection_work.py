@@ -26,6 +26,7 @@ from kiro_crew.work_vocab import (
     coerce_ask,
     coerce_discussion,
     coerce_retired_bindings,
+    verdict_after_report,
 )
 
 # --------------------------------------------------------------------------- #
@@ -584,6 +585,13 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
         # absent one is a cleared one rather than "unchanged". wake_at and discussion
         # are held only while set, as the store's record holds them.
         item["reason"] = _work_reason(data.get("reason"))
+        if data.get("board_copy") is True:
+            # Only the board's copy, which folds in the board's own order. A worker-log
+            # report the operator's rebuild joins may fold after a newer verdict, so it
+            # must not clear one. shortcut: a board with no unit of its own keeps a
+            # rebuilt ``fail`` after a retry; carry the store's clear on the entry if
+            # such boards need it.
+            item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
         for held in ("wake_at", "discussion"):
             value = _work_field(held, data.get(held))
             if value:

@@ -145,6 +145,44 @@ def test_self_test_ignores_a_host_hook_that_refuses_commits(tmp_path: Path) -> N
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    "source",
+    ["config-count", "config-parameters", "template-dir", "global-init-template"],
+)
+def test_self_test_ignores_a_host_hook_from_any_git_env_source(tmp_path: Path, source: str) -> None:
+    """A hook the caller's environment names, however it names it, stays out of the probe."""
+    refusing_hooks_config(tmp_path)
+    hooks = (tmp_path / "hooks").as_posix()
+    if source == "config-count":
+        env = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.hooksPath",
+            "GIT_CONFIG_VALUE_0": hooks,
+        }
+    elif source == "config-parameters":
+        env = {"GIT_CONFIG_PARAMETERS": f"'core.hookspath'='{hooks}'"}
+    elif source == "template-dir":
+        # git copies a template's hooks/ into every repository it initialises.
+        env = {"GIT_TEMPLATE_DIR": tmp_path.as_posix()}
+    else:
+        config = tmp_path / "host.gitconfig"
+        config.write_text(
+            git_global_config_text() + f"[init]\n\ttemplateDir = {tmp_path.as_posix()}\n",
+            encoding="utf-8",
+        )
+        env = {"GIT_CONFIG_GLOBAL": str(config)}
+    result = _run(["--test"], env=env, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_self_test_leaves_a_callers_git_dir_untouched(tmp_path: Path) -> None:
+    """An inherited ``GIT_DIR`` (a gate run from a hook) must not become the probe's repository."""
+    caller_git_dir = tmp_path / "caller.git"
+    result = _run(["--test"], env={"GIT_DIR": str(caller_git_dir)}, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not caller_git_dir.exists()
+
+
 def test_every_fix_message_names_symbols_that_exist(gate: ModuleType) -> None:
     """A remedy is only a remedy if the call it prescribes is the call to make.
 

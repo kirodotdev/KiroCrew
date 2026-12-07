@@ -161,6 +161,12 @@ SPAWN_PERMIT_INIT_WINDOW_SECS = 30.0
 #: the gate's own latency evidence for the adaptive controller.
 SLOW_INIT_WINDOW_SECS = 60.0
 
+#: How many waiters ``SpawnGate.snapshot`` lists under ``waiting``, from the
+#: front of the queue. A deep queue keeps the ``stats`` reply small, and a waiter
+#: past this place is far enough back that its exact position changes nothing a
+#: reader would do.
+SNAPSHOT_WAITING_CAP = 64
+
 
 class SpawnGateClosed(RuntimeError):
     """The gate was closed for drain; nothing will be admitted again."""
@@ -200,6 +206,30 @@ class QueuePosition:
             "in_flight": self.in_flight,
             "waited_secs": round(self.waited_secs, 1),
         }
+
+
+def _no_session() -> str:
+    return ""
+
+
+@dataclass(frozen=True)
+class QueueTag:
+    """Who a queued spawn is for, as the snapshot's ``waiting`` list names it.
+
+    ``server`` is the server's name as its stub registered it. ``session``
+    answers :func:`~kiro_crew.mcp_gateway.hashing.queue_session_digest` of the
+    session the daemon has attested for the stub's connection, so a reader that
+    holds a session key can find its own servers in the list without the list
+    carrying anyone's key. It is asked at each snapshot, not once at enqueue: a
+    stub's identity can arrive by claim while its spawn queues. It answers empty
+    for a spawn with no session yet, a prewarm or a respawn.
+    """
+
+    server: str = ""
+    session: Callable[[], str] = _no_session
+
+
+_NO_TAG = QueueTag()
 
 
 class Permit:
@@ -259,7 +289,7 @@ class Permit:
 
 
 class _Waiter:
-    __slots__ = ("future", "label", "enqueued_at", "priority")
+    __slots__ = ("future", "label", "enqueued_at", "priority", "tag")
 
     def __init__(
         self,
@@ -267,11 +297,13 @@ class _Waiter:
         label: str,
         enqueued_at: float,
         priority: StartPriority,
+        tag: QueueTag = _NO_TAG,
     ) -> None:
         self.future = future
         self.label = label
         self.enqueued_at = enqueued_at
         self.priority = priority
+        self.tag = tag
 
 
 OnQueued = Callable[[QueuePosition], Awaitable[None]]
@@ -365,12 +397,14 @@ class SpawnGate:
         on_queued: Optional[OnQueued] = None,
         keepalive_secs: float = QUEUED_KEEPALIVE_SECS,
         priority: StartPriority = StartPriority.BACKGROUND,
+        tag: QueueTag = _NO_TAG,
     ) -> Permit:
         """Wait for a slot in start order and return its :class:`Permit`.
 
         ``server`` names the server the spawn starts, across every pool variant
         of it; ``None`` treats the label as the server.
         ``priority`` is the caller's place in that order (module docstring).
+        ``tag`` names the waiter in the snapshot's ``waiting`` list while it queues.
         ``deadline`` is an absolute time on this gate's clock; ``None`` waits
         until admitted or closed. ``on_queued`` runs every ``keepalive_secs``
         while queued and receives the waiter's current position; an exception
@@ -386,7 +420,7 @@ class SpawnGate:
             return Permit(self, label, now, server)
 
         loop = asyncio.get_running_loop()
-        waiter = _Waiter(loop.create_future(), label, now, priority)
+        waiter = _Waiter(loop.create_future(), label, now, priority, tag)
         self._order.push(priority, waiter)
         try:
             while True:
@@ -646,7 +680,35 @@ class SpawnGate:
             "failing_servers": self._servers_in(self._failures),
             "slow_init_servers": self._servers_in(self._slow_inits),
             "closed": self._closed,
+            "waiting": self._waiting_entries(),
         }
+
+    def _waiting_entries(self) -> list[dict[str, Any]]:
+        """The front of the queue, in serve order, at most ``SNAPSHOT_WAITING_CAP``.
+
+        ``position`` is the one-based place a ``queued`` keepalive reports for the
+        same waiter, so a reader of either sees the same number.
+        """
+        now = self._clock()
+        return [
+            {
+                "position": position,
+                "waited_secs": round(now - waiter.enqueued_at, 1),
+                "priority": waiter.priority.value,
+                "server": waiter.tag.server,
+                "session": _tag_session(waiter.tag),
+            }
+            for position, waiter in enumerate(self._order.waiting()[:SNAPSHOT_WAITING_CAP], start=1)
+        ]
+
+
+def _tag_session(tag: QueueTag) -> str:
+    """``tag.session()``, or empty when it raises: a snapshot never fails on a tag."""
+    try:
+        return str(tag.session() or "")
+    except Exception:
+        logger.debug("spawn gate waiter tag unreadable", exc_info=True)
+        return ""
 
 
 class Admission:

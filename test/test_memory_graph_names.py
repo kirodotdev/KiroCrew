@@ -75,6 +75,17 @@ def test_a_weak_topic_is_named_by_its_typical_memory() -> None:
     )
 
 
+def test_a_title_stops_at_a_sentence_end_in_any_script() -> None:
+    # "Deploy finished." ends the first clause, and so does a sentence that ends
+    # at a CJK full stop or a danda: the next sentence's words stay out.
+    for text in (
+        "Deploy finished. Rollback owner is Priya",
+        "Deploy 完了しました。Rollback owner is Priya",
+        "Deploy पूरा हुआ। Rollback owner is Priya",
+    ):
+        assert names.memory_title(text) == "Deploy", text
+
+
 def test_a_name_never_ends_in_a_function_word_or_verb_fragment() -> None:
     assert names.clean_term("check runs per") == "check runs"
     assert names.clean_term("findings reasons rather") == "findings reasons"

@@ -42,8 +42,10 @@ from kiro_crew.chat_attachments import (
 )
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
@@ -782,6 +784,8 @@ _BOUND_FOR_IMPORTERS = (
     IO,
     Iterator,
     _FileChangeCacheEntry,
+    _LRUCache,
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
     _time,

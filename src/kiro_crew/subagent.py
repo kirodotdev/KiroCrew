@@ -299,6 +299,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _AgingIdSet,
     _audit_ids,
     _injection_notice_outcome,
+    completion_notes,
     delivery_is_parked,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401

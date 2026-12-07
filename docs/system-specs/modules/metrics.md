@@ -1505,6 +1505,25 @@ thread (no suspension point in the gate) and never fails the turn. Legacy JSONL 
 rows have no key: a kept one is not named, and a cut one still counts in `*_omitted`. Lesson
 text is never written. Purpose: scoring which lessons change behaviour.
 
+A build that served lessons no line will name stamps its store instead, in
+`<data home>/usage/injections/unreceipted/<store>` (one owner-only file per store holding a UTC
+instant, replaced atomically so processes never drop each other's stamp; `default` for the
+default store, a hashed name for a store whose name is not a plain file name; no lesson, no
+session): `ContextBuilder.build_message`
+opens a probe collection when none surrounds it (`injection_receipts.open_probe`; a
+channel, cron, heartbeat, hook or CLI build) and, before it returns, calls
+`note_served_without_receipt` with the resolved store, which stamps when the probe,
+or a collection opened with `collect(recorded=False)` (an incognito or temporary
+dashboard chat), recorded a `lessons`, `findings` or `turn_lessons` id; an incognito
+`memory_recall` that delivered ids stamps too, and so does an agent's own `memory_recall`
+answered with status 200 in any mode other than `auto` (`open` and every
+`memory_recall_tools.MODES` mode, stamped once at the route's mode dispatch by
+`memory_member._stamp_mode_recall`, since those modes write no outcome line). The prompt
+build and a `memory_recall` result are the only two ways a lesson reaches a model. A stamp is written only while
+`memory.dream` is `propose`, at most once per store every 600 s per process
+(`UNRECEIPTED_EVERY_SECS`; a build while Dreaming is off does not use up that window), and never fails the build; the built prompt is the same
+either way. Dreaming's `retire_unused` reads it (`unreceipted_at`).
+
 A memory stage running under `shadow` or `enforce` adds one more field, named by
 its kind in `injection_receipts.STAGE_KINDS` (today `rule_authority_order` and
 `lesson_fold`): `{mode, policy, would_add, would_drop}`, ids

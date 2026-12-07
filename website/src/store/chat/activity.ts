@@ -199,10 +199,13 @@ export function settleToolLogFromRows(log: ToolActivity[] | undefined, rows: rea
  *  gateway starts with an `inject`, `subagent` or `nudge` row would read it as
  *  running again. The entry is not marked returned: the output it streamed
  *  stays, a Stop still rejects it (`clearPendingPermissions`), and a later
- *  result or a page marking its row `done` still settles it as a return. */
-export function settleUnreturnedToolCalls(log: ToolActivity[] | undefined): void {
+ *  result or a page marking its row `done` still settles it as a return.
+ *  `madeBefore` leaves alone the calls made from then on: a re-read settles
+ *  only the calls made before it started, which its page can describe. */
+export function settleUnreturnedToolCalls(log: ToolActivity[] | undefined, madeBefore = Infinity): void {
   for (const e of log ?? []) {
-    if (e.type === 'tool' && (e.output_partial === true || !toolReturned(e))) e.turn_ended = true
+    if (e.type !== 'tool' || (e.created_at ?? e.ts) >= madeBefore) continue
+    if (e.output_partial === true || !toolReturned(e)) e.turn_ended = true
   }
 }
 

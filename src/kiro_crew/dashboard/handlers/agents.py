@@ -236,6 +236,7 @@ from kiro_crew.dashboard.agent_admin.crew_records import (  # noqa: F401
     api_kirocrew_agents_create,
 )
 from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
+    _close_member_thread_workers,
     _delete_crew_member,
     _destroy_member_thread_sessions,
     _member_slug_is_claimed,

@@ -389,7 +389,10 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope  # noqa: F401
+from kiro_crew.git_worktree_scope import (  # noqa: F401
+    git_path_output,
+    worktree_probe_failure_is_empty_scope,
+)
 from kiro_crew.github_runner import validate_provider_executable  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,

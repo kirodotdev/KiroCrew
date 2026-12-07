@@ -82,9 +82,6 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
     enabled: mcpOpen,
     staleTime: 0,
   })
-  // A failed re-ask keeps the earlier answer in the cache; that answer may be
-  // about a session that has since moved, so a failure shows no list at all.
-  const servers = serversQ.isError ? [] : serversQ.data ?? []
   const mcpServersErrorId = useId()
   // Closing the menu closes its MCP submenu too, so the next open of that
   // submenu enables the server read again and asks afresh.
@@ -110,13 +107,22 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   // "loaded this session" set comes from scanning this slot's tool_search
   // results and MCP tool calls in the chat store. See deriveLoadedMcpTools for
   // the caveats.
-  const { data: fullServers = [] } = useQuery<McpServer[]>({
+  const fullServersQ = useQuery<McpServer[]>({
     queryKey: ['mcp-servers-full'],
     queryFn: () => api.mcpServers(),
     enabled: mcpOpen,
+    // Asked again on each open, like the active list above: a tool disabled on
+    // the MCP Servers page meanwhile would otherwise keep its old count here.
+    staleTime: 0,
   })
+  // A failed re-ask of either list keeps the earlier answer in the cache; that
+  // answer may be about a session or tools that have since changed, so a failure
+  // shows no list at all.
+  const mcpReadFailed = serversQ.isError || fullServersQ.isError
+  const servers = mcpReadFailed ? [] : serversQ.data ?? []
+  const fullServers = fullServersQ.data
   const toolsByServer = useMemo(
-    () => Object.fromEntries(fullServers.map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
+    () => Object.fromEntries((fullServers ?? []).map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
     [fullServers],
   )
   // Only the open MCP submenu draws this set. Closed, the selection is a constant,
@@ -256,12 +262,12 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
                 )}
                 {/* An answer with no servers says so, in McpInfoButton's words,
                     rather than leaving the heading over nothing. */}
-                {serversQ.isSuccess && servers.length === 0 && (
+                {serversQ.isSuccess && !mcpReadFailed && servers.length === 0 && (
                   <div className="text-muted text-[12px] italic">{i18nT('pages.chat.mcpInfoButton.none_loaded')}</div>
                 )}
                 {/* A refused read says so, with the hand-off as its own menu row,
                     instead of staying on "Loading". */}
-                {serversQ.isError && (
+                {mcpReadFailed && (
                   <>
                     <ErrorNotice
                       id={mcpServersErrorId}

@@ -904,6 +904,8 @@ class TeamsDispatcher:
             if steered:
                 # Teams has no reaction API for a bot, so unlike Telegram/Discord
                 # the acknowledgement has to be a message.
+                if (running := self._active_renderers.get(session_key)) is not None:
+                    running.note_message_below()  # the follow-up sits below its bubble
                 await self._reply(inbound, f"{STEER_ACK_EMOJI} Folded into the reply in progress.")
                 return
         # queue mode, a /queue override, or steer unavailable.

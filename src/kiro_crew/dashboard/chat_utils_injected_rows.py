@@ -176,6 +176,22 @@ _ACTIVITY_NO_REPLY_CONTINUE_MSG = (
     "answer now from what is there. Do NOT restart the request, and do NOT "
     "re-run any tool or step that already completed."
 )
+#: The same continuation for a turn whose ``nothing_to_do`` was REFUSED because
+#: a person opened it. The refusal does not end the turn, so it reaches this
+#: rung like any reply-less turn, and the generic body above does not say why
+#: the turn looks unanswered: a model told only "answer now" calls the refused
+#: quiet end again, the recovery turn ends silent too, and the slot settles as
+#: interrupted. The body names the refusal and asks for the one line of text it
+#: was owed. Same marker, same card, for the reason given below.
+_QUIET_END_REFUSED_CONTINUE_MSG = (
+    f"{EMPTY_RESPONSE_RECOVERY_PREFIX}\n"
+    "Your previous turn ended without a closing reply. Its nothing_to_do call "
+    "was not applied: a person opened this turn, so it owes them a reply in "
+    "text. Everything above already happened and its results are in the "
+    "conversation: answer now in text, even one line, from what is there. Do "
+    "NOT call nothing_to_do again, do NOT restart the request, and do NOT "
+    "re-run any tool or step that already completed."
+)
 #: Shares :data:`EMPTY_RESPONSE_RECOVERY_PREFIX` with
 #: :data:`_EMPTY_AUTO_CONTINUE_MSG` rather than minting a marker of its own. The
 #: marker is what ``RecoveryCard.tsx`` classifies a transcript row by, and both
@@ -213,6 +229,7 @@ _SYNTHETIC_RECOVERY_MSGS = (
     _POSTTOKEN_RECOVER_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
 )
@@ -651,6 +668,15 @@ COMPOSER_SEND_META = "composer_send"
 #: it. Like ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the
 #: durable queue keeps it across a restart, where the entry loses its kind.
 TEXT_INJECTED_META_KEY = "textInjected"
+
+#: Queue-entry meta key: the words typed beside an @mention whose prompt body is
+#: context (a package's prompt), as a string. A recovery requeue of
+#: such a turn writes it, because the entry's expanded text does not identify
+#: where the typed words start. The drain runs the entry with
+#: ``_typed_beside_mention``, so the body goes out as context and only those
+#: trailing words as the person's. An edit drops it: the edited text is the
+#: editor's own.
+MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
 
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's

@@ -212,11 +212,21 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
 #: cap), which the facade imports with the rest of its owners; the module count rose by
 #: that one file and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (523 to 524) and ``mcp-mate`` (383 to 384): the
+#: check-in save and restore of a goal removal lives in the new owner
+#: ``kiro_crew.member_goals_check_ins`` (``kiro_crew.member_goals`` sits at the line-cap
+#: target), which ``member_goals`` imports; the module count rose by that one file and
+#: nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core``, ``mcp-cron``, ``mcp-guide`` and ``mcp-mate`` (the others had
+#: room): ``kiro_crew.lesson_validation``, which platform boot loads through
+#: ``validation_parts.input_bounds``, builds its model-pin pattern at import from the
+#: sentence-end marks in ``kiro_crew.sentence_marks``, so that one small module loads too.
+#: The pattern is compiled at import, so the import cannot move behind the list.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 523,
-    "mcp-cron": 386,
-    "mcp-guide": 380,
-    "mcp-mate": 383,
+    "mcp-core": 525,
+    "mcp-cron": 387,
+    "mcp-guide": 381,
+    "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
     "mcp-dashboard": 384,

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         add_handle,
         asyncio,
         child_process_helpers,
+        completion_notes,
         ending_fence,
         failure_name,
         format_subagent_usage,
@@ -1653,6 +1654,11 @@ class TerminalCoordinator(ManagerComponent):
                 f"Usage: {format_subagent_usage(info.credits, info.elapsed)}\n"
                 f"{_injection_notice_outcome(info)}{result_hint}"
             )
+            # The lines the completion event would have ended with: ``result.txt``,
+            # which the notice points at, holds none of them.
+            notes = completion_notes(info, completed=info.outcome == "completed")
+            if notes:
+                failure_msg = f"{failure_msg}\n\n{notes}"
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:

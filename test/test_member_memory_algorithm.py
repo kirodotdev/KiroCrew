@@ -422,6 +422,12 @@ def test_supersession_does_not_match_a_value_that_only_shares_a_prefix(text, exp
     assert memory_v2.superseded_value_is_asserted(text, "env.python", "3.11") is expected
 
 
+@pytest.mark.parametrize("text", ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"])
+def test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop(text):
+    # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
+    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is True
+
+
 def test_v2_retirement_is_bounded_and_recoverable(stores):
     _, v2 = stores
     for index in range(5):

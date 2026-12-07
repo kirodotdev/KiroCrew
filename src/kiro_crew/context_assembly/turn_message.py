@@ -20,10 +20,11 @@ New per-turn blocks belong in ``turn``; their place in the order is decided here
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
@@ -43,6 +44,14 @@ if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger("kiro_crew.context")
+
+
+def _load_memo():
+    """The config memo module, imported at call time (owners import no package module)."""
+    from kiro_crew.config import load_memo
+
+    return load_memo
+
 
 #: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
 #: while the session's Computer Use reading is off (no ``kirocrew-computer``
@@ -66,6 +75,31 @@ def _mapped_trigger_keys(
     }
 
 
+_Build = TypeVar("_Build", bound=Callable[..., Any])
+
+
+def _probed(build: _Build) -> _Build:
+    """Run *build* under an injection-receipt probe when no collection surrounds it.
+
+    A channel, cron, heartbeat, hook or CLI turn builds with no collection, so no
+    receipt names the lessons it serves; the probe lets the build stamp its store
+    instead (:func:`~kiro_crew.injection_receipts.note_served_without_receipt`).
+    """
+
+    @functools.wraps(build)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        from kiro_crew import injection_receipts
+
+        token = injection_receipts.open_probe()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            injection_receipts.close_probe(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@_probed
 def build_message(
     self,
     text: str,
@@ -734,7 +768,10 @@ def build_message(
             session_key or "", runtime_source
         ):
             _prefs = ctx._build_response_preferences_section(
-                ctx.KiroCrewConfig.load(), soul_voice=_soul_voice()
+                _load_memo().memoized(
+                    "context.turn_response_preferences", ctx.KiroCrewConfig.load, lambda c: c
+                ),
+                soul_voice=_soul_voice(),
             )
             if _prefs:
                 parts.append(_prefs)
@@ -778,7 +815,11 @@ def build_message(
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):
-        _lang = _sections.reply_language_refresh(ctx.KiroCrewConfig.load())
+        _lang = _sections.reply_language_refresh(
+            _load_memo().memoized(
+                "context.turn_reply_language", ctx.KiroCrewConfig.load, lambda c: c
+            )
+        )
         if _lang:
             parts.append(_lang)
 
@@ -1430,12 +1471,14 @@ def build_message(
                 agent,
                 _private_template,
                 provider_type,
-                context_provider.served_model,
+                # Both are unknown until the backend answers the first turn; that
+                # answer is not a change, only a later switch is.
+                delivery.settled("served_model", context_provider.served_model),
                 mode,
                 blocks_reads,
                 None if store_groups is None else sorted(store_groups),
                 minimal_context,
-                model_window,
+                delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
             force=lifecycle is not ctx.MemberLifecycle.WARM,
@@ -1505,4 +1548,9 @@ def build_message(
         # A line this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn that is not interactive, say).
         delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+    # Lessons served with no receipt to name them (no collection, or an incognito
+    # one) stamp the store, so Dreaming does not read their use as non-use.
+    from kiro_crew import injection_receipts
+
+    injection_receipts.note_served_without_receipt(memory_store)
     return final, hook_result

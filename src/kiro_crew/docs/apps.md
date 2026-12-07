@@ -33,7 +33,7 @@ registry, or install a local directory from a path.
 
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in
-**Settings → Display → View**. The switch is kept per browser, like a sidebar pin.
+**Settings → Display → Sidebar**. The switch is kept per browser, like a sidebar pin.
 While it is off, the app updates count shows on the Library row, and Discover still
 opens from Search Everywhere and at `/apps`.
 
@@ -50,12 +50,13 @@ opens from Search Everywhere and at `/apps`.
 
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
-[Task Runner](task-runner.md), and Channels. Turn the first two off or back on in
-**Settings → Display → View**. Channels, a shared room where several agents work one
+[Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
+**Settings → General → Controls**, and Task Runner in **Settings → Display →
+Sidebar**. Channels, a shared room where several agents work one
 problem in the open with no private agent-to-agent messaging, is off until you turn
 it on with `kirocrew app enable channels` (or
-`kirocrew config set dashboard.channels_enabled true`); while it is on, the same
-Settings page has its switch. `kirocrew app enable` and `app disable` work for all
+`kirocrew config set dashboard.channels_enabled true`); while it is on, Settings →
+Display → Sidebar has its switch. `kirocrew app enable` and `app disable` work for all
 three, and change the setting.
 
 ## What ships
@@ -178,7 +179,7 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files and Issue Radar no longer ship one. Mochi's desktop pet, chat panel and their
+Files, Issue Radar and Ops Mission Control no longer ship one. Mochi's desktop pet, chat panel and their
 windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
@@ -201,6 +202,17 @@ kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another di
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+`app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
+approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in
+an agent's sandboxed shell, or when the read fails). It only reports; you approve on
+the detail page. **Apps → Updates** lists each enabled app that waits under **Permissions waiting for
+approval**, each with a **Review permissions** button that opens its detail page.
+
+An app whose code runs on every dashboard load shows a **Run on dashboard load** card on
+its detail page: **Enabled**, **Approval needed** or **Not running**, with the command to
+copy (`kirocrew app startup <name>` to approve, `--revoke` to withdraw). Run it in a
+terminal on the gateway machine, then press **Check again**.
 
 A git URL (`https://`, `ssh://` or `git@host:org/repo.git`) is cloned with your own git
 setup, so it installs whenever you could `git clone` it yourself, private repositories

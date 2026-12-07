@@ -229,8 +229,9 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory forget KEY` | Delete one semantic memory key after you confirm it (owner only; needs a terminal and the running gateway; not on native Windows). `--superseded-by KEY` records the live key that replaces it |
 | `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line, `pref.*` and `lesson.*` alike) after one confirmation: it shows each key with a short preview and you type how many there are. A key whose value changed after it was shown is kept. Same owner-only limits as the single-key form |
 | `kirocrew memory show [preferences\|projects\|history]` | Show the markdown memory layer (default: all three; `--format md\|json`, `--since YYYY-MM-DD` for history) |
-| `kirocrew memory dream list` | Print the Dreaming approval list of what a run proposed, read-only (`--store`, `--json`) |
-| `kirocrew memory dream run` | Ask the gateway for a Dreaming run now; it still waits for idle |
+| `kirocrew memory dream list` | Print the Dreaming approval list (read-only) |
+| `kirocrew memory dream run` | Ask the gateway for a Dreaming run now |
+| `kirocrew memory dream label` | Mark sampled proposals agree/disagree; `--report` for precision |
 | `kirocrew memory shadow report` | Per shadow memory stage, show its flag, window, days, sessions and would-change rate, read-only (`--stage`, `--since YYYY-MM-DD` or `<n>d`, `--store`, `--json`) |
 | `kirocrew knowledge stats` | Count sources, documents and items in the knowledge library (read-only; `--json` for JSON) |
 | `kirocrew knowledge dedup` | Preview cross-source duplicate knowledge documents (dry-run) |
