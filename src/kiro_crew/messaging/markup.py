@@ -34,6 +34,7 @@ __all__ = [
     "MERMAID_INFO",
     "flatten_mermaid_body",
     "flatten_pipe_tables",
+    "open_thinking_start",
     "strip_thinking_tags",
 ]
 
@@ -80,6 +81,20 @@ def strip_thinking_tags(
     if strip_whitespace:
         cleaned = cleaned.strip()
     return cleaned, "\n\n".join(thinking_parts)
+
+
+def open_thinking_start(text: str) -> int | None:
+    """Where an opener with no closer after it begins in *text*, else ``None``.
+
+    The patterns ``strip_thinking_tags(..., hide_partial=True)`` cuts with, read
+    on the unremoved *text*: paired blocks are blanked to the same length rather
+    than removed, so the offset needs no mapping back. shortcut: an opener that
+    only forms once a paired block is removed from inside it is not found; a
+    model would have to write that on purpose.
+    """
+    blanked = _THINKING_TAG_RE.sub(lambda match: " " * len(match.group(0)), text)
+    partial = _THINKING_OPEN_RE.search(blanked)
+    return partial.start() if partial else None
 
 
 # ── pipe tables ──
