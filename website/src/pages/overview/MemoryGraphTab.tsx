@@ -27,7 +27,7 @@ import {
   FETCH_MARGIN, LABEL_PX, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, inkAlpha, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, followOffset,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
-import { NodeCache, PAGE_ROWS, gridStep, sameBuild, tilesFor } from './memoryGraph/nodeCache'
+import { NodeCache, PAGE_ROWS, gridStep, layoutBuild, sameBuild, tilesFor } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
@@ -1004,7 +1004,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const forgotten = useCallback((ids: readonly string[]) => {
     if (!ids.length) return
     const gone = new Set(ids)
-    for (const id of ids) cacheRef.current.forget(id)
+    cacheRef.current.forgetAll(ids)
     setOpened(o => (o && gone.has(o.id) ? null : o))
     setFocusId(f => (f && gone.has(f) ? null : f))
     setLit(l => (l && ids.some(id => l.set.glow.has(id)) ? { ...l, set: { ...l.set, glow: new Map([...l.set.glow].filter(([id]) => !gone.has(id))) } } : l))
@@ -1384,10 +1384,12 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // ---- search over every node, on the server -----------------------------------
 
   useEffect(() => { clearSelection() }, [clearSelection, searchInput, search])
+  /** The query the camera last fitted (store, search, kinds, build), so a re-read of it does not fly. */
+  const flownFor = useRef<string | null>(null)
   useEffect(() => { const t = setTimeout(() => setSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS); return () => clearTimeout(t) }, [searchInput])
   useEffect(() => {
     if (!ready) return
-    if (!search) { setLit(null); return }
+    if (!search) { setLit(null); flownFor.current = null; return }
     let live = true
     const epoch = cacheRef.current.epoch
     void api.memoryGraphSearch(store, search, { kinds }).then(r => {
@@ -1400,8 +1402,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // hold the hits are read again too and every hit has a dot to open.
       if (r.layout !== layoutRef.current) void liveFns.current.refetch()
       setLit({ set: litFrom(r.matches), total: r.total })
-      // The camera fits what lit up, wherever in the store it is.
-      if (r.matches.length) {
+      // The camera fits what lit up, wherever in the store it is: for a new query
+      // or a new build only. The same query read again under a newer placement of
+      // the same build updates the lights and leaves the camera where the person put it.
+      const asked = [store, search, kinds?.join() ?? '', layoutBuild(r.layout) ?? ''].join('\u0000')
+      const fresh = flownFor.current !== asked
+      flownFor.current = asked
+      if (fresh && r.matches.length) {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
         for (const m of r.matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
         flyTo(fitBox([x0, y0, x1, y1], sizeRef.current, 64))

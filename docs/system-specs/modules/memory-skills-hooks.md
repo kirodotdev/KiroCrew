@@ -2924,7 +2924,9 @@ set's own range (opacity 0.7 to 1, drawn 1.5 to 2.2 times its size), every other
 0.1 opacity and turns 80% grey, links between two hits grow 3× stronger and the
 rest dim, only the topics holding hits keep their names, each with its hit count
 (`topic · 12`), a chip says how many are lit (`12 found`), and the
-camera fits the lit set. Lighting, changing and clearing (the search box is a
+camera fits the lit set for a new query, kind filter, store or build. The same
+query read again under a newer placement of the same build (a poll after a
+write) updates the lights and leaves the camera where the person put it. Lighting, changing and clearing (the search box is a
 search field: its clear button and Escape empty it) fade over the same 250 ms
 ease-out as a camera move, and jump straight to the end under reduced motion.
 The graph also shows memory reads as they happen. `GET /api/memory/recall` (the

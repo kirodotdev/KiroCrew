@@ -891,6 +891,17 @@ describe('a memory the overview names as gone leaves every reader at once, whate
     expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
   })
 
+  it('forgets a gone list in one pass over the node cache', async () => {
+    const { g, change } = await open(at('R1'))
+    const one = vi.spyOn(NodeCache.prototype, 'forget')
+    const all = vi.spyOn(NodeCache.prototype, 'forgetAll')
+    onTestFinished(() => { one.mockRestore(); all.mockRestore() })
+    await change(at('R2', ['aa', 'bb']))
+    await waitFor(() => expect(drawnIds(g)).toBe(1), LAZY_INIT)
+    expect(all.mock.calls.map(c => c[0])).toEqual([['aa', 'bb']])
+    expect(one).not.toHaveBeenCalled()
+  })
+
   it('closes its opened detail and drops its hover title', async () => {
     const { g, change } = await open(at('R1'))
     act(() => g.config.onPointMouseOver!(1))
@@ -1014,6 +1025,37 @@ describe('small fixes of the dots-only review', () => {
     // The hit gets its dot: the overview is read again and the tiles with it.
     await waitFor(() => expect(graph().positions.length).toBe(8), LAZY_INIT)
     expect(vi.mocked(api.memoryGraphOverview).mock.calls.length).toBe(reads + 1)
+  })
+
+  it('leaves the camera where it is when the same search answers under a newer placement of the same build', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', revision: 'R1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.0', nodes: NODES, cursor: null } as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'B1.0', matches: [{ id: 'aa', x: -50, y: 0 }], total: 1 } as never)
+    // Reduced motion: a camera move is one step, so the flight is one transform.
+    motion.reduced = true
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const tab = render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    onTestFinished(() => { tab.unmount(); client.clear() })
+    const g = await drawn()
+    const fitted = { ...g.view }
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aa' } })
+    // The new query flies to what lit up.
+    await waitFor(() => expect(g.view).not.toEqual(fitted), LAZY_INIT)
+    const camera = { ...g.view }
+    const settled = g.ks.length
+    // A bot wrote a memory: the next overview poll names a newer placement of the same build.
+    const added = node('dd', 'fact', 10, 10)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(4), layout: 'B1.1', revision: 'R2' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', nodes: [...NODES, added], cursor: null } as never)
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'B1.1', matches: [{ id: 'aa', x: -50, y: 0 }, { id: 'dd', x: 10, y: 10 }], total: 2 } as never)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    // The same query is read again for its lights.
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalledTimes(2), LAZY_INIT)
+    expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('2 found')
+    await waitFor(() => expect(graph().positions.length).toBe(8), LAZY_INIT)
+    // Every camera handed to the canvas since is the one the flight left.
+    expect(new Set(g.ks.slice(settled))).toEqual(new Set([camera.k]))
+    expect(g.view).toEqual(camera)
   })
 
   it('starts no new pass after the tab unmounted', async () => {
