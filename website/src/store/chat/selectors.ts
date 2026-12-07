@@ -12,6 +12,7 @@ import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
 import { rowSendIds } from '../../utils/rowSendIds'
+import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
@@ -325,6 +326,22 @@ export const isQuietEndRow = (m: ChatMessage): boolean => {
   // A refused call carries no flag; a present identity half that names
   // something else refuses the row too.
   return meta?.ends_turn === true && absentOr(meta.tool_name, QUIET_END_TOOL) && absentOr(meta.mcp_server, QUIET_END_SERVER)
+}
+
+/**
+ * A finished `nothing_to_do` call the gateway did NOT apply: a person opened
+ * the turn, so the applier refused the quiet end, or the applier failed. Such a
+ * row carries no `meta.ends_turn`, and its output is the applier's own result,
+ * which starts with `Error` on both paths, while an applied call's output starts
+ * with the quiet-end outcome line, ahead of the model's note. The identity is the
+ * backend's halves when present, else the `@server/tool` title, and must name
+ * both the tool and Kiro Crew's server, so a third-party tool of that name or a
+ * row with no identity keeps the ordinary look.
+ */
+export const isRefusedQuietEnd = (row: { toolName: string; mcpServer: string; title: string; endsTurn: unknown; output: string }): boolean => {
+  if (row.endsTurn === true || !/^Error\b/.test(row.output.trimStart())) return false
+  const fromTitle = mcpIdentityFromTitle(row.title)
+  return (row.toolName || fromTitle?.tool) === QUIET_END_TOOL && (row.mcpServer || fromTitle?.server) === QUIET_END_SERVER
 }
 
 /** `meta.kind` of the notice row an agent harness's advisory is shown as: text the

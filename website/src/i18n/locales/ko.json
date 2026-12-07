@@ -10236,6 +10236,7 @@
         "edit_n_of_m": "편집 {{n}}/{{total}}",
         "approved_tag": "승인됨",
         "approved_tag_tip": "권한 요청에서 승인되어 별도의 행으로 표시됩니다",
+        "quiet_end_refused": "조용한 종료가 거부됨",
         "aria_awaiting_approval": "도구 승인 대기 중: {{label}}",
         "aria_hide_details": "도구 세부 정보 숨기기: {{label}}",
         "aria_show_details": "도구 세부 정보 표시: {{label}}",

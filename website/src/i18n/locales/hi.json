@@ -10470,6 +10470,7 @@
         "edit_n_of_m": "{{total}} में से संपादन {{n}}",
         "approved_tag": "स्वीकृत",
         "approved_tag_tip": "अनुमति अनुरोध पर स्वीकृत, इसलिए इसकी अपनी अलग पंक्ति है",
+        "quiet_end_refused": "शांत समापन अस्वीकार किया गया",
         "aria_awaiting_approval": "टूल के लिए स्वीकृति की प्रतीक्षा: {{label}}",
         "aria_hide_details": "टूल के लिए विवरण छिपाएँ: {{label}}",
         "aria_show_details": "टूल के लिए विवरण दिखाएँ: {{label}}",
