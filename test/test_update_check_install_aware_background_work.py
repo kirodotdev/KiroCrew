@@ -150,6 +150,55 @@ class TestUpdateBackgroundWorkContract:
             current = parent
         return False
 
+    def _guarded_through_its_one_caller(
+        self, node: ast.AST, parents: dict[ast.AST, ast.AST], callers: list[Path]
+    ) -> bool:
+        """A registration inside a ``self`` function is covered when the one call of
+        that function anywhere in *callers* is itself behind a terminating guard."""
+        function = node
+        while function in parents and not isinstance(function, ast.FunctionDef):
+            function = parents[function]
+        if not isinstance(function, ast.FunctionDef):
+            return False
+        calls: list[tuple[ast.AST, dict[ast.AST, ast.AST]]] = []
+        for path in callers:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            tree_parents = {
+                child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
+            }
+            calls.extend(
+                (call, tree_parents)
+                for call in ast.walk(tree)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == function.name
+            )
+        return len(calls) == 1 and self._has_dominating_admission_guard(*calls[0])
+
+    def test_a_helper_is_covered_only_through_a_guarded_sole_caller(self, tmp_path):
+        helper = tmp_path / "helper.py"
+        helper.write_text("def _tail(self):\n    self._queue.append(1)\n", encoding="utf-8")
+        guarded = tmp_path / "guarded.py"
+        guarded.write_text(
+            "def spawn(self):\n"
+            "    if self._sessions.admission_closed:\n"
+            "        return None\n"
+            "    return self._tail()\n",
+            encoding="utf-8",
+        )
+        unguarded = tmp_path / "unguarded.py"
+        unguarded.write_text("def other(self):\n    return self._tail()\n", encoding="utf-8")
+        tree = ast.parse(helper.read_text(encoding="utf-8"))
+        parents = {
+            child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
+        }
+        (registration,) = self._registrations("subagents", tree)
+        assert self._guarded_through_its_one_caller(registration, parents, [helper, guarded])
+        assert not self._guarded_through_its_one_caller(registration, parents, [helper])
+        assert not self._guarded_through_its_one_caller(
+            registration, parents, [helper, guarded, unguarded]
+        )
+
     def test_one_cron_branch_cannot_cover_another(self):
         tree = ast.parse("""
 async def callback(job):
@@ -202,11 +251,12 @@ async def callback(job):
             # Subagent admission is a PACKAGE: every module in it is read as one
             # unit, so a registration site anywhere inside counts here and a new
             # module cannot carry one in unseen.
-            # Six sites: three in gate.py (the spawn queue append, the
+            # Six sites: three in gate_capacity.py (the spawn queue append, the
             # ClaimPoint reserve-then-commit running-count increment, the
-            # registered start's running-count increment), the window refill
+            # registered start's running-count increment), reached only through
+            # spawn_impl's one call after its admission guard; the window refill
             # append in taskq_bridge_window.py, the resume reservation in waits.py,
-            # and the approval-released start's queue append in pump.py
+            # and the approval-released start's queue append in pump_approval.py
             # (``_admit_released_start_impl``: a start whose spawn prompt
             # resolved re-enters the queue to be metered into startup).
             "subagents": (
@@ -250,7 +300,9 @@ async def callback(job):
                 len(registrations) == expected_count
             ), f"{kind} registration sites changed; update the admission/census contract"
             for path, registration, parents in registrations:
-                assert self._has_dominating_admission_guard(registration, parents), (
+                assert self._has_dominating_admission_guard(
+                    registration, parents
+                ) or self._guarded_through_its_one_caller(registration, parents, paths), (
                     f"{kind} registers at {path.name}:{registration.lineno} without a "
                     "dominating terminating admission guard"
                 )

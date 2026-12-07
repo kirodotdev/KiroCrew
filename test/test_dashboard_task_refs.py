@@ -31,7 +31,7 @@ GUARDED = (
     "src/kiro_crew/remote_session/worker.py",
     "src/kiro_crew/shared_crew/admission_entry.py",
     "src/kiro_crew/sprites_session/terminal.py",
-    "src/kiro_crew/subagent_manager/admission/gate.py",
+    "src/kiro_crew/subagent_manager/admission/gate_capacity.py",
     "src/kiro_crew/subagent_manager/terminal.py",
 )
 

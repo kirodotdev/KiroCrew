@@ -15,8 +15,10 @@ mixin over :class:`ManagerComponent` with no state of its own:
   points, capacity reading) and the constants importers read.
 * :mod:`.gate` -- ``spawn_impl``: every policy and capacity check between a
   request and its row, plus the typed refusal. ``_GateMixin`` binds its other
-  members by name from three sibling owners:
+  members by name from four sibling owners:
 
+  * :mod:`.gate_capacity` -- ``_admit_by_capacity``, the memory guard and the
+    atomic claim that ``spawn_impl`` hands a start to once its policy gates pass.
   * :mod:`.gate_execution` -- ``resolve_spawn_execution``, the execution a spawn
     runs under (store, identity, template, app).
   * :mod:`.gate_pressure` -- the macOS kernel memory-pressure hold.
@@ -26,7 +28,14 @@ mixin over :class:`ManagerComponent` with no state of its own:
 * :mod:`.pump` -- stagger, drain and the atomic claim -> dispatch -> register
   -> reservation-release unit (``taskq_claim``, ``claim_and_start``,
   ``release_reservation``, ``_drain_queue_sync_impl`` live together: the
-  generation fence is one module, with no loop hop inside it).
+  generation fence is one module, with no loop hop inside it). ``_PumpMixin``
+  binds two sibling owners' members by name:
+
+  * :mod:`.pump_approval` -- the spawn prompt (``_spawn_with_approval_impl``)
+    and metering the start it releases (``_admit_released_start_impl``,
+    ``_release_admitted_start_impl``).
+  * :mod:`.pump_parent_end` -- how the claimer ends a claimed row whose parent
+    conversation ended.
 * :mod:`.taskq_bridge` -- store open/accept/defer/settle, the bounded window
   and its refill, and the single owner of off-loop store writes
   (``_post_store_write`` / ``track_store_task``).

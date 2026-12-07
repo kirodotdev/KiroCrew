@@ -388,7 +388,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # but the split adds no new transport or audience and therefore no
         # additional posture row.
         "subagent_manager/admission/gate.py",
-        "subagent_manager/admission/pump.py",
+        "subagent_manager/admission/gate_capacity.py",
+        "subagent_manager/admission/pump_approval.py",
         "subagent_manager/continuation.py",
         "subagent_manager/monitoring.py",
         "subagent_manager/run.py",
