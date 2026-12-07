@@ -675,10 +675,7 @@ class TaskRunner:
                     run.status = "completed"
                     run.finished_at = time.time()
                     await self._apersist_runs()
-                    passed = sum(1 for t in run.tasks if t.status == TaskStatus.PASSED)
-                    await self._notify(
-                        "Task completed", f"{passed}/{len(run.tasks)} passed", run=run
-                    )
+                    await self._notify("Task completed", format_completion_summary(run), run=run)
             except asyncio.CancelledError:
                 # Always a cancellation, never read as the stop: the stop ends a
                 # run through failures, while a cancel can come from an operator
@@ -696,6 +693,7 @@ class TaskRunner:
                     logger.exception("Retry failed")
                     run.status = "failed"
                     run.error = str(exc)
+                    await self._notify("Error: Task error", str(exc), run=run)
             finally:
                 try:
                     await asyncio.shield(self._cleanup_run_sessions(run))
