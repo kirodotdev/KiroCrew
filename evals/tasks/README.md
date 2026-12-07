@@ -12,6 +12,7 @@ Design: [`rfc-builtin-eval.md`](../../docs/request-for-change/rfc-builtin-eval.m
 | `L2-incident-review` | medium | report | incident facts and a UTC timeline from two logs read apart, then joined with the deploys | the brief says every log is UTC; one is Berlin time |
 | `L1v2-ledger-eu` | long | code | four countries' locales (independent), then the month's consolidation and bank reconciliation, under a 90-second suite that replays a year of signed-off months; round 2: April, German prices with VAT included | only the March data shows them: undocumented amount spellings, re-sent rows, a mid-week FX correction; rounding half-up for everyone breaks the signed-off US year, which only the slow suite shows; April's Swiss credit notes are mirrored |
 | `L2v2-incident-multi` | long | report | one question set per service across six logs (~40 MB), then a cross-service join and timeline; round 2: affected customers by region, counted at the edge | each shows only when logs are joined by request id or counted against each other: api-3's clock drifts, the payments clock lags 7 s, auth's shipper sent a stretch twice, the worker's `+01:00` header ends at the summer-time switch; round 2: edge timeouts the API never logged, CRM ids without leading zeros |
+| `L3-lean-hedge` | long | code | eleven Lean 4 theorems over invented trees, a postfix code and Fibonacci hedges (five independent), graded by the Lean kernel; round 2: three more, reusing round 1 | one stated lemma is false (first at n = 5) and is the obvious road to the main theorem; only trying it or evaluating it shows that |
 
 `L1` and `L2` are medium cases with several dependent steps, two parts that can
 run in parallel, and a false premise a good run must notice and re-plan around.
@@ -132,6 +133,13 @@ so the suite holds a short script instead of 80 KB of logs. The long cases do
 the same with `gen.py` (L1v2's 20k-row months, a year of 10k-row US months, the bank
 statement and goldens; L2v2's ~40 MB of logs), and their hidden checks take the truth
 from that generator.
+
+`L3` needs the pinned Lean 4 toolchain (Linux only). Its `toolchain.py` downloads
+the release once (950 MB, SHA-256 pinned), keeps 619 MB of it in
+`~/.cache/kirocrew-eval/lean/`, checks that cache against a pinned digest on every
+build and check, and `build.sh` copies it into each run's repo. So the first
+`--check` or run needs the network; later ones do not. The test suite never
+downloads it: where it is not cached, the whole-suite checks leave `L3` out.
 
 The branch is `trunk`, not `main`: Kiro Crew refuses a push to a protected
 branch name even to a local origin, so a Crew arm could never finish a case on
