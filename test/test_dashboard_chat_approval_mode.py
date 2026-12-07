@@ -58,7 +58,7 @@ class TestApiChatModePropagation:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", ["trust_reads", "trust"])
     async def test_a_slot_pick_ends_gateway_approval_yolo(self, tmp_path, monkeypatch, mode):
-        """Narrowing one slot ends ``gateway --approval yolo``'s grant, as it ends a declared one."""
+        """Narrowing one slot ends ``gateway --approval yolo``'s one-launch grant."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.safety_override import safety_override
 
@@ -402,8 +402,12 @@ class TestApiChatModeGlobalOverrideScope:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", ["trust", "trust_reads"])
-    async def test_declared_grant_is_revoked_at_any_scope(self, mode, tmp_path, monkeypatch):
-        """A declared grant has no TTL, so any mode selection is its off-switch."""
+    async def test_a_slot_pick_leaves_a_declared_grant_on(self, mode, tmp_path, monkeypatch):
+        """The config grant is install-wide: one chat's Trust or Read pick keeps it on.
+
+        Before the fix this pick ended ``agent.dangerouslySkipPermissions`` for
+        every chat, while the same pick left a dashboard-picked YOLO alone.
+        """
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.safety_override import safety_override
 
@@ -414,7 +418,28 @@ class TestApiChatModeGlobalOverrideScope:
         state.get_or_create_slot("s1")
 
         async with TestClient(TestServer(_make_app(state))) as client:
-            await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
+            resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
+            assert (await resp.json())["ok"] is True
+
+        assert safety_override().is_declared is True
+        assert safety_override().is_active() is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{"mode": "normal", "slot": "s1"}, {"mode": "trust"}])
+    async def test_normal_or_an_all_chats_pick_still_ends_a_declared_grant(
+        self, body, tmp_path, monkeypatch
+    ):
+        """``normal`` at any scope, and a pick for every chat, stay the off-switch."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        from kiro_crew.safety_override import safety_override
+
+        safety_override().activate_declared()
+        state = _make_state(tmp_path)
+        state.push_slots_update = MagicMock()
+        state.get_or_create_slot("s1")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            await client.post("/api/chat/mode", json=body)
 
         assert safety_override().is_active() is False
 
