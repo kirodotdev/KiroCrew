@@ -190,14 +190,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       const stamp = picRef.current.forgetStamp()
       setSelectPending(true)
       void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
-        if (gen !== selectGen.current) return
-        // Counted before a forget: the count may hold the memory; count again.
-        if (picRef.current.startedBeforeForget(stamp)) { recount(); return }
-        setSelectPending(false)
+        // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
+        if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
         // The same rule as a fresh box: any placement of this build is the same box.
-        if (!r.layout || !sameBuild(r.layout, layoutRef.current)) { clearSelection(); return }
-        takeSelection(gen, r.count ? { ...kept, layout: r.layout, count: r.count } : null)
-      }, error => { if (gen === selectGen.current) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
+        const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
+        if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
+        if (!same) clearSelection()
+        // A failed recount keeps the kept box shown, with its notice.
+      }, error => { if (countIsCurrent(gen)) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, countIsCurrent, store, takeSelection])
