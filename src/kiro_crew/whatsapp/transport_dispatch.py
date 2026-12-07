@@ -100,6 +100,10 @@ GUEST_SCOPE_SEGMENT = "guest"
 #: The receipt a sender gets while a reply is still streaming into their chat.
 BUSY_NOTE = "Still working on the last message; please resend shortly."
 
+#: The receipt for a follow-up folded into the running reply. It posts below the
+#: bubble the fold sealed, and the answer opens below it.
+FOLD_NOTE = "Got it, I'll answer below."
+
 #: Phase reactions placed on the OPERATOR'S OWN inbound message, like Slack's
 #: status reactions. Not on ours: whether a linked device may react to a message
 #: the account itself sent is unverified.
@@ -741,9 +745,7 @@ class WhatsAppDispatcher:
         )
         if ok and (running := self._running_renderers.get(session_key)) is not None:
             running.note_message_below()  # before the receipt, so no edit lands above it
-        await self._say(
-            inbound.conversation_id, "Folded into the current reply." if ok else BUSY_NOTE
-        )
+        await self._say(inbound.conversation_id, FOLD_NOTE if ok else BUSY_NOTE)
 
     async def _maybe_notice(
         self, scope: str, session_key: str, provider: Any, *, unprompted: bool

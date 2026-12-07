@@ -557,7 +557,7 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, I'll answer below."]
 
 
 @pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
@@ -643,7 +643,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
     asyncio.run(d.handle_message(inbound))
     assert provider.steered == ([text] if voice else [])
     assert [t for _, t in transport.sent] == (
-        ["Folded into the current reply."] if voice else [BUSY_NOTE]
+        ["Got it, I'll answer below."] if voice else [BUSY_NOTE]
     )
 
 
