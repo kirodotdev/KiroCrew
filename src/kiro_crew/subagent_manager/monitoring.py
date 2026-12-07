@@ -213,15 +213,19 @@ def compact_cost_log_when_changed(seen: list[tuple[int, int, int, int] | None]) 
     the last trim costs a full read for no change. *seen* holds the identity the
     last trim ended on (one slot, owned by the caller); an unreadable or absent
     log is never remembered, so it is tried again on the next call. A trim that
-    raises leaves *seen* as it was.
+    something outside the log stopped (it returned false: the log could not be
+    read just now, or the replacement could not be written) or that raised
+    leaves *seen* as it was, so the next call tries it again. A trim the log's
+    own contents rule out is remembered like a finished one: the same bytes
+    would be refused again, so it waits for the log to change.
     """
     from .. import subagent as _facade
 
     before = _cost_log_identity()
     if before is not None and before == seen[0]:
         return
-    _facade.compact_cost_log()
-    seen[0] = _cost_log_identity()
+    if _facade.compact_cost_log():
+        seen[0] = _cost_log_identity()
 
 
 class OrphanStallMonitor(ManagerComponent):
