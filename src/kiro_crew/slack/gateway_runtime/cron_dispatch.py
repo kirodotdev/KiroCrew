@@ -211,7 +211,12 @@ async def _cron_end_run_session(self: GatewayOrchestrator, job: CronJob, session
     # leaves that turn running instead of killing it. skip_if_injecting: a completion
     # hand-off that began after the read above is seen under the reset's own lock, so
     # the session and its key are left to that delivery's deferred reset.
-    reset = await self.sessions.reset(session_key, skip_if_busy=True, skip_if_injecting=True)
+    # Nothing loads a `cron:` key's session again, so a KAS record the reset ends goes too.
+    from kiro_crew.kas_record_retirement import reset_cron_session
+
+    reset = await reset_cron_session(
+        self.sessions, session_key, skip_if_busy=True, skip_if_injecting=True
+    )
     if not reset and self._cron_injecting.get(session_key, 0) > 0:
         logger.info("Cron '%s': deferring reset of %s, an injection began", job.name, session_key)
         return
