@@ -8,7 +8,8 @@ to below 1, and its ``phase``, ``rows`` and, in a counted phase,
 ``GET /api/memory/graph/nodes`` -- the nodes inside a box, heaviest first, paged.
 ``GET /api/memory/graph/search`` -- id, position, cluster and score of every
 record the Memories list lists for the same words and ``mode`` (words or meaning).
-``GET /api/memory/graph/select`` -- how many nodes a box holds, loaded or not.
+``POST /api/memory/graph/select`` -- how many nodes a box holds, loaded or not: one
+box per disc it covers, in the layout's build frame, in a JSON body.
 
 Each route resolves its store the way ``GET /api/memory/graph`` does, brings the
 layout up to date in a worker thread (:mod:`kiro_crew.memory_graph_service`),
@@ -27,11 +28,13 @@ from typing import Any, Callable
 from aiohttp import web
 
 from kiro_crew import memory_edit
+from kiro_crew import memory_graph_forgotten as forgotten
 from kiro_crew import memory_graph_redact as graph_redact
 from kiro_crew import memory_graph_selection as selection
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers._shared import (
     _redact_memory_field,
+    read_bounded_json,
     resolve_requested_memory_store,
     vector_memory_for_store,
 )
@@ -41,13 +44,34 @@ from kiro_crew.dashboard.handlers._shared import (
 # (no-new-work-on-gateway-boot-path).
 from kiro_crew.memory_graph_files import LABEL_CHARS, PAGE_CAP, STATUS_READY
 from kiro_crew.memory_graph_progress import share
-from kiro_crew.memory_record_facets import BOX_IDS, BOX_KINDS, FacetError, parse_box, record_ref
+from kiro_crew.memory_record_facets import (
+    BAD_FILTER,
+    BOX_IDS,
+    BOX_KINDS,
+    FacetError,
+    parse_box,
+    parse_disc_boxes,
+    record_ref,
+)
 
 logger = logging.getLogger(__name__)
 
 #: The ``layout`` a reply carries when a rebuilt file was adopted while it was
 #: read: matching no revision, it tells the browser to read everything again.
 LAYOUT_CHANGED = "changed"
+
+
+#: How many times a box count reads the box again when a catch-up batch moved the
+#: revision between its two reads. shortcut: a store placed faster than three short
+#: batches in a row still answers 409 stale_memory_box; raise it if that shows up.
+_SELECT_TRIES = 3
+#: Longest a box count waits for the catch-up pass that is due before it counts.
+SELECT_WAIT_SECS = 10.0
+
+
+#: How many times the overview reads its topic names while removals land among
+#: the reads (see ``api_memory_graph_overview``), before it names no topic.
+NAMES_TRIES = 3
 
 
 def _read_at_one_layout(graph: Any, read: Callable[[], dict]) -> dict:
@@ -167,10 +191,13 @@ def _kinds(request: web.Request) -> list[str] | None:
     kinds = request.query.getall("kind", [])
     if any(k not in BOX_KINDS for k in kinds):
         raise ValueError("kind is episode, fact or lesson")
-    return kinds or None
+    # Each kind once: a repeated one would only add bound variables to the query.
+    return list(dict.fromkeys(kinds)) or None
 
 
-async def _ready_graph(request: web.Request, force: bool = False):
+async def _ready_graph(
+    request: web.Request, force: bool = False, ask: bool = True, asked: list | None = None
+):
     """``(graph, tier, status)`` for the store the request names, or a refusal;
     *force* asks the layout for a reconcile whatever the store's stamps say."""
     state = request.app["state"]
@@ -187,11 +214,17 @@ async def _ready_graph(request: web.Request, force: bool = False):
     db_path = getattr(tier, "_db_path", None)
     if tier is None or db_path is None:
         return None, None, None, _unavailable()
-    from kiro_crew.memory_graph_service import graph_for
+    from kiro_crew.memory_graph_service import LayoutUnsupported, graph_for
 
     graph = graph_for(Path(db_path))
     try:
-        status = await asyncio.to_thread(graph.refresh, tier, force=force)
+        # Never waits for the layout's upkeep: that runs in the background
+        # (StoreGraph.serve), and this answer is read from the file as it is.
+        # ``ask`` False: the page's progress poll reads the state only.
+        status = await asyncio.to_thread(graph.serve, tier, force=force, ask=ask, asked=asked)
+    except LayoutUnsupported:
+        # Logged once by the service; every request is told the graph is not served.
+        return None, None, None, _unavailable()
     except (OSError, sqlite3.Error):
         logger.exception("memory graph: layout refresh failed for %s", db_path)
         return None, None, None, _unavailable()
@@ -199,11 +232,17 @@ async def _ready_graph(request: web.Request, force: bool = False):
 
 
 async def api_memory_graph_overview(request: web.Request) -> web.Response:
-    # ``reconcile=1`` (Refresh, and the tab's periodic full re-read) reconciles
+    # ``reconcile=1`` (the graph tab's Refresh) reconciles
     # the layout whatever the store's stamps say, rate-limited per store; any
     # other value is the plain poll.
     force = request.query.get("reconcile") == "1"
-    graph, _tier, status, refusal = await _ready_graph(request, force=force)
+    # ``poll=1``: the page's progress poll while a catch-up runs, which asks for
+    # no pass of its own (a store written all the time would get one per poll).
+    poll = request.query.get("poll") == "1" and not force
+    asked: list[int] = []
+    graph, _tier, status, refusal = await _ready_graph(
+        request, force=force, ask=not poll, asked=asked if force else None
+    )
     if refusal is not None:
         return refusal
     if status != STATUS_READY:
@@ -221,22 +260,60 @@ async def api_memory_graph_overview(request: web.Request) -> web.Response:
 
     def read() -> dict:
         # First, so a row that leaves while the rest is read is named next time.
-        gone = _gone(graph, since)
-        clusters = graph.sidecar.clusters()
+        left = _gone(graph, since)
+        catchup = graph.catch_up_state()
+        # The forgotten rows first, the names after: a pass that removes a row
+        # between the two reads has already cleared its topics' names. Read again
+        # after the names, last, the topics' exit: a row placed and forgotten while
+        # they were read is named by the second read, and its topic goes unnamed.
+        # The file's removals counter brackets the three reads: a removal that
+        # completed among them (a memory live at the first read, gone from the file
+        # by the last) may have left its words in the names copied, so they are read
+        # again; when removals keep landing, this reply names no topic.
+        for _ in range(NAMES_TRIES):
+            removals = graph.sidecar.removed_since(None)[1]
+            hidden = forgotten.forgotten_in(graph)
+            clusters = graph.sidecar.clusters()
+            hidden.update(forgotten.forgotten_in(graph))
+            if graph.sidecar.removed_since(None)[1] == removals:
+                break
+        else:
+            clusters = [{**c, "label": None} if c["id"] >= 0 else c for c in clusters]
+        gone = set(hidden.values())
+        if isinstance(left.get("gone"), list) and hidden:
+            # Forgotten in the store, not yet out of the layout file: every reply
+            # already leaves them out, and the page drops them now too.
+            salt = graph.sidecar.id_salt()
+            named = set(left["gone"])
+            left["gone"] += [i for i in (_graph_id(r, salt) for r in hidden) if i not in named]
+        # Names come from the layout file as it is: a band's name (id < 0) is
+        # fixed text, a topic's name is redacted like any memory field. A topic
+        # that still holds a row the store forgot goes unnamed until the catch-up
+        # removes it: its name may be made of that memory's words.
         for c in clusters:
-            if c["label"] is not None:
+            if c["id"] in gone and c["id"] >= 0:
+                c["label"] = None
+            elif c["label"] is not None:
                 c["label"] = _redact_memory_field(c["label"])
         # ``revision`` moves whenever a node page could differ, so the browser
         # reads its memories again only when it does. It is read before the
         # summary: a row placed in between then shows as a newer revision at
         # the next poll, instead of new-revision counters over the old bounds.
+        # ``catchup``: while the background pass brings the file up to date,
+        # rows placed of rows to place (``total`` null until counted);
+        # ``{"failed": true}`` once it failed.
         revision = _nodes_revision(graph)
         return {
             "status": STATUS_READY,
             "clusters": clusters,
             **graph.sidecar.summary(),
             "revision": revision,
-            **gone,
+            **left,
+            **({"catchup": catchup} if catchup else {}),
+            # Passes are numbered per store: a forced read is told the pass
+            # that covers it; every overview says the last one that ended.
+            "pass_done": graph.passes_finished(),
+            **({"pass_asked": asked[0]} if asked else {}),
         }
 
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
@@ -257,7 +334,12 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
         return web.json_response({"status": status, "nodes": [], "cursor": None})
 
     def read_dots() -> dict:
+        # A dot whose memory the store forgot (the catch-up has not removed it yet)
+        # is left out: not even its opaque id comes back. The exit runs after the
+        # page is read, so a row placed and forgotten in between is left out too.
         nodes, nxt = graph.sidecar.nodes_in_box(box, kinds, limit=limit, cursor=cursor)
+        live = forgotten.only_live(graph, [n["id"] for n in nodes])
+        nodes = [n for n in nodes if n["id"] in live]
         salt = graph.sidecar.id_salt()
         # What a dot needs and nothing else: an opaque id and no label, link or
         # record, so the whole-store read that paints the picture carries no memory text.
@@ -281,7 +363,18 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
         from kiro_crew.memory_graph_service import node_labels
 
         labels = node_labels(graph.db_path, nodes)
+        # A node whose memory was forgotten since the layout's last catch-up is
+        # left out: node_labels reads live rows only, and its id (a fact's key is
+        # words) and label must not come back. The tab takes such a dot away.
+        nodes = [n for n in nodes if n["id"] in labels]
         links = graph.sidecar.links([n["id"] for n in nodes])
+        # The exit, last: a row or a link to a memory the store forgot, even one
+        # forgotten while the page was read, is left out.
+        live = forgotten.only_live(
+            graph, {n["id"] for n in nodes} | {o for ls in links.values() for o, _sim in ls}
+        )
+        nodes = [n for n in nodes if n["id"] in live]
+        links = {a: [(o, sim) for o, sim in ls if o in live] for a, ls in links.items()}
         salt = graph.sidecar.id_salt()
         # Every string in the reply is redacted on its own, in one batch through the
         # process cache and the layout file's: the numbers, the kind and the cursor
@@ -344,6 +437,9 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
 
     def read() -> dict:
         ranked, at = selection.placed_matches(graph, scores, kinds)
+        # The exit, last: a match forgotten since the store was scored is left out.
+        live = forgotten.only_live(graph, ranked)
+        ranked = [i for i in ranked if i in live]
         matches = [
             {"id": i, "x": at[i][0], "y": at[i][1], "cluster": at[i][2], "score": scores[i]}
             for i in ranked
@@ -363,15 +459,41 @@ async def api_memory_graph_search(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
 
 
+#: Largest select body read: a box per disc of the largest store the graph draws.
+SELECT_BODY_BYTES = 256 * 1024
+
+
 async def api_memory_graph_select(request: web.Request) -> web.Response:
+    # The store is named in the query, as on every graph route; the boxes, one
+    # per disc the person's box covers (``[disc, x0, y0, x1, y1]`` in the
+    # layout's build frame), the kinds, the words and the mode in the body.
+    body, refusal = await read_bounded_json(request, max_bytes=SELECT_BODY_BYTES)
+    if refusal is not None:
+        return refusal
+    assert body is not None
+    # Every refusal below is a text these routes already answered with: the page
+    # shows it as it is.
+    if set(body) - {"boxes", "kinds", "q", "mode"}:
+        return _bad(BAD_FILTER)
     try:
-        box = tuple(parse_box(request.query.get("bbox", "")))
-        kinds = _kinds(request)
-    except (FacetError, ValueError) as exc:
+        boxes = [tuple(b) for b in parse_disc_boxes(body.get("boxes"))]
+    except FacetError as exc:
         return _bad(str(exc))
-    q = request.query.get("q", "").strip()
+    # Absent is every kind; null is not absent, and is refused as any other non-list.
+    kinds = body.get("kinds")
+    if "kinds" in body and (
+        not isinstance(kinds, list)
+        or any(not isinstance(k, str) or k not in BOX_KINDS for k in kinds)
+    ):
+        return _bad("kind is episode, fact or lesson")
+    # Each kind once, none for every kind.
+    kinds = sorted(set(kinds)) if kinds else None
+    q = body.get("q", "")
     # The count is of what the canvas lights, so it reads the search's own mode.
-    mode = request.query.get("mode", "words")
+    mode = body.get("mode", "words")
+    if not isinstance(q, str) or len(q) > 2000:
+        return _bad("Use a valid kind and a query up to 2000 characters.")
+    q = q.strip()
     if mode not in ("words", "meaning"):
         return _bad("mode is words or meaning")
     graph, tier, status, refusal = await _ready_graph(request)
@@ -379,21 +501,48 @@ async def api_memory_graph_select(request: web.Request) -> web.Response:
         return refusal
     if status != STATUS_READY:
         return web.json_response({"status": status, "count": 0})
+    # A catch-up pass that is due moves the layout the box is handed off under:
+    # the count waits for it (at most SELECT_WAIT_SECS), so its layout is the one
+    # the list and Copy to read next, as when the request ran the pass itself.
+    await asyncio.to_thread(graph.wait_for_due_pass, SELECT_WAIT_SECS)
 
     def read() -> dict:
         # The box as every other reader resolves it (``memory_edit._with_box``): the
         # list it hands off to and a Copy of it take this same set.
-        filters = {
-            "box": list(box),
-            "box_layout": graph.sidecar.revision(),
-            "box_kinds": kinds or [],
-        }
-        ids = memory_edit._with_box(tier, filters, q, meaning=mode == "meaning")[BOX_IDS]
-        # The count names the revision it was counted at: its hand-off reads the
-        # box at exactly that one, and refuses it once a placement moved it.
-        return {"status": STATUS_READY, "count": len(ids), "layout": filters["box_layout"]}
+        for attempt in range(_SELECT_TRIES):
+            filters = {
+                "box": [list(b) for b in boxes],
+                "box_layout": graph.sidecar.revision(),
+                "box_kinds": kinds or [],
+            }
+            try:
+                ids = memory_edit._with_box(tier, filters, q, meaning=mode == "meaning")
+            except memory_edit.MemoryEditError as exc:
+                # More boxes than this build has discs: the box was drawn on another
+                # build. The reply names this one, so the page takes its other-build
+                # path (clear the box, draw anew) instead of a refusal Retry cannot clear.
+                if exc.code == memory_edit.BOX_MORE_THAN_DISCS:
+                    return {"status": STATUS_READY, "count": 0, "layout": filters["box_layout"]}
+                # A batch of the catch-up placed rows between the two reads: the box
+                # is read again at the newer revision.
+                if exc.code != "stale_memory_box" or attempt == _SELECT_TRIES - 1:
+                    raise
+                continue
+            # The count names the revision it was counted at: the hand-off reads the
+            # box at exactly that one, and refuses it once a placement moved it.
+            # The exit, last: a memory forgotten since the box was read is not counted.
+            return {
+                "status": STATUS_READY,
+                "count": len(forgotten.only_live(graph, ids[BOX_IDS])),
+                "layout": filters["box_layout"],
+            }
+        raise AssertionError("unreachable")
+
+    from kiro_crew.memory_graph_sidecar import TooManyDiscs
 
     try:
         return web.json_response(await asyncio.to_thread(_read_at_one_layout, graph, read))
+    except TooManyDiscs:
+        return _bad(BAD_FILTER)
     except memory_edit.MemoryEditError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)

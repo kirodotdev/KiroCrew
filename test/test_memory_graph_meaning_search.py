@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
-from test_memory_graph_layout_api import EVERYWHERE, STORES, _get, _gid, _ready, _seed, _tier
+from test_memory_graph_layout_api import STORES, _get, _gid, _ready, _seed, _tier
 
 from kiro_crew import memory_edit as edit_core
 from kiro_crew.dashboard.handlers import memory_edit
@@ -62,16 +62,19 @@ async def test_graph_search_by_meaning_lights_what_the_list_lists_per_kind(env, 
         # "worktree keyword" shares the word, not the meaning: meaning leaves it dark.
         assert _gid(env, name, "user.word") not in {m["id"] for m in graph["matches"]}
         # A box drawn over the lit search counts what the canvas lights.
-        selected = await _get(
-            env,
-            api.api_memory_graph_select,
-            name,
-            bbox=EVERYWHERE,
-            q="worktree",
-            mode="meaning",
-            **({"kind": graph_kind} if graph_kind else {}),
+        overview = await _get(env, api.api_memory_graph_overview, name)
+        boxes = [[c["id"], -1e9, -1e9, 1e9, 1e9] for c in overview["clusters"]]
+        body = {"boxes": boxes, "q": "worktree", "mode": "meaning"}
+        response = await api.api_memory_graph_select(
+            request(
+                env,
+                query={"store": name},
+                body={**body, **({"kinds": [graph_kind]} if graph_kind else {})},
+                owner=True,
+            )
         )
-        assert selected["count"] == graph["total"]
+        assert response.status == 200, response.text
+        assert json.loads(response.text)["count"] == graph["total"]
 
 
 @pytest.mark.asyncio
@@ -92,11 +95,13 @@ async def test_graph_search_by_meaning_refuses_as_the_list_does_without_a_model(
         request(env, query={**query, "mode": "fuzzy"}, owner=True)
     )
     assert bad.status == 400
-    box = {**query, "bbox": EVERYWHERE}
-    refused = await api.api_memory_graph_select(request(env, query=box, owner=True))
+    box = {"boxes": [[0, -1e9, -1e9, 1e9, 1e9]], "q": "zebra", "mode": "meaning"}
+    refused = await api.api_memory_graph_select(
+        request(env, query={"store": "member-alice"}, body=box, owner=True)
+    )
     assert refused.status == 409
     bad = await api.api_memory_graph_select(
-        request(env, query={**box, "mode": "fuzzy"}, owner=True)
+        request(env, query={"store": "member-alice"}, body={**box, "mode": "fuzzy"}, owner=True)
     )
     assert bad.status == 400
 
@@ -115,10 +120,13 @@ async def test_a_copy_of_a_box_over_a_meaning_search_takes_the_ids_the_graph_lig
         assert tier.set_semantic(key, text, 0.9, "user_explicit") is None
     tier.backfill_missing_embeddings(pace=False)
     await _ready(env, name)
-    layout = memory_graph_service.graph_for(Path(tier._db_path)).sidecar.revision()
+    sidecar = memory_graph_service.graph_for(Path(tier._db_path)).sidecar
+    layout = sidecar.revision()
     lit = await _get(env, api.api_memory_graph_search, name, q="worktree", mode="meaning")
     lit_ids = {m["id"] for m in lit["matches"]}
-    box = {"box": "-1e9,-1e9,1e9,1e9", "box_layout": layout}
+    # The box as the page sends it: one box per disc, each over everything.
+    every = [[c["id"], -1e9, -1e9, 1e9, 1e9] for c in sidecar.clusters()]
+    box = {"box": every, "box_layout": layout}
 
     def copied(**query):
         selection = {"query": {"q": "worktree", "kind": "all", "filters": box, **query}}
@@ -142,11 +150,16 @@ def test_a_query_by_meaning_is_refused_outside_a_box_copy(env):
     tier = _tier(env, "member-alice")
     for bad in (
         {"q": "worktree", "kind": "all", "meaning": True},
-        {"q": "", "kind": "all", "filters": {"box": "0,0,1,1", "box_layout": "L"}, "meaning": True},
+        {
+            "q": "",
+            "kind": "all",
+            "filters": {"box": [[0, 0, 0, 1, 1]], "box_layout": "L"},
+            "meaning": True,
+        },
         {
             "q": "worktree",
             "kind": "all",
-            "filters": {"box": "0,0,1,1", "box_layout": "L"},
+            "filters": {"box": [[0, 0, 0, 1, 1]], "box_layout": "L"},
             "meaning": "yes",
         },
     ):
@@ -156,7 +169,7 @@ def test_a_query_by_meaning_is_refused_outside_a_box_copy(env):
         {
             "q": "worktree",
             "kind": "all",
-            "filters": {"box": "0,0,1,1", "box_layout": "L"},
+            "filters": {"box": [[0, 0, 0, 1, 1]], "box_layout": "L"},
             "meaning": True,
         }
     )

@@ -8058,6 +8058,7 @@
         "updated_ago": "Updated {{ago}}",
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
         "fit_view": "Fit to view",
+        "select_area": "Select an area",
         "keyboard_hint": "Arrow keys move between memories. Enter opens one.",
         "hold_space_to_pan": "Hold Space to pan",
         "build_title_one": "Laying out {{formatted}} memory",
