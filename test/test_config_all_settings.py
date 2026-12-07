@@ -646,7 +646,11 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
     from kiro_crew.config.loader import KiroCrewConfig
 
     path = "memory.pinned_memory"
-    assert all_settings.descriptor(_BY_PATH[path])["resettable"] is True
+    # The Memory page's switch owns the key, so its Advanced row is a link to it.
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": "memory.pinned-memory",
+    }
     status, body = await _send({"path": path, "value": "enforce"})
     assert status == 200, body
     assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
