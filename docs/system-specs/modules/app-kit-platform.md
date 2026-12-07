@@ -7823,6 +7823,14 @@ Writers: `apps/manifest_sections.py` (`PlatformConfig.validate`), `apps/manifest
 `test/test_app_manifest_platform_vocabulary.py`,
 `test/test_builtin_app_platform_declarations.py`.
 
+A cron entry's `env` that names one of the scheduler's reserved governance keys
+(`CRON_RESERVED_ENV_KEYS` in `cron_reserved_env.py`, which
+`slack/gateway_runtime/cron_dispatch.py` also reads; matched in any case) is refused by `AppManifest.validate` the same way, one error naming the job and the
+key, because `cron_job_env_without_reserved` strips it before every run and accepting it
+would let Sync and install report success over an entry that never applies. An installed
+app is not re-validated at load: its crons keep firing, with the key stripped, until its
+next update reports it. Test: `test/test_app_cron_reserved_env_manifest.py`.
+
 ## 26. The app manifest and the Job SDK are composed by owner
 
 The manifest parser and validator (`apps/manifest.py`) and the Job SDK

@@ -812,6 +812,7 @@ class AppManifest:
         # at start-up, for its config keys, and the cron service is heavy.
         if self.crons:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
+            from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
         for cron in self.crons:
             if not cron.name:
@@ -839,6 +840,15 @@ class AppManifest:
                     f"(expected {_CRON_FIELD_JSON_TYPES.get(_bad, 'a different type')}); "
                     f"the value was ignored"
                 )
+            # The scheduler strips these names from job.env before every run
+            # (cron_job_env_without_reserved), so an entry here never applies;
+            # saying so at validate time is the only channel the author reads.
+            for _key in cron.env:
+                if _key.upper() in CRON_RESERVED_ENV_KEYS:
+                    errors.append(
+                        f"cron entry {cron.name!r}: env {_key!r} cannot be set from an "
+                        f"app manifest and is removed before the job runs; delete it from env"
+                    )
             if cron.timezone and not is_valid_timezone(cron.timezone):
                 errors.append(
                     f"cron entry {cron.name!r}: unknown timezone: {cron.timezone!r} "
