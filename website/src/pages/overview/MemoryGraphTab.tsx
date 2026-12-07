@@ -1298,7 +1298,6 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
           const drawnLayout = layoutRef.current
           setSelectPending(true)
           void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined, askMode).then(r => {
-            if (gen !== selectGen.current) return
             // The hand-off names the exact layout (`memory_edit` checks it).
             const same = r.layout === drawnLayout
             // A memory placed since, under the same build: read the overview again and
@@ -1310,15 +1309,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
               void liveFns.current.refetch().then(q => { if (!q.isSuccess && retrySelect.current?.gen === gen) { retrySelect.current = null; clearSelection() } })
               return
             }
-            setSelectPending(false)
-            takeSelection(gen, r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)
+            if (!takeSelection(gen, same && r.count && drawnLayout ? { bbox, layout: drawnLayout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
+            // Counted on another build, or a second newer placement: the box goes.
+            if (!same) { clearSelection(); if (!sameBuild(r.layout, drawnLayout)) liveFns.current.relayout() }
           })
             .catch(error => {
-              if (gen !== selectGen.current) return
-              setSelectPending(false); takeSelection(gen, null)
+              if (!takeSelection(gen, null)) return
               // The search already says meaning is not ready; a Retry here would only refuse again.
               if (askMode === 'meaning' && apiErrorCode(error) === 'meaning_unavailable') { setMeaningUnavailable(error); return }
-              setLiveError({ error, retry: () => select(again) })
+              // Retry asks again only while this box is the selection.
+              setLiveError({ error, retry: () => { if (takeSelection(gen, null)) select(again) } })
             })
         }
         select(false)
