@@ -423,6 +423,15 @@ def artifact_revert(name: str, args: dict[str, Any]) -> str:
     target = mcp_core._get(f"/api/artifacts/{slug}/versions/{target_version}")
     if target.get("error"):
         return f"Error: cannot fetch version {target_version}: {target['error']}"
+    if target.get("content_redacted"):
+        # The read masked part of that version, so writing what it showed would put
+        # the placeholders over the text they hide, in the live record for good.
+        # The dashboard's Revert stops on the same flag.
+        return (
+            f"Error: cannot revert {slug} to v{target_version}: the read of that version "
+            "masked part of its content (a credential or a suspicious link), so a revert "
+            "would save the mask in its place. Nothing was written."
+        )
     target_content = target.get("content") or ""
     # Step 2: PATCH the artifact with the target's content + reverted
     # event metadata. Snapshot is forced True for reverted updates by
