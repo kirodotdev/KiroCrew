@@ -1328,6 +1328,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        verdict_after_report,
         work_event_id,
         worker_statuses,
     )
