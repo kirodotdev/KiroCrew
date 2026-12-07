@@ -533,7 +533,12 @@ def forget_undelivered_for_item(
 _READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], Callable[[bytes], Any], Any]] = (
     OrderedDict()
 )
-_READ_MEMO_MAX = 4096
+#: Sized like :data:`_LISTING_MEMO_ITEMS`, so an unchanged board the listing memo keeps
+#: has its event logs kept between polls too. The Crew board reads every log in listing
+#: order, and an LRU walked in order past its size never hits. A listing that misses the
+#: listing memo also keeps each item record here, so a board over half this size can
+#: re-read its logs once before polls settle.
+_READ_MEMO_MAX = 10_000
 _READ_MEMO_LOCK = threading.Lock()
 
 _Parsed = TypeVar("_Parsed")
