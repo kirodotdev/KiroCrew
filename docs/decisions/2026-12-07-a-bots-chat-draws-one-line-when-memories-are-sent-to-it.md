@@ -11,7 +11,7 @@ A bot's chat also draws the line a `memory.send` copy writes into it, the way th
 ## Why
 
 - The maintainer ruled that the "memories received" notice is shown in the receiving bot's chat as one line, the way the pinned-memory line is shown.
-- This entry narrows the 2026-10-17 entry by exactly one row kind: the `card` row with surface `received`. The chat still has no `spawn_run` or `spawn_sub_agents` and draws no launch card. Runtime `notice` rows and injected envelopes stay hidden, and the 2026-11-24 entry's exception for the engine sub-agent card is unchanged.
+- This entry narrows the 2026-10-17 entry by exactly one row kind: the `card` row with surface `received`. The chat still has no `spawn_run` or `spawn_sub_agents` and draws no launch card. Runtime `notice` rows and injected envelopes stay hidden, and the chat still draws no engine sub-agent card, as `2026-11-24-conductors-hand-work-to-sessions-and-engine-sub-agents-replace-spawn-run.md` rules.
 
 ## Evidence
 
