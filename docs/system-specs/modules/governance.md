@@ -136,8 +136,15 @@ can reorder strictness or redefine matching):
   A pattern whose first segment is a wildcard (`/**`, `/*`) can also meet a
   local UNC path (`\\host\share\...`), since either separator matches.
   `ScopedRuleset.from_dict` logs one WARNING for each such entry when the
-  policy loads ("Filesystem + egress at the host gate" below). POSIX is
-  unchanged.
+  policy loads ("Filesystem + egress at the host gate" below). A Windows
+  gateway may also run with no `HOME`, since Windows keeps the home in
+  `USERPROFILE`: a **deny** pattern that starts with `$HOME` or `${HOME}` then
+  reads `USERPROFILE`, the twin `env.windows_twin_fills` names
+  (`_match_denied_path`). Only that leading name is respelled, never the
+  environment, the item or the rest of the pattern (a later `$HOME` or a `$$`
+  escape reads as written), and a set `HOME`, even an empty one, still wins. An
+  allow pattern keeps the literal, which meets no local path, so it refuses.
+  POSIX is unchanged.
 
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
