@@ -32,6 +32,15 @@ def _make_app() -> web.Application:
     return app
 
 
+@pytest.fixture(autouse=True)
+def _live_tree_scripts(monkeypatch):
+    """These tests cover serving from the app's folder, which is what the protected
+    copy setting turns on or off; the copy itself is covered in test_protected_app_ui."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: False)
+
+
 @pytest.fixture()
 def ui_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An installed app carrying one real UI asset per allowed extension."""

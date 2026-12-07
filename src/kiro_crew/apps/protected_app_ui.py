@@ -218,15 +218,15 @@ def discard(previous: Path | None) -> None:
 
 
 def enabled() -> bool:
-    """Whether ``agent.apps_ui_protected_copy`` is on. Off, the default, is main's
-    behaviour: scripts are served from the app's folder. Blocking (a config read)."""
+    """Whether ``agent.apps_ui_protected_copy`` is on. On is the default; off serves
+    scripts from the app's folder. Blocking (a config read)."""
     from kiro_crew.config.loader import KiroCrewConfig
 
     try:
-        return bool(getattr(KiroCrewConfig.load().agent, "apps_ui_protected_copy", False))
+        return bool(getattr(KiroCrewConfig.load().agent, "apps_ui_protected_copy", True))
     except Exception:  # noqa: BLE001 - an unreadable config keeps the default
         logger.warning("agent.apps_ui_protected_copy: config load failed", exc_info=True)
-        return False
+        return True
 
 
 def ui_roots(

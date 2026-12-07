@@ -661,6 +661,23 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "restart the gateway"
         ),
     ),
+    # The protected copy of app UI scripts went from off to on. Old full saves wrote
+    # false on every install, so most upgraded installs store it without having chosen it.
+    #
+    # REPORT-ONLY: false is also the owner's way to read scripts from the app's
+    # folder, so adopting would override an explicit choice. The report says how to
+    # turn it on; the owner decides.
+    SupersededDefault(
+        dotted_key="agent.apps_ui_protected_copy",
+        old_default=False,
+        new_default=True,
+        changed_in="PRNUM",
+        note=(
+            "this setting serves app UI scripts from a copy no sandboxed process can "
+            "write; to turn it on, run `kirocrew config set agent.apps_ui_protected_copy "
+            "true`, then restart the gateway"
+        ),
+    ),
     # The memory index answers recall from candidates instead of reading every row.
     # Builds before 0.16 shipped it "off" and wrote every default into config.json,
     # so an upgraded install keeps it off with bytes nobody chose. auto_adopt: "off"
