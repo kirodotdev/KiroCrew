@@ -61,6 +61,7 @@ import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
 import type { SubagentActivity } from '../../types'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
@@ -114,10 +115,23 @@ function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
   return badge ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0">{badge}</span> : null
 }
 
+/** Whether two sub-agent maps hold the same agents, equal apart from the text a
+ *  streamed chunk appends on every frame, which only the Sub-agents view draws.
+ *  Maps whose agents sit in another order compare unequal: one extra render. */
+const sameAgentsApartFromStreamedText = sameSubagentsApartFrom(new Set(['streaming', 'thinking']))
+function sameMapApartFromStreamedText(a: Record<string, SubagentActivity>, b: Record<string, SubagentActivity>): boolean {
+  return a === b || sameAgentsApartFromStreamedText(Object.values(a), Object.values(b))
+}
+
 /** An activity view fed its session's sub-agent map and tool log, subscribed
- *  here so their per-frame moves re-render this view and not the panel. */
+ *  here so their per-frame moves re-render this view and not the panel. Every
+ *  streamed chunk replaces the map, so a view other than Sub-agents keeps still
+ *  while only an agent's streamed text moves. */
 function SlotActivityViewer(props: Omit<ComponentProps<typeof ActivityViewer>, 'subagents' | 'toolLog'>) {
-  const subagents = useAppSelector(s => selectSlotSubagents(s, props.slot))
+  const subagents = useAppSelector(
+    s => selectSlotSubagents(s, props.slot),
+    props.view === 'subagents' ? undefined : sameMapApartFromStreamedText,
+  )
   const toolLog = useAppSelector(s => selectSlotToolLog(s, props.slot))
   return <ActivityViewer {...props} subagents={subagents} toolLog={toolLog} />
 }
