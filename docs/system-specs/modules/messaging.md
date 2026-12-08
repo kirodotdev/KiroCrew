@@ -992,7 +992,10 @@ adds the new one. Three tiers decide when a transition reaches the channel.
   "your message arrived", and delaying it defeats the point of it.
 - Everything else is **debounced** by `LadderTimings.debounce`
   (`DEFAULT_DEBOUNCE_SECS`, 0.7s), re-armed on each transition, so a turn that
-  fires five tools in a second costs one visible swap instead of five. Every
+  fires five tools in a second costs one visible swap instead of five. A repeat
+  of the phase already waiting is not a transition and leaves the wait alone:
+  Discord asks for `thinking` on every streamed text chunk, so re-arming on a
+  repeat would hold that phase back for as long as the answer streams. Every
   channel rate-limits reactions, which is what the debounce protects: a tool burst
   must not spend that budget on emoji nobody reads.
 
