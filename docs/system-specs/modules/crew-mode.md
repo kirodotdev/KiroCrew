@@ -7196,10 +7196,11 @@ new worker is opened. Only an idle one is reloaded; a busy one (a turn in flight
 a queued message, attached sub-agents, or a turn that starts inside the teardown)
 is recorded as owed on the state and reloaded after its next top-level turn end
 (`note_turn_end`, from `chat_turn.queue_cycle._end_turn_tail`, a few short tries
-each re-checking idle). The busy check runs before the no-provider check, so a
-worker still cold-starting (its turn dispatched, its provider not yet
-registered, spawning on the kit it already projected) stays owed too. One not
-running reads the new spec at its next spawn.
+each re-checking idle and that the reload is still owed, so one owed reload runs
+once however many turn ends start a try). The busy check runs before the
+no-provider check, so a worker still cold-starting (its turn dispatched, its
+provider not yet registered, spawning on the kit it already projected) stays owed
+too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 
