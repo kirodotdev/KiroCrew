@@ -421,6 +421,10 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_HOOK_CREATE:
+        # The offered bot's label is what the preview showed: a rename since is no
+        # conflict, and a bot deleted since is refused by the create route itself.
+        return None
     if kind == catalog.KIND_CREWMATE_GOAL and isinstance(state, dict):
         # The Heartbeat a goal card may offer is not the goal it writes: a switch
         # flipped since is no conflict for the goal, and the card's own Heartbeat
@@ -456,6 +460,10 @@ def undo_snapshot_changed(kind: str, current: Any, after: Any) -> bool:
     holding the server must hold what the card left there, and an unreadable or
     newly added scope is a change.
     """
+    if kind == catalog.KIND_MEMORY_SEND:
+        # The Undo is the copy job's own, which keeps each copy the receiver
+        # changed since; an edit at the source since the Send is no conflict.
+        return False
     if kind not in (catalog.KIND_MCP_INSTALL, catalog.KIND_MCP_ADD_CUSTOM):
         return canonical(comparable_state(kind, current)) != canonical(
             comparable_state(kind, after)
@@ -745,6 +753,10 @@ def _sync_read_state(
         from kiro_crew.dashboard.handlers.request_server_page import server_state
 
         return server_state(p["server"], p)
+    if kind == catalog.KIND_HOOK_CREATE:
+        from kiro_crew.dashboard.handlers.request_hook import hook_snapshot
+
+        return hook_snapshot(p)
     if kind == catalog.KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import server_snapshot
 
@@ -1062,6 +1074,15 @@ async def read_state(
         from kiro_crew.dashboard.member_memory_records import memory_state
 
         return await memory_state(params, state)
+    if kind == catalog.KIND_MEMORY_SEND:
+        from kiro_crew.dashboard.memory_send_records import memory_send_state
+
+        if evidence:
+            # What the Send made is a copy job in the target, and its Undo is that
+            # job's own: the source and the sender's binding are not this read's
+            # business any more (a sender rebound or deleted since still undoes).
+            return {}
+        return await memory_send_state(params, state)
     if kind == catalog.KIND_FOLDER_STEERING:
         folder = await _folder(state, params["folder"])
         if folder is None:
@@ -1253,6 +1274,8 @@ async def read_context(
         catalog.KIND_CREWMATE_MEMORY,
     ):
         return {"label": await asyncio.to_thread(_crewmate_label, p["member"])}
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {"to_label": await asyncio.to_thread(_crewmate_label, p["to"])}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = await asyncio.to_thread(resolve_setting, p)
         check_target_params(target, p)

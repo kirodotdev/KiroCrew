@@ -55,6 +55,8 @@ EARLY_ANSWERS: dict[str, tuple[str, str]] = {
     "mcp-guide": ("kiro_crew.mcp_guide_tool_list", "SERVER"),
     "mcp-mate": ("kiro_crew.mcp_mate_tool_list", "SERVER"),
     "mcp-work": ("kiro_crew.mcp_work_tool_list", "SERVER"),
+    "mcp-panel": ("kiro_crew.mcp_panel_tool_list", "SERVER"),
+    "mcp-dashboard": ("kiro_crew.mcp_dashboard_tool_list", "SERVER"),
 }
 
 

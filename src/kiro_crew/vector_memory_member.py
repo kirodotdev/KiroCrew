@@ -216,7 +216,8 @@ def open_member_database(
 ) -> "VectorMemoryStore":
     """Open a canonically admitted member store without creating or migrating it.
 
-    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index once.
+    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index
+    once, and one made before incarnation tokens gains their table once.
     """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()
@@ -862,6 +863,10 @@ def apply_consolidation(
     return receipt
 
 
+class CopyReceiptError(RuntimeError):
+    """The new row's undo receipt could not be read; the insert is rolled back."""
+
+
 def seed_item_if_absent(
     self: VectorMemoryStore,
     item: Mapping[str, object],
@@ -869,12 +874,31 @@ def seed_item_if_absent(
     source_store: str,
     source_id: str,
     kind: str,
+    metadata: Mapping[str, str] | None = None,
+    copy_job: str | None = None,
+    on_receipt: "Callable[[str, str, str], None] | None" = None,
+    after_commit: "list[Callable[[], None]] | None" = None,
 ) -> dict:
     """Explicit owner-selected copy; authorization belongs to the API caller.
 
     No source vector or timestamp is transplanted. Copies are new memories,
     with a durable source reference, and cannot replace or retire a target
     row. Their deferred vectors are repaired by the normal backfill sweep.
+    *metadata* is the source's record-metadata fields the copy keeps (its
+    category and validity window), so a fact that expired at the source does
+    not return as current here.
+
+    An imported result carries ``revision``: the bulk edit's revision token
+    for the new row, read inside the transaction that inserts it. An undo
+    that sends it back forgets the copy only while no writer has changed it.
+
+    *copy_job* names the copy job this copy belongs to (``memory_copy_job``);
+    the provenance carries it as ``copy_job``. *on_receipt* is called with the
+    kind, the new row's identity and that revision inside the inserting
+    transaction, so the job's receipt commits with the copy or not at all.
+    *after_commit* means the caller holds the write transaction (a copy job's
+    group): the write takes a SAVEPOINT inside it, a failure raises for the
+    caller to roll that row back, and post-commit work goes on the list.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -892,19 +916,57 @@ def seed_item_if_absent(
             "kind": kind,
             "copied_at": _now_iso(),
             "source": str(item.get("source", "")),
+            **({"copy_job": copy_job} if copy_job else {}),
         },
         ensure_ascii=False,
         sort_keys=True,
     )
     facets = memory_schema.MemoryFacets(derived_from=provenance, surface="owner_seed")
+    receipt: dict[str, str] = {}
+    made: list[str] = []  # the new row's identity, from inside its transaction
+
+    def capture(identity: str) -> None:
+        from kiro_crew import memory_edit  # the edit module imports the store facade
+
+        # The same token the bulk forget compares; this connection sees the
+        # insert it has not committed yet. Without it a copy could never be
+        # undone, so the insert is rolled back instead.
+        try:
+            entries = memory_edit.refresh_records(self, [{"kind": kind, "id": identity}])
+        except vm.sqlite3.OperationalError as exc:
+            from kiro_crew.memory_copy_job import retryable
+
+            if retryable(exc):
+                # Busy, locked or I/O: the caller's group rolls back and tries again later.
+                raise
+            raise CopyReceiptError(f"copy receipt for {identity} could not be read") from exc
+        except (ValueError, vm.sqlite3.Error) as exc:
+            raise CopyReceiptError(f"copy receipt for {identity} could not be read") from exc
+        if len(entries["entries"]) != 1:
+            raise CopyReceiptError(f"copy receipt for {identity} is missing")
+        receipt["revision"] = entries["entries"][0]["revision"]
+        made.append(identity)
+        if on_receipt is not None:
+            on_receipt(kind, identity, receipt["revision"])
+
     if kind != memory_schema.KIND_EPISODE:
         key = str(item.get("key", ""))
         try:
             value = json.loads(str(item["value_json"])) if "value_json" in item else item["value"]
         except (ValueError, TypeError, KeyError):
             return {"outcome": "rejected", "reason": "Invalid semantic value", "id": key}
-        outcome = self.set_semantic_if_absent(key, value, 1.0, "user_seed", facets=facets)
-        return {"outcome": outcome, "id": memory_schema.semantic_item_id(key)}
+        outcome = self.set_semantic_if_absent(
+            key,
+            value,
+            1.0,
+            "user_seed",
+            facets=facets,
+            metadata=dict(metadata or {}) or None,
+            before_commit=capture,
+            revive_forgotten=True,
+            after_commit=after_commit,
+        )
+        return {"outcome": outcome, "id": memory_schema.semantic_item_id(key), **receipt}
     text = str(item.get("text", ""))
     raw_tags = item.get("tags", [])
     try:
@@ -920,24 +982,46 @@ def seed_item_if_absent(
         importance = 0.5
     with self._db_lock:
         # Source identity survives owner corrections and forgetting. A
-        # retry must not re-import the old text after either operation.
+        # retry must not re-import the old text after either operation. The
+        # lookup by the provenance's ``item_id`` is the expression the
+        # ``idx_mi_copy_origin`` index holds (``memory_copy_job``), so it does
+        # not scan every earlier episode; without that index it still answers.
+        from kiro_crew.memory_copy_job import UNDONE_TOMBSTONE
+
+        revivable = (
+            f"CASE WHEN {UNDONE_TOMBSTONE} THEN 1 ELSE 0 END"
+            if self._lineage == memory_schema.LINEAGE_CREW
+            else "0"
+        )
         for previous in self.db.execute(
-            f"SELECT id, derived_from FROM {self._epi_rel} "
-            f"WHERE derived_from != ''{self._epi_guard}"
+            f"SELECT id, derived_from, text, is_deleted, {revivable} AS undone "
+            f"FROM {self._epi_rel} WHERE derived_from IS NOT NULL{self._epi_guard} "
+            "AND json_valid(derived_from) AND json_extract(derived_from, '$.item_id') = ?",
+            (source_id,),
         ).fetchall():
             try:
                 origin = json.loads(previous["derived_from"])
             except (ValueError, TypeError):
                 continue
-            if isinstance(origin, dict) and (
-                origin.get("store"),
-                origin.get("item_id"),
-                origin.get("kind"),
-            ) == (source_store, source_id, kind):
-                return {"outcome": "existing", "id": previous["id"]}
+            # A copy a copy job's undo forgot, with nothing written to it since
+            # (``memory_copy_job.UNDONE_TOMBSTONE``): copying it again imports it.
+            # A restored or edited one is still this source's copy: already
+            # there while it holds the same text, else the target kept its own.
+            if (
+                isinstance(origin, dict)
+                and not previous["undone"]
+                and (
+                    origin.get("store"),
+                    origin.get("item_id"),
+                    origin.get("kind"),
+                )
+                == (source_store, source_id, kind)
+            ):
+                same = not previous["is_deleted"] and previous["text"] == text.strip()
+                return {"outcome": "existing" if same else "kept_own", "id": previous["id"]}
         if self.has_episodic_text(text):
             return {"outcome": "existing", "id": ""}
-        written = self.write_episodic(
+        written = self.write_episodic_outcome(
             text,
             tags=tags,
             importance=importance,
@@ -945,22 +1029,27 @@ def seed_item_if_absent(
             preserve_existing=True,
             defer_embedding=True,
             facets=facets,
+            metadata=dict(metadata or {}) or None,
+            before_commit=capture,
+            after_commit=after_commit,
         )
-        if not written:
-            return {
-                "outcome": "rejected",
-                "reason": "Duplicate, capacity or invalid episode",
-                "id": "",
-            }
+        if written is vm.EpisodicWriteOutcome.DUPLICATE:
+            # The store's own dedup matched an active episode (its text after
+            # the write's normalization): the memory is already there.
+            return {"outcome": "existing", "id": ""}
+        if written is not vm.EpisodicWriteOutcome.WRITTEN:
+            # The text itself is refused (length, injection screen); a full
+            # store is v1 only, and a copy never targets one.
+            return {"outcome": "rejected", "reason": f"Episode refused: {written.value}", "id": ""}
         row = self._fetch_one_locked(
-            f"SELECT id, derived_from FROM {self._epi_rel} "
-            f"WHERE text = ? AND is_deleted = 0{self._epi_guard}",
-            (text.strip(),),
+            f"SELECT id, derived_from FROM {self._epi_rel} WHERE id = ?{self._epi_guard}",
+            (made[0] if made else "",),
         )
         if row is None or row["derived_from"] != provenance:
             # Provenance is essential for owner-selected copies, unlike a
             # best-effort carve facet. Never report a successful untraced copy.
-            if row is not None:
+            # A grouped write is rolled back by its caller's SAVEPOINT instead.
+            if row is not None and after_commit is None:
                 self.delete_episodic(row["id"], source="seed_provenance_failed")
             raise RuntimeError("Memory copy provenance could not be saved")
-    return {"outcome": "imported", "id": row["id"]}
+    return {"outcome": "imported", "id": row["id"], **receipt}

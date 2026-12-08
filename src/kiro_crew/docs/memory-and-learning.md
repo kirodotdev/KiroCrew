@@ -186,15 +186,15 @@ Switches that change what is written or injected:
 | `memory.lesson_extraction_enabled: false` | No extracted lessons; other writes and `learn_add` unchanged | Unchanged |
 | `memory.kind_routing: "enforce"` (default) | Consolidation skips a `state` fact; facts and events are written as before (`"off"` writes every fact) | Unchanged |
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
-| `memory.lesson_origin_gate: "enforce"` | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
+| `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
 | `memory.fact_origin_gate: "enforce"` | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
-| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"` (default `false` consolidates as before) | Unchanged |
+| `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the origin gate's default (default `false` consolidates as before) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
 | `memory.member_lesson_dedup: "enforce"` | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
-| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status and old untagged rules it would clean up; read the list with `kirocrew memory dream list`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
+| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules and experiences no chat used for 30 days that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
 | `memory.inject_lessons: false` | Unchanged | Lessons and user-profile blocks withheld |
 
@@ -282,11 +282,14 @@ If `config.json` or its `dashboard` section cannot be read, new chats fail close
 to Temporary until the file is fixed and the gateway restarts.
 
 Set via the dashboard Welcome view (ghost button), the mode icon in the chat
-header, Slack (`!incognito` / `!temporary` prefix), or Telegram (`/incognito` /
-`/temporary`). Telegram spells them as commands because it has a command grammar;
-the modes, the guarantees and the durability are the same on both channels, and
-both accept a question after the modifier to mark the conversation and answer in
-one message. The gateway keeps one small record per private conversation and
+header, Slack (`!incognito` / `!temporary` prefix), Telegram (`/incognito` /
+`/temporary`), or Discord (`!incognito` / `!temporary`, or the same names in its
+`/` menu). Telegram spells them as commands because it has a command grammar;
+the modes, the guarantees and the durability are the same on all three channels,
+and each accepts a question after the modifier to mark the conversation and answer
+in one message. On a chat channel the mode is Kiro Crew's alone: the agent process
+is not told about it, so ACP frame recording, when it is on, still records the
+conversation, and a Claude Code agent still uses its own automatic memory. The gateway keeps one small record per private conversation and
 retains at most 10,000 of them; if that limit is ever reached, a modifier on a
 conversation that is not yet private is refused with a message saying so, and the
 message it was attached to is NOT processed -- it is never run with the mode
@@ -324,6 +327,38 @@ or in the Lessons table of the Memory page (**Settings → Memory**).
 To change whether a saved lesson applies in every session that uses its memory
 store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
+
+### Pinned memory
+
+Pinned memory is a preview: it is off until you turn it on with the switch in
+**Settings → Memory**, which carries a Preview badge.
+With it on, a chat can pin memories it already has: a fact, a lesson or a past
+event from the chat's own memory (Global memory for an ordinary chat, the bot's own
+memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
+chat; it pins that memory, or saves it first and then pins it. Every time the chat is
+compacted, each pinned memory is sent to the agent again as it reads now, so an edit
+on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
+and the chat says so once; the chat also says once when a pinned lesson was replaced by
+a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
+still sent). A line in the chat shows each memory pinned or unpinned. Press the line of
+a memory that is still pinned to read it whole in the chat's side panel, under
+**Pinned memory**, which lists every memory the chat pins now, newest first. A chat forked from
+this one keeps its pins when it uses the same memory. A chat can pin as many memories
+as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
+out so it can unpin the ones the chat no longer needs.
+The agent is told the feature is on, and is reminded to pin what matters as the
+chat nears compaction and to tidy once its pins near the size that can be sent.
+When you correct the agent and it saves a standing rule as a lesson in that turn,
+the lesson is pinned to the chat at once, and the chat shows one **Pinned** line.
+A chat that starts a worker chat can pin its own memories onto that worker when
+both use the same memory; the worker cannot unpin those.
+Pinned memory works in ordinary chats and bot chats. It is not available in
+scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
+chat saved in an old format; use an ordinary chat. In an incognito chat the agent can
+pin and unpin memories you already have but saves no new one; a temporary chat
+keeps no pins.
+Turning the switch off again stops it and keeps the pins;
+[Configuration](configuration.md) names the setting.
 
 ## Workspaces
 
@@ -417,9 +452,9 @@ Kiro Crew automatically consolidates conversations into memory:
 No manual action needed — it happens in the background. The manual trigger
 (**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses
 an Incognito or Temporary session with a 403 no matter which session triggers it,
-and the background paths skip those sessions — including a Slack or Telegram
-thread marked `!incognito` / `!temporary`, whose mode is recorded in the thread's
-own transcript header so it holds across restarts — so the mode table above holds
+and the background paths skip those sessions — including a Slack, Telegram or
+Discord conversation marked incognito or temporary, whose mode is recorded in the
+conversation's own transcript header so it holds across restarts — so the mode table above holds
 for every route. Summarize now reports those sessions as skipped, not failed.
 A real failure shows as an error notice with the server's reply and a link to
 the affected session; press Summarize now again to retry. The button writes

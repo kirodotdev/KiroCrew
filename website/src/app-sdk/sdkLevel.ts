@@ -201,5 +201,25 @@
  * (the dependency sync's venv checks, the path of the sync module it runs in its own
  * sandboxed spawn, and whether the host runs an edition dashboard); the dashboard gains
  * nothing at that level.
+ *
+ * Level 56 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
+ * pinned to the named checkout; the dashboard gains nothing at that level.
+ *
+ * Level 57 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
+ * against removal leases; the dashboard gains nothing at that level.
+ * Level 58 adds the backend's `ctx.slack.link_thread`, which links a thread the app posted
+ * to a chat slot it owns so a reply there reaches that chat; a page gains nothing at that
+ * level.
+ * Level 59 adds the manifest's `ownerCeilings`: the owner edits an app's declared ceiling
+ * file on the app's page in core (`/apps/detail/<name>#owner-ceilings`), and the app's own
+ * page only shows it and links there; a page gains no SDK export at that level.
+ * Level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable`; the
+ * dashboard gains nothing at that level.
+ * Level 61 adds the backend SDK's names for the classes the backend's AWS CLI and
+ * artifact library seams raise; the dashboard gains nothing at that level.
+ * Level 62 adds the backend SDK's `copy_file_nofollow`; the dashboard gains nothing at
+ * that level.
+ * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
+ * app's own agents; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 55
+export const APP_SDK_LEVEL = 63

@@ -1060,6 +1060,7 @@ if _typing.TYPE_CHECKING:
         _is_safe_env_key,
         _proxy_env_has_credentials,
         _uses_http_proxy,
+        _with_windows_longpaths,
         agent_socket_refusal,
         anonymous_git_env,
         os,

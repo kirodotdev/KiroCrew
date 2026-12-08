@@ -974,8 +974,9 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
       if (isEditableTarget(e)) return
       const target = e.target as HTMLElement | null
       // A control the user Tabbed to (Submit All, a tree row, a link in the
-      // preview) keeps its own Enter: only a bare document target is ours.
-      if (target && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
+      // preview) keeps its own Enter: only a bare document target, or the
+      // document container itself, is ours.
+      if (target && target !== containerRef.current && target.closest('button, a, summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="tab"], [tabindex]')) return
       if (suspendedRef.current) return
       e.preventDefault()
       input.focus()

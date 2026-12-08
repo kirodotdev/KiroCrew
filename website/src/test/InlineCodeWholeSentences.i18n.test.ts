@@ -18,11 +18,6 @@ const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'b
 
 /** Each new message, its source file, and the elements it must carry. */
 const MESSAGES: Array<[string, string, string[]]> = [
-  ['apps.issueRadar.connectPanel.reads_through_cli_session', 'apps/issue-radar/ConnectPanel.tsx', ['<cli/>', '<cli/>', '<retry/>']],
-  ['apps.issueRadar.views.settings.generalSettings.authenticated_through_cli', 'apps/issue-radar/views/settings/GeneralSettings.tsx', ['<cli/>']],
-  ['apps.issueRadar.views.settings.generalSettings.not_signed_in_run_login', 'apps/issue-radar/views/settings/GeneralSettings.tsx', ['<cli/>', '<login/>']],
-  ['apps.issueRadar.views.settings.repoSettings.checks_once_a_minute_with_cli', 'apps/issue-radar/views/settings/RepoSettings.tsx', ['<cli/>']],
-  ['apps.issueRadar.views.settings.repoSettings.investigate_runs_in_path', 'apps/issue-radar/views/settings/RepoSettings.tsx', ['<path/>']],
   ['components.mcpCustomServerModal.paste_config_hint', 'components/McpCustomServerModal.tsx', ['<servers/>', '<map/>', '<command/>', '<args/>', '<env/>', '<url/>', '<headers/>']],
   ['components.reportProblemModal.saved_to_path', 'components/ReportProblemModal.tsx', ['<path/>']],
   ['pages.artifactDeployPage.configure_profile_on_gateway_host', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<aws/>']],
@@ -60,9 +55,6 @@ describe('sentences around inline code are whole messages', () => {
     expect(t('en', 'pages.projectsPage.yaml_workflows_hard_dag')).toBe(
       'YAML workflows bypass the LLM decomposer — <field/> is enforced as a hard DAG constraint.',
     )
-    expect(t('en', 'apps.issueRadar.views.settings.generalSettings.not_signed_in_run_login')).toBe(
-      'Not signed in — the <cli/> CLI has no active session. Run <login/> in your terminal.',
-    )
   })
 
   it('carries every element exactly as often as English in every shipped language', () => {
@@ -78,7 +70,7 @@ describe('sentences around inline code are whole messages', () => {
   })
 
   it('lets Japanese put the verb after the inline element', () => {
-    expect(t('ja', 'apps.issueRadar.views.settings.generalSettings.not_signed_in_run_login')).toContain('<login/> を実行してください')
+    expect(t('ja', 'pages.overview.promptsTab.invoke_prompts_in_chat')).toContain('<get/> を使って呼び出します')
     expect(t('ko', 'components.reportProblemModal.saved_to_path')).toContain('<path/>에 저장')
   })
 

@@ -42,8 +42,9 @@ _CANCEL_POLL_S = 1.0
 SUBSTEP_CREATING = "Creating the instance…"
 SUBSTEP_INSTALLING = "Installing Kiro Crew on the instance…"
 
-# Matches login.wait_until_logged_in's own default budget (30 × ~5s ≈ 150s), but
-# spent one attempt at a time so cancellation is observed between attempts.
+# Matches login.wait_until_logged_in's own default budget (30 checks, none started
+# after login.SIGNIN_WAIT_SECONDS), but spent one attempt at a time so cancellation is
+# observed between attempts; the last attempt's check and 5 s pause can end past it.
 _SIGNIN_ATTEMPTS = 30
 
 
@@ -147,6 +148,7 @@ class _RealSigninHandle:
             # wait_until_logged_in() with its default 30 attempts would ignore
             # cancellation for up to ~150s, leaving the UI showing "cancelling"
             # while the job keeps waiting on a device code nobody will approve.
+            deadline = login._now() + login.SIGNIN_WAIT_SECONDS
             for _ in range(_SIGNIN_ATTEMPTS):
                 if cancel.is_set():
                     return False
@@ -154,6 +156,8 @@ class _RealSigninHandle:
                     self._iid, self._profile, self._region, attempts=1, target=self._target
                 ):
                     return True
+                if login._now() >= deadline:
+                    return False
             return False
         except Exception:  # noqa: BLE001 - see below
             # Deliberately broad, not just AWSError: these helpers shell out to the

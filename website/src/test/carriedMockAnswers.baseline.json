@@ -88,73 +88,6 @@
     "src/apps/aws-control/shared.test.tsx": [
       "copyToClipboard"
     ],
-    "src/apps/issue-radar/IssueRadarCatalogStrings.test.tsx": [
-      "getInvestigation"
-    ],
-    "src/apps/issue-radar/IssueRadarConnectHosts.test.tsx": [
-      "mockApi.connect",
-      "mockApi.disconnect",
-      "mockApi.getRecommendations",
-      "mockApi.issues",
-      "mockApi.repos"
-    ],
-    "src/apps/issue-radar/IssueRadarContextCoverage.test.tsx": [
-      "api.issues",
-      "api.pulls"
-    ],
-    "src/apps/issue-radar/IssueRadarCrewPage.test.tsx": [
-      "api.resumeCrewModelSwitching",
-      "api.retireCrew"
-    ],
-    "src/apps/issue-radar/IssueRadarInvestigateButtonCov80.test.tsx": [
-      "investigate"
-    ],
-    "src/apps/issue-radar/IssueRadarIssueDetailCoverage.test.tsx": [
-      "api.applyLabels",
-      "api.setIssueAssignees",
-      "api.setIssueState"
-    ],
-    "src/apps/issue-radar/IssueRadarPrActions.test.tsx": [
-      "api.mergePr"
-    ],
-    "src/apps/issue-radar/IssueRadarPrDetailCoverage.test.tsx": [
-      "api.pullDetail"
-    ],
-    "src/apps/issue-radar/IssueRadarRepoSettingsCov80.test.tsx": [
-      "api.disconnect"
-    ],
-    "src/apps/issue-radar/IssueRadarRepoSettingsNav.test.tsx": [
-      "api.putSettings"
-    ],
-    "src/apps/issue-radar/IssueRadarTagging.test.tsx": [
-      "api.addSettingLabel",
-      "api.applyLabels",
-      "api.applyLabelsBulk",
-      "api.createLabel",
-      "api.generateRecommendations",
-      "api.generateTagging",
-      "api.labels",
-      "api.tagging"
-    ],
-    "src/apps/issue-radar/agentSessionResumeMissingSlot.test.ts": [
-      "apiMock.chatFolders",
-      "apiMock.chatSlotDetail",
-      "dispatch",
-      "getInvestigation",
-      "saveInvestigation",
-      "sendTurn"
-    ],
-    "src/apps/issue-radar/issueRadarPolling.test.tsx": [
-      "issues",
-      "me",
-      "pulls"
-    ],
-    "src/apps/issue-radar/pipeline/views/GlobalPipelineView.test.tsx": [
-      "step"
-    ],
-    "src/apps/issue-radar/pipeline/views/ItemSessionsTable.test.tsx": [
-      "chatSlots"
-    ],
     "src/apps/mochi/mochiLanguage.coverage.test.tsx": [
       "getMochiConfig"
     ],
@@ -169,22 +102,6 @@
     ],
     "src/apps/mochi/test/mochiPetEvents.test.tsx": [
       "fetchMock"
-    ],
-    "src/apps/ops-mission-control/HandoverPanel.test.tsx": [
-      "copyToClipboard"
-    ],
-    "src/apps/ops-mission-control/OpsMissionControlPage.test.tsx": [
-      "copyToClipboard"
-    ],
-    "src/apps/ops-mission-control/OpsMissionControlPageCoverage.test.tsx": [
-      "opsApi.decideProposal",
-      "opsApi.dispatch",
-      "opsApi.incident",
-      "opsApi.transition"
-    ],
-    "src/apps/ops-mission-control/OpsSignalsPanelCoverage.test.tsx": [
-      "opsApi.claim",
-      "opsApi.signals"
     ],
     "src/cards/ImportFilesBody.test.tsx": [
       "importFiles"
@@ -882,7 +799,6 @@
       "mockGet"
     ],
     "src/test/ChatHeaderMenu.mcpSubmenu.test.tsx": [
-      "api.mcpActive",
       "sendTurn"
     ],
     "src/test/ChatHeaderMenu.slack.test.tsx": [
@@ -1257,7 +1173,6 @@
     ],
     "src/test/CrewEditorNextDialog.test.tsx": [
       "leaveSpy",
-      "mockCaps.preview",
       "mockKit.get"
     ],
     "src/test/CrewRoster.test.tsx": [
@@ -2139,9 +2054,6 @@
     "src/test/WorkspacePickerCoverage.test.tsx": [
       "api.browseDirs",
       "api.createWorkspace"
-    ],
-    "src/test/adoptionApiRows.test.tsx": [
-      "getApp"
     ],
     "src/test/agentSwitchNotice.pairedSurfaces.test.tsx": [
       "api.chatSlotModel",

@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -436,6 +437,8 @@ class DashboardState:
         # dashboard init (the broker starts before dashboard_state exists).
         # Read by the /api/mcp-gateway/* handlers off request.app['state'].
         self._mcp_gateway_manager: Any = None  # GatewayManager | None
+        # True while shared servers are served and no broker is up (a failed start).
+        self._mcp_gateway_down: bool = False
         self._mcp_gateway_apply: Any = None  # async (enabled: bool) -> dict
         self._mcp_gateway_apply_stub: Any = None  # async () -> dict
         self._mcp_resolve_refresh: Any = None  # async () -> dict
@@ -716,6 +719,10 @@ class DashboardState:
                 i18n={"id": "turn_limit", "params": {"surface": surface}},
             )
         )
+        # A pinned-memory send runs on a prompt-build thread; its notices go through
+        # the chat's live window, so they render at once and are saved with it.
+        pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))
+        pinned_memory.set_live_source(pinned_memory_notices.live_source_for(self))
         self._slots: dict[str, _ChatSlot] = {}
         self._slot_registry = SlotRegistry()
         # Slot key -> (owning slot, its armed deferred-reset retry task); see
@@ -902,6 +909,9 @@ class DashboardState:
         # kept verbatim so a save round-trips them back rather than erasing a
         # hand-edited-but-typo'd column.
         self._unparsed_tag_board_entries: list[Any] = []
+        # Per column id and occurrence: hidden tag ids in load order, written back
+        # on save (`sidebar_stores._boards_to_persist`).
+        self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
@@ -1395,6 +1405,7 @@ class DashboardState:
     get_linked_slot = _slot_directory.get_linked_slot
     resolve_slot = _slot_directory.resolve_slot
     link_slack = _slot_directory.link_slack
+    alink_slack = _slot_directory.alink_slack
     _link_slack_persisted = _slot_directory._link_slack_persisted
     get_or_create_slot = _slot_directory.get_or_create_slot
     live_slot_count = _slot_directory.live_slot_count

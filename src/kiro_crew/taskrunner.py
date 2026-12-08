@@ -139,6 +139,7 @@ class TaskRunner:
     # ── Run scope: sessions, identity, trust, teardown (run_scope) ──
     _capture_execution = _run_scope._capture_execution
     _bind_run_execution = _run_scope._bind_run_execution
+    _register_run_origin = _run_scope._register_run_origin
     _bound_history_key = _run_scope._bound_history_key
     _grant_run_trust = _run_scope._grant_run_trust
     _reset_incomplete_tasks = staticmethod(_run_scope._reset_incomplete_tasks)
@@ -299,6 +300,8 @@ class TaskRunner:
         )
         self._ctor_max_parallel_steps = max_parallel_steps
         self._runs: dict[str, Project] = {}
+        # Plans still being decomposed, before they enter ``_runs`` (``plan_mode.plan``).
+        self._planning_runs: dict[str, Project] = {}
         # Serialize registry writes and enforce monotonic ordering. Snapshots
         # are always built on the event-loop thread (see _serialize_runs), so
         # an older snapshot whose offloaded write lands late must not clobber a
@@ -672,10 +675,7 @@ class TaskRunner:
                     run.status = "completed"
                     run.finished_at = time.time()
                     await self._apersist_runs()
-                    passed = sum(1 for t in run.tasks if t.status == TaskStatus.PASSED)
-                    await self._notify(
-                        "Task completed", f"{passed}/{len(run.tasks)} passed", run=run
-                    )
+                    await self._notify("Task completed", format_completion_summary(run), run=run)
             except asyncio.CancelledError:
                 # Always a cancellation, never read as the stop: the stop ends a
                 # run through failures, while a cancel can come from an operator
@@ -693,6 +693,7 @@ class TaskRunner:
                     logger.exception("Retry failed")
                     run.status = "failed"
                     run.error = str(exc)
+                    await self._notify("Error: Task error", str(exc), run=run)
             finally:
                 try:
                     await asyncio.shield(self._cleanup_run_sessions(run))

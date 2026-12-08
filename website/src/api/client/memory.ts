@@ -9,7 +9,7 @@
  */
 
 import type { MemoryCarveEntry, MemoryStoreSummary, RetiredMemory, MemoryBackup } from '../../types'
-import type { MemoryRecordQuery, MemoryRecord, MemoryRecordSelection, MemoryEditOperation, MemoryEditPreview, MemoryRecordRef, MemoryRecordRevision, MemoryRecordFacets, MemoryRecordFacetGroup, MemoryRecordSort, MemoryAuditQuery, MemoryAuditPage, MemoryStoreDecay } from '../../types/memoryEditing'
+import type { MemoryRecordQuery, MemoryRecord, MemoryRecordSelection, MemoryEditOperation, MemoryEditPreview, MemoryRecordRef, MemoryRecordRevision, MemoryRecordFacets, MemoryRecordFacetGroup, MemoryRecordSort, MemoryAuditQuery, MemoryAuditPage, MemoryStoreDecay, MemoryCopyJob, MemoryCopyJobReply } from '../../types/memoryEditing'
 import type { ClientTransport } from './transport'
 
 /** How the memory page orders a record list and whether it asks for facet counts. */
@@ -68,6 +68,11 @@ export type GraphMatch = { id: string; x: number; y: number; cluster: number; sc
 export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
   /** Moves whenever a node page could differ; an older gateway sends none. */
   revision?: string
+  /** The token a later overview names its removals from (`gone_since`). */
+  gone_at?: string
+  /** Asked with `gone_since`: the ids of the memories that left the layout since
+   *  that token, or null when the server cannot tell (reload the whole picture). */
+  gone?: string[] | null
   /** While `building`: how far the layout build is, from 0 to below 1
    *  (memory_graph_progress.share). Absent before its first status write, on
    *  Windows, and from an older gateway. */
@@ -213,7 +218,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
     saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
-    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
+    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.
      *
      *  Owner-gated unconditionally — it enumerates every silo — and takes no
@@ -286,11 +291,33 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       post('/api/memory/bulk/apply', { store: store || 'default', preview_id: previewId }).then(j) as Promise<{ ok: true; changed_count: number }>,
     memberMemoryPage: (store: string, kind: 'semantic' | 'episodic', offset: number, query = '') =>
       fetch('/api/memory/' + kind + '?store=' + encodeURIComponent(store) + '&limit=100&offset=' + offset + (query ? '&q=' + encodeURIComponent(query) : '')).then(j),
+    /** Copy explicit items (at most 50) into a bot's memory, without overwrite. */
     memorySeed: (sourceStore: string, store: string, items: { kind: 'fact' | 'directive' | 'episode'; id: string }[]) =>
       post('/api/memory/seed', { source_store: sourceStore, store, items }).then(j) as Promise<{
         partial?: boolean
-        results: { outcome: 'imported' | 'existing' | 'rejected' | 'unconfirmed' | 'not_attempted'; id?: string; reason?: string }[]
+        results: { outcome: 'imported' | 'existing' | 'rejected' | 'unconfirmed' | 'not_attempted' | 'unavailable'; id?: string; reason?: string; code?: string }[]
+        imported?: number
+        existing?: number
+        failed?: { kind: MemoryRecordRef['kind']; id: string; reason: string }[]
       }>,
+    /** The copy jobs a bot's memory keeps (`memory_copy_job`), newest first. */
+    memoryCopyJobs: (store: string) =>
+      fetch('/api/memory/copy-jobs?' + new URLSearchParams({ store })).then(j) as Promise<{ jobs: MemoryCopyJob[]; epoch: string }>,
+    /** One press of Copy: the server records the selection and the source's cutoff in one write.
+     *  The same `actionId` sent again returns the same job, so a retry is safe.
+     *  `epoch` is the target's copy epoch the page read (`''` before its first copy). */
+    memoryCopyJobStart: (sourceStore: string, store: string, actionId: string, epoch: string, what: { items: { kind: 'fact' | 'directive' | 'episode'; id: string }[] } | { selection: Extract<MemoryRecordSelection, { query: MemoryRecordQuery }> }) =>
+      post('/api/memory/copy-jobs/start', {
+        source_store: sourceStore, store, action_id: actionId, epoch,
+        ...('items' in what ? { items: what.items } : { selection: sentSelection(what.selection) }),
+      }).then(j) as Promise<MemoryCopyJobReply>,
+    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too. */
+    memoryCopyJobsOutgoing: (store: string) =>
+      fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store })).then(j) as Promise<{ store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[] }>,
+    /** Undo the job's unchanged copies, stopping it first while it copies; named by the run the
+     *  page showed, so `stale` means an Undo already began. */
+    memoryCopyJobUndo: (job: MemoryCopyJob) =>
+      post('/api/memory/copy-jobs/undo', { store: job.target_store, job_id: job.job_id, run: job.run, epoch: job.store_epoch }).then(j) as Promise<MemoryCopyJobReply>,
     // Vector memory
     vectorSemantic: (store?: string) => fetch('/api/memory/semantic' + memoryStoreQuery(store)).then(j),
     /** The rows whose key or value contains `q`, at most `limit` of them. */
@@ -316,8 +343,8 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
     /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
     /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
-    memoryGraphOverview: (store: string, opts: { reconcile?: boolean } = {}) =>
-      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
+    memoryGraphOverview: (store: string, opts: { reconcile?: boolean; goneSince?: string } = {}) =>
+      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined, gone_since: opts.goneSince })).then(j) as Promise<GraphOverview>,
     memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
       fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
     /** The list's word-search matches for `q`, each fully lit with `score: 1`. */

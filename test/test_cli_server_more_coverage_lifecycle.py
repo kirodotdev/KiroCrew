@@ -1099,7 +1099,7 @@ class TestGateway:
         captured, _ = gw
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
 
-        def boom():
+        def boom(**_kwargs):
             raise OSError("read-only Application Support")
 
         monkeypatch.setattr(svc_macos, "ensure_live_program", boom)
@@ -1107,6 +1107,16 @@ class TestGateway:
             asyncio.run(cli_server._gateway(no_dashboard=True))
         assert any("live-gateway launcher" in r.message for r in caplog.records)
         assert "kw" in captured  # the gateway still started
+
+    def test_the_desktop_bundle_only_repoints_the_launchd_launcher(self, gw, monkeypatch) -> None:
+        calls: list[dict] = []
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append(kw))
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert calls == [{"restore_missing": False}]
 
 
 # --------------------------------------------------------------------------

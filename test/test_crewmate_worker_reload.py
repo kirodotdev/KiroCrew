@@ -22,6 +22,7 @@ from aiohttp import web
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import crewmate_prompts
 from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class _Provider:
@@ -131,7 +132,9 @@ def test_a_busy_worker_is_reloaded_once_its_turn_ends(reloads):
         reload_mod.note_turn_end(state, slot)
         await asyncio.sleep(0)
         provider.busy = False  # the turn has let go of the slot
-        await asyncio.gather(*list(state._crewmate_reload_tasks))
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
 
     asyncio.run(turn_ends_then_settles())
     assert reloads == [("w1", slot)]
@@ -171,7 +174,9 @@ def test_a_reload_deferred_to_the_turn_end_keeps_the_notice_it_was_asked_with(re
         reload_mod.note_turn_end(state, slot)
         await asyncio.sleep(0)
         provider.busy = False
-        await asyncio.gather(*list(state._crewmate_reload_tasks))
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
 
     asyncio.run(turn_ends_then_settles())
     assert notices == ["app tools"]
@@ -194,7 +199,9 @@ def test_the_follow_up_runs_once_and_only_after_the_deferred_reload(reloads):
         reload_mod.note_turn_end(state, slot)
         await asyncio.sleep(0)
         provider.busy = False
-        await asyncio.gather(*list(state._crewmate_reload_tasks))
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
 
     asyncio.run(turn_ends_then_settles())
     assert reloads == [("w1", slot)] and told == ["n"]
@@ -522,8 +529,145 @@ def test_a_worker_busy_through_every_retry_stays_owed(reloads, monkeypatch):
 
     async def go():
         reload_mod.note_turn_end(state, slot)
-        await asyncio.gather(*list(state._crewmate_reload_tasks))
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
 
     asyncio.run(go())
     assert tries == ["w1"] * reload_mod.RETRIES
     assert reloads == [] and reload_mod.is_owed(state, slot)
+
+
+# ── one owed reload runs once, however many turn ends start a try ──
+
+
+@pytest.fixture
+def notices(reloads, monkeypatch):
+    """The notice row each teardown writes, in order: one row per teardown."""
+    from kiro_crew.dashboard import chat_handlers
+
+    seen: list[str] = []
+    fake = chat_handlers.reload_slot_session
+
+    async def noting(state, slot, name, **kw):
+        response = await fake(state, slot, name, **kw)
+        if response.status < 400:
+            seen.append(kw["notice"])
+        return response
+
+    monkeypatch.setattr(chat_handlers, "reload_slot_session", noting)
+    return seen
+
+
+def _two_turn_ends_then_idle(state, slot, provider):
+    async def go():
+        # Turn 1 ends while the chat is still busy (its queued message runs
+        # next), then turn 2 ends inside the first retry's window.
+        reload_mod.note_turn_end(state, slot)
+        reload_mod.note_turn_end(state, slot)
+        provider.busy = False
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
+
+    asyncio.run(go())
+
+
+def test_a_reload_owed_across_two_turn_ends_runs_once(notices):
+    state = _state("bot")
+    slot = state._slots["bot"]
+    provider = state.sessions.providers["dashboard_bot"]
+    told: list[str] = []
+    provider.busy = True
+    outcome = asyncio.run(
+        reload_mod.reload_if_idle(
+            state, slot, notice="app tools", on_reloaded=lambda: told.append("told")
+        )
+    )
+    assert outcome == reload_mod.BUSY
+
+    _two_turn_ends_then_idle(state, slot, provider)
+
+    assert notices == ["app tools"], f"the chat was torn down {len(notices)} times: {notices}"
+    assert told == ["told"]
+    assert reload_mod.is_owed(state, slot) is False
+
+
+def test_the_follow_up_queued_by_the_reload_owes_no_second_reload(notices):
+    """The Bot-chat follow-up queues an automation notice, so the chat reads busy
+    right after its reload; a second turn end's retry must not take that for a
+    new reload owed with the worker-capabilities default text."""
+    state = _state("bot")
+    slot = state._slots["bot"]
+    provider = state.sessions.providers["dashboard_bot"]
+    provider.busy = True
+    outcome = asyncio.run(
+        reload_mod.reload_if_idle(
+            state,
+            slot,
+            notice="app tools",
+            on_reloaded=lambda: slot._queue.append("[Automation notice] app tools"),
+        )
+    )
+    assert outcome == reload_mod.BUSY
+
+    _two_turn_ends_then_idle(state, slot, provider)
+
+    assert notices == ["app tools"]
+    assert reload_mod.is_owed(state, slot) is False, getattr(state, reload_mod.OWED_ATTR)
+
+
+def test_a_direct_reload_while_the_retry_waits_leaves_the_retry_nothing(notices):
+    """A second change reloads the idle chat directly before the turn-end retry's
+    first try: the retry finds nothing owed and tears nothing down again."""
+    state = _state("bot")
+    slot = state._slots["bot"]
+    provider = state.sessions.providers["dashboard_bot"]
+    provider.busy = True
+    assert asyncio.run(reload_mod.reload_if_idle(state, slot, notice="first")) == reload_mod.BUSY
+
+    async def go():
+        reload_mod.note_turn_end(state, slot)
+        provider.busy = False
+        # The fake teardown never yields, so this reload runs before the
+        # retry's first try.
+        assert await reload_mod.reload_if_idle(state, slot, notice="second") == reload_mod.RELOADED
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
+
+    asyncio.run(go())
+
+    assert notices == ["second"], f"the chat was torn down {len(notices)} times: {notices}"
+    assert reload_mod.is_owed(state, slot) is False
+
+
+def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reloads, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    async def refused(*_a, **_k):
+        return web.json_response({"code": "forbidden"}, status=403)
+
+    state = _state("w1")
+    slot = state._slots["w1"]
+    state.sessions.providers["dashboard_w1"].busy = True
+    told: list[str] = []
+
+    def asked() -> None:
+        told.append("x")
+
+    assert asyncio.run(reload_mod.reload_if_idle(state, slot, notice="n", on_reloaded=asked)) == (
+        reload_mod.BUSY
+    )
+    state.sessions.providers["dashboard_w1"].busy = False
+    monkeypatch.setattr(chat_handlers, "reload_slot_session", refused)
+
+    async def go():
+        reload_mod.note_turn_end(state, slot)
+        await asyncio.wait_for(
+            asyncio.gather(*list(state._crewmate_reload_tasks)), FALLBACK_TIMEOUT_SECS
+        )
+
+    asyncio.run(go())
+    assert told == []
+    assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}

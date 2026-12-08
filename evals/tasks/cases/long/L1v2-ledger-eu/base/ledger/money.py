@@ -1,17 +1,17 @@
 """Money helpers. Every amount in the ledger is a whole number of cents (an ``int``)."""
 
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 
 CENT = Decimal("1")
 
 
 def quantize(value: Decimal) -> int:
-    """*value* (in cents, possibly fractional) as whole cents, halves rounded up.
+    """*value* (in cents, possibly fractional) as whole cents, halves to even.
 
     Used for tax and for currency conversion, so that every place that rounds a
     fraction of a cent rounds it the same way.
     """
-    return int(value.quantize(CENT))
+    return int(value.quantize(CENT, rounding=ROUND_HALF_EVEN))
 
 
 def percent_of(cents: int, percent: Decimal) -> int:

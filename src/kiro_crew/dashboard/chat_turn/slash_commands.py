@@ -43,6 +43,7 @@ from kiro_crew.dashboard.state import (
     SUBAGENT_SYNTHESIS_PREFIX,
 )
 from kiro_crew.messaging.commands import compact_unsupported_backend, compact_unsupported_reply
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
 from kiro_crew.quick_prompts import user_quick_prompt
 from kiro_crew.security import redact
 from kiro_crew.workflows.library import command_ref
@@ -789,6 +790,16 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _slack_voice=turn._slack_voice,
                     _turn_actor=_turn_actor,
                     _sound_automation=turn._sound_automation,
+                    _current_message=turn._current_replay_message,
+                    _message_is_typed=turn._message_is_typed,
+                    _queued_entries=turn._queued_entries,
+                    # A package's prompt body is context; the words
+                    # typed after the name stay the person's.
+                    _typed_beside_mention=(
+                        "".join(text for source, text in expanded.segments if source == SOURCE_USER)
+                        if isinstance(expanded, SegmentedPrompt)
+                        else None
+                    ),
                 )
             elif status == "blocked":
                 sel().log_tool_invocation(
@@ -1074,6 +1085,8 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # code channel's own session. `_mirror_thread` keeps its ownership meaning.
     _mirror_post_ts: str | None = ""
     turn._mirror_post_ts = _mirror_post_ts
+    # Filled at dispatch (``recipient.app_link_verdicts``); until then no thread is cleared.
+    turn._slack_link_verdicts = {}
     turn._code_channel_turn = False
     _mirror_task_counter = 0
     turn._mirror_task_counter = _mirror_task_counter

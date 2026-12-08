@@ -42,7 +42,7 @@ BASE_SURFACE: dict[str, str] = {
     "CU_MCP_SERVER": "value str a7edc1bcf90cb13f",
     "DEPRECATED_AGENT_SPECS": "value dict 3c349bf8ac509967",
     "DERIVED_KEY": "value str 0c56dd87b525dbd3",
-    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent",
+    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent,same_binary",
     "DerivedSpecStale": "class DerivedSpecStale",
     "FileTooLargeError": "class FileTooLargeError",
     "ForeignAgentSpec": "class ForeignAgentSpec",
@@ -80,7 +80,7 @@ BASE_SURFACE: dict[str, str] = {
     "_KAS_ACTION_TYPES": "value frozenset 903158b00413cba6",
     "_KAS_DOCUMENT_FIELD_LIMITS": "value tuple b80ab2c94d50d9dc",
     "_KAS_DOCUMENT_FIELD_TYPES": "value tuple 87ad0f01d8e8353c",
-    "_KAS_TRIGGER_CANONICAL": "value dict 1c2ecd5e80d959b6",
+    "_KAS_TRIGGER_CANONICAL": "value dict 7fa279cb35d18733",
     "_KAS_TRIGGER_TO_EVENT": "value dict 16182f505da03cae",
     "_KIROCREW_BIN": "value host",
     "_KIRO_MCP_JSON": "value host",
@@ -507,12 +507,12 @@ _RUNTIME_STATE = frozenset(
 )
 
 #: Values compiled per platform at import, pinned for each platform they are built on:
-#: the hook path allowlist admits ``\``, ``:`` and Unicode letters and digits on
-#: Windows only.
+#: the hook path allowlist admits ``\``, ``:``, the space and Unicode letters and digits
+#: on Windows only.
 _PER_PLATFORM: dict[str, dict[str, str]] = {
     "_SAFE_PATH_RE": {
         "posix": "value Pattern 0ca88108157c29be",
-        "windows": "value Pattern fccaccc9fefdabc4",
+        "windows": "value Pattern 785c3c8579477707",
     },
 }
 

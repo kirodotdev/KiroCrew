@@ -1373,6 +1373,17 @@ def _title_refresh_every_turns(value: object, default: int) -> int:
     return every if every == 0 else max(every, _sections.TITLE_REFRESH_EVERY_TURNS_MIN)
 
 
+def _title_instructions(value: object, default: str) -> str:
+    """Parse ``dashboard.title_instructions``: trimmed text, at most MAX characters.
+
+    A non-string takes *default*, the field's ``""``, which is the built-in
+    instructions. Surrounding whitespace carries nothing, so all-whitespace reads as
+    ``""`` too, and a value over MAX is cut there.
+    """
+    text = value.strip() if isinstance(value, str) else default
+    return text[: _sections.TITLE_INSTRUCTIONS_MAX_CHARS].rstrip()
+
+
 def _session_folder_root_or_empty(value: object) -> str:
     """``dashboard.session_folder_root`` as a trimmed string; "" (off) for any non-string.
 
@@ -1467,6 +1478,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
         title_ticket_prefix=section.read("title_ticket_prefix", _safe_bool),
+        title_instructions=section.read("title_instructions", _title_instructions),
         upload_max_mb=section.read(
             "upload_max_mb",
             _safe_int,
@@ -1569,6 +1581,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(

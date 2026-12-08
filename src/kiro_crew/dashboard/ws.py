@@ -17,6 +17,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from kiro_crew import __version__ as _local_version
 from kiro_crew import shutdown_event
 from kiro_crew.constants import crew_log_enabled
+from kiro_crew.dashboard import guide_tab as _guide_tab
 from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
@@ -697,6 +698,11 @@ async def _serve_ws(
     from kiro_crew.shared_crew.identity import actor_of
 
     ws["_shared_crew_actor"] = actor_of(request)
+    # The tab this socket belongs to, so a guide link opens only in the
+    # presser's own tab (``guide_link._tab_is_callers_own``).
+    ws[_guide_tab.WS_GUIDE_TAB_KEY] = _guide_tab.clean_socket_tab(
+        (getattr(request, "query", None) or {}).get("tab")
+    )
     ws["_allowed_events"] = allowed_events
     # Presence is bound to the actor the auth middleware verified for this
     # upgrade request; an activity frame never names who sent it.

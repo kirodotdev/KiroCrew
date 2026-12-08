@@ -30,6 +30,7 @@ import copy
 import os
 import re
 import shlex
+import string
 import urllib.parse
 from typing import Any
 
@@ -153,9 +154,11 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     passed to a flag whose name contains ``filter`` (case-insensitive) is exempt:
     ``--filter foo/*`` and ``--filter=foo/*``. Explicit relative roots and folder
     placeholders still win. Other arguments and all env values keep the path rule.
-    The server's name and package are not read: a name says nothing certain about
-    the folder. A remote server (``url``) runs no process here, so it has no folder
-    to read. Anything this cannot read is treated as using the folder.
+    The one shell script read word by word is ``sh`` or ``dash`` running
+    ``-c 'exec <fixed path> ...'`` (:func:`_sh_execs_a_fixed_path`). The server's
+    name and package are not read: a name says nothing certain about the folder. A
+    remote server (``url``) runs no process here, so it has no folder to read.
+    Anything this cannot read is treated as using the folder.
     """
     if not isinstance(entry, dict):
         return True
@@ -167,6 +170,8 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
         return True
     if _command_is_folder_relative(entry.get("command")):
         return True
+    if _sh_execs_a_fixed_path(entry):
+        return any(_names_the_chat_folder(str(v)) for v in env.values())
     options = True
     next_is_filter_value = False
     for arg in args:
@@ -181,6 +186,45 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
             return True
         next_is_filter_value = is_filter and not equals
     return any(_names_the_chat_folder(str(v)) for v in env.values())
+
+
+#: Shells that read no startup file for a ``-c`` script; ``bash`` and ``zsh`` can.
+_PLAIN_SHELLS = ("sh", "dash")
+#: Path starts that resolve to the same place from every folder.
+_FIXED_PATH_STARTS = ("/", "~/", "$HOME/", "${HOME}/")
+#: Characters a POSIX shell neither expands, globs, quotes nor splits into a second command.
+_INERT = frozenset(string.ascii_letters + string.digits + "._/+-= ")
+
+
+def _sh_execs_a_fixed_path(entry: dict[str, Any]) -> bool:
+    """Whether *entry* is ``sh``/``dash`` ``-c 'exec <fixed path> [words]'`` and nothing else.
+
+    That script runs what a direct launch of the path runs, so it names no folder
+    unless one of its words does. The path is either the whole quoted rest of the
+    script, or unquoted and followed by plain words. Any other script keeps the
+    usual path rule.
+    """
+    command, args = entry.get("command"), entry.get("args")
+    if not isinstance(command, str) or os.path.basename(command.strip()) not in _PLAIN_SHELLS:
+        return False
+    if not isinstance(args, list) or len(args) != 2 or args[0] != "-c":
+        return False
+    # The server's own env could move ``$HOME`` and ``~`` or name a startup file.
+    if {"HOME", "ENV", "BASH_ENV"} & set(entry.get("env") or {}):
+        return False
+    script = str(args[1])
+    if not script.startswith("exec "):
+        return False
+    rest = script[len("exec ") :]
+    quoted = len(rest) > 1 and rest[0] == rest[-1] == '"'
+    body = rest[1:-1] if quoted else rest
+    start = next((s for s in _FIXED_PATH_STARTS if body.startswith(s)), None)
+    if start is None or (quoted and start == "~/"):  # a quoted ``~`` is not expanded
+        return False
+    tail = body[len(start) :]
+    if not set(tail) <= _INERT or (quoted and " " in tail):
+        return False
+    return not any(_names_the_chat_folder(word) for word in body.split()[1:])
 
 
 def _command_is_folder_relative(command: Any) -> bool:

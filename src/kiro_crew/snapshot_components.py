@@ -10,6 +10,7 @@ about it, plus the one filesystem check every component tree root goes through,
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,11 +21,69 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 from kiro_crew import platform_compat
+from kiro_crew.cron_service.store import _CRONS_FILE as CRONS_HOME_FILE
 from kiro_crew.memory_stores import (
     MEMORY_STORES_DIR_NAME,
     is_host_local_store_state,
     named_store_product_file,
 )
+
+#: The cron store's name inside a bundle or export archive. It is the file's name from
+#: before the store got its own directory, and stays the archive's name so a bundle
+#: reads the same on every build; the data home holds it at :data:`CRONS_HOME_FILE`.
+CRONS_ARCHIVE_FILE = "crons.json"
+
+
+def archive_member_path(rel: str) -> str:
+    """The data-home-relative *rel* as an archive holds it.
+
+    Only the cron store differs: the data home keeps it at :data:`CRONS_HOME_FILE`
+    (or the directory above it) and every bundle names it :data:`CRONS_ARCHIVE_FILE`.
+    """
+    posix = PurePosixPath(rel)
+    if posix in (PurePosixPath(CRONS_HOME_FILE), PurePosixPath(CRONS_HOME_FILE).parent):
+        return CRONS_ARCHIVE_FILE
+    return rel
+
+
+def name_crons_for_archive(stage: Path) -> None:
+    """The inverse of :func:`adopt_archive_crons_name`, for a tree about to be archived."""
+    staged = stage / CRONS_HOME_FILE
+    if os.path.lexists(staged):
+        from kiro_crew.atomic_write import replace_with_retry
+
+        replace_with_retry(staged, stage / CRONS_ARCHIVE_FILE)
+        staged.parent.rmdir()
+
+
+class ArchiveCronsUnplaceable(ValueError):
+    """An unpacked bundle's ``crons.json`` could not be moved to :data:`CRONS_HOME_FILE`."""
+
+
+def adopt_archive_crons_name(snap: Path) -> None:
+    """Move an unpacked bundle's ``crons.json`` to :data:`CRONS_HOME_FILE`.
+
+    Restore and import address every component file by its data-home path, so the
+    unpacked tree is renamed once, right after unpacking, before anything live changes.
+    Raises :class:`ArchiveCronsUnplaceable` when the rename fails (for example a bundle
+    whose ``cron-store`` is a file): reading such a bundle as carrying no jobs would
+    report a restore that dropped them as a success.
+    """
+    old, new = snap / CRONS_ARCHIVE_FILE, snap / CRONS_HOME_FILE
+    if not os.path.lexists(old) or os.path.lexists(new):
+        return
+    try:
+        new.parent.mkdir(exist_ok=True)
+        from kiro_crew.atomic_write import replace_with_retry
+
+        replace_with_retry(old, new)
+    except OSError as exc:
+        raise ArchiveCronsUnplaceable(
+            f"this bundle's {CRONS_ARCHIVE_FILE} could not be placed at {CRONS_HOME_FILE} "
+            f"({exc.strerror or exc}), so its scheduled jobs would not be restored. "
+            "Nothing was changed."
+        ) from exc
+
 
 # Files that must always have 0o600 permissions in snapshots and on restore.
 SECURITY_SENSITIVE_FILES: frozenset = frozenset({"sel_hmac.key", "telemetry_salt"})
@@ -203,7 +262,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
         # (cron_service/model.py), so a job passing an API token carries it in crons.json.
         policy=SecretPolicy.UNRESOLVED,
         help="crons.json (scheduled jobs)",
-        files=("crons.json",),
+        files=(CRONS_HOME_FILE,),
     ),
     # The scripts script jobs run: a `~/.kiro/crew/crons/<name>.py:fn` spec resolves into
     # this folder (`cron_script_paths._data_home_spec`), so restoring crons.json without
@@ -487,7 +546,7 @@ _DERIVED_INDEXES: frozenset[str] = frozenset({"memory_index.db"})
 # (`user_json.load_mcp_servers`), which this strict JSON check would refuse.
 COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
     {
-        "crons.json",
+        CRONS_HOME_FILE,
         "config.json",
         "config.local.json",
         "session_map.json",
@@ -693,8 +752,14 @@ def _mc_dir() -> Path:
     # module — not an undocumented KIROCREW_DIR, which would make snapshots
     # silently target the real home even when state was relocated.
     from kiro_crew.config.loader import config_dir
+    from kiro_crew.cron_service.store_location import LEGACY_CRONS_FILE, migrate_legacy_store
 
-    return config_dir()
+    home = config_dir()
+    # Every snapshot, restore, import and export reads the live cron store at its
+    # current path, so a home the gateway has not started on since the move is moved now.
+    if os.path.lexists(home / LEGACY_CRONS_FILE):
+        migrate_legacy_store(home)
+    return home
 
 
 def safe_tree_root(root: Path, *, what: str, home: Path | None = None) -> Path | None:

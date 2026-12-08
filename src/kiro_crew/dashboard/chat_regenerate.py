@@ -34,6 +34,7 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
+from kiro_crew.dashboard.responsive_chat import withdraw_put_backs
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
 from kiro_crew.dashboard.slot_ownership import (
     checkpoint_slot_replaced,
@@ -136,6 +137,15 @@ def _destructive_history_busy(slot: "_ChatSlot") -> web.Response | None:
     if slot.is_closing:
         return web.json_response({"error": "slot is closing", "code": "slot_closing"}, status=409)
     return None
+
+
+#: Row meta key: a person, not an app, sent the request this row holds, though the
+#: row is marked as context (``TEXT_INJECTED_META_KEY``). ``POST /v1/chat/completions``
+#: writes both on a request that carried earlier messages, whose first run had the
+#: person's authority over session directives, so a regenerate of it has it too. It
+#: does not say the person wrote the words, which is ``HUMAN_TURN_META_KEY``'s claim.
+#: A send cannot supply it (``RESERVED_ROW_META_KEYS``).
+PERSON_REQUEST_META_KEY = "personRequest"
 
 
 #: The turn-opening kinds whose row is the gateway's own fixed text (a workflow
@@ -358,7 +368,11 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         )
         # The person can send that kept card again with its words unchanged: the row
         # keeps the mark and its first run was theirs, so the regenerate is theirs too.
-        _person_sent = (msgs[u_idx].get("meta") or {}).get(HUMAN_TURN_META_KEY) is True
+        # The same holds for an API request they sent with earlier messages.
+        _person_sent = any(
+            (msgs[u_idx].get("meta") or {}).get(key) is True
+            for key in (HUMAN_TURN_META_KEY, PERSON_REQUEST_META_KEY)
+        )
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
@@ -756,6 +770,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 status=400,
             )
         index = edited_at
+        gone = {id(row) for row in slot.messages[index:]}
 
         # Capture routing state BEFORE any live mutation, exactly like rewind:
         # the truncation is a real conversation boundary, so the native ACP
@@ -1188,6 +1203,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
                     row

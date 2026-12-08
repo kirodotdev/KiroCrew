@@ -28,6 +28,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // both listed; "auto-update on restart" is the name both switches shipped under.
   'about.install-app-updates-automatically': ['auto update', 'auto-update', 'automatic updates', 'auto update on restart', 'auto-update on restart', 'auto download', 'app updates', 'turn off auto update', 'stop automatic updates'],
   'about.release-notes': ['release notes', 'releases', 'changelog', 'change log', "what's new", 'whats new', 'what changed'],
+  'about.remind-me-about-updates': ['update reminders', 'update reminder', 'update notifications', 'update popup', 'update pill', 'update available', 'stop update reminders', 'turn off update reminders', 'hide update', 'mute updates', 'stop asking me to update'],
   'about.update-apps-automatically': ['update installed apps', 'auto update apps', 'auto-update apps', 'automatic app updates', 'keep apps up to date', 'update my apps', 'app store updates', 'stop apps updating'],
   'about.update-channel': ['stable', 'insider', 'nightly', 'release channel', 'beta', 'preview builds', 'switch to nightly'],
   'about.update-the-gateway-automatically': ['auto update', 'auto-update', 'automatic updates', 'gateway updates', 'auto update on restart', 'auto-update on restart', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
@@ -36,6 +37,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Agent
   'agent.engine': ['agent engine', 'kas', 'kiro agent engine', 'engine version', 'switch engine'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
+  'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
+  'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
 
   // Browser
   'browser.browser-isolation': ['separate browser profile', 'isolated browser', 'sandboxed browser', 'browser profile', 'browser cookies'],
@@ -145,6 +148,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
+  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],
@@ -246,6 +250,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.technical-comfort': ['beginner', 'expert', 'how technical am i', 'explain simply', 'skill level'],
   'chat.text-link-patterns': ['auto link', 'linkify', 'ticket links', 'custom link rules', 'jira links'],
   'chat.text-streaming-style': ['typing animation', 'streaming animation', 'text appears word by word', 'smooth streaming'],
+  'chat.title-instructions': ['naming style', 'how chats are named', 'title prompt', 'chat name format'],
   'chat.title-lines-on-session-cards': ['title wrap', 'two line titles', 'session card title lines'],
   'chat.title-only-session-cards': ['title only', 'one line session cards', 'hide session preview', 'hide agent row', 'denser session list'],
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
@@ -284,6 +289,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
   'developer.decisions': ['decision model', 'jev', 'auto decisions'],
+  'developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in': ['dev fleet pod login', 'dev fleet sign in', 'pod kiro account', 'kiro account for pods', 'pod login', 'pod sign in', 'test pod sign in', 'pod uses host login', 'pod kas login', 'borrow my sign in'],
   'developer.earlier-conversation-one-decision-may-carry-in-characters': ['decision context size', 'jev context characters', 'how much conversation jev sees'],
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
@@ -309,55 +315,59 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
   // Display
-  'display.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
+  'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],
   'display.command-completion': ['terminal autocomplete', 'shell completion', 'tab completion'],
+  'display.contrast': ['high contrast', 'more contrast', 'increase contrast', 'follow system contrast', 'low vision'],
   'display.copy-on-select': ['terminal copy on select', 'select to copy in terminal'],
   'display.ctrl-c-and-ctrl-v-copy-and-paste': ['terminal copy paste', 'paste in terminal', 'ctrl c interrupts'],
   'display.cursor-style': ['block cursor', 'bar cursor', 'underline cursor', 'terminal cursor', 'caret'],
   'display.custom-font': ['my own font', 'install a font', 'font file', 'custom typeface'],
   'display.dark-from': ['dark mode schedule', 'dark at night', 'auto dark mode time'],
-  'display.default-for-new-sessions': ['session color', 'chat color', 'color coding', 'auto cycle colors'],
+  'chat.default-for-new-sessions': ['session color', 'chat color', 'color coding', 'auto cycle colors'],
   'display.default-shell': ['bash', 'zsh', 'fish', 'powershell', 'terminal shell', 'change shell'],
-  'display.display-mode': ['sidebar colors', 'session colors in sidebar', 'colored sidebar'],
+  'chat.display-mode': ['sidebar colors', 'session colors in sidebar', 'colored sidebar'],
   'display.editor': ['open in vs code', 'vscode', 'cursor editor', 'open file in editor', 'remote ssh editor'],
   'display.enable-ligatures': ['font ligatures', 'code ligatures', 'arrow ligatures'],
-  'display.explore': ['explore button', 'milestones', 'explore in the sidebar'],
+  'general.explore': ['explore button', 'milestones', 'explore in the sidebar'],
   'display.external-terminal-app': ['iterm', 'terminal app', 'open in terminal', 'warp', 'ghostty'],
   'display.font': ['terminal font', 'terminal typeface'],
   'display.font-family': ['typeface', 'monospace', 'sans-serif', 'change font'],
   'display.font-size': ['terminal text size', 'bigger terminal text', 'smaller terminal text'],
-  'display.highlight-recent-sessions': ['recent chats highlight', 'highlight new sessions', 'recently used sessions'],
-  'display.intensity': ['sidebar color strength', 'vivid colors', 'soft colors', 'color intensity'],
-  'display.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
+  'chat.highlight-recent-sessions': ['recent chats highlight', 'highlight new sessions', 'recently used sessions'],
+  'chat.intensity': ['sidebar color strength', 'vivid colors', 'soft colors', 'color intensity'],
+  'chat.interface': ['chat mode', 'cli mode', 'bubbles', 'terminal'],
   // What users call the behaviour, whatever their platform names the tray.
-  'display.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
-  'display.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
+  'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
+  'general.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
   'display.latitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
   'display.light-from': ['light mode schedule', 'light in the day', 'auto light mode time'],
   'display.longitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
-  'display.minimize-to-tray': ['minimize to system tray', 'hide in tray', 'menu bar'],
+  'general.minimize-to-tray': ['minimize to system tray', 'hide in tray', 'menu bar'],
   'display.mode': ['dark mode', 'light mode', 'theme', 'appearance', 'dark', 'light', 'night', 'night mode', 'dark theme', 'light theme'],
   'display.overlays': ['theme overlays', 'background effects', 'visual effects'],
-  'display.palette': ['sidebar palette', 'color palette for sessions', 'categorical colors'],
+  'chat.palette': ['sidebar palette', 'color palette for sessions', 'categorical colors'],
   'display.persona': ['theme persona', 'theme character', 'mascot'],
-  'display.reopen-where-i-left-off': ['restore last page', 'open where i was', 'resume last view'],
+  'general.reopen-where-i-left-off': ['restore last page', 'open where i was', 'resume last view'],
   'display.reuse-the-current-terminal': ['same terminal window', 'reuse terminal tab', 'copy command to terminal'],
-  'display.reverse-trackpad-swipe': ['natural scrolling', 'invert swipe', 'swipe direction'],
+  'general.reverse-trackpad-swipe': ['natural scrolling', 'invert swipe', 'swipe direction'],
   'display.show-channels': ['hide channels', 'channels in left rail', 'remove channels from sidebar'],
   'display.show-discover-in-the-sidebar': ['hide discover', 'discover in left rail', 'remove discover from sidebar'],
-  'display.show-search-in-the-top-bar': ['search bar', 'top bar search', 'hide search box'],
+  'general.show-search-in-the-top-bar': ['search bar', 'top bar search', 'hide search box'],
   'display.show-task-runner': ['hide task runner', 'task runner in left rail', 'turn off task runner'],
-  'display.show-tray-icon': ['tray icon', 'menu bar icon', 'hide tray icon', 'system tray icon'],
-  'display.show-linked-items-expanded-on-session-cards': ['session cards', 'linked pull requests', 'pr chips', 'expand links'],
-  'display.show-unread-dot-on-session-cards': ['unread badge', 'unread indicator', 'blue dot'],
+  'general.show-tray-icon': ['tray icon', 'menu bar icon', 'hide tray icon', 'system tray icon'],
+  'chat.show-linked-items-expanded-on-session-cards': ['session cards', 'linked pull requests', 'pr chips', 'expand links'],
+  'chat.show-unread-dot-on-session-cards': ['unread badge', 'unread indicator', 'blue dot'],
   'display.sounds': ['theme sounds', 'ui sounds', 'click sounds'],
   'display.ssh-host': ['remote ssh host', 'ssh config host', 'dev box name'],
   'display.switch-at': ['sunrise and sunset', 'follow the sun', 'dark at sunset', 'light at sunrise', 'theme schedule'],
   'display.theme': ['theme', 'appearance', 'skin', 'palette', 'color theme', 'colour theme', 'colors', 'colours', 'change colors', 'change colours', 'app appearance', 'color scheme', 'colour scheme'],
-  'display.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
+  'general.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
   'display.translucent-panels': ['transparency', 'blur', 'see-through panels', 'frosted glass'],
-  'display.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
+  'general.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
+
+  // Display: the Bot status mark on avatars.
+  'display.bot-status-mark': ['spinning dot', 'orbit dot', 'bot animation', 'avatar dot', 'status dot color', 'stop the moving dot'],
 
   // Instances
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
@@ -368,6 +378,10 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
   // spellings of "log out" are separate entries.
   'kiro-account.kiro-sign-in': ['log out', 'logout', 'log-out', 'signout', 'sign-out', 'account', 'change account', 'another account', 'login', 'log in', 'credits', 'balance', 'usage', 'plan', 'not signed in to kiro', 'kiro sign-in', 'company sso', 'sign out', 'switch account', 'builder id', 'kiro login'],
+
+  // Memory
+  'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+  'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],

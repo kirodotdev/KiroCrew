@@ -11,11 +11,11 @@ CODE = "DE"
 CURRENCY = "EUR"
 
 _NUMBER = r"(\d[\d.]*)(?:,(\d{1,2}))?"
-_AMOUNT = re.compile(rf"€ ?{_NUMBER}|{_NUMBER} ?€")
+_AMOUNT = re.compile(rf"€ ?{_NUMBER}|{_NUMBER} ?(?:€|EUR)")
 
 
 def parse_amount(text: str) -> int:
-    """``1.234,56 €``, ``€ 1.234,56``, ``1234,56€`` or ``12,5 €`` as cents; the € is required."""
+    """``1.234,56 €``, ``€ 1.234,56``, ``1234,56€``, ``12,5 €`` or ``1.234,56 EUR`` as cents."""
     match = _AMOUNT.fullmatch(text.strip())
     if not match:
         raise ValueError(f"not a German amount: {text!r}")

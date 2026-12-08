@@ -136,9 +136,7 @@ def _ack(req_id: str, errcode: int) -> str:
     return json.dumps({"headers": {"req_id": req_id}, "errcode": errcode, "errmsg": "e"})
 
 
-# ---------------------------------------------------------------------------
 # Inbound dedupe
-# ---------------------------------------------------------------------------
 
 
 class TestRedeliveryIsSuppressed:
@@ -205,9 +203,7 @@ class TestRedeliveryIsSuppressed:
         assert seen == ["mine"], "the allowed user's message was suppressed by a denied one"
 
 
-# ---------------------------------------------------------------------------
 # Group chats fail closed
-# ---------------------------------------------------------------------------
 
 
 class TestGroupChatFailsClosed:
@@ -363,9 +359,7 @@ class TestGroupChatFailsClosed:
         assert seen == []
 
 
-# ---------------------------------------------------------------------------
 # Quiescent shutdown
-# ---------------------------------------------------------------------------
 
 
 class TestShutdownIsQuiescent:
@@ -407,9 +401,7 @@ class TestShutdownIsQuiescent:
         assert c._closed is True
 
 
-# ---------------------------------------------------------------------------
 # Subscribe ACK
-# ---------------------------------------------------------------------------
 
 
 class TestSubscribeAck:
@@ -482,9 +474,7 @@ class TestSubscribeAck:
         assert c._kicked is False
 
 
-# ---------------------------------------------------------------------------
 # Stream liveness
-# ---------------------------------------------------------------------------
 
 
 class TestSealedStreamIsDetected:
@@ -571,9 +561,7 @@ class TestSealedStreamIsDetected:
         assert len(c._stream_of_req) <= 256
 
 
-# ---------------------------------------------------------------------------
 # The renderer rolls off a sealed bubble
-# ---------------------------------------------------------------------------
 
 
 def _renderer(client: WeComClient) -> WeComRenderer:
@@ -1306,9 +1294,7 @@ class TestRendererRollsOffASealedBubble:
         assert set(ws.stream_ids()) == {first}
 
 
-# ---------------------------------------------------------------------------
 # The anti-kick event
-# ---------------------------------------------------------------------------
 
 
 class TestAntiKick:
@@ -1357,9 +1343,7 @@ class TestAntiKick:
         assert c._kicked is False
 
 
-# ---------------------------------------------------------------------------
 # An unexpected fault reconnects instead of killing the channel
-# ---------------------------------------------------------------------------
 
 
 class TestUnexpectedFaultReconnects:
@@ -1523,9 +1507,7 @@ def test_new_stream_id_is_unique() -> None:
     assert new_stream_id() != new_stream_id()
 
 
-# ---------------------------------------------------------------------------
 # Out-of-band acks (client.say)
-# ---------------------------------------------------------------------------
 
 
 class TestSayPrefersConfirmedDelivery:

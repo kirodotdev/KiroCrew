@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        signout_hold_active,
         slot_not_found,
         stop_declined_armed,
         teardown_hold_active,
@@ -379,7 +380,7 @@ def _make_stop_resolver(
                     and not slot.running
                     and not slot._turn_admission_reserved
                     and not slot.is_closing
-                    and not slot._last_turn_auth_required
+                    and not signout_hold_active(slot)
                     and slot._stop_state == "idle"
                     and not responsive_chat.pending_interaction(slot, idle=True)
                 ):
@@ -452,7 +453,7 @@ async def _may_cancel_cron_run(
     if job_id == cancel_key or not job_id or ":" in job_id:
         return False
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.dashboard.handlers.cron_shared import _refuse_foreign_app_job
+    from kiro_crew.dashboard.handlers.cron import _refuse_foreign_app_job
 
     if request.get("app") == "":
         if await require_owner_dashboard_request(request, "crons.cancel") is not None:

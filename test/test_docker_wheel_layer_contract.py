@@ -279,7 +279,6 @@ def test_the_named_script_guard_is_not_vacuous() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # The bundle directory has to stay traversable.
 #
 # ``--chmod`` takes ONE octal and BuildKit applies it to every path the COPY

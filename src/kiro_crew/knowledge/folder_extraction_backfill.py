@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 
 from .extractor import _is_harness_refusal
+
+logger = logging.getLogger(__name__)
 
 #: Set on a folder source's properties once no eligible files remain.
 EXTRACTION_BACKFILL_KEY = "extraction_backfill"
@@ -71,9 +74,25 @@ def backfill_last(discovered: list, repairs: set) -> list:
     ]
 
 
-def backfill_refused(exc: BaseException, read_stamps: dict | None) -> bool:
-    """Whether a selected file's re-read ended in the pool's harness refusal."""
-    return read_stamps is not None and _is_harness_refusal(exc)
+def refused_read(exc: BaseException, read_stamps: dict | None, file_path: str) -> str | None:
+    """``"refused"`` for a selected file's re-read the pool refused, ``"stopped"`` for any other.
+
+    :func:`put_back` undoes a refused re-read. Any other refused read keeps the
+    ``failed`` row the scan writes with the refusal's text, so the Knowledge page
+    shows the step that fixes the harness, with Retry, and the scan reads no other
+    file this sweep: the refusal says nothing about the file, and no file can be
+    extracted until the harness is fixed. It is logged here once, with no traceback.
+    """
+    if not _is_harness_refusal(exc):
+        return None
+    if read_stamps is not None:
+        return "refused"
+    logger.warning(
+        "Knowledge extraction refused for %s; the scan reads no other file this sweep: %s",
+        file_path,
+        exc,
+    )
+    return "stopped"
 
 
 async def put_back(

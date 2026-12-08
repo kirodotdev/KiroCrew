@@ -469,6 +469,36 @@ async def _remove_member_leftovers(
     return report
 
 
+async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> None:
+    """Close the open sessions a removed Bot's threads still manage. Never raises.
+
+    The managed close the person's own close of the thread tab runs
+    (``api_chat_slot_delete``), for ``member-<slug>`` and every open
+    ``member-<slug>.memory-<store>`` thread, under the live-crew condition the other
+    leftovers use. The thread slot itself stays: a same-name adopt retires it with
+    its grant (``retire_stale_member_slot``). *state* without a slot table (the CLI,
+    ``None``) closes nothing.
+    """
+    if state is None or not hasattr(state, "_slots"):
+        return
+    try:
+        from kiro_crew.dashboard.chat_handlers import _close_managed, _conductor_line
+        from kiro_crew.members import MEMORY_STORE_SLOT_SUFFIX, member_slot_key, member_slug
+
+        slug = member_slug(name, cfg)
+        if await asyncio.to_thread(_member_slug_is_claimed, slug):
+            return
+        prefix = member_slot_key(slug) + MEMORY_STORE_SLOT_SUFFIX
+        keys = [member_slot_key(slug)]
+        keys += sorted(k for k in list(state._slots) if k.startswith(prefix))
+        for key in keys:
+            line = _conductor_line(state, key)
+            if line:
+                await _close_managed(state, key, line)
+    except Exception:
+        logger.warning("could not close the workers of removed Bot %r", name, exc_info=True)
+
+
 async def _delete_crew_member(
     state: Any,
     name: str,
@@ -562,7 +592,7 @@ async def _delete_crew_member(
                     retired_store = store_name
                     from kiro_crew.member_memory_adopt import stamp_former_owner
 
-                    stamp_former_owner(doc, entry, name)
+                    kept[:] = [stamp_former_owner(doc, entry, name)]
                 # The PERSISTED binding at delete time, read inside the
                 # critical section: it is one half of the corroboration the
                 # private-copy cleanup below needs.
@@ -580,9 +610,16 @@ async def _delete_crew_member(
             # membership dropped instead. Best-effort (drop_member swallows
             # its own failures): a team entry the drop could not remove is
             # hidden by every reader and purged by the next same-name create.
+            # The copies into the kept store end here too, after the commit, so
+            # a config write that fails leaves them running.
             def _drop_from_team() -> None:
-                teams_mod.drop_member(name)
+                from kiro_crew.member_memory_adopt import stop_copies_of_deleted
 
+                teams_mod.drop_member(name)
+                for store in kept:
+                    stop_copies_of_deleted(store)
+
+            kept: list[str | None] = []
             update_config_locked(mutate=mutate, after_write=_drop_from_team)
             # And the crew log the member wrote its own history into, decided
             # while this function still holds the namespace lock. The removal
@@ -643,6 +680,7 @@ async def _delete_crew_member(
                 from kiro_crew.dashboard import agent_folders
 
                 await agent_folders.announce_written(state)
+    await _close_member_thread_workers(state, name, cfg)
     return "deleted"
 
 

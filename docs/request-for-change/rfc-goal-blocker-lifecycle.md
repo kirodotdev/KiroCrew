@@ -585,8 +585,8 @@ rather than by a list. For a cron job (`CronJob` in
 and also the `approval_mode`, `command` and `script` fields that decide
 whether the fire runs a model turn at all and under what approval, and the
 owner's `user_paused`. Run state the fire path hands the next run as input
-is sealed as its own component: a persistent job's `last_result`, which
-`build_cron_session_context` in `src/kiro_crew/cron_service/identity.py`
+is sealed as its own component: a persistent job's `last_result`, which the fire
+path frames with `cron_prior_result_context` in `src/kiro_crew/cron_service/identity.py` and
 prepends to the prompt, and the `acked_items` the Slack cron turn in
 `src/kiro_crew/slack/gateway_runtime/cron_turn.py` appends to it, which
 `ack_job` in `src/kiro_crew/cron_service/service/job_writes.py` records. Only the gateway's own result
@@ -1086,7 +1086,7 @@ kept, so a stale chain could carry its payload into a current generation.
 Rejected. One digest over every field the fire path reads, resealed only on
 the update paths, is too wide a class with too narrow a reseal list. The fire
 path writes run state back after every fire, such as a persistent cron job's
-`last_result` (read by `build_cron_session_context` in
+`last_result` (read by `cron_prior_result_context` in
 `src/kiro_crew/cron_service/identity.py`), so that digest would refuse the next
 valid run. The definition digest and a separate run-state component that the
 gateway's own writers reseal keep both sealed (§4).

@@ -159,6 +159,8 @@ const OTHER_CREW = {
   workspace: 'oncall',
   memory_store: 'oncall-mem',
   model: 'claude-opus-5',
+  // What `GET /api/agents` reports for a Bot whose crew pin is that model.
+  own_model: 'claude-opus-5',
 }
 
 const AGENTS_RESPONSE = { agents: [DEFAULT_CREW, OTHER_CREW], default_agent: 'kirocrew' }

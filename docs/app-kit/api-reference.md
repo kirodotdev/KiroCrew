@@ -99,7 +99,8 @@ host matches such an entry to nothing, so the request is refused there); a `*` p
 before the entry's last part stands for exactly one non-empty segment, so
 `/api/crons/*/enable` admits `/api/crons/<id>/enable` and refuses `/api/crons/<id>`
 and `/api/crons/<id>/run` (seam level 23: an older host reads that `*` as a literal,
-so the request is refused there). Blank
+so the request is refused there); such an entry also refuses a path with an
+escaped `/` (`%2F`) in a segment. Blank
 entries match nothing, surrounding whitespace is stripped, and request paths are
 normalized before matching. A bare trailing slash is literal, not shorthand for `/*`.
 
@@ -269,8 +270,11 @@ holding their Kiro token. Name each operation in the manifest:
 Installing approves none of them: the trust prompt lists the names, and the owner
 approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
 its notice lists the waiting names, and its button reads **Approve these Kiro
-operations**, or **Approve new permissions** when other permissions wait too or some
-names were approved before. An update that adds a name holds it there too;
+operations**. When other permissions an install leaves off wait too and nothing of
+these kinds, Kiro operations included, is approved yet, it reads **Approve these
+permissions**; when some are approved already, or an update widened another
+permission, **Approve new permissions**. An
+update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -570,7 +574,10 @@ What the embed does not do, one line each:
   When the host passes `slotPush` (below), a change to the slot triggers the
   read at once; otherwise the embed polls every 1 s while a turn runs and every
   5 s when idle. After 10 s of failed reads it backs off, up to 30 s between
-  attempts.
+  attempts; after 10 s of reads answering 404 in a row it re-checks on a
+  back-off counted from the first 404, up to 30 s apart, since a restarted
+  gateway answers 404 for a tab it has not restored yet, and stops polling
+  once the 404s have lasted 2 minutes.
 - No reasoning display. Model thinking is sent only as the `chat_thinking`
   WebSocket event, which the poll never sees.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
@@ -705,7 +712,16 @@ lost), the transcript stays on its last update, the header stops showing the
 session as running and its dot turns muted, a half-written reply loses its live
 caret, and a notice with a Reconnect button appears above the composer. The poll
 then backs off, waiting as long as the outage has lasted, up to 30 seconds
-between reads. Reconnect reads the session at once: the button is disabled and
+between reads. Once reads have answered 404 for 10 seconds in a row (the gateway
+does not list the session: it was removed, or a restarted gateway has not
+restored it yet) the poll re-checks it on a back-off counted from the first
+404, up to 30 seconds between reads, and stops once the 404s have lasted 2
+minutes; another failure or a success in between starts that
+count again. With a page shown and every failed
+read a 404, that is the moment `onStatus` reports `gone`. A push signal, a reconnect of the
+channel, Reconnect or a send still
+reads, and the first one that succeeds starts the poll again. Reconnect reads
+the session at once: the button is disabled and
 marked busy while that read is in flight, and a read that fails announces the
 notice again. The first successful read clears the notice. Sending stays
 available during the outage, since the gateway may be back before the next
@@ -1173,6 +1189,7 @@ page.
 | `error` | `Error \| null` | The last failure, or the refusal |
 | `hasNextPage`, `fetchNextPage` | `boolean`, `() => void` | Paging |
 | `isFetchingNextPage` | `boolean` | A next page is loading |
+| `isFetchNextPageError` | `boolean` | The last failure was a next-page read; absent on an older host |
 | `refetch` | `() => void` | Read every loaded page again |
 
 | `IssueList` prop | Type | Required | Purpose |
@@ -1450,6 +1467,60 @@ You may call it from several components. The page stays while any of them passes
   again. Your own timers, sockets and microphone keep running. Read
   `useAppInfo().active` to hold back anything else of yours that touches the page
   around it.
+
+## Session Title Ready
+
+A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
+without a `title` leaves the session to be named from the person's first message. To
+hear that name, declare `backend.hooks.on_session_title_ready` and list
+`session_title_ready` in `permissions.events`. The gateway calls the hook once for each
+session one of your rows created, and only while the owner has approved that entry (`"*"`
+counts too). An update that adds the entry waits for the owner's approval, like every new
+permission.
+
+```json
+{ "backend": { "hooks": { "routes": "backend.routes:register_routes",
+                          "on_session_title_ready": "backend.routes:on_title_ready" } },
+  "permissions": { "events": ["session_title_ready"] } }
+```
+
+```python
+async def on_title_ready(ctx, event):
+    # event == {"event": "session_title_ready", "item_id": "new-workspace",
+    #           "project_dir": "/home/me/ws/feature-x", "title": "Fix the flaky upload test"}
+    await asyncio.to_thread(label_workspace, event["project_dir"], event["title"])
+```
+
+| Field | Value |
+|---|---|
+| `event` | always `"session_title_ready"` |
+| `item_id` | the `id` of your row that created the session |
+| `project_dir` | the directory the session was created on: your route's `project_dir` as the gateway resolved it, so compare a symlinked path through its `realpath` |
+| `title` | the session's automatic title, with credentials masked |
+
+**Which title.** The automatic title that stands once the first turn's titling has
+finished. When that title only echoes a link, a ticket key or the start of the first
+message, its immediate refresh may rename it first, and what stands after that refresh
+is sent. A later refresh is never sent. No call is made when, before that moment, the
+person or the agent renamed the session or its title was regenerated, when the title
+stayed the "New Session" placeholder, or when the session was moved to another project.
+A title call paused under a rate limit waits for a later turn, and a restart keeps a
+call that is still owed.
+
+**Once.** The gateway saves that the call is spent before it makes it, so it never
+comes twice, also across a restart. When that save does not land, no call is made then
+and a later turn checks again. A fork of the session is never called for.
+
+**Redacted.** The title can quote the start of the person's first message, so it runs
+through the credential pass every text the gateway hands an app gets, whatever the
+owner's redaction setting.
+
+**Async.** The hook runs on the gateway's event loop with the same `ctx` as your other
+hooks, as `on_browser_media_ended` does: declare it `async def` and move slow or
+blocking work to `asyncio.to_thread`. Nothing waits for it: the session and its title
+are final by then, a hook that fails or hangs changes neither, and an app that is turned
+off, uninstalled or untrusted is not called. A host that predates the hook ignores the
+key, so a manifest that declares it still installs there.
 
 ## Browser Media
 
@@ -2608,10 +2679,10 @@ read the Gateway's MCP files yourself.
 
 ### Slack (`ctx.slack`)
 
-Level 50. Your app's own messages in the team's Slack, through the Gateway's Slack
-connection, so your app holds no Slack token: post one, edit it as things change, and
-reply under it. Linking a thread to a chat slot of your own is not part of this seam yet
-(kirodotdev/KiroCrew#47506), so keep your own record of which thread belongs to what.
+Level 50 (`link_thread` level 58). Your app's own messages in the team's Slack, through
+the Gateway's Slack connection, so your app holds no Slack token: post one, edit it as
+things change, reply under it, and link its thread to a chat of your own so a reply there
+reaches that chat.
 Declare [`permissions.slack`](manifest-reference.md) as `true`; the trust prompt and the
 CLI's install summary show it, an update that adds it waits for the owner's approval on
 your app's page, and `ctx.slack` is `None` without it. Every call checks the declaration,
@@ -2636,19 +2707,29 @@ async def publish(ctx, channel, incident):
 | `allows_channel(channel)` | `bool` | Whether *channel* (a channel id such as `C0123456789`) is one the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (a key of `slack.channels`). Blocking (it reads the config) |
 | `await post(channel, text, *, blocks=None, thread_ts=None)` | `str` | Posts *text*, with Block Kit *blocks* when given, in *channel*, and returns the new message's timestamp (`""` when Slack answered with none). *thread_ts* replies under a thread, and must be one of your app's own messages. The Gateway redacts the text and every string in the blocks first |
 | `await update(channel, ts, *, text, blocks=None)` | `None` | Edits *ts*, which must be a message your app posted through `post` |
+| `await link_thread(slot_key, channel, thread_ts)` | `None` | Level 58. Routes replies in the thread under *thread_ts*, a message your app posted through `post` in *channel*, to your app's own live chat slot *slot_key* (one [`ctx.chat_slots`](#chat-slots-ctxchat_slots) opened), and mirrors that chat's turns into the thread. Feature-detect it with `getattr(ctx.slack, "link_thread", None)`. Linking a thread that already stands linked to that slot is a no-op |
 
 A refused call raises `AppSlackRefused` (a `PermissionError`; import it from
 `kiro_crew.apps.backend_sdk`) before anything reaches Slack, with `code`
 `"channel_not_configured"`, `"not_own_message"`, `"channel_not_permitted"` (the owner's
 policy denies your app's messaging or Slack as a channel), `"invalid_argument"`,
-`"not_declared"`, `"not_approved"` or `"not_enabled"`. With no Slack connection a call
+`"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `link_thread` also
+`"not_own_slot"` (no live chat slot of your app's has the key), `"thread_linked"` (another
+conversation holds the thread, or the slot another thread: a link never takes one over),
+`"channel_agent_mismatch"` (the channel is pinned to an agent the chat does not run) or
+`"link_limit"` (your app has linked 4,096 threads). With no Slack connection a call
 raises `AppSlackUnavailable` (a `RuntimeError`), and a Slack API failure raises what the
 Slack client raised. A message that went out but that the Gateway could not record as your
 app's own raises `AppSlackUnrecorded` (a `RuntimeError`), whose `ts` is the posted
 message: it is in Slack, but you cannot edit it or reply under it. Only messages your app
 posted through `post` count as its own, for 90 days and up to the newest 4,096; a message
 your app posted some other way is not one, so post a new one. Every post and edit writes
-one Security Event Log row under your app, a refusal as a denial. Text is at most 40,000
+one Security Event Log row under your app, a refusal as a denial, and so does every
+link. A linked thread stays under your app's rules: every turn of the chat that would be
+mirrored into it, and its approval prompts and notices, ask your app's grant and the
+owner's policy again first, so a revocation after the link stops them, and the chat still
+answers on the dashboard. The Gateway records which app linked a thread where no sandbox
+can reach, so nothing an agent edits changes whose rules the thread is under. Text is at most 40,000
 characters. *blocks* are plain JSON (a list; a tuple is sent as a list) from a fixed
 subset the Gateway rebuilds: a `header` with a `plain_text` text, a `section` with a text
 and up to 10 fields, a `context` with up to 10 text elements and a `divider`, each text a
@@ -2820,6 +2901,23 @@ call nothing approves asks the person. Your text is the whole prompt, so put the
 in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
 (`harness_unsupported`).
 
+From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
+agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
+given that agent's abilities the way a person gives a Bot another agent's abilities in its
+editor (Add abilities). Its servers, skills and resources join the Bot's own file and its
+prompt fills the Bot's directions, which its worker appends to its own; its limits join the
+Bot's, and its `hooks`, `permissions` and `toolsSettings` apply to the Bot's worker only,
+never its chat. So `run` turns on that Bot run with your agent's servers and directions,
+and your text can carry only the task. Your agent's `tools` list is read only for the MCP
+servers it selects: the Bot's worker keeps its own built-in tools, so an agent that lists
+fewer built-in tools does not narrow the Bot. Any agent but your own is `not_own_agent`, and no Bot is
+made. An add the Bot's worker cannot carry exactly, one on a harness that applies none of
+those fields, and one that would grant anything (an approval the Bot does not already
+hold, in `allowedTools`, a server's `autoApprove` or a `permissions` allow, even on a tool
+the Bot already has, or a tool setting that lets a tool run unasked) are `agent_uncarried`,
+and the Bot made for it is deleted again. A create cut off by a cancellation finishes
+first: you get a whole Bot on your agent or none. Read `ctx.sdk_level` first: an older host has no `agent` keyword.
+
 ```python
 async def ensure_scout(ctx, known_id: str | None) -> str:
     members = getattr(ctx, "members", None)
@@ -2840,7 +2938,7 @@ async def scout_once(ctx, scout_id: str) -> str:
 | Method | Returns | Description |
 |---|---|---|
 | `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
-| `await create(name, *, description="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped |
+| `await create(name, *, description="", agent="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped. `agent` (level 63) names one of your own agents whose abilities the new Bot is given |
 | `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `str` | Runs one turn of your own Bot *member_id* on *text* and returns its reply. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
 | `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
 
@@ -2852,8 +2950,8 @@ named like a source the Gateway writes on a person's Bot, such as `kirocrew`), a
 `name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
 the Bot template's, or the conductor's or worker's), `invalid_description`,
 `too_many_members` (64 Bots at a time), `invalid_member`, `invalid_text`,
-`harness_unsupported`, `member_unavailable` (the Bot has no private store, or its file is
-gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
+`harness_unsupported`, `not_own_agent` and `agent_uncarried` (level 63, above),
+`member_unavailable` (the Bot has no private store, or its file is gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
 a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
 its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
 its roster record names your app as its source, so keep the `member_id`s you get back. An
@@ -3478,7 +3576,9 @@ is not lowercase letters, digits and `_` (at most 64) is recorded as
 ### Worker auto-approve (`ctx.auto_approve`)
 
 A bounded auto-approve grant on a worker slot your app owns, so an agent session you
-run with nobody watching does not stall on a tool-approval prompt. Present only when the
+run with nobody watching does not stall on a tool-approval prompt. The grant does not
+cover the browser tool's `js`, `cdp` and `http_get`: on an app's slot they always ask a
+person on their own card ([browser](../system-specs/modules/browser.md)). Present only when the
 manifest declares `permissions.workerAutoApprove: true`; `None` otherwise and on an older
 host, so feature-detect it:
 
@@ -3700,6 +3800,16 @@ route all the same.
   stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
   the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
   since it is what renews and releases the lease.
+- `ctx.checkout_start_reservation(path)`, level 57, in-process apps only, holds a checkout
+  against removal leases while a start from it runs in the Gateway (a preview instance
+  your in-process route brings up from a worktree, say): `async with
+  ctx.checkout_start_reservation(path) as reserved:` gives `reserved` `False` while a
+  removal lease names `path`, and otherwise keeps every new lease on it refused until the
+  block ends. It needs the same declared and approved `=/api/gateway/live-target/removal-lease`
+  entry as the lease route; without it `reserved` is `False`. `path` is a non-empty string
+  without NUL bytes, at most 4,096 characters. Start nothing when `reserved` is `False`.
+  A spawned backend has no such call: take a lease for its removals and serialize its own
+  starts against them.
 - `POST /api/gateway/live-target/cutover` is the cutover itself, with
   `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
   page calls it with the person's session through a declared
@@ -4010,11 +4120,20 @@ model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_s
 [`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
 `read_sealed_record` and `SealedRecordUnreadable`, and level 55 adds the backend SDK's
 pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
-`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`);
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
+`--expect-checkout` on `pod down`, and level 57 adds
+[`ctx.checkout_start_reservation`](#live-target-routes), and level 58 adds Slack's
+`link_thread`, and level 59 adds the manifest's
+[`ownerCeilings`](manifest-reference.md#owner-ceilings), a setting only the owner changes
+on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path` and
+`aws_executable`, and level 61 adds the backend SDK's names for the classes the
+[AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
+backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54 and 55 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -4035,7 +4154,7 @@ retries and an owner-only lockdown, the trusted location of a host tool, the
 public-address check for a URL your backend fetches, a publish verdict, a verified
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
-scan, the exceptions `ctx.job` and `ctx.spawn` raise, the stdio server for your
+scan, the exceptions `ctx.job`, `ctx.spawn`, `ctx.aws_cli` and `ctx.artifact_library` raise, the stdio server for your
 app's own MCP tools, a read of your app's sealed record, and the venv checks a pull and
 rebuild of a Kiro Crew checkout asks. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
@@ -4085,7 +4204,9 @@ added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 1
 detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
 older name raises `TypeError` for it.
 
-To copy a file a person named by path, refuse when `supports_pinned_walk()` is
+To copy a whole file a person named into a private file, `copy_file_nofollow(path,
+dest_dir)` (level 62) makes every check below for you, on Windows too. To copy it to a
+name of your choosing, refuse when `supports_pinned_walk()` is
 `False`, resolve the path once (`os.path.realpath`), check it with
 `is_sensitive_path`, then pin its directory and copy through it:
 
@@ -4126,10 +4247,12 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 |---|---|
 | `is_sensitive_path(path)` | `True` when `path` is inside a location the Gateway never reads or writes (credential homes, its own policy files). Refuse on `True`. |
 | `contains_sensitive_path(directory)` | `True` when such a location lies under `directory`. Check it before a bulk operation rooted there (`git add -A`, an archive, a recursive copy). |
+| `is_sensitive_write_path(path)` | Level 60. `True` when `path` must not be written: every location `is_sensitive_path` refuses, plus the Gateway's runtime config files, which stay readable but are never written by tooling (its `config.json` among them). Ask it before you create or overwrite a file whose path someone else named, and refuse the write on `True`. |
 | `WINDOWS_DEVICE_STEMS` | Level 21. The lowercase names Windows reserves for devices (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`), as a `frozenset`. A file or folder whose lowercased stem is one of them cannot be created on Windows, so refuse such a name. |
 | `DENIED_ROOT_PARTS` | Level 17. The credential directory names (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` today) the Gateway refuses as a component at any depth of a folder a person picks, as a `frozenset`. Check it on top of `is_sensitive_path`, which anchors these under the home directory, never instead of it. |
 | `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused. The path is resolved once, every link followed, and its real target is what is judged and read: a sensitive target, a link swapped in at the last component after that check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root` is refused. Raises `FileTooLargeError` past `max_bytes`. |
 | `read_prefix_nofollow(path, n, *, within_root=None, within_root_is_canonical=False)` | Level 46. The first `n` bytes of the file, or `None` when refused, for the same reasons as `read_bytes_nofollow`: a sensitive real target, a link swapped in at the last component after the check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root`. A longer file is cut at `n` instead of raising `FileTooLargeError`, so it previews a file of any size; read `cap + 1` bytes to learn whether it was cut. A hardlinked file is refused whatever its length. `n` is an `int` of at least 0. Look it up with `getattr(sdk, "read_prefix_nofollow", None)` and refuse the preview when it is `None`. |
+| `copy_file_nofollow(path, dest_dir)` | Level 62. Copies the file into a new owner-only file in `dest_dir` and returns its path, or `None` when refused, for the same reasons as `read_bytes_nofollow`: a link is followed and its real target is what is judged and copied, and the sensitive-path check is made on the opened file's own path, so a folder swapped for a link after that check cannot redirect it to a sensitive file. For media a library or a child process must read by name: nothing caps the size, the copy keeps the extension of the file opened, and the original is never opened again. It works on Windows too. Point `dest_dir` at a folder you own, delete the copy when done, and call it off the event loop. |
 | `canonical_file_path(path)` | Level 14. The canonical path of `path`, every link followed, or `None` when the Gateway's file path gate refuses it: an empty path, a Windows UNC path outside the trusted roots, a Windows link the Gateway refuses, or a path whose real target is sensitive. It judges the name, not the file, so read the bytes with `read_bytes_nofollow` or through a descriptor you opened and checked, never a plain `open()` of the answer. It blocks: call it off the event loop. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "canonical_file_path", None)` and refuse the path when it is `None`. |
 | `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False, parent_dir_fd=None)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. `parent_dir_fd` (level 27) is a descriptor for `path`'s folder you pinned (`pin_parent`): the temp file is created and renamed relative to it, so a folder swapped in at the name after your check cannot redirect the write. Where `pinned_parent_replace_supported()` is `False`, or with `restrict_to_owner`, it raises `ValueError` instead of writing unpinned. |
 | `ensure_owner_only_dir(path)` | `mkdir -p`, owner-only (`0700`) inside the data home and a plain `mkdir -p` elsewhere. |
@@ -4185,6 +4308,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `vetted_executable(path)` | Level 46. `None` when the Gateway would refuse to run the executable at `path`, the check its own file search runs on the `rg` it found: a path that is not absolute, missing, not a regular executable file, inside the project checkout or workspace the agent writes, or owned by another account or writable by every account (the file or a folder above it); a Gateway running as root on POSIX; or anything the operator's strict provider-binary mode refuses. In a spawned backend the check reads the Gateway's own strict mode and workspace, which it is started with; a process the Gateway started that was not told the mode gets the strict rule. In a backend inside the Linux sandbox, which maps only the Gateway's own account, root's files read as another account's, so it answers `None` for every path there. Otherwise the path the Gateway would launch the same file by. It only refuses: it searches no `PATH` (pass what `shutil.which` found), starts nothing, and has no option that relaxes the check, so run what it accepts through `run_sandboxed` as any child. It blocks: call it off the event loop. On a host without it (`getattr(sdk, "vetted_executable", None)` is `None`), do not run the binary. |
 | `provider_executable_candidates(executable)` | Level 52. The absolute paths to try for a provider CLI such as `glab` or `az`, in the order the Gateway tries them for its own: the well-known install paths first (on POSIX listed whether or not a file is there), then each `PATH` folder that holds the name, and no `PATH` folder when the operator's strict provider-binary mode is on. It only lists: pass each path to `vetted_executable` and run the first it accepts, as the Gateway does. A name that is empty or holds a `/` or `\` lists nothing; a name that is not a `str` raises `TypeError`. It stats folders: call it off the event loop. Run `gh` through [`ctx.github_cli`](#github-cli-ctxgithub_cli) instead, which runs it for you with the person's login. |
 | `apply_session_bus_address(env)` | Level 52. Sets `DBUS_SESSION_BUS_ADDRESS` on the environment `env` you built for a provider CLI (`minimal_env` plus the CLI's own variables) the way the Gateway sets it on its own: the user's bus socket when there is one, otherwise the inert `disabled:` address, so the CLI never starts a bus and keyring daemon of its own that outlive it; on Windows the variable is removed. A value already in `env` is replaced. `env` is changed in place and returned; one that is not a `dict` raises `TypeError`. Call it right before the spawn. |
+| `aws_executable()` | Level 60. The absolute path of the `aws` CLI the Gateway's own `aws` spawns run (your `PATH` first, then the usual install folders, where a copy only those folders find must pass the Gateway's provenance check), or `None` when there is none it would run: treat `None` as "not installed" and never fall back to a bare `"aws"`. It runs nothing. |
 | `uv_executable()` | Level 18. The absolute path of a usable `uv` (the copy installed with Kiro Crew first, then an absolute `PATH` hit), or `None`: the `uv` the Gateway puts in an agent template's `{UV_BIN}`. |
 | `nvm_version_bin_dirs()` | Level 18. Every existing nvm Node version `bin` folder, newest first, from `~/.nvm` and the XDG config folder, as a tuple. |
 | `node_bin_dirs()` | Level 22. Every folder that holds a Node the Gateway would use, best first, as a tuple: the operator's override, the folder the Gateway's own Node setup recorded, then the newest version under each version manager. It searches the disk once per process, so call it off the event loop. |
@@ -4205,6 +4329,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `SandboxedChildRefused` | Level 29. Raised when the grant, your app's enable or the host refuses a start; `.reason` says which. A `PermissionError`. |
 | `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
 | `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
+| `AWSError` | Level 61. The class [`ctx.aws_cli`](#aws-cli-ctxaws_cli) raises for a call the AWS CLI failed, the same object as `ctx.aws_cli.AWSError`, importable before a hook hands you a context. It also catches `ctx.aws_cli.HardeningFailed`, its subclass. A refusal (`ctx.aws_cli.Refused`) is a `PermissionError`. |
+| `ArtifactNotFoundError`, `ArtifactValidationError` | Level 61. The classes [`ctx.artifact_library`](#artifact-library-ctxartifact_library)'s read raises for a missing or malformed slug, the same objects as `ctx.artifact_library.NotFound` and `.Invalid`. A refusal from `ctx.aws_profiles`, `ctx.artifact_library` or `ctx.host_exports` is a `PermissionError`. |
 | `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
 | `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
 | `gitlab_ambient_token_allowed(host)` | Level 22. `True` only when the Gateway would let the unscoped GitLab token variables (`GITLAB_TOKEN` and its siblings) reach `host`, which today means `gitlab.com`: they carry no host binding, so a self-managed host authenticates through `glab`'s own per-host config. Drop those variables from a `glab` environment whenever it is `False`. It answers from the host name alone, as a `bool`, and never reads or logs a token. |
@@ -4831,7 +4957,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted) |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

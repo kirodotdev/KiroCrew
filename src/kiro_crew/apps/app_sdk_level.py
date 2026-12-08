@@ -329,6 +329,57 @@ checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` a
 ``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
 ``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
 spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
+
+Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
+
+Level 57 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
+
+Level 58 adds ``ctx.slack.link_thread``: an app links a thread it posted to a chat slot it
+owns, so a reply there reaches that slot. The link is checked as a post is, recorded as the
+app's in the sandbox-hidden post store before the binding is written, and invisible to
+both routing directions until that write lands; every turn mirrored into the thread asks
+the app's grant and governance again. It adds no backend SDK name: a refusal is
+``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
+``channel_agent_mismatch`` and ``link_limit``.
+
+Level 59 adds the manifest's ``ownerCeilings``: an app names the data-home file that
+holds a setting only the owner may change, and the fields it holds, and the owner edits
+them on the app's page in core through the owner-only
+``/api/apps/<name>/owner-ceilings`` routes. The app reads its own file and gets no way to
+write it; core serves only a first-party app's file that is already on core's floor over
+the agent, and every save and every refusal leaves a Security Event Log row. It adds no
+backend SDK name and no context seam.
+
+Level 60 adds two backend SDK names by reference, neither gated: ``is_sensitive_write_path``,
+the write-side sensitive-path gate the agent's file-edit tool asks, answered as a bool; and
+``aws_executable``, the ``aws`` CLI the gateway's own spawns of it run, answered as an
+absolute path or ``None``. Both only answer.
+
+Level 61 adds backend SDK names, one batch, each the gateway's own class by reference:
+``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
+and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
+them in code that runs before a hook has handed it a context. They grant nothing.
+
+Level 62 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
+gateway's descriptor-pinned copy of a file into a new owner-only file in a directory the
+app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
+link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
+without holding it in memory.
+
+Level 63 adds ``agent`` on ``ctx.members.create``: an app makes a Bot on one of its own
+agents. The Bot is made as every Bot is, on its own file, and then given that agent's
+abilities as the Bot editor's Add abilities gives them (its servers, skills, resources and
+directions on the Bot's file, its hooks, permissions and tool settings on the Bot's worker
+only); an agent that is not the app's own, an add the worker cannot carry exactly and an
+add that would grant anything (an approval, or a setting that lets a tool run without a
+prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
+and no context seam.
 """
 
-APP_SDK_LEVEL = 55
+APP_SDK_LEVEL = 63

@@ -40,9 +40,7 @@ def _hits(line: str, path: str = "probe.py", in_code: bool = False) -> list[str]
     return [v.token for v in gate.scan_line(path, 1, line, in_code=in_code)]
 
 
-# ---------------------------------------------------------------------------
 # The misspellings the gate exists to catch
-# ---------------------------------------------------------------------------
 
 
 class TestCaught:
@@ -79,9 +77,7 @@ class TestCaught:
         assert _hits("KiroCrew talks to KiroCrew over SSH") == ["KiroCrew", "KiroCrew"]
 
 
-# ---------------------------------------------------------------------------
 # Identifiers keep the spelling their own system gave them
-# ---------------------------------------------------------------------------
 
 
 class TestExempt:
@@ -284,9 +280,7 @@ class TestUrlBoundary:
         assert_rejected_without_backtracking(reject, lambda n: "`x`" * n + " KiroCrew")
 
 
-# ---------------------------------------------------------------------------
 # Markdown code context
-# ---------------------------------------------------------------------------
 
 
 class TestMarkdownCode:
@@ -345,9 +339,7 @@ class TestMarkdownCode:
         assert _hits("run kiro crew from a shell", path="doc.md") == ["kiro crew"]
 
 
-# ---------------------------------------------------------------------------
 # Scope: files and diffs
-# ---------------------------------------------------------------------------
 
 
 class TestScope:

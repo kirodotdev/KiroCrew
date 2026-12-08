@@ -506,7 +506,9 @@ def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) 
     late write produced are always removable.
     """
     try:
-        run_marker.write_marker(port)
+        # A test-mode gateway is a throwaway on a temp data home: its pointer would
+        # land in the real home's run dir, and a killed one would leave it stale.
+        run_marker.write_marker(port, publish_pointer=not getattr(self, "_test_mode", False))
     finally:
         if self._marker_clear_pending.is_set():
             try:

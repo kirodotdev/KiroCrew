@@ -95,12 +95,16 @@ class TestScriptExecution:
         )
 
     @pytest.mark.asyncio
-    async def test_done_busy_store_defers_removal_not_dropped(self):
+    @pytest.mark.parametrize("refusal", ["busy", "unmoved"])
+    async def test_done_busy_store_defers_removal_not_dropped(self, refusal):
         """A busy store on the Done removal must hand off to defer_removal, not
         silently drop it (Arbiter BLOCK item 1). Otherwise the completed job
-        lingers enabled and re-fires."""
+        lingers enabled and re-fires. An old-location store that cannot move
+        refuses the removal the same way."""
         from kiro_crew.cron import CronStoreBusy
+        from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
+        error = CronStoreBusy("busy") if refusal == "busy" else CronStoreMigrationError("unmoved")
         gw = _make_gw()
         job = _make_script_job()
         captured_cb = None
@@ -122,7 +126,7 @@ class TestScriptExecution:
                 svc = MagicMock()
                 svc.start = AsyncMock()
                 # First removal attempt hits a contended store.
-                svc.remove_job_async = AsyncMock(side_effect=CronStoreBusy("busy"))
+                svc.remove_job_async = AsyncMock(side_effect=error)
                 svc.defer_removal = MagicMock()
                 return svc
 
@@ -1255,8 +1259,10 @@ class TestUncapturedTemplateAgentChange:
     async def test_the_next_fire_binds_the_new_template(self, tmp_path):
         from kiro_crew.execution_context import read_session_execution
 
-        job = self._uncaptured_job_with_stable_record(
-            tmp_path, lambda for_store: for_store("", template_id="kirocrew")
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
+            tmp_path,
+            lambda for_store: for_store("", template_id="kirocrew"),
         )
         assert job.execution_context is None, "the uncaptured shape under test"
         gw = _make_gw_for_llm()
@@ -1274,7 +1280,8 @@ class TestUncapturedTemplateAgentChange:
         from kiro_crew.execution_context import read_session_execution
         from kiro_crew.memory_stores import UnknownMemoryStore
 
-        job = self._uncaptured_job_with_stable_record(
+        job = await asyncio.to_thread(
+            self._uncaptured_job_with_stable_record,
             tmp_path,
             lambda for_store: replace(for_store("", template_id="kirocrew"), app="some-app"),
         )

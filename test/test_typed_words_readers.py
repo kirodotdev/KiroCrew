@@ -62,6 +62,7 @@ class Reader(NamedTuple):
 
 
 _EVERY_USE_GATED = "every use sits under the mark check, so a turn marked injected skips it"
+_PUT_BACK = "carries the flag to a sign-in put-back, whose entry keeps the turn's mark"
 
 READERS: dict[str, Reader] = {
     "src/kiro_crew/acp/prompt_blocks.py::_user_spans": Reader(
@@ -93,9 +94,9 @@ READERS: dict[str, Reader] = {
         "passes False: a regenerate re-sends a stored row and hands nothing over",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_run_chat": Reader(
-        {"_message_is_typed": 1, "note_user_message": 1, "user_typed_message": 1},
+        {"_message_is_typed": 3, "note_user_message": 1, "user_typed_message": 1},
         3,
-        _EVERY_USE_GATED,
+        "the sign-in hand-over is gated; the other two hand the flag to the turn",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_sent_text_names_a_picture": Reader(
         {"SOURCE_USER": 1},
@@ -103,19 +104,44 @@ READERS: dict[str, Reader] = {
         "reads the user segments `_segment_user_span` made, and a turn marked injected " "has none",
     ),
     "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_turn_build_prompt": Reader(
-        {"_jev_route_text": 2, "user_typed_len": 2},
+        {"SOURCE_USER": 1, "_jev_route_text": 2, "user_typed_len": 2, "user_typed_message": 1},
         0,
         "the typed span the context build marks as the user segment, which "
-        "`_segment_user_span` replaces for a turn marked injected, the memory recall "
-        "query, and the skill triggers, which pre-load the skills the turn's ask names: "
-        "a launch's text is its ask, and a skill asks the person for nothing",
+        "`_segment_user_span` replaces for a turn marked injected, narrowed to the one "
+        "user segment of a message its producer marked as partly context, the memory "
+        "recall query, and the skill triggers, which pre-load the skills the turn's ask "
+        "names: a launch's text is its ask, and a skill asks the person for nothing",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_context_but_typed_words": Reader(
+        {"SOURCE_USER": 2},
+        0,
+        "splits a mention's expansion into the body as injected context and the words "
+        "typed beside it as the user segment; it reads the user segment only to keep "
+        "those typed words the person's, so it narrows toward context and grants nothing",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_resolve_prompt_mention": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "labels a package prompt's body as injected context and the words typed beside "
+        "the mention as the user segment, so the body is never the person's; it grants "
+        "nothing",
     ),
     "src/kiro_crew/dashboard/chat_turn/queue_drain.py::_start_next_queued_turn": Reader(
-        {"deliver_as_typed": 4},
-        0,
+        {"deliver_as_typed": 5},
+        1,
         "redacts an entry a producer queued (cron, sub-agent, MCP app, peer); a launch is "
         "the owner's own send, sent as it is on its run arm too, and the drain marks its "
-        "turn injected",
+        "turn injected; it also redacts the retained words typed beside a mention on such "
+        "a non-typed retry the same way as the replayed text, so a credential the person "
+        "typed is rewritten before the suffix match keeps them the person's",
+    ),
+    "src/kiro_crew/dashboard/chat_turn/slash_commands.py::_turn_slash_gate": Reader(
+        {"SOURCE_USER": 1, "_message_is_typed": 2},
+        0,
+        "captures the words typed beside a mention in a `/prompts get` expansion to hand "
+        "them to the nested turn as the person's while the package body is context, and "
+        "carries the typed flag to a sign-in put-back whose entry keeps the turn's mark; "
+        "neither grants anything",
     ),
     "src/kiro_crew/dashboard/chat_turn/recipient.py::_mirror_echo_owed": Reader(
         {"_prompt_typed_in_dashboard": 1},
@@ -124,10 +150,14 @@ READERS: dict[str, Reader] = {
         "dashboard sent as sent from Kiro Crew; it grants nothing",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_admission.py::_turn_admit": Reader(
-        {"user_typed_len": 1, "user_typed_message": 3},
+        {"SOURCE_USER": 2, "user_typed_len": 1, "user_typed_message": 3},
         0,
-        "records the typed form before expansion, and the session log's accepted body "
-        "on a refused expansion; the log names the actor apart",
+        "records the typed form before expansion, the session log's accepted body "
+        "on a refused expansion, the early recall embed of a segmented message's "
+        "user segment, which only warms a cache, and the words typed beside an "
+        "@mention taken from the expansion's user segment, so a package prompt body "
+        "goes out as context while those words stay the person's; the log names the "
+        "actor apart",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_dispatch_gates.py::_turn_dispatch_gates": Reader(
         {
@@ -146,6 +176,15 @@ READERS: dict[str, Reader] = {
         0,
         "records the ask before the runner's prepends; its readers are listed here",
     ),
+    "src/kiro_crew/dashboard/chat_turn/recovery.py::_requeue_auth_retry": Reader(
+        {"_message_is_typed": 1}, 0, _PUT_BACK
+    ),
+    "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_on_auth_required": Reader(
+        {"_message_is_typed": 2}, 0, _PUT_BACK
+    ),
+    "src/kiro_crew/dashboard/chat_turn/turn_locals.py::_ChatTurn.__init__": Reader(
+        {"_message_is_typed": 1}, 0, _PUT_BACK
+    ),
     "src/kiro_crew/dashboard/chat_turn/turn_failures.py::_unsent_resend": Reader(
         {"_prompt_typed_in_dashboard": 1},
         0,
@@ -160,6 +199,12 @@ READERS: dict[str, Reader] = {
         {"_message_is_typed": 1},
         0,
         "passes False: the prompt is the flattened conversation, not typed",
+    ),
+    "src/kiro_crew/dashboard/openai_compat.py::_flatten_messages": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "writes the segments: the request's last user message is its user segment and "
+        "its history is context; the turn is still sent as not typed",
     ),
     "src/kiro_crew/image_refs.py::mask_user_literal_text": Reader(
         {"SOURCE_USER": 1},

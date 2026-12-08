@@ -49,9 +49,7 @@ from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.schema import validate_name
 from kiro_crew.testing.module_table import patched_sys_modules
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 class _CapturingRecorder:
@@ -139,9 +137,7 @@ def _install_writer(writer):
     return patch("kiro_crew.crew_log.emit_runtime._writer_instance", writer)
 
 
-# --------------------------------------------------------------------------- #
 # Closed enums and bucket edges
-# --------------------------------------------------------------------------- #
 
 
 class TestVocabulary:
@@ -181,9 +177,7 @@ class TestVocabulary:
         assert _named(rec, clh.COUNTER_SAVEPOINT_WRITE)[-1]["attrs"]["kind"] == "other"
 
 
-# --------------------------------------------------------------------------- #
 # savepoint.write, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestSavepointWriteAtTheCallSite:
@@ -409,9 +403,7 @@ class TestTheCallSitesAreWired:
             assert in_finally, f"{holder.name}: the counter is not in a finally"
 
 
-# --------------------------------------------------------------------------- #
 # bus.subscriber_error, through its production call sites
-# --------------------------------------------------------------------------- #
 
 
 class TestBusSubscriberError:
@@ -484,9 +476,7 @@ class TestBusSubscriberError:
         assert "RuntimeError: subscriber" in logged[0]
 
 
-# --------------------------------------------------------------------------- #
 # The gauges: live state, absent rather than zero
-# --------------------------------------------------------------------------- #
 
 
 class TestGauges:
@@ -550,9 +540,7 @@ class TestGauges:
         assert clh.GAUGE_WRITER_BUFFERED not in collected
 
 
-# --------------------------------------------------------------------------- #
 # Nothing a collection does reaches the crew log's write path or imports it
-# --------------------------------------------------------------------------- #
 
 
 class TestNoReaderEverImportsTheCrewLog:
@@ -862,9 +850,7 @@ class TestOmissionsAreDeliberate:
         assert "`kirocrew.crew_log.fold.lag`" not in table
 
 
-# --------------------------------------------------------------------------- #
 # Consent
-# --------------------------------------------------------------------------- #
 
 
 class TestTelemetryOff:
@@ -896,9 +882,7 @@ class TestTelemetryOff:
         assert "register_crew_log_health_instruments" in source
 
 
-# --------------------------------------------------------------------------- #
 # Provider wiring
-# --------------------------------------------------------------------------- #
 
 
 class _ExplodingMeter:

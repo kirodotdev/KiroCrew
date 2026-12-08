@@ -198,6 +198,14 @@ def register_security_parser(sub: _Commands) -> None:
         default="",
         help="Write a jsonl or csv export to this new file, with FILE.manifest.json beside it",
     )
+    sel_parser.add_argument(
+        "--by-type",
+        action="store_true",
+        help=(
+            "Print the count and stored bytes of each event type in the window "
+            "instead of the events"
+        ),
+    )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
 
 
@@ -653,6 +661,18 @@ def register_pod_parser(sub: _Commands) -> None:
     _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")
     pod_down.add_argument("name", help="Worktree name")
+    pod_down.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Stop and reclaim the pod only if its env file pins this checkout. The pin "
+            "is read under the pod's lock, so the check, the stop and the reclaim are "
+            "one step; a pin that names another checkout, none, or cannot be read "
+            "refuses, and nothing is stopped"
+        ),
+    )
     pod_ls = pod_sub.add_parser("ls", help="List running pods")
     pod_ls.add_argument("--json", action="store_true", help="Emit rows as JSON")
     pod_prune = pod_sub.add_parser(

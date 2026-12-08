@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import diagnose_probes as dp
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 #: A credential-shaped value the redactor recognises; it must never reach a finding.
 SECRET = "xoxb-1234567890" + "-0987654321-AbCdEfGh"
@@ -241,7 +242,8 @@ def test_config_naming_a_deprecated_agent_spec(world):
 
 
 def _write_crons(home: Path, jobs: list[dict[str, Any]]) -> None:
-    (home / "crons.json").write_text(json.dumps({"jobs": jobs}))
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}))
 
 
 def test_cron_whose_last_run_errored(world):
@@ -337,7 +339,8 @@ def test_cron_failing_on_its_timezone_gets_a_schedule_card(world):
 
 
 def test_unloadable_cron_store_is_a_problem(world):
-    (world["home"] / "crons.json").write_text("{not json")
+    (world["home"] / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (world["home"] / _CRONS_FILE).write_text("{not json")
     assert _run(world)["cron_failing"]["status"] == dp.PROBLEM
 
 

@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from kiro_crew import _facade_mirror, model_registry
+from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
@@ -50,6 +50,7 @@ from kiro_crew.mcp_core_parts.identity import (
 )
 from kiro_crew.mcp_cron_chat_folder import (
     move_job_tab,
+    note_removed_jobs,
     resolve_chat_folder,
     write_holding_chat_folder,
 )
@@ -251,6 +252,9 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             response.get("refused")
             and current_caller() is None
             and infer_use_case(session_key) == "cli"
+            # Inside the sandbox the store is read-only (``sandbox_leaves``), so
+            # there is no local path to fall back to: report the refused dial.
+            and not sandbox_launch_mark.launched_in_sandbox()
         ):
             # No gateway is listening (nothing was executed) and the identity is
             # POSITIVELY the attended CLI's own -- ``kirocrew chat`` presents the
@@ -1312,6 +1316,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         except CronStoreUnreadable as exc:
             return f"Error: {exc}"
         if removed:
+            note_removed_jobs([jid])
             return f"Removed job: {jid}"
         return f"Error: job not found: {jid}"
 
@@ -1346,6 +1351,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {exc}"
         # main's count, not len(jobs): remove_jobs_sync reports what it actually
         # removed, so a requested id that was already gone is not counted.
+        note_removed_jobs(removed_ids)
         return f"Removed {len(removed_ids)} job(s)."
 
     if name == "cron_pause":
@@ -1583,6 +1589,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NEEDS_GATEWAY,
         _ROUTE_CALL,
         _T,
+        REMOVED_JOB_IDS,
         _error_text,
         _on_route_loop,
         reset_route_call,

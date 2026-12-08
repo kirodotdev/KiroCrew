@@ -1579,7 +1579,9 @@ Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
 saved-definition provenance in every compact and full snapshot. `paused` is an
 active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
-sequence number and reopens the same identity when TaskRunner resumes it. Reopening a
+sequence number and reopens the same identity when TaskRunner resumes it. One that
+ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
+same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
 still has one terminal event at the end of a contiguous journal. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
@@ -1680,9 +1682,14 @@ never spawns `kiro-cli` in tests. Two production adapters:
   through `StepStopWatch`, in both executors, so its cut-off text never becomes the
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
-  `run_finished`. Every executor path (cold, pooled worker, unpooled overflow)
-  writes the turn's usage row before that raise, so a cut-off turn's spend is still
-  recorded. Otherwise the output passes
+  `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
+  `refusal`, any other `error:` reason or an unknown one: the failed classes of
+  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  naming the stop, so that step resolves to `None` with its stop on the
+  `agent_finished` error and the run is not marked interrupted; `end_turn` and an
+  absent reason keep their text. Every executor path (cold, pooled worker, unpooled
+  overflow) writes the turn's usage row before either raise, so a cut-off turn's
+  spend is still recorded. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -2015,7 +2022,20 @@ that many characters and shown in a `text` block, after a line that says it was
 truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
-as its `str()` form, in a `text` block too.
+as its `str()` form, in a `text` block too. The message also lists the files the
+result names under `Artifacts`: an absolute POSIX path with a file extension (one
+right after `~`, `}` or `)`, such as `~/r.md`, `${HOME}/r.md` or `$(pwd)/r.md`, is
+relative to a home or a variable and is not listed as the root path `/r.md`, nor from
+a later folder on, so `~/C++/n/r.md` is not `/n/r.md`), and on a
+Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
+whose folder names may hold a space between words, parentheses, `~` or a dot
+(`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
+folders as it can and then the file, so prose after a file (`and/or`, `km/h`) never
+drops it. The trade-off: a relative path written after a space has a folder's shape,
+so `C:\a\x.py and test\y.py` is listed as one path. A file name with a space is not
+listed, since it cannot be told from prose that names a file further on. On Windows
+a POSIX path right after a drive colon is not listed either, so a drive path or URL
+the grammar rejects never shows as `/x/y.md`.
 
 An agent the run ends before it finishes has no `agent_finished`: `_RunContext.agent()`
 records that event only after its call returns, and a cancel leaves the call by
@@ -2062,7 +2082,9 @@ under `redaction_switch.always_scan()`, whatever the owner's redaction setting: 
 started from the chat turn streams inside its seam, and a teammate reads the
 transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
-retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
+ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
+end of the rejected one. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
@@ -2117,8 +2139,9 @@ rows come back and set `truncated`; `MAX_PHASE_TITLE_CHARS` bounds a phase title
 node label is bounded by whichever cut the RUN will apply to it. A literal `label=` is
 the runner's own label, which it never cuts, so `MAX_LABEL_CHARS` bounds it. A label
 that falls back to the prompt is cut by the runner at `RUNNER_PROMPT_LABEL_CHARS`,
-because the runner emits `label or prompt[:40]` -- and each word of that expression is
-mirrored: a falsy `label=""` loses to the prompt exactly as a missing one does, and
+because the runner emits `label or _fallback_label(str(prompt))`, which cuts the redacted
+prompt at forty characters -- and its `or` and its `prompt` are mirrored: a falsy
+`label=""` loses to the prompt exactly as a missing one does, and
 `prompt` is read under both its positional and keyword spellings. Drawing a label the
 run will not emit makes a planned box rename itself the moment it lights up. Both cuts go through `_bounded`, which
 **redacts first and cuts second**. The order is load-bearing: the response-level
@@ -2219,6 +2242,11 @@ driver; there is no user-facing engine choice. The Customize →
 Workflows tab is the human management surface. Its Workflow library view owns
 listing, authoring unsaved drafts, lineage, source edits as new revisions,
 removal behind a confirmation that names the workflow, and exact saved runs; its Runs view owns common history and explicit promotion.
+The library editor holds unsaved source, so picking another workflow, starting a
+new one, switching the Customize rail to another tab or unloading the page asks
+first through the shared confirm dialog, and Discard loads the saved text as it
+stands when the person answers. After a revision conflict, picking the same
+workflow again asks too, since that reload drops source Save can no longer write.
 
 The `workflows` builtin app (`apps/builtins/workflows/`) is `defaultEnabled:
 false` and `hidden: true`; it exposes `/validate`, `/run` and `/examples` over its

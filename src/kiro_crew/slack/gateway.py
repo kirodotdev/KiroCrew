@@ -169,6 +169,7 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     effective_job_approval_mode,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.dashboard import cautious_boot, start_dashboard, token_secret
 from kiro_crew.dashboard.bind_refresh import bind_refused_exit_code
 from kiro_crew.dashboard.chat_persistence import (
@@ -599,6 +600,7 @@ from kiro_crew.slack.gateway_runtime.nudge_channel_fire import (
     _NUDGE_TURN_TIMEOUT,
     _delivery_result,
     _DmDispatchAdapter,
+    _error_after_text_notice,
 )
 from kiro_crew.slack.gateway_runtime.process_entry import (
     _SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS,
@@ -628,6 +630,7 @@ from kiro_crew.slack.gateway_runtime.runtime_charge import (
     _charge_failure,
     _cron_auth_expiry,
     _cron_failure_attribution,
+    _record_delivered_success,
     _streak_after_charge,
 )
 from kiro_crew.slack.gateway_runtime.service_boot import (
@@ -1147,6 +1150,7 @@ class GatewayOrchestrator:
         _admission._start_subagent_dispatch_after_memory_ready
     )
     _register_child_liveness = _admission._register_child_liveness
+    _register_session_key_probe = _admission._register_session_key_probe
     _start_adaptive_controller = _admission._start_adaptive_controller
     _wire_overload_health = _admission._wire_overload_health
     _subagent_dependency_coordinator = _admission._subagent_dependency_coordinator

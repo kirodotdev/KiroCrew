@@ -86,6 +86,10 @@ Bot with the Heartbeat on keeps the mark while it is idle between wakes.
 The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
 is the first switch under [Proactive](#proactive) on the Bot's
 **Schedules** tab.
+**Settings → Display → Appearance → Bot status mark** swaps the moving dot for a
+**Colored dot**: one still dot on the face's corner whose color says what the Bot
+is doing (working, needs you, last turn failed, on watch), with the state named
+when you point at it. The choice is saved on this browser only.
 
 ## The standing thread
 
@@ -100,7 +104,11 @@ page is their only home. The right-hand side panel is the chat page's panel with
 two standing tabs: **Dashboard** (the page the Bot publishes itself) and
 **Files** (its workspace). The Dashboard's **Download as HTML** button saves the
 page as it looks now as one file you can open anywhere, offline, or send to
-someone; it does not update after it is saved. In the tab, a link on the page
+someone; it does not update after it is saved. Its **Refresh** button asks the
+Bot, in its own thread, to update its page: at once when **Send replies in one
+click** is on for the Bot, or put in your chat box to send when it is off. The
+button spins until the Bot's turn ends, and a line above the page says when
+the Bot last updated it. In the tab, a link on the page
 to a saved artifact or to a file in the Bot's workspace opens in this side
 panel, as the same link in the Bot's chat does. A link to another dashboard page
 opens in place, and any other link opens in your browser. A link to a file
@@ -145,7 +153,13 @@ Tapping it opens a page with two cards:
   current pause began (a Resume that could not hand the Bot's own turn back
   starts it again). A turn the pause stops records its usage as it stops, so
   Last used can fall just after Paused since, and what the card does not count
-  can run without moving Last used.
+  can run without moving Last used. **By model** lists every model the counted
+  turns ran on, with its credits and, on an agent that bills in dollars, its
+  dollar cost (both when a model has both); a turn that recorded no model reads
+  **Model not reported**. Models with credits come first, most credits first,
+  then the ones billed only in dollars. One model can show under two names when
+  its turns were recorded by different agents. The list is left out while the
+  figures read **At least**.
 
 The sessions a Bot opens are listed in its **Sessions** tab. To see them on
 the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
@@ -290,6 +304,17 @@ from the Bot's next new session.
 shaped like a model id, and a registry spelling kiro-cli does not serve (it
 names the served one). It cannot check whether your account serves an id, since
 that needs a running session; the crew editor in the dashboard does check.
+
+Click the face on the Profile card to change the Bot's avatar there:
+pick in the avatar builder, and **Apply** saves it, with no editor to open.
+
+Each Bot has a **Soul** of its own, in the crew editor's Soul section: who the
+Bot is in your words, its personality and how it talks, up to 4,000 characters.
+It is read as a description, not as rules, so the Bot's permanent rules come
+first. With **This Soul sets how it talks** on, the Bot talks the way its Soul
+says instead of the reply style in Settings; your reply language still applies.
+Off, it uses the Settings reply style like every other chat. Only you can write
+a Bot's Soul; an empty Soul removes it.
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes
@@ -458,6 +483,14 @@ memory, and the crew manager says so on the field when that is the case.
 [memory-and-learning.md](memory-and-learning.md) covers what a member's database
 holds, what is injected at the start of a conversation, and how backup and
 restore treat it.
+
+To give another Bot some of what one Bot remembers, select memories in its
+memory list or graph and press **Copy to…**, then pick the Bot. The gateway
+copies them a group at a time with no page open, and picks up again after a
+restart. The copy's row counts what was copied, what was already there and
+what the other Bot kept as its own. **Undo** removes only the copies that are
+still unchanged. A copy stops if the other Bot's memory is restored from a
+backup or the Bot is deleted.
 
 ## Three things called "crew"
 

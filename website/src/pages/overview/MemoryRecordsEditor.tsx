@@ -85,7 +85,6 @@ export default function MemoryRecordsEditor({ store, privateMemory = false, canR
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['memory-records', store] })
     void client.invalidateQueries({ queryKey: ['member-memory', store] })
-    void client.invalidateQueries({ queryKey: ['memory-record-history', store] })
     for (const prefix of MEMORY_QUERY_PREFIXES) void client.invalidateQueries({ queryKey: prefix })
   }
   const edit = useMemoryRecordEdit({

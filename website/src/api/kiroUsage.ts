@@ -10,7 +10,8 @@
 import type { KiroCreditUsage, KiroUsagePayload } from './client'
 
 const MAX_KIRO_BONUS_GRANT_NAME_CHARS = 100
-const MAX_KIRO_BONUS_CREDITS = 1_000_000
+// Matches the gateway's usage API credit cap; well below 2**53.
+const MAX_KIRO_BONUS_CREDITS = 1_000_000_000
 const MAX_KIRO_BONUS_DAYS_LEFT = 3_650
 
 /**

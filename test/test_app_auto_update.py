@@ -40,9 +40,7 @@ def _config(mode: str = "off", **overrides: str) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
 # Config
-# ---------------------------------------------------------------------------
 
 
 class TestConfig:
@@ -107,9 +105,7 @@ class TestEffectiveMode:
         assert auto_update.checks_wanted(_config("on"))
 
 
-# ---------------------------------------------------------------------------
 # Permission widening
-# ---------------------------------------------------------------------------
 
 
 class TestWidenedPermissions:
@@ -142,10 +138,6 @@ class TestWidenedPermissions:
         held = {"sessionApproval": True}
         assert widened_permissions(held, {**held, "memberThreads": True}) == ["memberThreads"]
 
-    @pytest.mark.parametrize("grant", ["agentTurns", "workerAutoApprove"])
-    def test_starting_agent_turns_or_auto_approving_tools_is_a_widening(self, grant):
-        assert widened_permissions({}, {grant: True}) == [grant]
-
     @pytest.mark.parametrize(
         "grant", ["reachableByUserSessions", "desktopCapabilities", "browser", "bots"]
     )
@@ -160,6 +152,8 @@ class TestWidenedPermissions:
     @pytest.mark.parametrize(
         "grant",
         [
+            "agentTurns",
+            "workerAutoApprove",
             "chatSlots",
             "hiddenSessions",
             "webhookSource",
@@ -270,9 +264,7 @@ class TestUpdateAppRefusal:
         assert "could not be read" in result.error
 
 
-# ---------------------------------------------------------------------------
 # Candidates and the idle check
-# ---------------------------------------------------------------------------
 
 
 def _installed(name: str, version: str, *, source: str = "", lifecycle: str = "gateway") -> dict:
@@ -533,9 +525,7 @@ class TestBusyReason:
         assert seen == ["one of its jobs is running"]
 
 
-# ---------------------------------------------------------------------------
 # Outcomes, notes and the ledger
-# ---------------------------------------------------------------------------
 
 
 class _State:
@@ -684,8 +674,19 @@ class TestUpdateOne:
         await auto_update.update_one(state, _CAND)
         body = state.notes[0][2]["body"]
         # The note still says what failed; only the token is gone.
-        assert body.startswith("1.0.0 is still running. clone failed with token ")
+        assert "Error: clone failed with token " in body
         assert secret not in body
+
+    def test_a_failure_note_says_what_happens_next_before_the_error(self):
+        # The feed cuts a row at its end, and the note is posted once per
+        # version, so the retry must come first and the raw error last.
+        note = auto_update.failed_note(_CAND, "git clone failed: repository not found")
+        assert note["title"] == "my-app 1.1.0 could not be installed"
+        assert note["body"] == (
+            "1.0.0 is still running. Kiro Crew tries again at the next check, "
+            f"{auto_update.MAX_FAILED_ATTEMPTS} tries in all. If the app stays on that "
+            "version, check its source. Error: git clone failed: repository not found"
+        )
 
     @pytest.mark.asyncio
     async def test_a_retryable_refusal_records_nothing(self, ledger_home, apply):
@@ -944,9 +945,7 @@ class TestRunForever:
         assert set(sleeps[1:]) == {auto_update.POLL_SECS}
 
 
-# ---------------------------------------------------------------------------
 # The listing-driven note
-# ---------------------------------------------------------------------------
 
 
 class TestUpdateNotifyHandOff:
@@ -997,9 +996,7 @@ class TestUpdateNotifyHandOff:
         assert all("actions" not in n for n in self._notes(_config("off")))
 
 
-# ---------------------------------------------------------------------------
 # Review hardening: failed ledger writes, the locked re-checks
-# ---------------------------------------------------------------------------
 
 
 class TestLedgerWriteFailure:

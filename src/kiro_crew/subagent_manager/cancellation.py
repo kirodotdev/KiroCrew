@@ -1776,6 +1776,7 @@ class CancellationCoordinator(ManagerComponent):
                 reason="shutdown memory-pressure recheck",
             )
         self._manager._pressure_recheck_handle = None
+        self._manager._cancel_digest_hold_timers()
         memory_sampler = getattr(self._manager, "_memory_sampler_handle", None)
         if memory_sampler is not None and not memory_sampler.cancelled():
             self._manager._cancel_task_intentionally(

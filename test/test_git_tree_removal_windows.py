@@ -10,10 +10,12 @@ Rule 1: removing a tree git produced clears the read-only bit and retries.
 Rule 2: a restore into a path whose replacement could not be removed still lands.
 Rule 3: every site that removes a git-produced tree routes through the one helper.
 Rule 4: the settled removal waits out a file another process still holds open.
+Rule 5: an entry past 260 characters, which git writes under ``core.longpaths``, goes too.
 
 Rule 1 runs against ``windows_sim.readonly_unlink_refused`` on every OS and, for the
 ``real`` parameter, against the real file attribute on a Windows runner. Rules 2 and 4
 hold a file back with ``windows_sim.unlink_sharing_violation``. Rule 3 reads the source.
+Rule 5 runs on a Windows runner only: the 260-character limit is Win32's.
 """
 
 from __future__ import annotations
@@ -412,3 +414,16 @@ class TestRule3EverySiteUsesTheOneHelper:
         )
 
         assert _removed_trees(scope) == (["a", "b", "e"], ["c", "d"])
+
+
+class TestRule5AnEntryPastTheWindowsPathLimitIsRemoved:
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="the 260-character limit is Win32's")
+    def test_a_checkout_with_a_deep_path_is_removed(self, tmp_path: Path) -> None:
+        clone = tmp_path / "clone"
+        deep = os.path.join(os.path.abspath(clone), *["level-of-a-deeply-nested-tree"] * 10)
+        os.makedirs("\\\\?\\" + deep)
+        with open("\\\\?\\" + os.path.join(deep, "f.txt"), "w", encoding="utf-8") as fh:
+            fh.write("deep")
+
+        assert platform_compat.rmtree_force(clone) is True
+        assert not clone.exists()

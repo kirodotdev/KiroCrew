@@ -114,10 +114,12 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.stats import Stats
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1054,7 +1056,7 @@ async def handle_message_transport(
             # steered in from here on is written after it (``slack/midturn.py``).
             from kiro_crew.slack import midturn
 
-            midturn.open_transcript(session_key if _logged_user_turn else "")
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
         # ── Build message with context ──
         if context_builder:
@@ -1121,6 +1123,8 @@ async def handle_message_transport(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
             if result.action == TOOL_DENY:
@@ -1713,6 +1717,7 @@ async def handle_message_transport(
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

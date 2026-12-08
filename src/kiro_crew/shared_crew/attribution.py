@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.shared_crew.codec import SCHEMA_VERSION
 from kiro_crew.shared_crew.contracts import (
     MESSAGE_AUTHOR_META_KEY,
@@ -363,12 +364,16 @@ def person_label(principal: Principal) -> str:
 
 
 def _writers(slot: Any, owners: frozenset[str]) -> set[str]:
-    """Who wrote the session's user rows: ``"owner"`` for the owner, else a person's id."""
+    """Who wrote the session's user rows: ``"owner"`` for the owner, else a person's id.
+
+    A steer the person took back is no row they wrote.
+    """
     return {
         "owner" if p.id in owners else p.id
         for m in getattr(slot, "messages", None) or ()
         if isinstance(m, Mapping)
         and m.get("role") == "user"
+        and not is_retracted_steer_row(m)
         and is_person(p := message_author(m.get("meta")))
     }
 

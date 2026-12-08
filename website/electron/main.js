@@ -114,6 +114,7 @@ const {
 } = require("./shell-bundle-watch");
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
+const { registerSignInAgain } = require("./sign-in-again");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -161,6 +162,9 @@ const store = new Store({
     themeAccent: "",
     updateChannel: "",
     autoDownloadUpdates: true,
+    // The shell's copy of the dashboard's "Remind me about updates" switch. Only
+    // false keeps the update-found notification quiet. See runtime/update/found-notice.js.
+    updateReminders: true,
     runLocalGateway: true,
     // "background" or "quit". See close-action.js.
     closeAction: "background",
@@ -860,6 +864,13 @@ app.whenReady().then(async () => {
   // Security and every non-update bridge are installed before the first
   // dashboard or untrusted browser WebContents can be created.
   ipcRegistrar.registerShell();
+  // Behind the registrar's own local-dashboard gate; see sign-in-again.js.
+  registerSignInAgain({
+    ipcMain: electron.ipcMain,
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    backendUrl: BACKEND_URL,
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+  });
   windows.syncTray();
   const mainWindow = windows.createMainWindow();
   // Only now: destroying the hidden install window while it is the last one

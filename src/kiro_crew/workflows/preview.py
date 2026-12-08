@@ -67,10 +67,11 @@ MAX_LABEL_CHARS = 60
 MAX_PHASE_TITLE_CHARS = 120
 
 # The runner's OWN cut for an agent whose label falls back to the prompt: it emits
-# ``label or prompt[:40]``. A preview that reached for MAX_LABEL_CHARS here would draw
-# sixty characters where the run then shows forty, so the planned box would rename
-# itself the moment it lit up. ``test_runner_prompt_label_cut_has_not_moved`` fails if
-# the runner's forty ever changes.
+# ``label or _fallback_label(str(prompt))``, the first forty characters of the redacted
+# prompt. A preview that reached for MAX_LABEL_CHARS here would draw sixty characters
+# where the run then shows forty, so the planned box would rename itself the moment it
+# lit up. ``test_runner_prompt_label_cut_has_not_moved`` fails if the runner's forty
+# ever changes.
 RUNNER_PROMPT_LABEL_CHARS = 40
 
 # Every ``ctx`` method this module draws something for. Read by ``_visit_call``, so it
@@ -177,15 +178,19 @@ def _unwrap(node: ast.AST) -> ast.AST:
 def _agent_label(call: ast.Call) -> str:
     """Best label for an ``agent`` node, mirroring the runner's own choice.
 
-    The runner emits ``label or prompt[:40]``, and each word of that expression matters
-    here. ``or`` means an EMPTY ``label=""`` loses to the prompt exactly as a missing one
-    does. ``prompt`` is positional-or-keyword in the DSL, so both spellings are read.
-    ``[:40]`` is the runner's cut, not MAX_LABEL_CHARS, which bounds a label the runner
-    never cut. Getting any of the three wrong renames the planned box the moment it runs.
+    The runner emits ``label or _fallback_label(str(prompt))``, which cuts the redacted
+    prompt to ``[:40]``, and three parts of that matter here. ``or`` means an EMPTY
+    ``label=""`` loses to the prompt exactly as a missing one does. ``prompt`` is
+    positional-or-keyword in the DSL, so both spellings are read. ``[:40]`` is the
+    runner's cut, not MAX_LABEL_CHARS, which bounds a label the runner never cut.
+    Getting any of the three wrong renames the planned box the moment it runs.
 
-    Redaction still outranks byte-parity: ``_bounded`` scrubs before cutting, so a prompt
-    carrying a credential yields a label the run will not match. That is the intended
-    trade -- the alternative is publishing the fragment.
+    Redaction still outranks byte-parity for an explicit ``label=``: the runner emits it as
+    written, while ``_bounded`` scrubs it before cutting, so a label carrying a credential
+    is drawn differently from the one the run emits. That is the intended trade -- the
+    alternative is publishing the fragment. When the preview and the run both fall back to
+    the same literal prompt, they match, because ``_fallback_label`` also redacts the
+    whole prompt before its cut.
 
     When neither label nor prompt is a literal the node still exists, because the call
     certainly does; it simply has no name to show.

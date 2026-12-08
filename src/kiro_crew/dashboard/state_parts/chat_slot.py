@@ -71,6 +71,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
@@ -224,6 +225,7 @@ class _ChatSlot:
         "mutes_opened",
         "muted",
         "tags",
+        "_hidden_tag_ids",
         "tags_revision",
         "_pending_subagent_failures",
         "_pending_synthesis",
@@ -445,6 +447,7 @@ class _ChatSlot:
     mutes_opened: bool
     muted: bool
     tags: list[str]
+    _hidden_tag_ids: list[str]
     tags_revision: str
     color_index: int | None
     color_hex: str | None
@@ -464,6 +467,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
     _model_withheld: bool
@@ -1528,6 +1532,7 @@ class _ChatSlot:
     queue_append = _slot_turns.queue_append
     _note_enqueue = _slot_turns._note_enqueue
     queue_insert = _slot_turns.queue_insert
+    queue_restore = _slot_turns.queue_restore
     queue_pop = _slot_turns.queue_pop
     note_pending_subagent_delivery = _slot_turns.note_pending_subagent_delivery
     owes_subagent_delivery = _slot_turns.owes_subagent_delivery

@@ -39,6 +39,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
+| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
@@ -73,9 +74,9 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
-| [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Planned | stable |
+| [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
-| [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Planned | stable |
+| [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Available now: owner only | stable |
 | [`GET /v1/crew/owner/grants/{grant_id}/decisions`](owner-grants.md#get-v1crewownergrantsgrant_iddecisions) | Read the monitor's decision log | Planned | stable |
 | [`GET /v1/crew/owner/grant-requests`](owner-consent.md#get-v1crewownergrant-requests) | List grant requests waiting for consent | Available now: owner only | stable |
 | [`GET /v1/crew/owner/grant-requests/{request_id}`](owner-consent.md#get-v1crewownergrant-requestsrequest_id) | Read one grant request | Available now: owner only | stable |

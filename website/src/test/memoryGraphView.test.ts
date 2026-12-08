@@ -1,19 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
-const big = [{ id: 0, x: 0, y: 0, r: 100, count: NODE_BUDGET * 3, label: null }]
-
-describe('when the memory graph opens a cluster into memories', () => {
-  it('shows a cluster larger than the node budget as a cluster while it is in view whole', () => {
-    expect(showsNodes({ cx: 0, cy: 0, k: 2 }, size, big)).toBe(false)
-  })
-
-  it('opens that cluster into memories once the view holds a small part of it', () => {
-    expect(showsNodes({ cx: 0, cy: 0, k: 40 }, size, big)).toBe(true)
-  })
-})
 
 describe('memory graph labels', () => {
   it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
@@ -154,6 +143,15 @@ describe('memory names on the canvas', () => {
     expect(canvasLabel({ kind: 'episode', label: 'pr3519 status: green', record: { id: 'e6' } })).toBe('pr3519 status')
     expect(canvasLabel({ kind: 'episode', label: 'A shell command blocked with "unresolved shell variable"', record: { id: 'e2' } }))
       .toBe('A shell command blocked with "unresolved shell variable"')
+  })
+
+  it.each([
+    ['a danda', 'Deploy हो गया। Rollback owner is Priya', 'Deploy हो गया'],
+    ['a double danda', 'रिलीज़ तैयार है॥ Rollback owner is Priya', 'रिलीज़ तैयार है'],
+    ['the Urdu full stop', 'ریلیز تیار ہے۔ Rollback owner is Priya', 'ریلیز تیار ہے'],
+    ['the Arabic question mark', 'هل الإصدار جاهز؟ Rollback owner is Priya', 'هل الإصدار جاهز؟'],
+  ])('ends an experience\'s first clause at %s', (_mark, label, title) => {
+    expect(canvasLabel({ kind: 'episode', label, record: { id: 'e7' } })).toBe(title)
   })
 
   it('wraps a title over two lines of whole words, or leaves it unnamed rather than cut it', () => {

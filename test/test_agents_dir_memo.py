@@ -84,7 +84,6 @@ def test_the_revision_sees_content_and_permission_changes(tmp_path: Path) -> Non
     if os.name != "nt":
         # POSIX exposes permission bits through st_mode. Keep this assertion in
         # the cross-platform test rather than skipping the whole ratchet.
-        time.sleep(0.05)
         spec.chmod(stat.S_IRUSR)
         after_mode = agent_discovery.agents_dir_revision(tmp_path)
         assert after_mode is not None

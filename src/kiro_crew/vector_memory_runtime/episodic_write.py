@@ -19,7 +19,7 @@ import json
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema
@@ -27,6 +27,8 @@ from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime.write_outcomes import EpisodicWriteOutcome, SemanticRejectCode
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.vector_memory import VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -53,6 +55,8 @@ def write_episodic(
     embedding_generation: int | None = None,
     facets: "memory_schema.MemoryFacets | None" = None,
     metadata: dict | None = None,
+    before_commit: "Callable[[str], None] | None" = None,
+    after_commit: "list[Callable[[], None]] | None" = None,
 ) -> bool:
     """Write an episodic memory; ``True`` only if a row was written.
 
@@ -73,9 +77,32 @@ def write_episodic(
             embedding_generation=embedding_generation,
             facets=facets,
             metadata=metadata,
+            before_commit=before_commit,
+            after_commit=after_commit,
         )
         is EpisodicWriteOutcome.WRITTEN
     )
+
+
+def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
+    """The live episode the text-hash dedup takes *text* for, else ``None``.
+
+    The one rule :func:`write_episodic_outcome` refuses a duplicate by: the same text
+    on v2, the same first 80 characters ignoring case on v1. The store's lock is
+    reentrant, so the writer calls this again under the lock it holds for the insert.
+    """
+    text = text.strip()
+    if self.algorithm_version == "v2":
+        predicate, value = "text = ?", text
+    else:
+        predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
+    # A plain locked read, as the writer's dedup always was: the patch of the
+    # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
+    with self._db_lock:
+        row = self.db.execute(
+            f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
+        ).fetchone()
+    return str(row[0]) if row is not None else None
 
 
 def write_episodic_outcome(
@@ -93,6 +120,8 @@ def write_episodic_outcome(
     embedding_generation: int | None = None,
     facets: "memory_schema.MemoryFacets | None" = None,
     metadata: dict | None = None,
+    before_commit: "Callable[[str], None] | None" = None,
+    after_commit: "list[Callable[[], None]] | None" = None,
 ) -> "EpisodicWriteOutcome":
     """Write an episodic memory with optional embedding and dedup.
 
@@ -126,7 +155,37 @@ def write_episodic_outcome(
     callers that schedule that sweep — a row left NULL forever is silently
     absent from vector search. Deferral also skips the similarity dedup
     (which needs a vector), so the caller keeps its own duplicate check.
+
+    ``before_commit`` (``preserve_existing`` only) is called with the new id
+    inside the inserting transaction, after the row, its facets and its
+    metadata are written and before they commit, so it reads the row exactly
+    as it lands and no other writer can change it first.
+
+    ``after_commit`` (``preserve_existing`` only) means the caller holds an
+    open write transaction (a copy job's group, ``memory_copy_job``): the
+    insert and its audit event run in their own SAVEPOINT inside it and never
+    begin, commit or roll back the caller's transaction; a refusal's audit
+    event, which commits, is appended to the list for the caller to run after
+    its own commit.
+    Without it, nothing changes for other callers.
     """
+    if before_commit is not None and not preserve_existing:
+        raise ValueError("before_commit needs preserve_existing")
+    if after_commit is not None and not (preserve_existing and defer_embedding):
+        # No vector: the in-memory index would keep a row the caller rolls back.
+        raise ValueError("after_commit needs preserve_existing and defer_embedding")
+    grouped = after_commit is not None
+
+    def log_event(*event: Any) -> None:
+        # The audit write commits, so a grouped write defers it to the caller.
+        if after_commit is not None:
+
+            def later() -> None:
+                self._log_event(*event)
+
+            after_commit.append(later)
+        else:
+            self._log_event(*event)
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -162,7 +221,7 @@ def write_episodic_outcome(
         # Scrub untrusted rejected content before persisting its audit snippet.
         # The dashboard also redacts all memory events before returning them.
         safe_snippet = vm._injection_audit_snippet(text)
-        self._log_event(
+        log_event(
             SemanticRejectCode.INJECTION.value,
             "episodic",
             "",
@@ -178,18 +237,10 @@ def write_episodic_outcome(
     # Text-hash dedup: reject near-identical text before expensive embedding.
     # The store shares one SQLite connection across worker threads, so even
     # this read must use the same lock as the write-side double-check.
-    text_prefix = text if self.algorithm_version == "v2" else text[:80].lower()
-    dedup_predicate = (
-        "text = ?" if self.algorithm_version == "v2" else "LOWER(SUBSTR(text, 1, 80)) = ?"
-    )
-    with self._db_lock:
-        existing = self.db.execute(
-            "SELECT id FROM episodic_memories WHERE is_deleted = 0 " f"AND {dedup_predicate}",
-            (text_prefix,),
-        ).fetchone()
-    if existing:
-        logger.debug("Episodic text-hash dedup: prefix matches id=%s", existing["id"])
-        return EpisodicWriteOutcome.REFUSED
+    duplicate = self.duplicate_episode_id(text)
+    if duplicate is not None:
+        logger.debug("Episodic text-hash dedup: prefix matches id=%s", duplicate)
+        return EpisodicWriteOutcome.DUPLICATE
 
     # Auto-embed if no embedding provided and embed_fn available.
     #
@@ -247,16 +298,10 @@ def write_episodic_outcome(
         # unnecessary embed in the common case, but cannot prevent a native
         # writer from inserting the same text between that check and this
         # critical section.
-        existing = self.db.execute(
-            "SELECT id FROM episodic_memories WHERE is_deleted = 0 " f"AND {dedup_predicate}",
-            (text_prefix,),
-        ).fetchone()
-        if existing is not None:
-            logger.debug(
-                "Episodic text-hash dedup under lock: prefix matches id=%s",
-                existing["id"],
-            )
-            return EpisodicWriteOutcome.REFUSED
+        duplicate = self.duplicate_episode_id(text)
+        if duplicate is not None:
+            logger.debug("Episodic text-hash dedup under lock: prefix matches id=%s", duplicate)
+            return EpisodicWriteOutcome.DUPLICATE
         # Dedup via FAISS — only when THIS write has an embedding. The index
         # being non-empty says nothing about the current write: with embeddings
         # disabled (embedding_provider="none") or a transient embed failure,
@@ -289,7 +334,7 @@ def write_episodic_outcome(
                         # `if not mem or mem["is_deleted"]: continue`.
                         continue
                     if preserve_existing:
-                        self._log_event(
+                        log_event(
                             "conflict_skip",
                             "episodic",
                             existing_id,
@@ -297,7 +342,7 @@ def write_episodic_outcome(
                             text[:200],
                             source,
                         )
-                        return EpisodicWriteOutcome.REFUSED
+                        return EpisodicWriteOutcome.DUPLICATE
                     if len(text) > len(existing["text"]) * 1.2:
                         self._delete_episodic_row(existing_id)
                         self._log_event(
@@ -318,20 +363,28 @@ def write_episodic_outcome(
                             text[:200],
                             source,
                         )
-                        return EpisodicWriteOutcome.REFUSED
+                        return EpisodicWriteOutcome.DUPLICATE
 
         if preserve_existing:
             mem_id = str(uuid4())
             now = _now_iso()
-            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("SAVEPOINT memory_write_episodic" if grouped else "BEGIN IMMEDIATE")
             try:
                 if not self._embedding_current(embedding):
                     embedding_blob = None
-                active_count = self.db.execute(
-                    "SELECT COUNT(*) FROM episodic_memories WHERE is_deleted = 0"
-                ).fetchone()[0]
-                if self.algorithm_version != "v2" and active_count >= self._episodic_max:
-                    self.db.commit()
+                # Only a v1 store has a capacity; the count reads every live
+                # episode, so a v2 store (every copy target) skips it.
+                if (
+                    self.algorithm_version != "v2"
+                    and self.db.execute(
+                        "SELECT COUNT(*) FROM episodic_memories WHERE is_deleted = 0"
+                    ).fetchone()[0]
+                    >= self._episodic_max
+                ):
+                    if grouped:
+                        self.db.execute("RELEASE memory_write_episodic")
+                    else:
+                        self.db.commit()
                     return EpisodicWriteOutcome.AT_CAPACITY
                 self.db.execute(
                     memory_schema.episodic_insert(self._lineage),
@@ -350,9 +403,32 @@ def write_episodic_outcome(
                 self._record_mutation(
                     "episode", mem_id, None, source, metadata=metadata, operation="create"
                 )
-                self.db.commit()
+                if before_commit is not None or grouped:
+                    if (
+                        self._lineage == memory_schema.LINEAGE_CREW
+                        and facets is not None
+                        and not facets.is_empty()
+                    ):
+                        self.db.execute(
+                            memory_schema.FACET_STAMP_SQL,
+                            memory_schema.facet_stamp_params(mem_id, facets),
+                        )
+                    if before_commit is not None:
+                        before_commit(mem_id)
+                if grouped:
+                    # The audit event commits with the caller's transaction, or not at all.
+                    self._log_event(
+                        "create", "episodic", mem_id, None, text[:200], source, commit=False
+                    )
+                    self.db.execute("RELEASE memory_write_episodic")
+                else:
+                    self.db.commit()
             except Exception:
-                self.db.rollback()
+                if not grouped:
+                    self.db.rollback()
+                elif self.db.in_transaction:
+                    self.db.execute("ROLLBACK TO memory_write_episodic")
+                    self.db.execute("RELEASE memory_write_episodic")
                 raise
         else:
             self._enforce_episodic_cap()
@@ -386,7 +462,10 @@ def write_episodic_outcome(
         # lookup IndexErrors and similarity results desync. Append the id first
         # (a cheap, reliable list op), then add the vector, and roll the id back
         # if the add raises so the two structures stay atomically in sync.
-        _episodic_search.patch_episodic_scoring(self, inserted=mem_id)
+        if not grouped:
+            # A grouped write has not committed yet: the copy job drops the
+            # caches after its own commit (``memory_copy_job.drop_caches``).
+            _episodic_search.patch_episodic_scoring(self, inserted=mem_id)
         if embedding_blob is not None and self._faiss_index is not None:
             vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
             self._faiss_id_map.append(mem_id)
@@ -399,8 +478,11 @@ def write_episodic_outcome(
             if self._faiss_writes_since_save >= _FAISS_SAVE_INTERVAL:
                 self.save_faiss_index()
 
-    self._stamp_facets(mem_id, facets)
-    self._log_event("create", "episodic", mem_id, None, text[:200], source)
+    if before_commit is None and not grouped:
+        # With before_commit the facets were stamped in the insert's transaction.
+        self._stamp_facets(mem_id, facets)
+    if not grouped:
+        self._log_event("create", "episodic", mem_id, None, text[:200], source)
     has_vec = embedding_blob is not None
     logger.debug(
         "Episodic written: id=%s src=%s imp=%.2f vec=%s text=%s…",

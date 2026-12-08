@@ -7,7 +7,7 @@ its delivery identity, and the one spelling and ordering of transcript timestamp
 from __future__ import annotations
 
 import uuid
-from collections.abc import Container
+from collections.abc import Container, Mapping
 from datetime import datetime, timedelta
 
 # The keys :meth:`ConversationLog.compact` is authoritative for; every other field
@@ -62,6 +62,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
+        # The one-shot title notice a Sessions New row's create recorded. Slot-owned so
+        # a full save of a slot that sent or dropped it clears it instead of carrying it.
+        "session_title_notice",
         "project",
         # Whether a person picked that project. Slot-owned so absence clears it:
         # left unowned, a cleared pick would be carried forward forever.
@@ -285,6 +288,27 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: ``meta.steerState`` of a steer the person took back before the turn read it
+#: (``dashboard/steer_retract.py``).
+STEER_STATE_RETRACTED = "retracted"
+
+
+def is_retracted_steer_row(row: Mapping) -> bool:
+    """Whether *row* is a steer the person took back before the turn read it.
+
+    The row keeps its place in the transcript, its ``user`` role and its
+    :data:`HUMAN_TURN_META_KEY`, with its text cleared. So a reader that asks
+    whether a person sent a row, or which row the person sent last, has to step
+    past it: the turn never read it, and the person did not send it in the end.
+    """
+    meta = row.get("meta")
+    return (
+        row.get("role") == "user"
+        and isinstance(meta, Mapping)
+        and meta.get("steer") is True
+        and meta.get("steerState") == STEER_STATE_RETRACTED
+    )
 
 
 def transcript_sort_key(ts: str) -> tuple[int, float]:

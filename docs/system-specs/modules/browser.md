@@ -286,7 +286,7 @@ equal by a test):
 
 | helper | kwargs | Harness function |
 |---|---|---|
-| `goto` | `url` | `goto_url` (returns `Page.navigate`'s reply, `errorText` on failure) |
+| `goto` | `url` | the worker's own `cdp("Page.navigate")`, as `goto_url` sends it but waiting `NAVIGATE_RESPONSE_TIMEOUT_S` (10 s) for the daemon's reply instead of Harness's 5 s default, so a slow page is not reported as a failed navigate; every other helper keeps the default (returns `Page.navigate`'s reply, `errorText` on failure) |
 | `click` | `x, y, button="left", clicks=1` | `click_at_xy` |
 | `mouse_move` | `x, y` | the worker's own `Input.dispatchMouseEvent` (Harness has no hover) |
 | `drag` | `x, y, to_x, to_y` | the worker's own press / stepped moves / release |
@@ -377,7 +377,7 @@ auto-install (see the driver section).
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
@@ -409,6 +409,24 @@ On macOS and Linux Kiro's Chromium speaks CDP over `--remote-debugging-pipe`
 (fds 3 and 4, moved into place by `/bin/sh` before `exec`), so it opens no port
 at all; Python cannot hand a Windows child fds 3 and 4, so there it keeps an
 ephemeral port, reachable by any local process (security table).
+A headless launch also passes `--user-agent=<the windowed string>`
+(`browser_harness/user_agent.py`): headless Chromium's user agent reads
+`HeadlessChrome/<major>.0.0.0`, and some sites answer 403 to any request carrying
+that token, their own sign-in script included, so the page never leaves its
+loading screen. The string is Chromium's reduced user agent, built as Chromium
+builds it: the frozen platform token of the build's OS (`X11; Linux x86_64` on
+every Linux CPU, `Macintosh; Intel Mac OS X 10_15_7`, `Windows NT 10.0; Win64;
+x64`) and `Chrome/<major>.0.0.0`, the major read from the build being launched
+(`ChromiumState.version`), never written out. A platform with no token or a
+version whose major is not a number adds no switch. The switch covers every
+browser context, tab, popup and worker from the first request, which a per-tab
+CDP override could not. The switch does not set the client hint brands. On the
+full build they need nothing: `Sec-CH-UA` names `Chromium` and a GREASE brand,
+never a headless one, and with the switch set Chromium leaves the high-entropy
+`fullVersionList` hint empty. The headless shell still lists a `HeadlessChrome`
+brand in `Sec-CH-UA` and `navigator.userAgentData` (measured on 154.0.8037.0;
+#48941). A windowed Kiro's Chromium and the user's own Chrome or Edge get no
+switch.
 `--no-sandbox` is added only when the gateway runs as root. Kiro's Chromium is
 always launched with `--use-mock-keychain --password-store=basic`: its network
 service otherwise fetches the cookie-encryption key from the OS keystore, and on a
@@ -572,7 +590,9 @@ reduced to `{needs_refresh, message}`; `message` is edition-authored text
 nothing below runs there; [platform-context](platform-context.md)):
 `sign_in_hosts()`, the exact hosts of the sign-in service, and `sign_in_for_origin(target, origin, sign_in_url, *, site_cookies)`.
 `browser_harness/sign_in_guard.py` owns it (how it reads URLs and paused requests
-lives in `sign_in_urls.py`; `sign_in_guard` stays the import path). It is an
+lives in `sign_in_urls.py`, and its answers to a step at the sign-in service and to a
+page's own sign-in request in `sign_in_guard_hop.py`; `sign_in_guard` stays the
+import path). It is an
 assist and never a block, under the owner's decision
 `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`:
 no request is refused on account of sign-in, so every site that the browser signs
@@ -606,10 +626,14 @@ seeds. Every other request goes on at once and asks nothing: a frame's, a form t
 page posts to a sign-in host (the signer gets only a URL, so it could never send the
 form's body), the agent's own `navigate` to a sign-in host, a hop from a sign-in
 host's own page, any request while the person holds the tab, a tab no chat is known
-for, and any bounce of a host the signer was asked about in that browser context
-within `sign_in_guard.RETRY_WINDOW_S` (30 s, signed or not; so the request a
-fallen-back redirect leads to goes on, and a site that bounces right after a sign
-goes to the browser's own sign-in rather than a loop). The guard never fails a
+for, and any bounce of a host the signer was asked about by the same tab's same op
+in that browser context within `sign_in_guard.RETRY_WINDOW_S` (30 s, signed or not;
+so the request a fallen-back redirect leads to goes on, and a site that bounces again
+right after a sign, with a second sign-in of its own, goes to the browser's own
+sign-in rather than a second sign whose landing the site no longer takes). The op is
+the one `note_caller` counts, so the agent's next `navigate` of the site, or another
+tab, is asked again, at most `SIGNS_PER_WINDOW` (3) tabs' ops for one host a window.
+The guard never fails a
 request with `BlockedByClient` and never replaces a page.
 
 **Renewing the seeded session.** Before a bounce goes on to the sign-in host, and on
@@ -660,6 +684,44 @@ for it; a sign that lands while the agent's `navigate` runs re-runs that navigat
 (below, bounded), and otherwise the page's own retry carries the new cookie. A sign
 that ran is recorded on the tab and in SEL with `via=page_request`. The public
 Default has no such method, so there it signs nothing.
+
+**A step at the sign-in service.** When the signer cannot sign a site, its bounce
+goes on and the sign-in service often sends the tab, by its own server redirect, to a
+second sign-in host (an identity provider's authorize step) that accepts only a
+session the browser may not hold. A provider with the optional
+`sign_in_hop(hop_url) -> Optional[str]` (`browser_harness/sign_in_hop.py`) is asked
+for that step: a main-frame `GET` to a sign-in host the signer did not sign, whether
+a sign-in host's own 3xx named it (`SignInGuard._followed`) or the site moved the tab
+there itself, by its own 3xx or its page's script (`SignInGuard._hop_hosts`). Never
+a form, a held tab, the agent's own `navigate` to a sign-in host, or the callback a
+step was just answered with, and at most `HOPS_MAX` (6) per tab within the 30 s
+window. The caller's chat, the ceiling and the switch are read before, and again
+with the caller's URL gate and a takeover once it answers. A callback that is
+`https`, printable ASCII with no space, has no user name and is at most 16384
+characters is sent to the tab as a `302` (`Fetch.fulfillRequest`) when it is on one
+of the step's hosts: for a step a sign-in host named, a sign-in host, a host whose
+own redirect this tab's current chain came through (`SignInGuard._callback_hosts`),
+the page it showed before or a host its op asked for; for a move the site made, only
+that site. The browser then
+finishes the service's own answer, the form it posts to the site and the site's
+cookies on whatever domain the site sets them. Any other answer, a raise or a
+timeout lets the step go on as before. It is no sign for the navigate's re-open
+count. The tab and SEL get `signed_in` with `via=hop` and the step's host, never the
+callback.
+
+A page's own `fetch` or XHR `GET` to a sign-in host is the second case. A provider
+with the optional `sign_in_fetch(url, origin) -> Optional[str]` is asked for it, at
+most `FETCHES_MAX` per tab within the window, only when the request's `Origin` is
+the page the tab shows, its URL carries exactly one `https` `redirect_uri` with no
+user name on that page's own host (`sign_in_hop.issued_to`), the caller's URL gate
+allows that page and the person does not hold the tab. The provider answers the body
+the sign-in host would have answered that page with, issued to that host only, or
+`None`. The guard reads the switch, the ceiling, a takeover, the shown page and the
+caller's URL gate again, then answers `200` with that body (printable ASCII, at most
+16384 characters) and `Access-Control-Allow-Origin` set to that origin. Anything else
+lets the request go on. The tab and SEL get `signed_in` with `via=hop_fetch` and the
+page's host, never the body. Decision:
+`docs/decisions/2026-12-05-the-edition-may-answer-the-browsers-own-sign-in-step.md`.
 
 **A landing.** A sign-in whose result is a one-time value in the URL (an `id_token`
 or a `code` the site reads from its own address) sets no cookie, so an `ok` answer
@@ -968,7 +1030,10 @@ tested on a fake clock.
 `headless`, `step`, `steps`, `rung`, `fps`, `turn_over`, `tab`, `loop`,
 `handback_options`, `ask`, `aim` once something aimed, and
 `started_at_ms`/`ended_at_ms`, the turn's wall-clock start and end in epoch ms, 0
-while not yet). A newly
+while not yet). `title` is the page's own title; a page without one, which Chrome
+titles with its address and so with a GET form's fields, is titled with its
+address as `clean_url` keeps it, `http://` left out (`recording.shown_title`),
+whatever the credential redaction setting and `mask_passwords` say. A newly
 connected owner socket is sent each open chat's last published event
 (`LiveHub.snapshot_events`, from `dashboard/ws.py`), so a reloaded tab shows the
 card, a waiting quick ask included, without waiting for a change. The card takes
@@ -995,7 +1060,7 @@ redactor. A redactor failure drops the event rather than sending raw text. This
 changes neither browser state nor pixel frames.
 
 **The hub and the turn.** `live_hub.LiveHub` holds one `LiveSession` per slot
-key: turn id, step strip, state (`waiting_allow | live | in_control | done |
+key: turn id, steps, state (`waiting_allow | live | in_control | done |
 login_needed | error`), input lock and stream. The glue is in the op route
 (`dashboard/handlers/browser_ops.py`), the one place that knows both the session
 and the browser: the FIRST `browser` op of a turn opens the hub's turn with a
@@ -1158,7 +1223,16 @@ page's button is released where the drag ended. "Open in Chrome"
 (`Target.activateTarget`, plus `Page.bringToFront` while a stream session is
 attached) focuses the real tab for what the frame cannot carry (a password
 manager's autofill popup, a file picker), and still works from the finished
-card: the tab outlives the screencast. The eight routes refuse the
+card: the tab outlives the screencast. That window comes to the front on the
+gateway host, so the card offers "Open in Chrome" only when the dashboard is
+served from a loopback origin (`gatewayScreenIsHere` in
+`BrowserLiveCardViews.tsx`, over `isLoopbackHost(window.location.hostname)`):
+a phone or another computer reading the dashboard by its tailnet or LAN name
+gets no such control in any face, nor the big view's Open real window. The
+origin stands in for the machine, in both directions: a tunnel (the desktop
+shell's remote gateways, `ssh -L`) reads as loopback and keeps it, and a person
+at the gateway host who reads the dashboard by a non-loopback name (a reverse
+proxy, the tailnet name) loses it. The eight routes refuse the
 internal secret (403 `internal_secret_required`), require the dashboard owner
 (403 `owner_only`) and accept only a `session_key` naming a slot this dashboard
 owns (404 `unknown_session`). For a slot an app owns while that app is turned off,
@@ -1191,7 +1265,13 @@ event's `handback_options`, cleared by the hand-back and a new turn), else the
 card's own Done, Didn't work, Wrong site, Stop (`pages.chat.browserLiveHandback.*`).
 A choice is a single-choice toggle; Enter in the note (or its send button) hands
 back with the choice and the note; Esc in the note, Esc on the picture and the
-header's Hand back hand back with nothing said. The bar is outside the canvas,
+header's Hand back hand back with nothing said. The bar keeps its current choice
+and note in the store per slot and turn (`rememberHandBack`), so Expand (card to
+big view) and Bring back (big view to card), which each mount a fresh bar, show
+them again, as does a hand-back that failed to send; leaving control by any
+route (a hand-back from here or another device, the gateway reading the person
+as gone, the turn ending) clears them, so the next takeover starts empty, and a
+kept choice the agent no longer offers is dropped. The bar is outside the canvas,
 which forwards only keys that reach its own element, and the note field stops
 propagation, so nothing typed there reaches the page. `POST
 /api/browser/input/release` takes `{session_key, note?, choice?}`: the note is the
@@ -1281,19 +1361,27 @@ loop, so the next op and a new turn clear it. The card and the big view show
 and `seconds/max_seconds`, and once stopped one short sentence per token
 (`pages.chat.browserLiveLoop.stop_*`, `stop_other` for any other). Stopping it
 early is Take over (the loop checks for the person at every step). A step
-reported while a loop runs carries `loop: true`; a run of them in the step strip
-and the big view's step list shows its newest three behind one "N earlier steps
+reported while a loop runs carries `loop: true`; a run of them in the big view's
+step list shows its newest three behind one "N earlier steps
 folded" control that opens the run, and a run never folds the step the replay is
 on. The card renders these fields only: no loop-specific copy or op name lives in
 the card.
 
-**The big view.** Expand (the live card's menu, first item) and the done card's
-Replay open `useBrowserLive.stage`: on a desktop chat page the side panel's
+**The big view.** Expand (first item of the live card's menu, and of the
+in-control header's) and the done card's Replay open `useBrowserLive.stage`: on a desktop chat page the side panel's
 Preview tab switches to **Agent browser** (`components/PreviewTabBody.tsx`), the
 chat card folds to one line ("Live/Replaying · host · Showing in side panel" and
 Bring back to chat), and the stage (`pages/chat/BrowserLiveStage.tsx`) shows the
 picture big; on a phone, or a page with no side panel, it is a full-screen sheet
-(`BrowserLiveSheet.tsx`). Local preview on the Preview tab's mode row, the Bring
+(`BrowserLiveSheet.tsx`). The sheet loads in its own chunk the first time the
+stage opens as one, as the Preview tab's stage does; while it loads nothing shows
+under the folded card, and a chunk that will not load shows the stage's failure
+notice there with Try Again. A Bot's page also hands its Preview tab the Bot's own
+sessions (`followKeys`), whose browsing its thread draws no card for: the tab
+shows a stage opened for any of them, names that session in the stage's header
+(`followTitles`), and its Agent browser switch opens on the one browsing now, else
+the turn that started last. The Bot's own card keeps its full-screen sheet there
+(see [crew-mode](crew-mode.md)). Local preview on the Preview tab's mode row, the Bring
 back button on that row, the panel closing or leaving the tab all bring the
 picture back to the chat; the local preview stays mounted (hidden) throughout, so
 its page and annotation survive. The stage has a Full screen toggle
@@ -1322,9 +1410,9 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, live dot, which browser, Take over, frame, current action, step strip |
+| Live | address, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps) |
 | Hover | "Click to take over" |
-| In control | grown card, accent border, "You are in control", Open in Chrome, Hand back (Esc) |
+| In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
 | Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
 | Reopened | the Live and In control faces under the finished turn's id, plus Close live view in the menu |
 | Login needed | "Take over to sign in" |
@@ -1379,7 +1467,7 @@ view already holds for its Show the live page button; the route and its checks
 are unchanged. A view reports on screen for each new turn in one write, never
 off and on again: the gateway may take two such writes in either order, and an
 off taken last stops the cast under a view that is on screen. Below the picture
-the view lists the turn's `steps` (the chat card's step strip), the latest five,
+the view lists the turn's `steps` (the chat card lists none), the latest five,
 newest last, behind a toggle that counts them all; nothing is listed while the
 person is in control.
 

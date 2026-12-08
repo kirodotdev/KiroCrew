@@ -18,8 +18,8 @@ killed fetch would otherwise pile orphans into the same checkout). The Notes
 app's auto-sync fetch reaps with its own copy of this module, in its repository.
 The PR watcher's base-ref fetch does not call it: its clone is rebuilt right
 before the fetch, so nothing there can be older than the threshold. The tree's
-remaining fetch sites do NOT call it (``ops_mission_control``'s ledger sync,
-``registry_pipeline``, the sync/rebase fetches inside ``dev_fleet`` itself,
+remaining fetch sites do NOT call it (``registry_pipeline``, the sync/rebase
+fetches inside ``dev_fleet`` itself,
 and the ``kirocrew-prepare-pr`` builtin scripts): dev-fleet's two land in the
 operator's checkout whose object store the refresher sweeps every cycle
 regardless, and the rest are one-shot, user-triggered paths a reader should

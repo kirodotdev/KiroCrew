@@ -366,9 +366,7 @@ class AppContext:
         Not gated by a permission: it only ever removes access. The import is
         lazy so this module keeps its aiohttp-free import.
         """
-        from kiro_crew.dashboard.handlers._shared import (
-            require_owner_dashboard_request,
-        )
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 
         label = (
             operation
@@ -524,6 +522,24 @@ class AppContext:
         from kiro_crew.apps.local_caller_sdk import is_local_internal_caller
 
         return is_local_internal_caller(self.name, request)
+
+    def checkout_start_reservation(self, path: str) -> Any:
+        """Hold the checkout at *path* against removal leases while a start runs (level 57).
+
+        ``async with ctx.checkout_start_reservation(path) as reserved:`` yields whether
+        the start may go ahead: ``False`` while a removal lease names *path* (live or in
+        its grace barrier), and ``False`` without this app's approved exact entry
+        ``=/api/gateway/live-target/removal-lease`` and its owner's enable, read on every
+        call; otherwise the start is recorded in the gateway's lease registry until the
+        block exits, and a removal lease on that checkout is refused meanwhile. The check
+        and the record are one step with no await between them. In-process only: the
+        registry is the gateway's memory. ``apps.checkout_start_sdk``; every call writes
+        one Security Event Log row as ``<app>.checkout_start_reservation``. A *path* that
+        is not a non-empty ``str`` without NUL bytes raises.
+        """
+        from kiro_crew.apps.checkout_start_sdk import checkout_start_reservation
+
+        return checkout_start_reservation(self.name, path)
 
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:

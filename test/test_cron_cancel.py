@@ -41,6 +41,7 @@ from kiro_crew.cron_script import (
     kill_running_process,
     run_command_sandboxed,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers.cron import api_cron_cancel
 from kiro_crew.testing.wait import LoopHop, await_until, finished, wait_until
 
@@ -1413,7 +1414,8 @@ class TestCancelledOneShotIsParked:
         svc = CronService(base_dir=tmp_path, on_job=on_job)
         await _start_without_timer(svc)
         job = await svc.add_job_async("remind-once", "msg", at_ts=time.time() - 1)
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         real_merge = svc._merge_terminal_state_locked
         real_read = Path.read_bytes
 

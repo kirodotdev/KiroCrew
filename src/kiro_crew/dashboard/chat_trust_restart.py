@@ -491,6 +491,20 @@ def kept_row_text(mode: str) -> str:
     )
 
 
+def note_copy(mode: str, chat_title: str, *, kept: bool) -> dict[str, Any]:
+    """The bell note's dashboard copy, which the bell shows in the reader's language.
+
+    One id per mode and outcome, filled with the chat's title, naming the same words
+    as :func:`kept_note_title` and :func:`kept_note_body`, or :func:`note_title` and
+    :func:`note_body`.
+    """
+    name = "trust" if mode == "trust" else "reads"
+    return {
+        "id": f"{name}_kept_after_restart" if kept else f"{name}_turned_off_by_restart",
+        "params": {"chat": chat_title},
+    }
+
+
 def _covers(granted: str, mode: str) -> bool:
     """Whether a chat holding *granted* still has *mode*: Trust covers Read."""
     return granted == mode or (granted == "trust" and mode in _MODE_LABELS)
@@ -640,7 +654,13 @@ async def _post(state: Any, slot: Any, entry: HeldMode, *, kept: bool) -> None:
     else:
         title, body = note_title(entry.mode), note_body(entry.mode, slot.display_title)
         text, meta = row_text(entry.mode), {"kind": ROW_KIND, "approval_mode": entry.mode}
-    state.notify("agent", title, body, meta={"slot": slot.key, "approval_mode": entry.mode})
+    state.notify(
+        "agent",
+        title,
+        body,
+        meta={"slot": slot.key, "approval_mode": entry.mode},
+        i18n=note_copy(entry.mode, slot.display_title, kept=kept),
+    )
     # A restored chat's window may still be on disk; appending reads it, so the read
     # happens off the loop first.
     await load_window_off_loop(slot)

@@ -24,6 +24,14 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => layout.phone,
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -102,6 +110,8 @@ vi.mock('../api/client', () => ({
     agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
+    // The Title instructions editor on the Sessions page loads the built-in prompt.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     updateVoiceConfig: () => Promise.resolve({}),
@@ -121,6 +131,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
@@ -141,16 +152,16 @@ import { createTestStore } from './helpers'
 
 const LS_KEY = 'mc-chat-config'
 
-function wrap(sub = 'transcript', opts: { onCommit?: () => void } = {}) {
+function wrap(sub = 'transcript', opts: { onCommit?: () => void; store?: ReturnType<typeof createTestStore> } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}>
-    <Provider store={createTestStore()}>
+    <Provider store={opts.store ?? createTestStore()}>
     <QueryClientProvider client={qc}>
       {/* `onRender` runs in the commit phase, after the DOM is written and before
           passive effects, so a probe there sees exactly what one commit shows. */}
       <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
-        <ChatPanel />
+        <UIModeProvider><ChatPanel /></UIModeProvider>
       </React.Profiler>
     </QueryClientProvider>
     </Provider>
@@ -657,6 +668,55 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
+  it('offers Approval Mode for New Chats as Normal or Reads and saves the pick', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    fireEvent.click(opts[1])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
+    )
+  })
+
+  it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts[1].closest('[data-guide-trust-root]')).not.toBeNull()
+  })
+
+  it('refuses a second Approval Mode for New Chats pick until the first save settles', async () => {
+    let settle!: (value: unknown) => void
+    updateDashboardConfigMock.mockImplementationOnce(
+      () => new Promise(resolve => { settle = resolve }) as never,
+    )
+    const view = wrap('sessions')
+    await pickOption('Approval Mode for New Chats', 1)
+    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1))
+    const trigger = screen.getByRole('combobox', { name: 'Approval Mode for New Chats' })
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.click(trigger)
+    expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1)
+    await act(async () => { settle({}) })
+    view.unmount()
+  })
+
+  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads'] } })
+    wrap('sessions', { store })
+    const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    expect(trigger).toHaveAttribute('data-disabled')
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied'))).toBeInTheDocument()
+  })
+
+  it('says what each Approval Mode for New Chats choice asks about', async () => {
+    wrap('sessions')
+    await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(/still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+  })
+
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
     const label = 'Start New Chats in conductor mode'
     wrap('sessions')
@@ -712,27 +772,27 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
-  it('shows Since you left briefs right after Session summaries, on by default, and PATCHes it off', async () => {
+  it('shows Since you left briefs right after Session summaries, off by default, and PATCHes it on', async () => {
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
     const switches = screen.getAllByRole('switch')
     expect(switches.indexOf(sw)).toBe(switches.indexOf(screen.getByRole('switch', { name: 'Session summaries' })) + 1)
-    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
     expect(document.querySelector('[data-setting-key="dashboard.warm_task_brief"]')).toContainElement(sw)
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
     )
   })
 
-  it('reflects a stored-off Since you left briefs flag and turns it back on', async () => {
-    seedMc({ dashboard: { warm_task_brief: false } })
+  it('reflects a stored-on Since you left briefs flag and turns it back off', async () => {
+    seedMc({ dashboard: { warm_task_brief: true } })
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
     )
   })
 
@@ -1109,7 +1169,7 @@ describe('ChatPanel — Context', () => {
         <Provider store={createTestStore()}>
           <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <Highlighter />
-            <ChatPanel />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
           </QueryClientProvider>
         </Provider>
       </MemoryRouter>

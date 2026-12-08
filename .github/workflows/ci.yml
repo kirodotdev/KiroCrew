@@ -126,6 +126,14 @@ jobs:
       # shards deselect, or empty for "run everything" (scripts/ci_main_red_skip.py).
       # An absent output (this job failed) also runs everything.
       main_red_skip: ${{ steps.main-red.outputs.main_red_skip }}
+      # Diff-based test selection, read only while the repository variable
+      # TEST_SELECTION is `enforce` ("Decide test selection" below):
+      # `select` when the Linux backend shards run only the files this run's
+      # verdict selects, whose digest is selected_sha256. Empty, or an absent
+      # output, keeps today's scope.
+      test_selection: ${{ steps.selection.outputs.test_selection }}
+      selected_sha256: ${{ steps.selection.outputs.selected_sha256 }}
+      selection_summary: ${{ steps.selection.outputs.selection_summary }}
       # 'false' only on a fork pull request that touches nothing Windows-shaped
       # (see "Decide the fork Windows scope"). Every other run reads 'true', and
       # an absent output (this job failed) reads as "run", never as a skip.
@@ -544,8 +552,10 @@ jobs:
             if [ "$FULL_RUN" = "true" ]; then reason="ci-full-run"
             elif [ "$LABELLED" = "true" ]; then reason="label"
             elif [ "$PATHS_HIT" = "true" ]; then reason="paths"
+            # --text: a `-diff` or `binary` attribute would leave a *.py change
+            # with no lines to read.
             elif [ -z "${BASE_SHA:-}" ] \
-                || ! diff="$(git diff -U0 --no-color "${BASE_SHA}...HEAD" -- '*.py')"; then
+                || ! diff="$(git diff -U0 --no-color --text --no-textconv --no-ext-diff "${BASE_SHA}...HEAD" -- '*.py')"; then
               # An unreadable diff fails toward running the suite.
               reason="unreadable-diff"
             else
@@ -661,16 +671,16 @@ jobs:
             echo "windows_runner=windows-latest" >> "$GITHUB_OUTPUT"
           fi
 
-      # SHADOW ONLY: nothing reads this verdict to skip a test. The scorer says
-      # what diff-based selection WOULD run for this pull request, and the miss
-      # ledger (scripts/ci_test_selection_ledger.py) joins that with what failed.
-      # These two steps come last, set no output and carry no `id`, so no other
-      # job can read them, and `continue-on-error` keeps a step that crashes or
-      # runs out of time from failing the job every other job waits for. The
-      # script answers every failure it can see with verdict `full` and exits 0
-      # inside its own 60 s; the step's timeout only ends a hung interpreter.
-      # Which bundle it trusts, and the three API reads it makes:
-      # scripts/ci_test_selection_step.py.
+      # The scorer says what diff-based selection would run for this pull
+      # request, and the miss ledger (scripts/ci_test_selection_ledger.py) joins
+      # that with what failed. Nothing reads the verdict to skip a test unless
+      # the repository variable TEST_SELECTION is `enforce` ("Decide test
+      # selection" below). The scorer sets no output, and `continue-on-error`
+      # keeps a step that crashes or runs out of time from failing the job every
+      # other job waits for. The script answers every failure it can see with
+      # verdict `full` and exits 0 inside its own 60 s; the step's timeout only
+      # ends a hung interpreter. Which bundle it trusts, and the three API reads
+      # it makes: scripts/ci_test_selection_step.py.
       - name: Score the diff for test selection (shadow)
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -680,6 +690,7 @@ jobs:
         run: python3 scripts/ci_test_selection_step.py
 
       - name: Upload the test-selection verdict (shadow)
+        id: verdict-upload
         if: github.event_name == 'pull_request'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -689,6 +700,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           overwrite: true
+
+      # ENFORCED only while the repository variable TEST_SELECTION is `enforce`;
+      # with it unset or anything else this step does not run, its outputs are
+      # empty and every shard runs as it would without it. The script selects
+      # only on a pull request into main whose scope would otherwise be the
+      # whole Linux backend suite, with the verdict above uploaded and saying
+      # `select`; every other case, and a step that crashes, keeps today's
+      # scope. The cases and the list each shard derives from the same verdict:
+      # scripts/ci_test_selection_enforce.py. Undo: set the variable to anything
+      # but `enforce`, and the next push runs today's scope.
+      - name: Decide test selection
+        id: selection
+        if: vars.TEST_SELECTION == 'enforce'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          TEST_SELECTION: ${{ vars.TEST_SELECTION }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          DOCS_ONLY: ${{ steps.docs-only.outputs.docs_only }}
+          ONLY_FRONTEND: ${{ steps.decide.outputs.only_frontend }}
+          LEAF_TESTS: ${{ steps.leaf.outputs.leaf_tests }}
+          VERDICT_UPLOAD: ${{ steps.verdict-upload.outcome }}
+        run: python3 scripts/ci_test_selection_enforce.py decide "$RUNNER_TEMP/test-selection-verdict/verdict.json"
 
   # Build the Linux desktop packages and install them for real, but ONLY when the
   # diff could change what a package installs. The check is expensive (a PBS
@@ -1154,7 +1190,7 @@ jobs:
           # clone already has what the gates need.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --no-tags --quiet --depth=50 origin "$BASE_BRANCH"
-            if ! git merge-base --is-ancestor HEAD^1 "origin/$BASE_BRANCH" 2>/dev/null; then
+            if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
               echo "::notice::the base moved past the 50-commit window; unshallowing so the gates stay diff-scoped."
               git fetch --no-tags --quiet --unshallow origin "$BASE_BRANCH"
             fi
@@ -1822,6 +1858,15 @@ jobs:
       # stays there because it writes the runner-owned GITHUB_OUTPUT file.
       - uses: ./.github/actions/run-as-runner
 
+      # A selected run only (the `changes` job's "Decide test selection"): the
+      # verdict every shard derives the same list from.
+      - name: Download the test-selection verdict
+        if: needs.changes.outputs.test_selection == 'select'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-selection-verdict
+          path: ${{ runner.temp }}/test-selection-verdict
+
       - name: Select test scope
         id: scope
         env:
@@ -1831,6 +1876,9 @@ jobs:
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
           # Not empty when the run has a reduced list (the `changes` job).
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
+          # `select` and one summary line only while TEST_SELECTION is `enforce`.
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
+          SELECTION_SUMMARY: ${{ needs.changes.outputs.selection_summary }}
         # A frontend-only diff cannot affect a backend test that never touches
         # the frontend surface, so we run only the files the selector could NOT
         # prove single-surface (every parity guard, plus anything unclassified).
@@ -1840,6 +1888,9 @@ jobs:
         # reduced list. The other shards then run their share of that list and
         # leave this shard its own, which the full suite's split would not run.
         run: |
+          if [ -n "$SELECTION_SUMMARY" ]; then
+            echo "Test selection: $SELECTION_SUMMARY." >> "$GITHUB_STEP_SUMMARY"
+          fi
           # Leaf-test verdict wins: it is the narrower and more specific reduction,
           # and it is computed once in the `changes` job. `reduced=true` rides along
           # so every existing coverage guard keyed on it keeps working unchanged --
@@ -1853,6 +1904,22 @@ jobs:
               exit 0
             fi
             echo "::warning::leaf targets arrived empty -- running the FULL backend suite."
+          fi
+          # Diff-based test selection: the files this run's verdict selects, run
+          # as a reduced list is (sharded by measured time, coverage off), with
+          # the digest the `changes` job published. A shard that cannot read the
+          # list fails: the other shards run their share of it and leave this
+          # shard its own.
+          if [ "$TEST_SELECTION" = "select" ]; then
+            rc=0
+            python3 scripts/ci_test_selection_enforce.py list "$RUNNER_TEMP/test-selection-verdict/verdict.json" > "$TARGETS_FILE" || rc=$?
+            if [ "$rc" != "0" ] || [ ! -s "$TARGETS_FILE" ]; then
+              echo "::error::the run selected its tests, but this shard cannot list them (rc=$rc) -- refusing to run the full suite's share here, which would skip this shard's share of the selected list."
+              exit 1
+            fi
+            echo "reduced=true" >> "$GITHUB_OUTPUT"
+            echo "Selected scope: $(wc -l < "$TARGETS_FILE") backend test file(s)."
+            exit 0
           fi
           if [ "$ONLY_FRONTEND" != "true" ]; then
             echo "reduced=false" >> "$GITHUB_OUTPUT"
@@ -1929,9 +1996,13 @@ jobs:
           LEAF_REPEAT: "3"
           LEAF_GATES: ${{ needs.changes.outputs.leaf_gates }}
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
-          # The digests every shard's lists must have (the `changes` job).
+          # The digests every shard's lists must have (the `changes` job). A
+          # selected run's list takes the reduced arm with its own digest; a run
+          # has at most one of the two, since selection applies only where the
+          # scope is the full suite. Empty unless TEST_SELECTION is `enforce`.
           LEAF_GATES_SHA256: ${{ needs.changes.outputs.leaf_gates_sha256 }}
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
+          SELECTED_SHA256: ${{ needs.changes.outputs.selected_sha256 }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip (see the
           # `changes` job). Read by the plugin from the environment only.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
@@ -1987,10 +2058,10 @@ jobs:
           # Not `add-problem-matchers: false`: that input does not exist on this
           # action pin, and passing it only adds an "Unexpected input(s)" warning.
           echo "::remove-matcher owner=python::"
-          # Reduced scope (frontend-only diff): run just the cross-surface
-          # files, still sharded, with coverage off -- a subset's coverage is
-          # not comparable to the repo floor, so Coverage Combine/Gate skip the
-          # backend lane for this run (see coverage-gate). The reduced and
+          # Reduced scope (frontend-only diff, or a selected run): run just the
+          # listed files, still sharded, with coverage off -- a subset's coverage
+          # is not comparable to the repo floor, so Coverage Combine/Gate skip
+          # the backend lane for this run (see coverage-gate). The reduced and
           # leaf-gate lists reach pytest as --file-shard-targets=PATH, never as
           # arguments, and a path option pointing outside the checkout keeps
           # its `=`; why both matter is in scripts/ci_file_shards.py. Each
@@ -2055,7 +2126,7 @@ jobs:
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --no-cov \
               --file-shard-targets="$TARGETS_FILE" \
-              --file-shard-targets-sha256="$REDUCED_SHA256"
+              --file-shard-targets-sha256="${SELECTED_SHA256:-$REDUCED_SHA256}"
             exit 0
           fi
           # The coverage core for this run's event (scripts/ci/coverage_core.py):
@@ -2593,10 +2664,15 @@ jobs:
         # test/windows-expected-failures.txt, which is the mechanism a whole-file deselect
         # was standing in for.
 
+      # Report only: a hang here ran a passing shard into the job cap twice (#46344).
+      # The step's own timeout ends it, and the trace names the command that hung.
       - name: Report peak memory
         if: ${{ always() }}
         shell: bash
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
+          set -x
           total=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
           echo "peak memory in use: $(cat "$RUNNER_TEMP/mem-peak-mib" 2>/dev/null || echo unknown) MiB of ${total} MiB"
 
@@ -3417,6 +3493,7 @@ jobs:
             test/test_cron_script_execution.py \
             test/test_cron_script_hardening.py \
             test/test_snapshot_read_only_real_view.py \
+            test/test_cron_store_sandbox_seal.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -3429,12 +3506,11 @@ jobs:
             test/test_stand_in_stage_real_sandbox.py \
             test/test_sandbox_readonly_layer_real_sandbox.py \
             test/test_session_masks_real_sandbox.py \
+            test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
@@ -3978,7 +4054,8 @@ jobs:
       && needs.backend-test-ipv6.result == 'success'
       && needs.backend-test-kernel-lock-owner.result == 'success'
       && needs.changes.outputs.only_frontend != 'true'
-      && needs.changes.outputs.leaf_tests != 'true' }}
+      && needs.changes.outputs.leaf_tests != 'true'
+      && needs.changes.outputs.test_selection != 'select' }}
     # CodeBuild-hosted runner (pilot); artifact-only job, default size. Rollback: `ubuntu-latest`.
     runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
     timeout-minutes: 15
@@ -4181,6 +4258,7 @@ jobs:
         env:
           CC: ${{ needs.coverage-combine.result }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
           FE: ${{ needs.frontend-test.result }}
           FCM: ${{ needs.frontend-coverage-merge.result }}
           BE: ${{ needs.backend-test.result }}
@@ -4290,6 +4368,14 @@ jobs:
               exit 1
             fi
             echo "Leaf-test run: coverage-combine skipped by design; backend coverage not asserted."
+          # A selected run (diff-based test selection) is a subset too. Its
+          # backend coverage is asserted on main's next push run that measures it.
+          elif [ "$TEST_SELECTION" = "select" ]; then
+            if [ "$CC" != "skipped" ]; then
+              echo "::error::coverage-combine=$CC but this run was a selected run (expected exactly 'skipped') -- inconsistent."
+              exit 1
+            fi
+            echo "Selected run: coverage-combine skipped by design; backend coverage not asserted."
           elif [ "$ONLY_FRONTEND" = "true" ]; then
             if [ "$CC" != "skipped" ]; then
               echo "::error::coverage-combine=$CC but this run was frontend-only (expected exactly 'skipped') -- inconsistent."

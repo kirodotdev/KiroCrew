@@ -1159,7 +1159,7 @@ class TestNotifyNudgeExpired:
             (MonitorOutcome.BLOCKED, "pull_request_closed", "was closed without merging", "If"),
             (MonitorOutcome.BLOCKED, "provider_authentication", "credentials", "reopen"),
             (MonitorOutcome.BLOCKED, "provider_authorization", "permission", "reopen"),
-            (MonitorOutcome.BLOCKED, "provider_setup", "setup", "reopen"),
+            (MonitorOutcome.BLOCKED, "provider_setup", "`gh auth login`", "reopen"),
             (MonitorOutcome.BLOCKED, "approval_stall", "approval", "reopen"),
             (MonitorOutcome.BLOCKED, "completion_evidence_unavailable", "completion", "reopen"),
             (MonitorOutcome.BLOCKED, "session_unavailable", "conversation", "reopen"),
@@ -1201,6 +1201,56 @@ class TestNotifyNudgeExpired:
         assert meta is None
         # Only a merge needs nothing from the user; every other stop rings.
         assert priority == ("passive" if reason == "pull_request_merged" else None)
+
+    @pytest.mark.parametrize(
+        ("kind", "target", "expected"),
+        [
+            (
+                "github_pull_request",
+                "https://github.com/acme/widgets/pull/7",
+                "Kiro Crew could not find or run the gh command-line tool on this "
+                "computer, or does not trust the copy it found. Install it or check where "
+                "it is installed, sign in with `gh auth login`, then restart the monitor.",
+            ),
+            (
+                "gitlab_merge_request",
+                "https://gitlab.com/acme/widgets/-/merge_requests/7",
+                "could not find or run the glab command-line tool",
+            ),
+            (
+                "azure_devops_pull_request",
+                "https://dev.azure.com/acme/widgets/_git/widgets/pullrequest/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+            (
+                "bitbucket_pull_request",
+                "https://bitbucket.org/acme/widgets/pull-requests/7",
+                "The monitor's provider setup is unavailable.",
+            ),
+        ],
+    )
+    def test_a_setup_stop_names_the_provider_tool_and_its_fix(self, kind, target, expected):
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(id="monitor-1", slot_key="chat-1", message="")
+        loop.active = False
+        loop.monitor = MonitorState(
+            kind=kind,
+            target=target,
+            objective="review_ready",
+            created_ts=1.0,
+            outcome=MonitorOutcome.BLOCKED,
+            stopped_at=2.0,
+            stopped_reason="provider_setup",
+        )
+
+        orch._notify_nudge_expired(loop)
+
+        assert ds.notify.call_args.args[1] == "Pull request monitor stopped on a terminal blocker"
+        body = ds.notify.call_args.args[2]
+        assert expected in body
+        assert target in body
 
     def test_a_stalled_suppressed_red_is_not_described_as_fine(self):
         """The dominant stall is an ALREADY-ALERTED red, so the copy must not deny it.
@@ -1607,15 +1657,20 @@ class TestNotifyNudgeExpired:
         assert priority == ("passive" if (pending or delivered) == "success" else None)
 
     @pytest.mark.parametrize(
-        ("outcome", "expected_title", "priority"),
+        ("outcome", "expected_title"),
         [
-            ("success", "Patrol finished — every task was accepted", "passive"),
-            ("blocked", "Patrol finished — some tasks were not accepted", None),
+            ("success", "Patrol finished — every task was accepted"),
+            ("blocked", "Patrol finished — some tasks were not accepted"),
         ],
     )
     def test_a_finished_work_ledger_patrol_names_tasks_not_a_pull_request(
-        self, outcome, expected_title, priority
+        self, outcome, expected_title
     ):
+        """Both ends of a closed board land passive: no banner, sound, badge or push.
+
+        The conductor closed every item itself and reported in its own chat, and
+        the not-accepted end counts items abandoned long before this finish.
+        """
         from kiro_crew.autonudge import MONITOR_TERMINAL_REASON
         from kiro_crew.monitoring.models import MonitorOutcome
 
@@ -1643,7 +1698,64 @@ class TestNotifyNudgeExpired:
         title, body, _meta, got_priority = _monitor_notice(ds)
         assert title == expected_title
         assert "pull request" not in body.lower()
-        assert got_priority == priority
+        assert got_priority == "passive"
+
+    @pytest.mark.parametrize("owed", ["success", "blocked"])
+    def test_a_channel_conductors_owed_patrol_finish_lands_passive(self, owed):
+        """A Slack conductor's patrol settles through an owed turn, not an outcome."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id=f"loop-ledger-owed-{owed}",
+            slot_key="slack:C123:456.792",
+            message="patrol the work ledger",
+            max_cycles=4,
+            cycle_count=4,
+            stopped_reason="cycle_cap",
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="slack:C123:456.792",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+                terminal_pending=owed,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title.startswith("Patrol finished")
+        assert got_priority == "passive"
+
+    def test_a_work_ledger_patrol_stopped_short_keeps_the_channel_priority(self):
+        """The runaway backstop stops a patrol whose board may still be open: it rings."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id="loop-ledger-budget",
+            slot_key="chat-ledger",
+            message="patrol the work ledger",
+            cycle_count=9,
+            max_runtime_secs=60,
+            created_ts=time.time() - 600,
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="chat-ledger",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title == "Monitoring loop spent its time budget"
+        assert got_priority is None
+        ds.notify.assert_called_once()
 
     def test_a_legacy_cap_with_no_owed_turn_still_reports_the_cap(self):
         orch = _make_orchestrator()
