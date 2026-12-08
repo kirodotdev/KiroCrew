@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -419,6 +420,7 @@ class FeishuDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._conv.record_turn_end(route, time.time())
             self._turn_chats.release(session_key, _answering)
             if temp_paths:
                 # In a worker: one unlink per file, on a temp dir that may not be local.
