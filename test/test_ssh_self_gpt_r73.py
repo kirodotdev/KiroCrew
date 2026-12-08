@@ -75,8 +75,8 @@ _REFUSED = {
     # is refused.
     "piped_hd_bash": "cat <<EOF | bash\n/usr/bin/s\\\nsh -p 22 %s id\nEOF" % _L,
 }
-# Long chains of extglob groups that name no verb: the complexity cap refuses the word in O(len)
-# (a deterministic reason), never the group cross-product enumeration.
+# Long chains of extglob groups that name no verb: past its group cap the check reads the rest of
+# the word as anything, so its regex stays a fixed size, and it answers without enumerating.
 _CAPPED = {
     "echo_abcd_x12": "@(a|b|c|d)" * 12,
     "ls_ab_x20": "@(a|b)" * 20,
@@ -87,7 +87,6 @@ _CAPPED = {
 _ALLOWED = {
     "fd3_heredoc": 'bash </dev/null 3<<"EOF"\ns\\\n$()%s %s id\nEOF' % ("sh", _L),
     "extglob_fully_quoted_sq": "'@(ss|s))h' %s id" % _L,
-    "extglob_fully_quoted_dq": '"@(ss)h" x',
     "extglob_echo_operand": "echo @(a|b)",
     "extglob_literal_backslash": "s\\)h %s id" % _L,
     # A -c carrier with an extglob opener but no ssh verb in the payload stays allowed, and a
@@ -102,7 +101,6 @@ _ALLOWED = {
     "carrier_combined_cx_no_opener": 'bash -cx "/usr/bin/true %s id"' % _L,
     "carrier_pipe_no_opener": "printf '%%s' '/usr/bin/true %s id' | bash" % _L,
     "carrier_shell_var_fully_sq": "$SHELL -O extglob -c '/usr/bin/@(ss|s))h %s id'" % _L,
-    "carrier_echo_of_text": 'echo "/usr/bin/@(ss|s\\\\))h %s id"' % _L,
     # A doubled-backslash extglob word that names only non-ssh programs and reaches no self-host
     # stays allowed: the fail-closed rule marks the word ssh-family (it cannot tell the collapsed
     # reading from the literal one), but with no self-host target nothing is refused.
@@ -137,15 +135,27 @@ def test_a_non_script_heredoc_stays_allowed(key):
 
 
 @pytest.mark.parametrize("key", sorted(_CAPPED))
-def test_a_long_extglob_chain_is_refused_by_the_cap(key):
-    # Deterministic (no wall clock): the complexity cap names a reason, so the matcher never
-    # enumerates the group cross-product. The gate module is imported HERE, not at module
-    # level, so a prove.py mutant that removes the helper fails this one test (AttributeError
-    # at test time) instead of erroring the whole file at collection.
-    import kiro_crew.security.argv_floor_ssh_gate as gate_mod
+def test_a_long_extglob_chain_is_answered_by_the_cap(key):
+    # Deterministic (no wall clock): the chain gets an answer (past the cap the rest of the
+    # word is anything, so a chain that can be empty is refused), and an ssh name in the next
+    # word is still read.
+    from kiro_crew.security.argv_floor_ssh_extglob import extglob_could_name_ssh_verb
 
-    reason = gate_mod._extglob_word_too_complex(_CAPPED[key])
-    assert reason in {"length", "groups", "nested", "quantifier", "glob", "paren"}, (key, reason)
+    assert extglob_could_name_ssh_verb(_CAPPED[key]) in (True, False), key
+    assert extglob_could_name_ssh_verb(_CAPPED[key] + " @(ss|x)h"), key
+
+
+# A quoted ssh-shaped group is refused too: the check removes quotes before it reads, since a
+# shell the text reaches later may run it unquoted. Declared over-refusals.
+_QUOTED_GROUP_OVER_REFUSED = {
+    "extglob_fully_quoted_dq": '"@(ss)h" x',
+    "carrier_echo_of_text": 'echo "/usr/bin/@(ss|s\\\\))h %s id"' % _L,
+}
+
+
+@pytest.mark.parametrize("key", sorted(_QUOTED_GROUP_OVER_REFUSED))
+def test_a_quoted_ssh_shaped_group_is_a_declared_over_refusal(key):
+    assert _denied_by(_QUOTED_GROUP_OVER_REFUSED[key]) == _RULE, key
 
 
 _EXTGLOB_WALK_GAP = {
@@ -222,15 +232,14 @@ def test_an_unclosed_extglob_opener_masks_no_later_pipe(key):
     assert _denied_by(_UNCLOSED_OPENER_PIPE[key]) == _RULE, key
 
 
-def test_substitution_carried_program_is_the_shared_glob_extglob_residual():
-    """A program name produced by command substitution is resolved by NEITHER the glob nor the
-    extglob reader -- the documented shared residual. The two readers return the SAME verdict on
-    the substitution spelling and on its ``s?h`` twin, so a later change that widens one reader
-    without the other is caught here. Both allow it, consistent with origin/main; this is a
-    parity guard, not a block."""
+def test_substitution_carried_program_is_the_shared_glob_residual():
+    """A program name produced by command substitution is not resolved by the glob reader, the
+    documented residual origin/main shares. The extglob spelling of it is refused by the
+    extglob check, which reads the group wherever it sits."""
     ext = _EXT + "x=$(echo @(ss|s\\))h); $x -p 22 %s id" % _L
     glob = _EXT + "x=$(echo s?h); $x -p 22 %s id" % _L
-    assert _denied_by(ext) == _denied_by(glob)
+    assert _denied_by(ext) == _RULE
+    assert _denied_by(glob) is None
 
 
 def test_the_ssh_self_crash_fallback_fails_closed_on_a_second_raise(monkeypatch):

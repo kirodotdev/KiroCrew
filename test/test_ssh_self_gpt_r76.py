@@ -103,11 +103,9 @@ for _runner in ("xargs", "env", "sudo", "command", "timeout 5"):
         _L,
     )
 
-# An extglob in ARGUMENT position is refused too: the declared fail-closed over-refusal.
-# Origin/main allows each of these lines.
+# An ssh-shaped extglob word is refused in any position, an argument too: the declared
+# fail-closed over-refusal. Origin/main allows each of these lines.
 _OVER_REFUSED = {
-    "printf_extglob_arg": "bash -O extglob -c 'printf \"%%s\\n\" @(src*|test*) 0'",
-    "printf_quoted_word": 'bash -O extglob -c \'printf "%%s\\n" @("README.md"|docs) %s\'' % _L,
     "ls_extglob_arg": "bash -O extglob -c 'ls @(ss|x)h 0'",
     "ls_extglob_arg_unwrapped": "ls @(ss|x)h 0",
     "ls_quoted_semi_arg": "ls 'a ; find . -exec' @(ss|x)h 0",
@@ -121,6 +119,9 @@ _ALLOWED = {
     "printf_plain_globs": 'printf "%s\\n" src* test* 0',
     "payload_printf_plain_globs": "bash -c 'printf \"%s\\n\" src* test* 0'",
     "payload_printf_plain_names": "bash -c 'printf \"%%s\\n\" README.md docs %s'" % _L,
+    # A group that cannot name an ssh program is left alone in any position.
+    "printf_extglob_arg": "bash -O extglob -c 'printf \"%%s\\n\" @(src*|test*) 0'",
+    "printf_quoted_word": 'bash -O extglob -c \'printf "%%s\\n" @("README.md"|docs) %s\'' % _L,
 }
 
 

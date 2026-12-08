@@ -79,10 +79,10 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
+#   ``argv_floor_ssh_extglob`` -- the refuse-only read of an extglob word that could name an
+#   ssh program, run before every other ssh reading
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
 #   and run-time hostname-substitution helpers
-#   ``argv_floor_ssh_case`` -- the ``case`` statement reading (which pattern words are not
-#   verbs), a leaf of ``argv_floor_ssh``
 #   ``argv_floor_ssh_assign`` -- the same-line variable-assignment reader the ssh and git/tar
 #   floors resolve a variable reference with
 #   ``argv_floor_ssh_words`` -- the separator unmask and the word helpers the git/tar floor reads
@@ -102,8 +102,8 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
+    "kiro_crew.security.argv_floor_ssh_extglob",
     "kiro_crew.security.argv_floor_ssh_operand",
-    "kiro_crew.security.argv_floor_ssh_case",
     "kiro_crew.security.argv_floor_ssh_assign",
     "kiro_crew.security.argv_floor_ssh_words",
     "kiro_crew.security.argv_floor_ssh_options",
@@ -432,6 +432,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_quoted_separators,
         _may_name_ssh_verb,
         _open_frame_could_run_git_tar,
+        _plain_case_pattern_indices,
+        _plain_case_patterns,
+        _plain_case_word,
         _routing_option_key_value_targets_self,
         _routing_option_value_targets_self,
         _splice_static_substitutions,
@@ -502,35 +505,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_backslash_path_separators,
         _without_escaped_opener_spans,
     )
-    from kiro_crew.security.argv_floor_ssh_case import (  # noqa: F401
-        _plain_case_pattern_indices,
-        _plain_case_patterns,
-        _plain_case_word,
+    from kiro_crew.security.argv_floor_ssh_extglob import (  # noqa: F401
+        extglob_could_name_ssh_verb,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
-        _EXTGLOB_GROUP_CAP,
-        _EXTGLOB_OPENERS,
-        _EXTGLOB_SEPARATORS,
-        _EXTGLOB_WORD_CAP,
         _GATE_WORD_SEPARATORS,
         _QUOTED_SEP_SENTINELS,
         _SSH_FAMILY_VERBS,
-        _as_typed_extglob_names_verb,
-        _as_typed_extglob_verb_tokens,
         _cannot_name_ssh_verb,
-        _dequote_unquoted,
-        _extglob_group_end,
-        _extglob_pattern_matches,
-        _extglob_scan_words,
-        _extglob_split_alternatives,
-        _extglob_word_names_ssh_verb,
-        _extglob_word_too_complex,
-        _extglob_word_verbs,
         _gate_words,
         _glob_can_name_ssh_verb,
-        _has_extglob_opener,
-        _line_has_exec_carrier,
-        _word_has_live_extglob,
     )
     from kiro_crew.security.argv_floor_ssh_operand import (  # noqa: F401
         _ARITH_INT_LITERAL_RE,
@@ -661,14 +645,12 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _glob_could_expand_to,
         _is_mint_verb,
         _is_self_program,
-        _is_shell_command_flag,
         _iter_shell_chars,
         _matching_close_paren,
         _modes_may_diverge,
         _nested_shell_payloads,
         _only_single_quoted_openers,
         _opens_comment,
-        _pipes_into_evaluator,
         _program_basename,
         _push_option_matches,
         _push_token_redirection,

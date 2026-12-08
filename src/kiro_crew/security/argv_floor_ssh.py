@@ -35,6 +35,7 @@ from . import shell_normalizer as _shell_normalizer
 from .argv_floor_hosts import _GLOB_CHARS, _glob_matches
 from .argv_floor_self import (
     _CALL_WRAPPER_WORDS,
+    _CASE_BODY_KEYWORDS,
     _ENV_ASSIGN_PREFIX_RE,
     _SELF_FLOOR_QUOTE_JUNK_RE,
     _echo_output_words,
@@ -48,12 +49,10 @@ from .argv_floor_ssh_assign import (  # noqa: F401  (served under these names fr
     _is_flat_simple_sequence,
     _resolve_line_assignments,
 )
-from .argv_floor_ssh_case import _plain_case_pattern_indices  # noqa: F401  (served from here too)
 from .argv_floor_ssh_gate import (  # noqa: F401  (served under these names from here too)
     _GATE_WORD_SEPARATORS,
     _QUOTED_SEP_SENTINELS,
     _SSH_FAMILY_VERBS,
-    _as_typed_extglob_verb_tokens,
     _cannot_name_ssh_verb,
     _gate_words,
     _glob_can_name_ssh_verb,
@@ -179,7 +178,7 @@ from .shell_normalizer import (
 _FLAT_SUBSTITUTION_RE = re.compile(r"\$\(([^()`$]*)\)|`([^`()$]*)`")
 
 
-def _may_name_ssh_verb(text: str, as_typed: "str | None" = None) -> bool:
+def _may_name_ssh_verb(text: str) -> bool:
     """The floor's verb gate: False only when *text* cannot name an ssh-family program.
 
     Quote and backslash splices (``ss""h``, ``s\\sh``) and ANSI-C quoting are undone
@@ -191,10 +190,7 @@ def _may_name_ssh_verb(text: str, as_typed: "str | None" = None) -> bool:
     probe = _decode_shell_quoted_literals(text)
     probe = probe.replace('"', "").replace("'", "").replace("\\", "")
     probe = _resolve_param_defaults(probe)
-    # The probe strips the backslash a live extglob needs; read the extglob off the
-    # as-typed source (the submitted line, or *text* itself on a recursed line).
-    live = as_typed if as_typed is not None else text
-    return any(verb in probe for verb in _SSH_FAMILY_VERBS) or _glob_can_name_ssh_verb(probe, live)
+    return any(verb in probe for verb in _SSH_FAMILY_VERBS) or _glob_can_name_ssh_verb(probe)
 
 
 def _escaped(text: str, at: int) -> bool:
@@ -319,25 +315,6 @@ def _mask_quoted_separators(text: str, *, blank_bodies: bool = False) -> str:
     spans = {} if _MAIN_READING.get() else _proven_body_spans(text)
     i = 0
     n = len(text)
-    # A live extglob group ``@(ss|x)h`` holds its own ``|`` as ALTERNATION, not a pipe:
-    # track the ``(`` depth of a group opened by an unquoted, unescaped ``@?*+!`` and mask
-    # the ``|`` inside it, so shlex keeps the group one token (and a ``$x`` bound to it
-    # resolves whole) instead of breaking it at the ``|`` -- the same reason a quoted ``|``
-    # is masked. Only the group-internal ``|`` is masked; the parens are left to mark depth.
-    # The opener counts ONLY when it is GLUED to preceding word content (``/usr/bin/@(``):
-    # at command position ``!(…)`` / ``*(…)`` is bash's negated subshell or a glob plus a
-    # subshell when extglob is off, where the ``|`` is a REAL pipe -- masking it there would
-    # hide a pipeline and fail OPEN, so a bare (word-start) opener is left untouched.
-    # A group's ``|`` is masked only once its matching ``)`` CLOSES the group on the same
-    # line: the ``|`` chars are emitted literally and their output indices buffered, and the
-    # buffer is committed to sentinels when depth returns to 0.  An opener that never closes
-    # -- an unbalanced ``@(`` left open by a comment or a line break -- masks NOTHING, so it
-    # cannot swallow a real pipe on a later word or line (which would fail OPEN).
-    ext_depth = 0
-    prev_opener = False
-    prev_raw = ""  # the last unquoted char seen, for the glued-opener test
-    group_pipe_idxs: "list[int]" = []  # out indices of ``|`` inside the open group
-    _NOT_WORD = frozenset(" \t\n;|&()`{") | set(_QUOTED_SEP_SENTINELS.values())
     while i < n:
         ch = text[i]
         if quote == '"' and i in spans:
@@ -363,41 +340,10 @@ def _mask_quoted_separators(text: str, *, blank_bodies: bool = False) -> str:
                 else:
                     out.append(_QUOTED_SEP_SENTINELS.get(nxt, nxt))
                 i += 2
-                prev_opener = False
-                # A line continuation glues its two sides, so word content carries
-                # across it; any other escaped char is itself word content.
-                prev_raw = prev_raw if nxt == "\n" else nxt
-                continue
-            if ext_depth and ch in "\n#":
-                # A comment or a line break ends the command text an unclosed group could
-                # belong to: bash never carries a ``@(`` group across either, so drop the
-                # buffered ``|`` indices (they stay literal pipes) and close the group out.
-                ext_depth = 0
-                group_pipe_idxs.clear()
-            if ch == "(" and prev_opener:
-                ext_depth += 1
-            elif ch == ")" and ext_depth:
-                ext_depth -= 1
-                if ext_depth == 0:
-                    # Balanced group: every buffered ``|`` was alternation -- mask them now.
-                    for idx in group_pipe_idxs:
-                        out[idx] = _QUOTED_SEP_SENTINELS["|"]
-                    group_pipe_idxs.clear()
-            elif ext_depth and ch == "|":
-                # Emit literally and buffer; commit to a sentinel only if the group closes.
-                group_pipe_idxs.append(len(out))
-                out.append(ch)
-                prev_opener = False
-                prev_raw = ch
-                i += 1
                 continue
             if ch in ("'", '"'):
                 quote = ch
             out.append(ch)
-            prev_opener = bool(prev_raw) and ch in "@?*+!" and prev_raw not in _NOT_WORD
-            prev_raw = ch
-            i += 1
-            continue
         elif quote == '"' and ch == "\\" and i + 1 < n and text[i + 1] in '"\\$`':
             # Inside DOUBLE quotes bash honors ``\`` only before ``"  \  $  ` ``
             # ``\"`` is a literal quote, NOT a close.  Copy both bytes
@@ -481,7 +427,6 @@ def _frame_verb_choices(
     run_globs: "set[int]",
     bound: "dict[str, tuple[str, ...]]",
     case_patterns: "set[int]",
-    extglob_verb_tokens: "dict[str, tuple[str, ...]]",
 ) -> "Iterator[tuple[int, str, str | None, bool]]":
     """``(index, token, verb, glob_verb)`` per token, once per verb it can be (``s??``
     comes as ``scp`` and as ``ssh``, toward deny); ``None`` when it names none.
@@ -497,26 +442,6 @@ def _frame_verb_choices(
             yield i, token, None, False
             continue
         verbs = _ssh_family_verbs(token)
-        # A live extglob (``@(ss|s\\))h``) lost its ``\\)`` at tokenization, so
-        # ``_ssh_family_verbs`` cannot see the group that matches ``ssh``.  The
-        # gate read the escape off the frame source into dequoted token-forms; a
-        # token among them names every ssh-family verb its group can expand to.
-        if not verbs and extglob_verb_tokens:
-            unmasked_token = _unmask_separators(token)
-            verbs = extglob_verb_tokens.get(unmasked_token, ())
-            if not verbs:
-                # A verb glued to a separator or a bare subshell (``true;@(ss|x)h``)
-                # rides in ONE token; split it on the same scan the map is keyed by
-                # and look each word up, as ``_ssh_family_verbs`` scans the whole
-                # token for a glued glob.  The first word that names a verb is the
-                # program the glue-split run position marks.
-                from .argv_floor_ssh_gate import _dequote_unquoted, _extglob_scan_words
-
-                for word in _extglob_scan_words(unmasked_token):
-                    hit = extglob_verb_tokens.get(_dequote_unquoted(word))
-                    if hit:
-                        verbs = hit
-                        break
         globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
         if globbed and i not in executed and token.endswith((";", "|")):
             verbs = ()
@@ -872,8 +797,112 @@ _MAX_SSH_READING_DEPTH = 32
 _ssh_reading_depth = contextvars.ContextVar("_ssh_reading_depth", default=0)
 
 
-#: Words that open or close a compound command; one inside an arm body makes the
-#: ``case`` statement not plain.
+def _plain_case_word(word: str) -> bool:
+    """True if *word* is only letters, digits and ``@ / . - _ * ? |``, as written."""
+    return bool(word) and all((c.isascii() and c.isalnum()) or c in "@/.-_*?|" for c in word)
+
+
+def _plain_case_patterns(written: "list[str]") -> "list[str] | None":
+    """The ``)``-ending pattern words of each ``case`` in *written*, or ``None``.
+
+    *written* is the frame's words as the user wrote them, quotes, backslashes
+    and letter case kept. Every word that reads as ``case`` must be the keyword
+    written plainly at the start of a command, followed by a plain word or
+    ``"$NAME"``, then ``in``, then arms of a pattern, simple words and ``;;``,
+    then ``esac`` or ``esac;`` alone. Anything else is ``None``.
+    """
+    found: list[str] = []
+    i, n = 0, len(written)
+    while i < n:
+        word = written[i]
+        if _shell_normalizer._dequote_token(word).lower() != "case":
+            i += 1
+            continue
+        prev = written[i - 1] if i else ";"
+        opens = prev in ("&&", "||", "then", "do", "else", "{") or prev.endswith(";")
+        subject = written[i + 1] if i + 1 < n else ""
+        # ``"$NAME"``: a double-quoted simple variable.
+        var = subject[2:-1] if subject.startswith('"$') and subject.endswith('"') else ""
+        named = var[:1] not in ("", *"0123456789") and all(
+            (c.isascii() and c.isalnum()) or c == "_" for c in var
+        )
+        if not (
+            word == "case"
+            and opens
+            and i + 2 < n
+            and written[i + 2] == "in"
+            and (_plain_case_word(subject) or named)
+        ):
+            return None
+        i += 3
+        while True:
+            # A newline arrives as a ``;`` word; bash allows one between arms.
+            while i < n and written[i] == ";":
+                i += 1
+            if i >= n:
+                return None
+            if written[i] in ("esac", "esac;"):
+                i += 1
+                break
+            # The pattern list: ``a | b)`` or ``a|b)``, one ``)`` at its end only.
+            start = i
+            while i < n and not written[i].endswith(")"):
+                i += 1
+            if i >= n:
+                return None
+            pattern = "".join(written[start : i + 1])[:-1]
+            if pattern.startswith("("):
+                pattern = pattern[1:]
+            if not _plain_case_word(pattern) or written[start] in ("esac", "esac;"):
+                return None
+            found.append(written[i].lower())
+            i += 1
+            # The arm body: simple words up to the ``;;`` that ends the arm, or an
+            # ``esac`` right after the last arm's body.
+            while True:
+                if i >= n:
+                    return None
+                word = written[i]
+                if word in ("esac", "esac;"):
+                    break
+                i += 1
+                if word == ";;":
+                    break
+                if word == ";":
+                    continue  # a newline inside the arm body
+                closes = word.endswith(";;")
+                word = word[:-2] if closes else word
+                if word in _CASE_BODY_KEYWORDS or any(c in word for c in "()`$<>|&;\\'\""):
+                    return None
+                if closes:
+                    break
+    return found
+
+
+def _plain_case_pattern_indices(tokens: "list[str]", written: "str | None") -> "set[int]":
+    """The closing pattern words (``*)``) of each ``case`` in *tokens*, or nothing.
+
+    The set is returned only when *written*, the frame's source as the user wrote
+    it, is a plainly written case (:func:`_plain_case_patterns`) whose pattern
+    words are exactly the ``)``-ending ones that
+    :func:`_argv_rules._case_arm_pattern_indices` finds in *tokens*. Without the
+    written source, or on any other shape, it returns an empty set, so every word
+    keeps its verb reading.
+    """
+    reader = {
+        i for i in _argv_rules._case_arm_pattern_indices(tokens)[0] if tokens[i].endswith(")")
+    }
+    if not reader or written is None:
+        return set()
+    # A newline ends a command, as in the frame's own tokens.
+    spaced = "".join(
+        " ; " if step.active and step.char == "\n" else step.text
+        for step in _shell_normalizer._iter_shell_chars(written)
+    )
+    patterns = _plain_case_patterns(_shell_normalizer._split_shell_words(spaced))
+    return reader if patterns == [tokens[i] for i in sorted(reader)] else set()
+
+
 def _bounded_ssh_reading(read: "Callable[..., bool]") -> "Callable[..., bool]":
     """*read*, refused (True) once ``_MAX_SSH_READING_DEPTH`` readings are open."""
 
@@ -1020,7 +1049,7 @@ def _judge_ssh_to_self(
     # on the exact pass; the lowered pass (exact_vars False) reads names as main.
     text_lower = _ssh_floor_unmasked_text(text_lower, raw_text if exact_vars else None)
     unmasked = text_lower
-    if _cannot_name_ssh_verb(text_lower, raw_text):
+    if _cannot_name_ssh_verb(text_lower):
         return False
     # Mask every ``;``/``|`` that is QUOTED or backslash-escaped in the source to
     # a sentinel BEFORE tokenization, so a quoted separator surviving into a
@@ -1032,7 +1061,7 @@ def _judge_ssh_to_self(
     kept = _mask_quoted_separators(text_lower)
     text_lower = _mask_quoted_separators(text_lower, blank_bodies=True)
     # The verb gate probes *kept*, the copy whose body quotes stay as written.
-    if not _may_name_ssh_verb(kept, raw_text):
+    if not _may_name_ssh_verb(kept):
         return False
     # Bind one level of function-call arguments (``f(){ ssh "$1"
     # id; }; f localhost``) and recurse on the bound body -- the literal call
@@ -1062,12 +1091,6 @@ def _judge_ssh_to_self(
     bound_program_verbs: "dict[str, tuple[str, ...]]" = {}
     framed = _self_frames(text_lower, literal)
     frames = [tokens for _source, tokens in framed]
-    # The frame source still carries the backslash escapes shlex strips from the
-    # tokens, so a live extglob (``@(ss|s\\))h``) keeps the ``\\)`` that makes it a
-    # group matching ``ssh``.  Read the escape once, in the gate helper, into the
-    # set of dequoted token-forms the walk below will see, so those tokens are
-    # recognised as the verb they expand to.
-    frame_sources = [source for source, _ in framed]
     # A wrapper's option words are read in the case they were written in
     # (``sudo -H`` takes no value, ``sudo -h`` does), so the caller's own line
     # goes through the same rewrites into frames that keep its case.  A line
@@ -1096,26 +1119,8 @@ def _judge_ssh_to_self(
             source if cased is not None else None
             for (source, _), cased in zip(cased_framed, cased_frames)
         ]
-    for tokens, cased_tokens, written_source, frame_source in zip(
-        frames, cased_frames, written_sources, frame_sources
-    ):
+    for tokens, cased_tokens, written_source in zip(frames, cased_frames, written_sources):
         programs = _argv_programs(tokens)
-        # The frame source (and its tokens) may carry the quoted-separator sentinels
-        # a ``-c`` payload inside double quotes picked up -- a masked ``(`` or ``|``
-        # would hide the extglob group.  Read the map off the unmasked source and
-        # look the token up unmasked, so ``@(ss|s\\))h`` is seen through the mask.
-        extglob_verb_tokens = _as_typed_extglob_verb_tokens(_unmask_separators(frame_source))
-        # The frame SOURCE keeps a ``$x`` unresolved and a glued ``;``/``&&`` joined,
-        # so its scan words do not line up with the tokens the walk runs: a verb bound
-        # by a same-line assignment IS its value by token time, and a glued verb rides
-        # in one token.  Key the map on the RESOLVED tokens too (through the same scan
-        # the source uses), so the walk's own program token is found.  The source
-        # reading stays for the backslash escapes shlex strips from the tokens.
-        if extglob_verb_tokens or any("@(" in _unmask_separators(t) for t in tokens):
-            extglob_verb_tokens = {
-                **_as_typed_extglob_verb_tokens(" ".join(_unmask_separators(t) for t in tokens)),
-                **extglob_verb_tokens,
-            }
         executed = _argv_rules._executed_program_indices(tokens, cased_tokens)
         # A ``case`` arm's closing pattern word (``*)``, ``ssh|scp)``) is matched
         # against the case word, never run, so it is not an ssh verb; the arm body
@@ -1145,7 +1150,7 @@ def _judge_ssh_to_self(
         # Once per FRAME, not once per verb token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
         for i, token, verb, glob_verb in _frame_verb_choices(
-            tokens, executed, run_globs, bound_program_verbs, case_patterns, extglob_verb_tokens
+            tokens, executed, run_globs, bound_program_verbs, case_patterns
         ):
             # A plain ``git add`` operand glob (``_file_operand_indices``) is a file name:
             # the words after it skip the DNS lookup, never the own-name/loopback checks.

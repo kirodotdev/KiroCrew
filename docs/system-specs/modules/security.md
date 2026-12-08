@@ -1758,6 +1758,17 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     sandbox change (Linux network namespaces or nftables owner matches, macOS
     sandbox profiles, Windows firewall rules) with its own rollout. This command-line
     tier is interim until #9806 lands, and it stays additive under it.
+  - `argv_floor_ssh_extglob.py` — a refuse-only check the ssh-to-self floor runs first,
+    on the submitted text. bash with extglob on expands `@(ss|x)h` to `ssh`, and the
+    switch can sit outside the text (an rc file, `BASH_ENV`, ksh93's default), so the
+    check refuses a line when some view of it (lowered, ANSI-C decoded, line continuations
+    folded, quotes and backslashes removed) holds an extglob word that could name an
+    ssh-family program. It has no tokenizer, no position test and no host test, and every
+    modelling choice widens what it refuses: a `!(..)` group, a group with characters it
+    does not model, or text after an expansion reads as "anything". main's readers and the
+    script descent run after it with no extglob hooks. Declared over-refusals: any
+    `!(..)` word (`! (cmd)` with a blank passes), an ssh-shaped group in an argument or
+    quoted text, and a group after an expansion or a subscript in code text.
   - `argv_floor_ssh_bodies.py` — the floor's reading of substitution bodies
     (`_reaches_self_over_ssh`). The static splice reads only the first command of a
     `$( )` or backtick body, so `$(echo hi; ssh -p 22 <this host> id)` would splice to

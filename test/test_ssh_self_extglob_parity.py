@@ -1,18 +1,10 @@
-"""The live extglob program-word reader agrees with bash's extglob on the ssh-family verbs.
+"""The refuse-only extglob check agrees with bash's extglob on the ssh-family verbs.
 
-Wherever bash (``shopt -s extglob``) matches an ssh-family verb with an EXTGLOB word, the
-floor's live reader ``argv_floor_ssh_gate._extglob_word_names_ssh_verb`` must say that word
-could name a verb; a True where bash says no is a fail-closed over-reading and is allowed.
-
-Scope: only LIVE-extglob words (those carrying an ``@(`` / ``?(`` / ``+(`` / ``*(`` / ``!(``
-group) are checked, because that is exactly what the live reader judges. Two kinds of pattern
-are deliberately excluded. Bare-glob ``*`` / ``?``: matching a bare glob in a program word
-against a verb was the hidden-verb matcher of the scheduler reading, which is deferred to the
-follow-up issue (branch ``r74-scheduler-followup``); the live reader does not treat a bare glob
-as naming a verb, and a bare-glob program word is left to main's own command reading. Plain
-literals (``ssh`` with no group): these are judged by the floor's literal-verb path, not the
-extglob reader, so the extglob reader correctly reports no verb for them. All patterns are
-checked in one bash child.
+Wherever bash (``shopt -s extglob``) matches an ssh-family verb with an extglob word, the
+check ``argv_floor_ssh_extglob.extglob_could_name_ssh_verb`` must say the word could name a
+verb; a True where bash says no is a fail-closed over-reading and is allowed. Only words that
+carry an ``@(`` / ``?(`` / ``+(`` / ``*(`` / ``!(`` group are checked, the check's whole job;
+a plain literal or a bare glob is main's own reading. All patterns run in one bash child.
 """
 
 from __future__ import annotations
@@ -24,7 +16,7 @@ import subprocess
 
 import pytest
 
-from kiro_crew.security import argv_floor_ssh_gate as _gate
+from kiro_crew.security import argv_floor_ssh_extglob as _ext
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: A live-extglob opener: a ``(`` introduced by one of ``@ ? * + !``.
@@ -60,7 +52,7 @@ _ATOMS = ["s", "h", "x", "+(s)", "+(h)", "!(x)", "@(s|h)", "?(s)", "*(h)", "!(s)
 
 def _patterns():
     gen = ["".join(p) for n in (1, 2, 3) for p in itertools.product(_ATOMS, repeat=n)]
-    # Only live-extglob words are the reader's job; drop pure literals (judged elsewhere).
+    # Only extglob words are the check's job; drop pure literals (judged elsewhere).
     return [p for p in dict.fromkeys(_HAND + gen) if _LIVE_EXTGLOB.search(p)]
 
 
@@ -92,13 +84,13 @@ def _bash_matches_a_verb(patterns):
 
 
 @pytest.mark.skipif(_BASH is None, reason="needs bash")
-def test_the_reader_finds_every_verb_bash_extglob_matches():
+def test_the_check_finds_every_verb_bash_extglob_matches():
     patterns = _patterns()
     bash = _bash_matches_a_verb(patterns)
-    missed = [p for p, hit in bash.items() if hit and not _gate._extglob_word_names_ssh_verb(p)]
+    missed = [p for p, hit in bash.items() if hit and not _ext.extglob_could_name_ssh_verb(p)]
     assert missed == [], missed[:20]
 
 
 @pytest.mark.parametrize("pat", ["ss+(h)", "+(s)h", "s+(s)h", "s!(x)h"])
 def test_a_plus_or_bang_extglob_can_name_ssh(pat):
-    assert _gate._extglob_word_names_ssh_verb(pat) is True
+    assert _ext.extglob_could_name_ssh_verb(pat) is True

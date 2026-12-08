@@ -1,0 +1,146 @@
+"""The refuse-only extglob check refuses every word that could name an ssh program.
+
+``argv_floor_ssh_extglob.extglob_could_name_ssh_verb`` reads the submitted text before every
+other ssh reading, with no tokenizer, no position test and no host test. The rows here reach
+this machine in real bash (GNU bash 5.2, stand-in ssh-family programs) and were allowed by an
+earlier reading of the floor, which read the group through the tokenized walk. The known
+over-refusals are words the check cannot tell from an ssh name; each has a spelling that passes.
+"""
+
+from __future__ import annotations
+
+import pytest
+from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
+from denied_commands_security_helpers import _denied_by
+
+from kiro_crew.security.argv_floor_ssh_extglob import extglob_could_name_ssh_verb
+
+_RULE = "sandbox-escape-ssh-self"
+_L = "local" + "host"
+
+# Rows the tokenized walk let through: a group cut by a blank, a separator, a line break or a
+# ``#``; a name glued after ``$(..)``, ``${..}``, ``$((..))``, a backquote or ``( )``; a quoted
+# ``case``; an assignment the walk does not step over; a redirect glued to the group.
+_WALK_HOLES = (
+    "shopt -s extglob\n'case' x in y; @(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho $(true);@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\na+=b @(ss| |y)h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x)h>ou@(t) -p 22 %s id" % _L,
+    "shopt -s extglob\n/usr/bin/@(ss|x)h>ou@(t) -p 22 %s id" % _L,
+    "shopt -s extglob\n?(x)ssh>ou@(t) -p 22 %s id" % _L,
+    "shopt -s extglob\n${u:-}@(ssh) -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ssh)>ou@(t) -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));ss@(h|x y) -p 22 %s id" % _L,
+    "shopt -s extglob\necho ${x};@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\nfalse ${x}||@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\ncd $(true);@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\n( : );@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho x&/usr/bin/@(ss|x ;y)h -p 22 %s id" % _L,
+    "bash -O extglob <<'EOF'\necho ${x};@(ss|x ;y)h -p 22 %s id\nEOF" % _L,
+    "shopt -s extglob\nmkdir -p $(dirname out/f);@(ss|x ;y)h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|@(x) ;y)h -p 22 %s id" % _L,
+)
+
+# Rows a part-level ``$((`` skip let through: a glued name after an arithmetic word.
+_GLUED_AFTER_ARITHMETIC = (
+    "shopt -s extglob\n`true x`@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\ntrue # c\\\n@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));/usr/bin/@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));*(s)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));+(s)h -p 22 %s id" % _L,
+    "shopt -s extglob\n`true x`?(x)ssh -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));?(x)ssh -p 22 %s id" % _L,
+    "shopt -s extglob\n`true x`@(ssh) -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));@(ssh) -p 22 %s id" % _L,
+    "shopt -s extglob\necho $((1+2));@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\nfalse $((1+2))||@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\ncd $((1+2));@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho ${a[$((0))]};@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\nfalse $((1+2))||/usr/bin/@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\ncd $((1+2));/usr/bin/@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho ${a[$((0))]};/usr/bin/@(ss|x)h -p 22 %s id" % _L,
+    "shopt -s extglob\nfalse $((1+2))||*(s)h -p 22 %s id" % _L,
+    "shopt -s extglob\ncd $((1+2));*(s)h -p 22 %s id" % _L,
+    "shopt -s extglob\necho ${a[$((0))]};*(s)h -p 22 %s id" % _L,
+    "shopt -s extglob\nfalse $((1+2))||@(ssh) -p 22 %s id" % _L,
+    "shopt -s extglob\ncd $((1+2));@(ssh) -p 22 %s id" % _L,
+    "shopt -s extglob\necho ${a[$((0))]};@(ssh) -p 22 %s id" % _L,
+)
+
+# Rows built from an expansion around the group.
+_EXPANSION_MUTATIONS = (
+    "shopt -s extglob\n@(ss|x)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(x|ss)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(x|ss)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|\\|)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s\\s)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s\\s)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|$u)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|)${u}h -p 22 %s id" % _L,
+)
+
+_OTHER_SPELLINGS = (
+    "shopt -s extglob\ns?h>ou@(t) -p 22 %s id" % _L,
+    "shopt -s extglob\nx=$'/usr/bin/\\x40(ss|x)h'; $x %s id" % _L,
+    "shopt -s extglob\nx=@; y=$x'(ss|x)h'; $y -p 22 %s id" % _L,
+    "ksh93 -c '@(ss|x)h -p 22 %s id'" % _L,
+    "xargs -a o.txt -I{} bash -O {} -c '@(ss|x)h -p 22 %s id'" % _L,
+    "f='!(true|ssh -p 22 0 id)'; eval \"$f\"",
+)
+
+# Known over-refusals: the check cannot tell these words from an ssh name, so the line is
+# refused whatever host it names. ``!(..)`` matches any name, so every ``!(`` group refuses;
+# write ``! (cmd)`` with a blank for a negated subshell. An ssh-shaped group in an argument,
+# a group in quoted code or text, and a ``*(`` after an expansion or a subscript refuse too;
+# write the words out, or put the code in a file.
+_KNOWN_OVER_REFUSED = (
+    "bash -O extglob -c 'ls @(ss|x)h 0'",
+    "arr[i*(j+1)]=x",
+    "awk '{print $1*(2+3)}' data.txt",
+    "!(true); echo done",
+    "if !(grep -q foo file); then echo missing; fi",
+    "shopt -s extglob\nrm -f -- !(keep.txt|README.md)",
+    "shopt -s extglob\ncp -r !(node_modules|.git) /tmp/build/",
+    "shopt -s extglob\nrsync -av ./!(node_modules|.git) deploy@web-01.example.com:/srv/app/",
+    "git commit -m 'fix(ssh): handle @(ss|x)h patterns in docs'",
+    "cat <<'EOF' > notes.md\nUse shopt -s extglob then !(x) to match everything but x.\nEOF",
+    "ruby -e 'puts \"ssh\".match?(/s*(sh)/)'",
+    "echo @(ss|x)h",
+    "test -x /usr/bin/@(ss|x)h || echo no",
+    "grep -c '!(' README.md",
+    "echo '!(foo)'",
+    "shopt -s extglob\n@(ss|x)h -p 22 example.com id",
+)
+
+_ALLOWED = (
+    "if ! (grep -q foo file); then echo missing; fi",
+    "! (true); echo done",
+    "ls ssh xh 0",
+    "shopt -s extglob\nls @(src|test)/*.py",
+    "python3 -c 'print(2*(3+4))'",
+    'case "$1" in +([0-9])) echo num;; esac',
+    "echo $((2*(3 + 4)))",
+)
+
+
+@pytest.mark.parametrize(
+    "command", _WALK_HOLES + _GLUED_AFTER_ARITHMETIC + _EXPANSION_MUTATIONS + _OTHER_SPELLINGS
+)
+def test_a_reaching_extglob_word_is_refused(command):
+    assert extglob_could_name_ssh_verb(command), command
+    assert _denied_by(command) == _RULE, command
+
+
+@pytest.mark.parametrize("command", _KNOWN_OVER_REFUSED)
+def test_a_known_over_refusal_stays_refused(command):
+    assert _denied_by(command) == _RULE, command
+
+
+@pytest.mark.parametrize("command", _ALLOWED)
+def test_a_word_that_cannot_name_ssh_is_left_to_the_floor(command):
+    assert not extglob_could_name_ssh_verb(command), command
+    assert _denied_by(command) is None, command
