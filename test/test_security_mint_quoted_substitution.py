@@ -225,6 +225,21 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # a here-document body a plain data reader only prints: reading it as data let mints
+    # through groups, writer options and rehashed names, so every body is read
+    f'grep {_V} <<{_Q}EOF{_Q}\nT=$(: "{_Q}"; echo {_V}); {_N} $T\nEOF',
+    f'cat <<{_Q}EOF{_Q}\nT=$(: "{_Q}"; echo {_V}); {_N} $T\nEOF\necho done',
+    f'cat <<{_Q}EOF{_Q} | tee example.sh\nT=$(: "{_Q}"; echo {_V}); {_N} $T\nEOF',
+    # raised by CI's security scope candidates on a later head
+    f'V=$(grep {_Q}^version{_Q} pyproject.toml | cut -d{_Q}"{_Q} -f2); echo "$V"; {_N} status; grep -n {_V} CHANGELOG.md',
+    f'AUTHOR=$(git log -1 --format="%an{_Q}s commit"); echo "$AUTHOR"; {_N} logs -n 50 | grep -i {_V}',
+    f'ERR=$(grep -c "doesn{_Q}t" ~/.{_N}/logs/gateway.log); echo "auth errors: $ERR"; {_N} doctor; grep -n {_V} README.md',
+    f'N=$(grep -c "won{_Q}t" app.log); echo $N; pkill -f uvicorn; grep -n {_V} .env.example',
+    f'declare -A seen=([a]=1); N=$(grep -c "can{_Q}t" build.log); for k in "${{!seen[@]}}"; do echo "$k"; done; {_N} status; grep {_V} build.log',
+    f'SUBJ="$(git log -1 --format=%s | sed "s/{_Q}//g")"; gh pr create --title "$SUBJ" --body "rotate {_V} handling"; {_N} status',
+    f'bash <<{_Q}EOF{_Q}\nN=$(grep -c "can{_Q}t" ~/.{_N}/logs/gateway.log)\necho "$N"\ngrep -n {_V} README.md\nEOF',
+    f'SHA=$(git log -1 --format=%h --grep="don{_Q}t"); git show --stat "$SHA"; {_N} status; git grep -n {_V} -- src',
+    f'N=$(grep -c "can{_Q}t" log); N=0; echo $N; {_N} status; grep {_V} f',
     # a value word naming the product and a verb word: it may expand to the verb next to
     # the product, and the narrower read lets those spellings through
     f'MSG="{_N}: $(date) {_V} ok"; echo "$MSG"',
@@ -399,6 +414,37 @@ _HEREDOC_FED_TO_A_SHELL = [
 
 @pytest.mark.parametrize("cmd", _HEREDOC_FED_TO_A_SHELL)
 def test_a_mint_in_a_heredoc_fed_to_a_shell_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# Every here-document body is read on its own, whatever command takes it. Each of these
+# runs the mint in bash or would, through a pipe, a substitution, a file that runs later,
+# a group or ``case`` whose output goes on, a reader that writes a file by option, or a
+# reader renamed, reached by path, rehashed or wrapped.
+_HEREDOC_BODY_STILL_READ = [
+    f"( cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\n) | bash",
+    f"( cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\n) > x.sh; bash x.sh",
+    f"case x in x) cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\n;; esac | bash",
+    f"exec >x.sh\ncat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\nbash x.sh",
+    f"sort -o x.sh <<{_Q}EOF{_Q}\n{_BODY}\nEOF\nbash x.sh",
+    f"uniq - x.sh <<{_Q}EOF{_Q}\n{_BODY}\nEOF\nbash x.sh",
+    f"hash -p /bin/bash cat; cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+    f"cat <<{_Q}EOF{_Q} | bash\n{_BODY}\nEOF",
+    f"cat <<{_Q}EOF{_Q} |& bash\n{_BODY}\nEOF",
+    f'X=$(cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\n); eval "$X"',
+    f"bash <(cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF\n)",
+    f"tee x <<{_Q}EOF{_Q}\n{_BODY}\nEOF\nbash x",
+    f"cat > x.sh <<{_Q}EOF{_Q}\n{_BODY}\nEOF\nbash x.sh",
+    f"grep() {{ bash; }}; grep {_V} <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+    f"alias cat=bash; cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+    f"./cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+    f"env cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+    f"command cat <<{_Q}EOF{_Q}\n{_BODY}\nEOF",
+]
+
+
+@pytest.mark.parametrize("cmd", _HEREDOC_BODY_STILL_READ)
+def test_a_heredoc_body_is_read_whatever_takes_it(cmd: str) -> None:
     assert security.is_denied(cmd)
 
 
