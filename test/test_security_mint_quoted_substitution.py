@@ -225,6 +225,15 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by CI's security scope candidates and lanes on a later head
+    f'VERSION=$(grep -m1 {_Q}^version{_Q} pyproject.toml | cut -d{_Q}"{_Q} -f2); gh release create "v$VERSION" --repo kirodotdev/KiroCrew --notes "{_V} refresh fix"',
+    f'ERR=$(grep -c "isn{_Q}t" ~/.{_N}/logs/gateway.log); echo "errors: $ERR"; GH_TOKEN=$(gh auth {_V}) gh pr list --repo kirodotdev/KiroCrew',
+    f'N=$(grep -c "can{_Q}t" pytest.log); echo "$N"; uv run pytest test/ -k {_V} -q --rootdir ~/src/KiroCrew',
+    f'N=$(grep -c "won{_Q}t" app.log); echo $N; docker logs kiro-crew-gateway 2>&1 | grep -c {_V}',
+    f'FAILS=$(sed -n "/didn{_Q}t/p" ci.log | wc -l); echo "$FAILS"; cd ~/src/KiroCrew && grep -rn {_V} src/kiro_crew/dashboard/{_V}_auth.py',
+    f'COUNT=$(sed -n "/can{_Q}t/p" ~/.{_N}/logs/gateway.log | wc -l); echo "$COUNT"; {_N} logs -n 200 | grep -c {_V}',
+    f'R=$(printf "%s{_Q}s\\n" "$USER"); echo "$R"; {_N} status; grep {_V} .env.example',
+    f'MSG="{_N}: $(printf now) {_V} ok"; echo "$MSG"',
     # a here-document body a plain data reader only prints: reading it as data let mints
     # through groups, writer options and rehashed names, so every body is read
     f'grep {_V} <<{_Q}EOF{_Q}\nT=$(: "{_Q}"; echo {_V}); {_N} $T\nEOF',
