@@ -459,7 +459,7 @@ const LEGACY: readonly Legacy[] = [
     re: /^ℹ\uFE0F? The context was compacted mid-turn and the response stopped there — continuing automatically\.$/u,
     token: 'compaction_continuing',
   },
-  { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' },
+  { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' }, // emoji-ok: the gateway's workflow no-reply notice
   {
     re: /^⚠\uFE0F? Your account cannot use model '(?<rejected>[^']*)' — running on '(?<model>[^']*)' instead\.$/u,
     token: 'model_access_fallback',
