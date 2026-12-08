@@ -5971,7 +5971,12 @@ it cut (`test/test_crewmate_worktree.py`). On a platform that cannot pin a tree
 walk (Windows), where that descriptor-bound removal refuses, the empty folder is
 removed by a guarded `os.rmdir` of that same folder while `os.lstat` still shows
 it is a directory (never a link or junction) whose `(dev, ino)` is the one made,
-so the next turn builds the worktree as on POSIX. A stale registration, whether
+so the next turn builds the worktree as on POSIX. A folder the add already
+wrote files into stays, and its registration keeps git's own `initializing`
+lock (a killed add never clears it), so `ensure` refuses a registered folder
+locked with exactly that reason as an add that did not finish rather than
+handing the worker a partial tree; a lock with any other reason is used as it
+is. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by

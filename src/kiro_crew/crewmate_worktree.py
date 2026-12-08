@@ -420,7 +420,8 @@ def ensure(
     crewmate's own workspace (a home folder under git is not a repository it was
     handed), or in one the edition works in place (its build needs the checkout
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
-    checkout filter, an unlistable worktree table, something else at the place).
+    checkout filter, an unlistable worktree table, something else at the place, a
+    registration still locked ``initializing`` by an add that did not finish).
     One git already registers at the place is used as it is, whatever branch the
     worker has checked out there: that is the worker's own work. Only a worktree
     made here takes *prefix* (:func:`branch_for`).
@@ -443,6 +444,10 @@ def ensure(
                 wt._deregister_missing(repo, dest)
             registered = branch_for(slug, repo, prefix)
             _create(wt, repo, dest, registered, workspace_dir, slug)
+        elif wt._lock_reason(repo, dest) == wt._GIT_ADD_LOCK_REASON:
+            # A killed add whose tree could not be removed (Windows keeps a
+            # folder with content): git's own lock says the tree is partial.
+            raise WorktreeRefused(f"{dest} is from a worktree add that did not finish")
     return CrewmateWorktree(
         repo=repo, path=dest, branch=registered, cwd=_mapped_cwd(wt, repo, dest, path)
     )
