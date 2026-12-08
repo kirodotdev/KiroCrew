@@ -1802,15 +1802,12 @@ async def _run_inner_impl(
     # the cron/heartbeat annotation and the dashboard notice card. One
     # shared spelling (llm_helpers.annotate_model_fallback) redacts the
     # config-sourced model ids the same way as the result body.
-    cleaned = annotate_model_fallback(
-        cleaned,
-        client,
-        stop_reason=(
-            str(getattr(_complete_event, "stop_reason", "") or "")
-            if _complete_event is not None
-            else None
-        ),
+    _end = (
+        str(getattr(_complete_event, "stop_reason", "") or "")
+        if _complete_event is not None
+        else None
     )
+    cleaned = annotate_model_fallback(cleaned, client, stop_reason=_end)
     # EVENT_COMPLETE only says the stream ENDED. Classify its stop reason
     # (one mapping for every entry: acp.types.classify_stop_reason) so a
     # stall, a runtime cancel or a transport death is never recorded as a
@@ -1869,10 +1866,13 @@ async def _run_inner_impl(
         info.partial = True
         # result.txt is what spawn_status / spawn_run read for a done run.
         # Once per run and on the loop: an await here would let a cancel cut
-        # this tail before the ending below is recorded.
-        write_result_chunk(info.id, f"\n\n{_warn}\n")
-    # The whole answer a claimed completed ending rewrites result.txt from.
-    _finished_text = result_text
+        # this tail before the ending below is recorded. The fallback line goes
+        # with it: this ending is not claimed, so result.txt is never rewritten.
+        _fb = annotate_model_fallback("", client, stop_reason=_end)
+        write_result_chunk(info.id, f"\n\n{_fb}\n\n{_warn}\n" if _fb else f"\n\n{_warn}\n")
+    # The whole answer a claimed completed ending rewrites result.txt from, under
+    # the same fallback line the completion carries: spawn_status reads that file.
+    _finished_text = annotate_model_fallback(result_text, client, stop_reason=_end)
     if _stop.is_success and _no_reply and not info.made_no_tool_calls:
         # A child that called a tool and then closed without a reply: its side
         # effects already landed, so a bare "_No response._" invites the
