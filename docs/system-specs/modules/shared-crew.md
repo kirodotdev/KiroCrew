@@ -1660,9 +1660,9 @@ while a send waits there, before its runner starts, cancels the work
 hand-off. A person's channel message waiting in `turn_gate.run_channel_turn` is
 cancelled the same way, at once, when its SENDER's channel Stop names its
 conversation during the wait (`turn_gate.cancel_waiting_channel_turns`, awaited by
-`messaging.commands.note_user_stop` and WhatsApp's `_handle_stop`): the session
-manager records a Stop only for a key with a live session, and a chat's first message
-has none yet. `run_admitted` registers such a wait (`admission_entry.hold_waiting_channel_turn`)
+`messaging.commands.note_user_stop` and WhatsApp's and Signal's `_handle_stop`): the
+session manager records a Stop only for a key with a live session, and a chat's first
+message has none yet. `run_admitted` registers such a wait (`admission_entry.hold_waiting_channel_turn`)
 under its canonical session key with the sender's owner token once the submission was
 not rejected, and drops it in the revalidation (before `running`) and on every way
 out, so a Stop never cancels started work. The Stop cancels only entries carrying the
