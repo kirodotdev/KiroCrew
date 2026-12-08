@@ -24,6 +24,16 @@ from kiro_crew.slack.format import LINK_DASHBOARD_ACTION
 _MAX_MSG_CHARS = 4000
 _MAX_MESSAGES = 5
 _SLACK_TEXT_LIMIT = 3000
+# Slack allows 50 blocks per message; the remove handler appends a context
+# note, so a list shows header + 47 rows + "and N more" at most.
+_MAX_LIST_ROWS = 47
+
+
+def _more_row(hidden: int) -> dict:
+    return {
+        "type": "context",
+        "elements": [{"type": "mrkdwn", "text": f"_…and {hidden} more_"}],
+    }
 
 
 def _msg_elements(messages: list[dict]) -> list[dict]:
@@ -312,7 +322,7 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Allowlist* ({len(user_ids)} users)"},
         },
     ]
-    for uid in sorted(user_ids):
+    for uid in sorted(user_ids)[:_MAX_LIST_ROWS]:
         blocks.append(
             {
                 "type": "section",
@@ -326,6 +336,8 @@ def allowlist_list_block(user_ids: list[str]) -> list[dict]:
                 },
             }
         )
+    if len(user_ids) > _MAX_LIST_ROWS:
+        blocks.append(_more_row(len(user_ids) - _MAX_LIST_ROWS))
     return blocks
 
 
@@ -339,7 +351,7 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
             "text": {"type": "mrkdwn", "text": f"*Tracked Channels* ({len(channel_ids)})"},
         },
     ]
-    for cid in sorted(channel_ids):
+    for cid in sorted(channel_ids)[:_MAX_LIST_ROWS]:
         blocks.append(
             {
                 "type": "section",
@@ -353,6 +365,8 @@ def channel_list_block(channel_ids: list[str]) -> list[dict]:
                 },
             }
         )
+    if len(channel_ids) > _MAX_LIST_ROWS:
+        blocks.append(_more_row(len(channel_ids) - _MAX_LIST_ROWS))
     return blocks
 
 
