@@ -19,7 +19,7 @@ import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { ApiError } from '../api/apiError'
-import { PICTURE_VERSION, barValue, checkPicture, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
+import { PICTURE_VERSION, barValue, checkPicture, readDetails, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
 import { __resetGraphPicturesForTests, __startTimedForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
@@ -165,6 +165,79 @@ describe('nothing a person wrote reaches the browser store', () => {
     await savePicture(read)
     expect(idb.data.has(pictureKey('s'))).toBe(false)
     expect(stored()).not.toContain('wombat')
+  })
+})
+
+describe('a read whose layout is placed anew while it runs', () => {
+  const totals = { fact: PAGE_ROWS * 3 }
+  const at = (layout: string) => ({ status: 'ready', layout, revision: 'R1', bounds: [0, 0, 100, 100], totals, clusters: [] })
+  const dot = (id: string, box: number[]) => ({ id, kind: 'fact', x: box[0], y: box[1], cluster: 0, weight: 1 })
+  /** Each tile holds one memory of its own; `m` lives in the second tile read at the
+   *  old placement and in the first at the new one, so a read that mixes them misses it. */
+  function placedAnew(settlesAt: number) {
+    const layouts: string[] = [], pages: number[] = []
+    let read = -1, tile = 0
+    vi.mocked(api.memoryGraphOverview).mockImplementation((async () => {
+      read++
+      tile = 0
+      pages.push(0)
+      const layout = `B1.${Math.min(read, settlesAt)}`
+      layouts.push(layout)
+      return at(layout)
+    }) as never)
+    vi.mocked(api.memoryGraphDots).mockImplementation((async (_s: string, box: number[]) => {
+      const n = tile++
+      pages[read]++
+      // Until the placement settles, the server moves on after the first page of each read.
+      const layout = read < settlesAt && n > 0 ? `B1.${read + 1}` : `B1.${Math.min(read, settlesAt)}`
+      const newest = layout === `B1.${settlesAt}`
+      const nodes = [dot(`t${box.join()}`, box)]
+      if ((newest && n === 0) || (!newest && n === 1)) nodes.push(dot('m', box))
+      return { status: 'ready', layout, cursor: null, nodes }
+    }) as never)
+    return { layouts, pages }
+  }
+  const noWait = { wait: () => Promise.resolve() }
+
+  it('starts again when two pages of one build are of different placements, and the picture holds every memory', async () => {
+    const { layouts, pages } = placedAnew(1)
+    const { picture } = await readPicture('s', noWait)
+    expect(layouts).toEqual(['B1.0', 'B1.1'])
+    expect(picture.layout).toBe('B1.1')
+    // One memory per tile of the read that held, and the one that moved.
+    expect(picture.ids).toContain('m')
+    expect(picture.ids).toHaveLength(pages[pages.length - 1] + 1)
+  })
+
+  it('waits out a placement that moves for two reads, then gives the picture with no error', async () => {
+    const { layouts } = placedAnew(2)
+    const { picture } = await readPicture('s', noWait)
+    expect(layouts).toEqual(['B1.0', 'B1.1', 'B1.2'])
+    expect(picture.layout).toBe('B1.2')
+    expect(picture.ids).toContain('m')
+  })
+
+  it("reads a box's titles again when its pages are of two placements", async () => {
+    let call = 0
+    vi.mocked(api.memoryGraphNodes).mockImplementation((async (_s: string, _b: number[], o: { cursor?: string | null }) => {
+      call++
+      // The first read's second page is of the newer placement; the read after it holds.
+      const layout = call === 2 ? 'B1.1' : call === 1 ? 'B1.0' : 'B1.1'
+      return { status: 'ready', layout, cursor: o.cursor ? null : 'more', nodes: [NODE(`${call}`, 0)] }
+    }) as never)
+    const { rows, layout } = await readDetails('s', [0, 0, 1, 1])
+    expect(layout).toBe('B1.1')
+    expect(rows.map(r => r.id)).toEqual(['3', '4'])
+  })
+
+  it('fails only after a placement has kept moving for a minute', async () => {
+    placedAnew(Number.MAX_SAFE_INTEGER)
+    let clock = 0
+    const waits: number[] = []
+    const read = readPicture('s', { now: () => clock, wait: async ms => { waits.push(ms); clock += ms } })
+    await expect(read).rejects.toBeInstanceOf(Error)
+    expect(clock).toBeGreaterThanOrEqual(60_000)
+    expect(waits.every(ms => ms === waits[0])).toBe(true)
   })
 })
 

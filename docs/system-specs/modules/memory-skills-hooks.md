@@ -2635,7 +2635,16 @@ kept. The graph draws from the store's picture (`memoryGraph/useGraphPicture.ts`
 (`GET /api/memory/graph/nodes?fields=dots`: id, kind, place, topic and weight,
 no memory text), four tiles at a time on one 4 x 4 grid, following each cursor
 over pages of at most 2,000 (`PAGE_CAP`); a store of one page is read in one full
-page with its titles. The picture is kept in the browser's IndexedDB
+page with its titles. Every page is of the overview's own layout, placement
+included: pages of two placements of one build can each miss a memory the newer
+placement moved between their tiles. A page of another build starts the read
+again (at most twice); a page of the same build placed anew (the server placing
+new vectors, as while a store is still being embedded) starts it again after
+1 s, for up to a minute (`PLACEMENT_WAIT_MS`), and only then is the read a
+failure. Meanwhile the read shows its own stage, `Reading memories` with the
+memories read of the overview's total, from 0 again on each new read (the bar
+never goes back). A box's titles (`readDetails`) are read again from the first
+page, at most twice, when its pages are of two layouts. The picture is kept in the browser's IndexedDB
 (`memoryGraph/pictureStore.ts`, database `kirocrew-memory-graph`), one record per
 memory store: per dot its opaque graph id, kind, place, topic and weight;
 per topic its id, place, radius and count; the build, the bounds and the kind

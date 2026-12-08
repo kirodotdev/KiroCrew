@@ -195,7 +195,14 @@ export type ReadProgress = {
   read?: number; of?: number
 }
 
-export class LayoutMoved extends Error {}
+/** The layout moved under a read. `placement`: the same build placed anew (the
+ *  server placing new vectors, as while a store is still embedding), which the
+ *  read waits out; otherwise another build. */
+export class LayoutMoved extends Error {
+  constructor(readonly placement = false) { super('layout moved') }
+}
+/** How long a read waits out a layout that keeps being placed anew before it fails. */
+export const PLACEMENT_WAIT_MS = 60_000
 
 type ReadOpts = { reconcile?: boolean; onProgress?: (p: ReadProgress) => void; signal?: AbortSignal; now?: () => number; wait?: (ms: number) => Promise<void> }
 
@@ -204,16 +211,29 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 export type PictureRead = { picture: Picture; overview: GraphOverview; details: GraphNodeRow[] }
 
 /** Read the store's whole picture: the overview (asked again while the server
- *  builds), then every dot, in tiles read four at a time. Also gives the
- *  overview it was read under (for the names) and, for a store of one page, its
- *  rows with their titles. A rebuild adopted during the read starts it again,
- *  at most twice. */
+ *  builds), then every dot, in tiles read four at a time, every page at the
+ *  overview's own layout. Also gives the overview it was read under (for the
+ *  names) and, for a store of one page, its rows with their titles. A rebuild
+ *  adopted during the read starts it again, at most twice. A page of the same
+ *  build placed anew starts it again after BUILD_POLL_MS, for up to
+ *  PLACEMENT_WAIT_MS: a store still being embedded is placed anew as it goes,
+ *  and its picture is read once the placement holds for one whole read. */
 export async function readPicture(store: string, opts: ReadOpts = {}): Promise<PictureRead> {
-  for (let attempt = 0; ; attempt++) {
+  const wait = opts.wait ?? sleep, now = opts.now ?? Date.now
+  let rebuilds = 0, placedSince: number | null = null
+  for (;;) {
     try {
       return await readOnce(store, opts)
     } catch (err) {
-      if (!(err instanceof LayoutMoved) || attempt >= 2) throw err
+      if (!(err instanceof LayoutMoved)) throw err
+      if (!err.placement) {
+        if (++rebuilds > 2) throw err
+        continue
+      }
+      placedSince ??= now()
+      if (now() - placedSince >= PLACEMENT_WAIT_MS) throw err
+      await wait(BUILD_POLL_MS)
+      if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     }
   }
 }
@@ -261,6 +281,9 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
           : await api.memoryGraphDots(store, tile.box, { cursor, signal: opts.signal })
         if (whole) details.push(...(page.nodes as GraphNodeRow[]))
         if (page.status !== 'ready' || layoutBuild(page.layout) !== build) throw new LayoutMoved()
+        // Pages of two placements can each miss a memory the newer one moved
+        // between their tiles: every page is of the overview's own placement.
+        if (page.layout !== o.layout) throw new LayoutMoved(true)
         for (const r of page.nodes) rows.set(r.id, r)
         cursor = page.cursor
         // The count is of memories read, never past the overview's total.
@@ -285,18 +308,26 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
   return { picture, overview: o, details }
 }
 
-/** The full rows (title, links, record) of every memory in `box`. */
+/** The full rows (title, links, record) of every memory in `box`, all of one
+ *  layout: pages of two placements (the layout placed anew between them) can
+ *  miss a memory moved across them, so the box is read again from its first
+ *  page, at most twice; the last read is given as it is. */
 export async function readDetails(store: string, box: GraphBbox, kinds?: string[]): Promise<{ rows: GraphNodeRow[]; layout?: string }> {
-  const rows: GraphNodeRow[] = []
-  let cursor: string | null = null
-  let layout: string | undefined
-  do {
-    const page = await api.memoryGraphNodes(store, box, { kinds, cursor })
-    layout = page.layout
-    rows.push(...page.nodes)
-    cursor = page.cursor
-  } while (cursor)
-  return { rows, layout }
+  for (let attempt = 0; ; attempt++) {
+    const rows: GraphNodeRow[] = []
+    let cursor: string | null = null
+    let layout: string | undefined, mixed = false
+    let first = true
+    do {
+      const page = await api.memoryGraphNodes(store, box, { kinds, cursor })
+      if (!first && page.layout !== layout) mixed = true
+      first = false
+      layout = page.layout
+      rows.push(...page.nodes)
+      cursor = page.cursor
+    } while (cursor)
+    if (!mixed || attempt >= 2) return { rows, layout }
+  }
 }
 
 /** One share of the bar for a read's progress: with a build in this wait the
