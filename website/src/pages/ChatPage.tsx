@@ -11,6 +11,7 @@ import {
   switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded,
 } from '../store/chatSlice'
 import { isDraftApplied, mergeIntoDraft, mergeReplyIntoDraft, setDraft } from '../utils/chatDrafts'
+import { resolveSlotSuccession } from '../utils/slotSuccession'
 import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/GrillCard'
 import { DeliveryWarningStrip } from '../components/DeliveryWarningStrip'
 import { useDeliveryWarningStrip } from '../components/useDeliveryWarningStrip'
@@ -733,18 +734,22 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // created, so it never appears on another chat. Starting it adds the prompt
   // after anything already typed in the composer, then shows the passive
   // prefill hint.
-  const coldPrefillPrompt = coldPrefillDraft && coldPrefillDraft.slotKey === activeSlot ? coldPrefillDraft.prompt : null
+  // A memory-mode switch replaces the session with a new one (`slotSuccession`),
+  // so the draft follows to the session that replaced the one it was shown on.
+  const coldPrefillSlot = coldPrefillDraft ? resolveSlotSuccession(coldPrefillDraft.slotKey) : null
+  const coldPrefillPrompt = coldPrefillDraft && coldPrefillSlot === activeSlot ? coldPrefillDraft.prompt : null
   const startColdPrefillDraft = useCallback(() => {
     const draft = coldPrefillDraft
-    if (!draft || draft.slotKey !== activeSlot) return
+    const slotKey = draft ? resolveSlotSuccession(draft.slotKey) : null
+    if (!draft || !slotKey || slotKey !== activeSlot) return
     const merged = mergeIntoDraft(inputRef.current, draft.prompt)
-    setDraft(drafts.current, draft.slotKey, merged)
+    setDraft(drafts.current, slotKey, merged)
     saveDraftsDebounced()
     setInput(merged)
     raisePrefillHint()
     setColdPrefillDraft(null)
     if (!isMobile) focusComposer()
-    setColdPrefillSendSlot(draft.slotKey)
+    setColdPrefillSendSlot(slotKey)
   }, [coldPrefillDraft, activeSlot, drafts, inputRef, saveDraftsDebounced, setInput, raisePrefillHint, setColdPrefillDraft, isMobile, setColdPrefillSendSlot])
   const discardColdPrefillDraft = useCallback(() => {
     setColdPrefillDraft(null)
@@ -757,11 +762,11 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const coldPrefillSendLandedRef = useRef(false)
   useEffect(() => {
     if (!coldPrefillSendSlot) { coldPrefillSendLandedRef.current = false; return }
-    if (coldPrefillSendSlot !== activeSlot) return
+    if (resolveSlotSuccession(coldPrefillSendSlot) !== activeSlot) return
     if (composerDraft.get().trim()) coldPrefillSendLandedRef.current = true
     else if (coldPrefillSendLandedRef.current) setColdPrefillSendSlot(null)
   }, [coldPrefillSendSlot, activeSlot, inputNonBlank, composerDraft, setColdPrefillSendSlot])
-  const coldPrefillSendKey = coldPrefillSendSlot && coldPrefillSendSlot === activeSlot ? coldPrefillSendSlot : null
+  const coldPrefillSendKey = coldPrefillSendSlot && resolveSlotSuccession(coldPrefillSendSlot) === activeSlot ? activeSlot : null
   const {
     decideRow, switchAgent, pickModel, setProject, projectSwitching,
   } = useSessionChoices({

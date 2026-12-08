@@ -43,6 +43,7 @@ import { loadSessionRefDrafts, saveSessionRefDrafts, __resetSessionRefDraftsForT
 import { formatToken } from '../utils/pasteTokens'
 import { openPopout, __resetForTests as resetChatPopouts } from '../utils/chatPopout'
 import { performSlotSwitch } from '../lib/slotSwitch'
+import { clearSlotSuccession, commitSlotSuccession, recordSlotSuccession } from '../utils/slotSuccession'
 import { captureUrlToken } from '../lib/urlToken'
 import { bindSlotReadSender, flushSlotRead, _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
 import { i18nT } from '../i18n/t'
@@ -202,6 +203,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 beforeEach(() => {
   delete (window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch
+  clearSlotSuccession()
   // A test that switches to a touch pointer must not carry it into the next one.
   vi.mocked(window.matchMedia).mockReset()
   vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
@@ -265,6 +267,31 @@ describe('ChatPage — /chat?new=1&prefill= stages a draft to confirm', { timeou
     await waitFor(() => expect(screen.queryByTestId('cold-prefill-confirm')).toBeNull())
     expect(composer().value).toBe('')
     expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('moves the draft to the session that replaces its chat, without filling the composer', async () => {
+    const clock = holdInputDelayClock()
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await screen.findByTestId('cold-prefill-confirm')
+    // What a memory-mode switch records when it replaces the session.
+    recordSlotSuccession(NEW_SLOT, 'chat-old', { pending: true })
+    await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+    commitSlotSuccession(NEW_SLOT)
+    const confirm = await screen.findByTestId('cold-prefill-confirm')
+    expect(composer().value).toBe('')
+    clock.stepPastDelay()
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Put in message box' })) })
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('does not move the draft to a chat the operator only switched to', async () => {
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await screen.findByTestId('cold-prefill-confirm')
+    await act(async () => { await store.dispatch(switchSlot('chat-old')) })
+    await waitFor(() => expect(screen.queryByTestId('cold-prefill-confirm')).toBeNull())
+    await act(async () => { await store.dispatch(switchSlot(NEW_SLOT)) })
+    expect(await screen.findByTestId('cold-prefill-confirm')).toBeTruthy()
   })
 
   it('returns focus after accepting or discarding without forcing it on touch devices', async () => {
