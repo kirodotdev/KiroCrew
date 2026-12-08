@@ -1653,7 +1653,10 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
 
     # Full execution plan with grouping
     completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    groups = group_parallel_tasks(run.tasks, completed_indices)
+    # A step a revised plan replaced (Task.superseded) never runs again, so it is
+    # not listed as work to do.
+    live_tasks = [t for t in run.tasks if not t.superseded]
+    groups = group_parallel_tasks(live_tasks, completed_indices)
     parts.append("## Full Execution Plan (follow strictly)\n")
     parts.append(
         "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"

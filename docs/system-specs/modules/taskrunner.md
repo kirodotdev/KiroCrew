@@ -1311,7 +1311,8 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 2. **Git context** (git runs) — `git_coord.get_state_summary()` (log + diff stat)
 3. **Working memory** (whenever non-empty, git or not) — `run.memory.summary()`
 4. **Full Execution Plan (follow strictly)** — every task by group, passed ones
-   marked done and the current one marked, with dependencies and a short description
+   marked done and the current one marked, with dependencies and a short description;
+   a step a revised plan replaced (`superseded`) is left out
 5. **Original Context** (`run.original_input`) or else **Original Spec**
    (`run.spec_content`), first 2000 characters
 6. **Current Task (N/M)** — title and description
