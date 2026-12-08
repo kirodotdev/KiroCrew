@@ -5955,7 +5955,14 @@ things here and leaves every other git step to the worker's prompt
 
 Git runs through the follow-up card's sandboxed runner
 (`handlers/worktree._run_git`): no hooks, no fsmonitor, and a repository
-declaring a checkout filter is refused. The folders sit in the agent-writable
+declaring a checkout filter is refused. On Windows it also sets
+`core.longpaths=true` (`_git_long_paths`, which the code channel's capped
+reader `git_ops.run_git_capped` passes too), so a worktree holding a tracked
+path past 260 characters is made, read and removed whatever the user's git
+config says, and a run worktree's flagged-file check (`_in_folder`) reads such
+a file by its extended-length spelling. A failed git call is reported with git's first
+`error:` or `fatal:` line (`_git_error`), not the progress line `worktree add`
+prints before it. The folders sit in the agent-writable
 workspace, so the gateway makes a new worktree's folder through no-follow
 descriptors (`pinned_fs.open_pinned_descendant_dir`) and, after a failed
 `worktree add`, removes it only by descriptor and only while it is still the
