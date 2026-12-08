@@ -18851,6 +18851,8 @@
         "launch_another": "再启动一个 Crew",
         "launch_cancelled": "已取消",
         "launch_cancelled_same_settings": "已取消。要用相同设置启动一个 Crew，请选择“再启动一个 Crew”。",
+        "launch_denied_admin": "需要由 AWS 管理员将启动器策略附加到此配置文件对应的用户或角色。请在此复制策略，然后重新运行检查并启动。",
+        "launch_denied_whole_policy": "此配置文件可能是只读的。读取检查通过后，AWS 拒绝了 {{action}}，因此启动器所需的其他创建操作可能也缺失。需要由 AWS 管理员将完整的启动器策略（而不只是这一项操作）附加到此配置文件对应的用户或角色。请在此复制策略，然后重新运行检查并启动。",
         "launch_done": "完成 — 你的新 Crew 已就绪，现在会出现在“我的 Crew”中。",
         "launch_done_unsigned": "Crew 已就绪并出现在“我的 Crew”中，但还没有登录 Kiro。请在上方完成登录。",
         "launch_failed_title": "Launch failed",

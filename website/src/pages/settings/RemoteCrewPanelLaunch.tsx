@@ -816,12 +816,54 @@ export function PrereqRow({
   )
 }
 
+export interface LaunchPolicyHelp {
+  onCopy: () => void
+  copied: boolean
+  /** The gateway's note that a second launcher policy is needed; empty when none. */
+  notice: string
+  error?: string
+  onRecheck: () => void
+  rechecking: boolean
+}
+
+/** A read action denied is one missing grant. Anything else denied after the
+ *  read-only pre-flight passed suggests, without proving, a read-only profile,
+ *  so the card asks for the whole launcher policy. */
+const READ_ACTION = /^[\w-]+:(Describe|Get|List)/
+
+function LaunchDeniedHelp({ action, help }: { action: string; help: LaunchPolicyHelp }) {
+  return (
+    <div className="mt-2 space-y-1.5" data-testid="launch-denied-help">
+      <p className="text-[12px] text-text">
+        {READ_ACTION.test(action)
+          ? i18nT('pages.settings.remoteCrewPanel.launch_denied_admin')
+          : i18nT('pages.settings.remoteCrewPanel.launch_denied_whole_policy', { action })}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Btn onClick={help.onCopy}>
+          {help.copied ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />}{' '}
+          {help.copied ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}
+        </Btn>
+        <Btn onClick={help.onRecheck} disabled={help.rechecking}>
+          <RefreshCw className={`lucide-inline${help.rechecking ? ' animate-spin' : ''}`} />{' '}
+          {help.rechecking ? i18nT('pages.settings.remoteCrewPanel.checking') : i18nT('pages.settings.remoteCrewPanel.re_check')}
+        </Btn>
+        {help.notice ? <span role="status" className="text-[12px] text-muted">{help.notice}</span> : null}
+      </div>
+      {/* No hand-off: the launch form above keeps its unlaunched settings. */}
+      {help.error ? <ErrorNotice message={help.error} /> : null}
+    </div>
+  )
+}
+
 /** The launch-in-progress card (setup tab): 4 steps + device-code sign-in. */
 export function LaunchProgressCard({
   job, onCancel, onRestartSignin, restartingSignin, onFetchSignin, fetchingSignin, signinNotice, cancelling,
-  onSkipSignin, skippingSignin, onDismiss,
+  onSkipSignin, skippingSignin, onDismiss, policyHelp,
 }: {
   job: LaunchJob
+  /** The launcher policy's copy and the pre-flight re-run, offered on a launch AWS denied. */
+  policyHelp?: LaunchPolicyHelp
   /** Close the card of a launch that needs nothing more, or of a failed one; absent, no close button. */
   onDismiss?: (id: string) => void
   onCancel: (id: string) => void
@@ -991,6 +1033,9 @@ export function LaunchProgressCard({
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
       {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
       {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
+      {job.status === 'failed' && job.error && job.missing_action && policyHelp ? (
+        <LaunchDeniedHelp action={job.missing_action} help={policyHelp} />
+      ) : null}
       {/* What the machine printed before it was removed: a failed card's only copy. */}
       {job.status === 'failed' && job.failure_log ? (
         <div className="mt-2">

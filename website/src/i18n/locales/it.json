@@ -19781,6 +19781,8 @@
         "launch_another": "Avvia un’altra crew",
         "launch_cancelled": "Annullato",
         "launch_cancelled_same_settings": "Annullata. Per avviare una crew con le stesse impostazioni, scegli Avvia un’altra crew.",
+        "launch_denied_admin": "Un amministratore AWS deve collegare la policy del launcher all’utente o al ruolo dietro questo profilo. Copiala qui, poi esegui di nuovo i controlli e avvia.",
+        "launch_denied_whole_policy": "Questo profilo potrebbe essere di sola lettura. AWS ha negato {{action}} dopo che i controlli di lettura erano riusciti, quindi potrebbero mancare anche altre azioni di creazione che servono al launcher. Un amministratore AWS deve collegare l’intera policy del launcher all’utente o al ruolo dietro questo profilo, non solo questa azione. Copiala qui, poi esegui di nuovo i controlli e avvia.",
         "launch_done": "Fatto — la tua nuova crew è pronta e ora compare in «Le mie Crew».",
         "launch_done_unsigned": "La crew è pronta e compare in Le mie Crew, ma Kiro non ha ancora effettuato l’accesso su di essa. Completa l’accesso sopra.",
         "launch_failed_title": "Avvio non riuscito",

@@ -42,9 +42,9 @@ export function PrereqCard({
   errMsg: (e: unknown, fallback: string) => string
   copyPolicy: () => void
   copyCommand: (command: string) => Promise<void>
-  copied: 'command' | 'policy' | null
+  copied: 'command' | 'policy' | 'launch' | null
   policyNotice: string
-  copyErr: { target: 'command' | 'policy'; message: string } | null
+  copyErr: { target: 'command' | 'policy' | 'launch'; message: string } | null
 }) {
   const preflight = preflightQuery.data
   // The gateway could not run the `aws` CLI at all: this host has no sandbox
@@ -221,7 +221,7 @@ export function PrereqCard({
             rechecking={preflightQuery.isFetching}
           />
           <PrereqRow {...serviceRow(preflight.ec2_reachable, 'ec2_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ec2')} />
-          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <><Btn onClick={copyPolicy}>{copied === 'policy' ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied === 'policy' ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}</Btn>{policyNotice ? <span role="status" className="text-[12px] text-muted">{policyNotice}</span> : null}</>} error={copyErr?.target === 'policy' ? copyErr.message : undefined} />
+          <PrereqRow {...cloudformationRow} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_cloudformation')} extraAction={cloudformationRow.ok !== false ? undefined : <><Btn onClick={() => copyPolicy()}>{copied === 'policy' ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied === 'policy' ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}</Btn>{policyNotice ? <span role="status" className="text-[12px] text-muted">{policyNotice}</span> : null}</>} error={copyErr?.target === 'policy' ? copyErr.message : undefined} />
           <PrereqRow {...serviceRow(preflight.ssm_reachable, 'ssm_reachable')} stale={checkStale} title={i18nT('pages.settings.remoteCrewPanel.prereq_ssm')} />
           <PrereqRow
             ok={preflight.session_manager_plugin}

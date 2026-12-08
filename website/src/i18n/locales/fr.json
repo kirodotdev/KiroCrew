@@ -19781,6 +19781,8 @@
         "launch_another": "Lancer une autre crew",
         "launch_cancelled": "Annulé",
         "launch_cancelled_same_settings": "Annulée. Pour démarrer une crew avec les mêmes réglages, choisis Lancer une autre crew.",
+        "launch_denied_admin": "Un administrateur AWS doit attacher la politique du lanceur à l’utilisateur ou au rôle derrière ce profil. Copie-la ici, puis relance les vérifications et lance.",
+        "launch_denied_whole_policy": "Ce profil est peut-être en lecture seule. AWS a refusé {{action}} après la réussite des vérifications de lecture, donc d’autres actions de création dont le lanceur a besoin manquent peut-être aussi. Un administrateur AWS doit attacher la politique complète du lanceur à l’utilisateur ou au rôle derrière ce profil, pas seulement cette action. Copie-la ici, puis relance les vérifications et lance.",
         "launch_done": "Terminé — ta nouvelle crew est prête et apparaît maintenant dans « Mes Crews ».",
         "launch_done_unsigned": "La crew est prête et apparaît dans Mes Crews, mais Kiro n’y est pas encore connecté. Termine la connexion ci-dessus.",
         "launch_failed_title": "Échec du lancement",

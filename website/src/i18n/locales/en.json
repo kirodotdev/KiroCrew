@@ -9168,6 +9168,8 @@
         "launch_another": "Launch another crew",
         "launch_cancelled": "Cancelled",
         "launch_cancelled_same_settings": "Cancelled. To start a crew with the same settings, choose Launch another crew.",
+        "launch_denied_admin": "An AWS administrator has to attach the launcher policy to the user or role behind this profile. Copy it here, then run the checks again and launch.",
+        "launch_denied_whole_policy": "This profile may be read-only. AWS denied {{action}} after the read checks passed, so other create actions the launcher needs may be missing too. An AWS administrator has to attach the whole launcher policy to the user or role behind this profile, not only that action. Copy it here, then run the checks again and launch.",
         "launch_done": "Done — your new crew is ready and now appears in My Crews.",
         "launch_done_unsigned": "The crew is ready and appears in My Crews, but Kiro is not signed in on it yet. Finish the sign-in above.",
         "launch_failed_title": "Launch failed",

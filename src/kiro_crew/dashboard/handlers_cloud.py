@@ -1284,6 +1284,7 @@ def _claim_signin(state: "DashboardState", job: lj.LaunchJob) -> None:
     # thread-start or SSM failure here must not leave it untracked.
     job.signin_detected = False
     job.error = ""
+    job.missing_action = ""
     store = _store(state)
     # Adopt BEFORE the save, as `_start_worker` does. `reap_orphans` skips a job
     # only when it is terminal or owned by this process, so a RUNNING retry that

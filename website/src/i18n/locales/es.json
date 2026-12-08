@@ -19781,6 +19781,8 @@
         "launch_another": "Lanzar otro crew",
         "launch_cancelled": "Cancelado",
         "launch_cancelled_same_settings": "Cancelado. Para iniciar un crew con los mismos ajustes, elige Lanzar otro crew.",
+        "launch_denied_admin": "Un administrador de AWS tiene que adjuntar la política del lanzador al usuario o rol detrás de este perfil. Cópiala aquí, luego vuelve a ejecutar las comprobaciones y lanza.",
+        "launch_denied_whole_policy": "Puede que este perfil sea de solo lectura. AWS denegó {{action}} después de que pasaran las comprobaciones de lectura, así que puede que también falten otras acciones de creación que necesita el lanzador. Un administrador de AWS tiene que adjuntar la política completa del lanzador al usuario o rol detrás de este perfil, no solo esa acción. Cópiala aquí, luego vuelve a ejecutar las comprobaciones y lanza.",
         "launch_done": "Listo — tu nuevo crew está listo y ya aparece en «Mis Crews».",
         "launch_done_unsigned": "El crew está listo y aparece en «Mis Crews», pero Kiro todavía no ha iniciado sesión en él. Completa el inicio de sesión de arriba.",
         "launch_failed_title": "Error al lanzar",

@@ -342,6 +342,16 @@ text, whole, as `error_detail`, so the dashboard shows one sentence with no
 account id or assumed-role ARN and folds AWS's text under "Show the AWS error".
 Any other error keeps its first 400 characters as `error`.
 
+The denied action itself (`AWSError.missing_action`) is saved as the job's
+`missing_action`, empty for any other failure. On a failed built-in launch that
+carries one, the progress card offers the launcher policy's copy (the same
+`GET /api/cloud/iam-policy` the checklist row uses) and a Re-check that runs the
+pre-flight again, and says an AWS admin has to attach the policy. A denied action
+that is not a read (`Describe*`, `Get*`, `List*`) came after the read-only
+pre-flight passed. That suggests a read-only profile but does not prove one, so the
+card says the profile may be read-only, that other create actions may be missing
+too, and that the whole policy is needed, not only that one action.
+
 With no denied action named, a failed stack event that carries an EC2 account
 refusal puts its plain cause and next step in the same place: a vCPU quota with
 no room for the size (EC2's "current vCPU limit" message) names the size's vCPU

@@ -186,7 +186,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // The provisioner the setup tab draws. '' means "not chosen yet", which resolves
   // to the first renderable row below.
   const [persistedProvisioner, setProvisionerId] = usePersistedString(CLOUD_PROVISIONER_KEY, '')
-  const [copied, setCopied] = useState<'command' | 'policy' | null>(null)
+  const [copied, setCopied] = useState<'command' | 'policy' | 'launch' | null>(null)
   // The Kiro identity the crew signs in as. Preselected from the launching
   // machine's own sign-in (an Identity Center user gets their organization's
   // portal, not the Builder ID one) and overridable; the server re-validates.
@@ -315,7 +315,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     ? { login_target: { license: 'pro', start_url: identityStartUrl.trim(), region: identityRegion.trim() } }
     : {}
   /** A failed copy, pinned to the checklist row whose button was pressed. */
-  const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy'; message: string } | null>(null)
+  const [copyErr, setCopyErr] = useState<{ target: 'command' | 'policy' | 'launch'; message: string } | null>(null)
   // The gateway's note that a second launcher policy is needed; status, not an error.
   const [policyNotice, setPolicyNotice] = useState('')
   const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null)
@@ -1037,7 +1037,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     setCopied('command')
     setTimeout(() => setCopied(null), 1500)
   }, [])
-  const copyPolicy = useCallback(async () => {
+  // `target` is the button pressed: the checklist row's, or the failed launch card's.
+  const copyPolicy = useCallback(async (target: 'policy' | 'launch' = 'policy') => {
     setCopyErr(null)
     setPolicyNotice('')
     try {
@@ -1047,19 +1048,19 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         host_policies_error: hostPoliciesError,
       } = await api.cloudIamPolicy()
       if (!(await copyToClipboard(policy))) {
-        setCopyErr({ target: 'policy', message: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
+        setCopyErr({ target, message: i18nT('pages.settings.remoteCrewPanel.copy_policy_failed') })
         return
       }
-      setCopied('policy')
+      setCopied(target)
       setTimeout(() => setCopied(null), 1500)
       // An edition that attaches host policies needs a second launcher policy the
       // main one has no room for. The gateway's line saying how to get it is
       // status text beside the button; a second policy it could not build is an
       // error.
-      if (hostPoliciesError) setCopyErr({ target: 'policy', message: hostPoliciesError })
+      if (hostPoliciesError) setCopyErr({ target, message: hostPoliciesError })
       setPolicyNotice(hostPoliciesNotice ?? '')
     } catch (e) {
-      setCopyErr({ target: 'policy', message: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
+      setCopyErr({ target, message: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })
     }
   }, [errMsg])
 
@@ -1482,6 +1483,12 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
             signinNotice={signinNotice && signinNotice.jobId === cardJob.id ? signinNotice : null}
             onSkipSignin={id => signinSkipMutation.mutate(id)}
             skippingSignin={signinSkipMutation.isPending}
+            // The built-in lane's policy and checklist; Re-check reruns the checklist above.
+            policyHelp={builtinProvisioner && (cardJob.provider_id ?? BUILTIN_PROVISIONER_ID) === BUILTIN_PROVISIONER_ID ? {
+              onCopy: () => void copyPolicy('launch'), copied: copied === 'launch', notice: policyNotice,
+              error: copyErr?.target === 'launch' ? copyErr.message : undefined,
+              onRecheck: runCheck, rechecking: preflightQuery.isFetching,
+            } : undefined}
           />
         )}
       </div>
