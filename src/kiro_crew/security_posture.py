@@ -985,6 +985,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/source_providers/chip_refresh.py",
         "dashboard/source_providers/review.py",
         "dashboard/source_providers/sanitize.py",
+        "dashboard/source_providers/titles.py",
         # Pre-redacts a persisted subagent record's retained text at the point it
         # is READ, because that is also the point it is clamped to its field caps
         # and the two have a required order: a value cut at the cap first loses

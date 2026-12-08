@@ -98,6 +98,7 @@ import { activatePath, isFileLinkDest, isPathCandidate, splitLineRef, usePathRes
 import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
 import { linkAddress, useLinkAddressTip } from './markdown/linkAddressTip'
+import { SourceTitleTip } from './markdown/sourceTitleTip'
 import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
@@ -432,6 +433,11 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   const addressTip = useLinkAddressTip(
     href && !sessionHrefNamesSession ? linkAddress(href) : undefined,
   )
+  // A source chip names its change or issue in the bubble once the gateway
+  // answers with a title; until then, and when it has none, it shows the address.
+  const forgeLabel = source ? forgeChipLabel(source) : null
+  const jiraLabel = source?.provider === 'jira' ? `${source.repo}-${source.number}` : null
+  const sourceLabel = jiraLabel ?? forgeLabel
   // The inert label carries the refused-link cue: a muted dotted underline and
   // a generic reason, as the hover title and as visually-hidden generated
   // content for touch, keyboard and screen-reader users. The reason lives in a
@@ -461,61 +467,72 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (!href) return keep(<span {...sp(node)}>{children}</span>)
   if (claimed) return keep(<>{claimed}</>)
-  const forgeLabel = source ? forgeChipLabel(source) : null
-  if (source && (source.provider === 'jira' || forgeLabel) && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
+  if (source && sourceLabel && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
     // Text the author wrote in place of the URL stays visible: the chip would
     // replace it with a reference built from the URL. The provider's mark
     // beside the text still identifies the source. A Jira link points at the
     // parser's canonical url, as the Jira chip does: a Jira source skips the
     // `safeHttpUrl` check, so its raw href may carry credentials.
+    const address = source.provider === 'jira' ? source.url : href
     return keep(
-      <a
-        {...sp(node)}
-        href={source.provider === 'jira' ? source.url : href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={href}
-        className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
-      >
-        <span className="mr-1 inline-flex align-middle">
-          <SourceProviderMark provider={source.provider} size={12} />
-        </span>
-        <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
-      </a>,
+      <SourceTitleTip url={source.url} label={sourceLabel} address={address}>
+        {handlers => (
+          <a
+            {...sp(node)}
+            href={address}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
+            {...handlers}
+          >
+            <span className="mr-1 inline-flex align-middle">
+              <SourceProviderMark provider={source.provider} size={12} />
+            </span>
+            <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
+          </a>
+        )}
+      </SourceTitleTip>,
     )
   }
-  if (source?.provider === 'jira') {
-    const jira = source
+  if (source && jiraLabel) {
     return keep(
       <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={jira.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          <JiraLogo size={12} className="shrink-0" />
-          <span className="truncate max-w-[24ch]">{`${jira.repo}-${jira.number}`}</span>
-        </a>
+        <SourceTitleTip url={source.url} label={jiraLabel} address={source.url}>
+          {handlers => (
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              <JiraLogo size={12} className="shrink-0" />
+              <span className="truncate max-w-[24ch]">{jiraLabel}</span>
+            </a>
+          )}
+        </SourceTitleTip>
       </span>,
     )
   }
   if (source && forgeLabel) {
     return keep(
       <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          {/* The provider's logo, a registered provider's own mark, or the one
-              neutral glyph every source-link surface shares. */}
-          <SourceProviderMark provider={source.provider} size={12} />
-          <span className="truncate max-w-[32ch]">{forgeLabel}</span>
-        </a>
+        <SourceTitleTip url={source.url} label={forgeLabel} address={href}>
+          {handlers => (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              {/* The provider's logo, a registered provider's own mark, or the one
+                  neutral glyph every source-link surface shares. */}
+              <SourceProviderMark provider={source.provider} size={12} />
+              <span className="truncate max-w-[32ch]">{forgeLabel}</span>
+            </a>
+          )}
+        </SourceTitleTip>
       </span>,
     )
   }

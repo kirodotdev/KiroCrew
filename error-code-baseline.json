@@ -262,7 +262,7 @@
       "missing_code": 4
     },
     "dashboard/handlers/source_providers.py": {
-      "missing_code": 7,
+      "missing_code": 5,
       "opaque_body": 1
     },
     "dashboard/handlers/taskrunner.py": {

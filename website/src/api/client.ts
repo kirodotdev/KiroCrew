@@ -1325,6 +1325,15 @@ const MEMBERS_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jMembers = (r: Response) => parseJson(r, MEMBERS_NOT_OWNER)
 
 /**
+ * `POST /api/source/title` answering `owner_only` to a caller that is not the dashboard
+ * owner. A message chip reads it when its hover bubble opens, and for a guest that refusal
+ * means "show the address", so journaling it would file one error report per hover. Any
+ * other failure, a 403 without that code included, journals normally.
+ */
+const SOURCE_TITLE_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
+const jSourceTitle = (r: Response) => parseJson(r, SOURCE_TITLE_NOT_OWNER)
+
+/**
  * The seventh: `GET /api/apps` answering `relay_apps_teammate` to a teammate who
  * reached the Crew through the Kiro relay, which refuses the app surface to
  * teammates (`kiro_relay/limits.py`). The shell's app rail, the panel-tab
@@ -1746,6 +1755,7 @@ const transport: ClientTransport = {
   jSlotEnvironment,
   jSharedCrewPreview,
   jMembers,
+  jSourceTitle,
   jApps,
   jRelayViewer,
   jConfigPending,

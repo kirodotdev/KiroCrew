@@ -44,6 +44,7 @@ from kiro_crew.dashboard.handlers.source_providers import (
     api_pull_request_status_refresh,
     api_pull_request_submit_review,
     api_pull_request_unresolve,
+    api_source_title,
 )
 from kiro_crew.dashboard.handlers.worktree import api_worktree_create
 from kiro_crew.dashboard.remote_dispatch_headroom import api_chat_headroom
@@ -119,6 +120,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/source/pull-request/submit-review", api_pull_request_submit_review)
     app.router.add_post("/api/source/issue", api_issue_source)
     app.router.add_post("/api/source/issues", api_issue_search)
+    app.router.add_post("/api/source/title", api_source_title)
     app.router.add_post("/api/source/contributors", api_app_contributors)
     # Remote-dispatch preview: this crew's headroom for a conductor elsewhere.
     # Owner only; 404 while work_ledger.remote_dispatch is off.
