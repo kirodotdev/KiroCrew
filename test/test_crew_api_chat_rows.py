@@ -378,3 +378,8 @@ def test_a_hydrated_chat_with_a_recorded_creation_time_keeps_it() -> None:
     slot = _slot(created_at=created, _disk_meta_observed=True, _disk_meta_created_at=created)
     (row,) = _build([_row("a", created=created)], {"a": slot})
     assert row["created_at"] == rows_mod.unix_seconds(created)
+
+
+def test_redacted_title_never_cuts_through_a_flag():
+    stem = "a" * (rows_mod.TITLE_MAX_CHARS - 1)
+    assert rows_mod.redacted_title(stem + "\U0001f1fa\U0001f1f8b") == stem

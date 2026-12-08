@@ -45,6 +45,7 @@ from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
 from kiro_crew.dashboard.nest_parent import is_nest_edge
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 #: Every field a row carries, in the schema's order.
@@ -103,7 +104,7 @@ def redacted_title(value: object) -> str | None:
         return None
     value, _ = redact_exfiltration_urls(value)
     value, _ = redact_credentials(value)
-    return value[:TITLE_MAX_CHARS] or None
+    return value[: _grapheme_boundary(value, TITLE_MAX_CHARS) or TITLE_MAX_CHARS] or None
 
 
 def unix_seconds(value: object) -> int | None:
