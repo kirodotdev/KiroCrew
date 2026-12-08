@@ -669,7 +669,12 @@ from the moment they serve) and again at the store-ready boundary, and the
 store getter is live — an attach that armed a sweep with no store would adopt
 on the loop pass after the store landed, concurrently with the sweep the second
 attach arms, and two sweeps over one set of rows can settle a row the other has
-already handed back to its run:
+already handed back to its run. The store-ready attach does not wait for workflow
+recovery, so a sweep that reaches its resumes while attachment is still deferred
+holds them until the service attaches (`await_workflow_attachment`) instead of
+having `execute_plan` refuse them as `workflow_initializing`; after a failed
+initialization, or a deferral made once the gateway is stopping, each resume is
+refused and logged, and the run stays `paused`:
 
 | Row | Verdict |
 |---|---|
