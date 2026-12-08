@@ -1,6 +1,6 @@
 ---
 title: Guards on a delegated start -- tell the person, or ask first, when the backend does not run an agent's own guards
-status: in-progress
+status: accepted
 author: buluoray, with kirocrew-worker
 created: 2026-12-05
 last-audited: 2026-12-05
@@ -14,7 +14,9 @@ superseded-by: []
 
 # RFC: Guards on a delegated start
 
-- Status: in-progress. Nothing of it is on main.
+- Status: accepted. Maintainer bolichen97 accepted it as written on 2026-12-08, in
+  [his review of #47740](https://github.com/kirodotdev/KiroCrew/pull/47740#pullrequestreview-6232985142).
+  Nothing of it is on main.
   [#46706](https://github.com/kirodotdev/KiroCrew/pull/46706) builds all of it and is
   open. The run with real Claude Code and Codex harness processes has not been made
   yet (section 6).
