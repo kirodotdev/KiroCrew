@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "added-text-lines.sh"
 WORKFLOW = ROOT / ".github" / "workflows" / "code-review.yml"
@@ -42,6 +44,7 @@ class _Repo:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     def write(self, rel: str, data: bytes) -> None:
