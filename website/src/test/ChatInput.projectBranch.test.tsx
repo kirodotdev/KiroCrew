@@ -153,7 +153,7 @@ describe('ChatInput project chip branch copy', () => {
     )
     fireEvent.click(branchBtn())
     // The copy settles into its confirmation; the picker never opened on the way.
-    await screen.findByRole('button', { name: 'Copied branch name feat/example' })
+    await screen.findByRole('button', { name: 'Copied Git branch feat/example' })
     expect(onProjectClick).not.toHaveBeenCalled()
   })
 
@@ -183,7 +183,7 @@ describe('ChatInput project chip branch copy', () => {
 
     expect(input).toHaveFocus()
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('feat/example'))
-    await screen.findByRole('button', { name: 'Copied branch name feat/example' })
+    await screen.findByRole('button', { name: 'Copied Git branch feat/example' })
     expect(input).toHaveFocus()
   })
 })
