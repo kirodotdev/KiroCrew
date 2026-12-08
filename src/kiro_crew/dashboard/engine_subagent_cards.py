@@ -311,9 +311,11 @@ def child_tool_frame(info: dict[str, Any], tool_call_id: str, title: str) -> dic
 
     ``None`` when the frame says nothing new: a call sends several frames, and only
     its first, or one that renames it, changes what the card lists. *info* is the
-    card's tracker record; it remembers the last ``ENGINE_TOOL_CALLS_KEPT`` calls and
-    counts every call it saw. *title* is the call's title as the turn holds it; it
-    is cut here to :data:`ENGINE_TOOL_TITLE_MAX` (:func:`shown_cut`).
+    card's tracker record; it remembers the last ``ENGINE_TOOL_CALLS_KEPT`` calls,
+    counts every call it saw, and keeps the newest frame's call id beside its title
+    (``last_tool_call_id``), which a reconnect's replay of the card carries. *title*
+    is the call's title as the turn holds it; it is cut here to
+    :data:`ENGINE_TOOL_TITLE_MAX` (:func:`shown_cut`).
     """
     # The id is backend-authored and bounded only by the frame cap: held, matched and
     # broadcast as its liveness key (as sent up to the bound, its digest past it).
@@ -331,6 +333,7 @@ def child_tool_frame(info: dict[str, Any], tool_call_id: str, title: str) -> dic
             del seen[next(iter(seen))]
     seen[key] = tool
     info["last_tool"] = tool
+    info["last_tool_call_id"] = key
     frame: dict[str, Any] = {
         "tool": tool,
         "tool_call_id": key,

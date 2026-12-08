@@ -405,6 +405,14 @@ def native_subagent_snapshots(
                 # otherwise lacks, so the batch's duration reads the same after a reload.
                 if isinstance(info.get("started"), (int, float)):
                     extras["started"] = float(info["started"])
+                # A running card's tool count and newest call, as a managed run's
+                # snapshot carries them: the page's age test for a replay against
+                # its live frames, and the row a later rename of that call updates.
+                if not info.get("done"):
+                    if isinstance(info.get("tool_count"), int):
+                        extras["tool_count"] = info["tool_count"]
+                    if info.get("last_tool_call_id"):
+                        extras["last_tool_call_id"] = str(info["last_tool_call_id"])
                 base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)

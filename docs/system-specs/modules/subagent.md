@@ -2069,10 +2069,13 @@ For a marked card:
 - each of the child's tool calls is one `subagent_tool` frame carrying
   `tool_call_id`, `tool_count` and, for a later frame of a listed call that renames
   it, `is_update` (`child_tool_frame`; a card remembers its last
-  `ENGINE_TOOL_CALLS_KEPT` calls). The id is held, matched and sent as its
-  `liveness_key`: as the engine sent it up to `TOOL_CALL_CACHE_MAX_KEY_CHARS`, its
-  digest past that, so a long id is bounded and still matches its own later
-  frames, and a non-string id lists nothing (`test_engine_subagent_call_ids.py`);
+  `ENGINE_TOOL_CALLS_KEPT` calls). A running card's reconnect replay carries its
+  `tool_count` and its newest call's `last_tool_call_id`, as a managed run's
+  snapshot does (`test_engine_subagent_replay_tools.py`). The id is held, matched
+  and sent as its `liveness_key`: as the engine sent it up to
+  `TOOL_CALL_CACHE_MAX_KEY_CHARS`, its digest past that, so a long id is bounded
+  and still matches its own later frames, and a non-string id lists nothing
+  (`test_engine_subagent_call_ids.py`);
 - a `failed` end is an error with the engine's own reason (`Sub-agent execution was
   cancelled` after the turn's Stop; `The user rejected this tool call.` for a
   refused dispatch, which the engine names by its call id and which is therefore
