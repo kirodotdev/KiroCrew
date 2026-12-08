@@ -1128,6 +1128,7 @@ class TestResourceStatusTool:
         rstatus = SimpleNamespace(
             posture=posture,
             memory_pressure_held=pressure_held,
+            slice_tasks_tight=False,
             summary_lines=lambda: list(lines or ["Memory: 19G free", "Load: 1.2"]),
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.

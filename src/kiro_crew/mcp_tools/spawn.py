@@ -924,6 +924,10 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
         out.append(
             f"\nGuidance: {MEMORY_PRESSURE_PHRASE} — prefer the lighter path for heavy work."
         )
+    elif rstatus.slice_tasks_tight:
+        # Memory is not the constraint but the slice is near its task ceiling:
+        # repeat the advisory that sent the caller here rather than contradict it.
+        out.append("\nGuidance: " + rstatus._tasks_only_line().removeprefix("[RESOURCES] "))
     elif rstatus.posture == "ample":
         out.append(
             "\nGuidance: ample headroom right now — nothing is reserved, "

@@ -482,8 +482,9 @@ What makes it observable is the count on the way up, so
 `resource_status.probe()` reads the slice's `pids.current` against its `pids.max` and carries
 three figures on its snapshot — the slice total, the ceiling, and this instance's own
 child-slice share, read separately so an install is never credited with a co-resident
-gateway's tasks. The reading reaches the `resource_status` pull tool and the diagnostics
-bundle's posture block; past
+gateway's tasks. The reading reaches the `resource_status` pull tool (whose guidance, past
+the band below and with memory not the constraint, repeats the advisory line instead of
+"ample headroom right now") and the diagnostics bundle's posture block; past
 `_SLICE_TASKS_TIGHT_RATIO` (90%) of the ceiling it also rides the injected `[RESOURCES]`
 line, and raises that line by itself when memory is not the constraint — the case the memory
 figure cannot express at all. Note the asymmetry with memory, which is deliberate: the task
