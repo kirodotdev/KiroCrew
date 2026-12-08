@@ -577,11 +577,9 @@ class CancellationCoordinator(ManagerComponent):
         """
         if not parent_session_key:
             return ()
-        mine = [
-            info
-            for info in self._manager._agents.values()
-            if info.parent_session_key == parent_session_key
-        ]
+        # A dismissed card the wave digest still holds left ``_agents`` undelivered.
+        records = [*self._manager._agents.values(), *self._manager._dismissed_held_infos.values()]
+        mine = [info for info in records if info.parent_session_key == parent_session_key]
 
         # Parked on a spawn-approval prompt and never started: NOT this teardown's to
         # stop, which is the rule ``cancel_for_parent_impl`` already applies one method

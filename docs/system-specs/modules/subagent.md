@@ -3026,7 +3026,13 @@ deadline passes. Only the line that makes the done transition arms: a flip
 site reached after another path recorded the ending (a run unwinding after its
 reap reported, a spawn approval denied after a Stop) does not re-arm, because
 that path armed at its own flip and its report may already have released the
-hold, while the late site spawns no report for the claim it lost.
+hold, while the late site spawns no report for the claim it lost. The same
+holds for the digest hold itself: a `DELETE /api/spawn` that pops a member the
+gateway still holds for its chunk keeps it in `_dismissed_held_infos`, so the
+hold-deadline sweep still ages it and the partial digest still leaves at the
+deadline. A parent-end teardown's snapshot reads that map too, so a dismissed
+held member is gated with the other undelivered children. Pruned once its chunk
+fires or its parent's teardown gates it, and by `finalize_batch`.
 
 The consumer's awaits on this path run BEFORE the member touches the wave
 record: the off-loop `batch_members_pending` lookup (skipped when the member's
