@@ -705,9 +705,16 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
     /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
      *  Owner only; the handler is the record's only dashboard writer. */
-    /** `chat` is the row's own chat, so that chat does not repeat the result as a row. */
-    setProjectHooksConsent: (folder: string, enabled: boolean, chat?: string) =>
-      put('/api/project-hooks/consent', chat ? { folder, enabled, chat } : { folder, enabled }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
+    /** `chat` is the row's own chat, so that chat does not repeat the result as a row.
+     *  `fingerprint` is the row's own: a Turn on saves nothing (409
+     *  `project_hooks_consent_changed`) once the folder's hooks changed after the row was drawn. */
+    setProjectHooksConsent: (folder: string, enabled: boolean, chat?: string, fingerprint?: string) =>
+      put('/api/project-hooks/consent', {
+        folder,
+        enabled,
+        ...(chat ? { chat } : {}),
+        ...(fingerprint ? { fingerprint } : {}),
+      }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
     getProjectHooksConsent: (folder: string) =>

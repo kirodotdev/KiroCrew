@@ -9830,6 +9830,7 @@
         "err_full": "O Crew já salvou o máximo de escolhas de pasta, então esta não foi salva. Remova entradas antigas de project_hooks_consent.json e tente de novo.",
         "err_write": "O Crew não conseguiu salvar sua escolha para esta pasta. Verifique o log do gateway e tente de novo.",
         "err_folder": "O Crew não encontrou esta pasta, então sua escolha não foi salva. Recarregue a página e tente de novo.",
+        "err_changed": "Os hooks desta pasta mudaram depois que esta lista foi mostrada, então eles não foram ativados. Envie uma mensagem para ver a nova lista.",
         "err_other": "O Crew não salvou sua escolha. Recarregue a página e tente de novo.",
         "read_failed": "O Crew não conseguiu verificar se os hooks do projeto estão ativados. Recarregue a página para ver o estado atual.",
         "details": "Detalhes",

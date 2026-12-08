@@ -9830,6 +9830,7 @@
         "err_full": "Crew ha salvato il numero massimo di scelte per cartella, quindi questa non è stata salvata. Rimuovi le voci vecchie da project_hooks_consent.json e riprova.",
         "err_write": "Crew non è riuscito a salvare la tua scelta per questa cartella. Controlla il log del gateway e riprova.",
         "err_folder": "Crew non ha trovato questa cartella, quindi la tua scelta non è stata salvata. Ricarica la pagina e riprova.",
+        "err_changed": "Gli hook di questa cartella sono cambiati dopo che questo elenco è stato mostrato, quindi non sono stati attivati. Invia un messaggio per vedere il nuovo elenco.",
         "err_other": "Crew non ha salvato la tua scelta. Ricarica la pagina e riprova.",
         "read_failed": "Crew non è riuscito a verificare se gli hook del progetto sono attivi. Ricarica la pagina per vedere lo stato attuale.",
         "details": "Dettagli",
