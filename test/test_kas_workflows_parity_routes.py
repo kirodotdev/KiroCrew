@@ -151,6 +151,7 @@ async def test_step_cancel_route_sends_session_cancel(kas):
 
 async def test_questions_are_in_state_and_answered_by_key(kas):
     rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
     kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
     kas.router.sink_for(rt).on_step_request(
         5, "sa", "session/request_permission", question_request()
@@ -178,6 +179,7 @@ async def test_questions_are_in_state_and_answered_by_key(kas):
 
 async def test_a_question_can_be_dismissed(kas):
     rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
     kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
     kas.router.sink_for(rt).on_step_request(
         6, "sa", "session/request_permission", question_request()
@@ -308,8 +310,9 @@ def _permission_request() -> dict:
 
 
 async def test_approval_route_answers_a_held_step_permission_request(kas):
-    # Given: step a of a driven run holds a permission request for the person
+    # Given: step a of a driven run of chat-1 holds a permission request for the person
     rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
     kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
     kas.router.sink_for(rt).on_step_request(
         12, "sa", "session/request_permission", _permission_request()

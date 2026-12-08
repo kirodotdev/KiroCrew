@@ -633,7 +633,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   Pause all is read once more after that, since bringing a cold chat's session up
   takes seconds: a chat held by then gets the same 409 `crew_paused`. Then come
   `launch_request`,
-  `note_chat_session` with the chat's approval-mode reader, and `start_in_session`.
+  `note_chat_session` with the chat's approval-mode and `(agent, app)` readers, and
+  `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running
   session. Send a message first, then start it again.", which names no command
@@ -661,9 +662,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   never merged with another queued message, whatever
   `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
-  (`note_chat_session`, with the chat's approval-mode reader) before the turn can
-  start a run, so a run the model starts finds its chat (the launch route names the
-  session itself). The reconnect marker is answered by `reconnect_from_turn` and the
+  (`note_chat_session`, with the chat's approval-mode reader and its `(agent, app)`
+  reader, `_kas_step_identity_reader`: `slot.agent` and `slot._app` as the turn's
+  tool gate call passes them, both read when a step asks) before the turn can start
+  a run, so a run the model starts finds its chat (the launch route names the
+  session itself, with the same two readers). The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval
