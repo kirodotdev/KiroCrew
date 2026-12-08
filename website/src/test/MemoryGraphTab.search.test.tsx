@@ -151,7 +151,7 @@ beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Par
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
-import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
+import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, SELECT_HINT_BOX, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
 /** A mouse draws a box only with the select switch on: press it unless it is on already. */
 const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
@@ -457,7 +457,7 @@ describe('the touch select switch', () => {
     onTestFinished(() => { window.matchMedia = was })
   }
 
-  it.each([false, true])('says "Drag to select an area" at the bottom left only while the switch is on (touch screen: %s)', async touchy => {
+  it.each([false, true])('says "Drag to select an area" only while the switch is on (touch screen: %s)', async touchy => {
     {
       if (touchy) touchScreen()
       renderTab()
@@ -470,7 +470,11 @@ describe('the touch select switch', () => {
       // On: the hint, which takes no pointer and describes the switch (no live region).
       fireEvent.click(toggle)
       expect(hint()!.textContent).toBe('Drag to select an area')
-      expect(hint()!.className.split(' ')).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute', 'bottom-3', 'left-3']))
+      // With a mouse at the bottom left; on a touch screen right above the controls' row (which is 8 px in and
+      // 42 px tall), so no word sits under a button and the line has the canvas's width.
+      expect(hint()!.className.split(' ')).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute',
+        ...(touchy ? ['bottom-[58px]', 'right-2', 'max-w-[calc(100%-16px)]'] : ['bottom-3', 'left-3'])]))
+      if (touchy) expect(hint()!.className).not.toMatch(/\b(bottom-3|left-3)\b/)
       expect(hint()!.getAttribute('aria-live')).toBeNull()
       expect(toggle.getAttribute('aria-describedby')).toBe(hint()!.id)
       // A second press turns it off, and Escape does.
@@ -665,19 +669,22 @@ describe('the touch select switch', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('gives every control a thumb-sized target on a touch screen', async () => {
+  it('puts the touch controls in one row of 40 px targets at the lower right, 8 px in', async () => {
     touchScreen()
     renderTab()
     await drawn()
-    const buttons = ['Select an area', 'Fit to view', 'Zoom in', 'Zoom out'].map(name => screen.getByRole('button', { name }))
-    // One column, in this order, and the group is the whole stack: nothing around it takes a touch.
+    const buttons = ['Select an area', 'Fit to view', 'Zoom out', 'Zoom in'].map(name => screen.getByRole('button', { name }))
+    // One row, in this order, and the group is the whole row: nothing around it takes a touch.
     const group = buttons[0].parentElement!
     expect(Array.from(group.children)).toEqual(buttons)
     const classes = group.className.split(' ')
-    for (const c of ['flex-col', 'gap-0', 'p-0', 'absolute']) expect(classes).toContain(c)
-    expect(classes.some(c => c.startsWith('grid'))).toBe(false)
-    // 44 px a side, touching each other: a tap between two buttons lands on one.
-    for (const button of buttons) expect(button.className).toContain('h-11 w-11')
+    for (const c of ['flex-row', 'gap-0', 'p-0', 'absolute', 'bottom-2', 'right-2']) expect(classes).toContain(c)
+    expect(classes).not.toContain('flex-col')
+    // 40 px a side, touching each other: a tap between two buttons lands on one; the glyph is 18 px.
+    for (const button of buttons) {
+      expect(button.className).toContain('h-10 w-10')
+      expect(button.querySelector('svg')!.getAttribute('width')).toBe('18')
+    }
   })
 
   // On a real store the count takes a few tenths of a second. The switch must not wait for it.
@@ -1024,15 +1031,20 @@ describe('the canvas on a short screen', () => {
     expect(CONTROLS_BOX({ width: 400, height: 240 }, true).height).toBeLessThanOrEqual(240)
   })
 
-  it('keeps labels off the touch controls corner: one column of four 44 px buttons and their border, 12 px in', () => {
-    const box = CONTROLS_BOX({ width: 400, height: 240 }, true)
-    const across = 12 + 44 + 2, down = 12 + 4 * 44 + 2
-    expect(box.x).toBeLessThanOrEqual(400 - across)
+  it('keeps labels off the touch controls corner: one row of four 40 px buttons and their border, 8 px in', () => {
+    const box = CONTROLS_BOX({ width: 390, height: 240 }, true)
+    const across = 8 + 4 * 40 + 2, down = 8 + 40 + 2
+    expect(box.x).toBeLessThanOrEqual(390 - across)
     expect(box.y).toBeLessThanOrEqual(240 - down)
-    // No wider than the 2x2 block's box was: the column covers no more dots across.
-    expect(box.width).toBeLessThan(12 + 2 * 44 + 2)
-    expect(box.x + box.width).toBeGreaterThanOrEqual(400)
+    // A row, not a column: it covers less than a third of the height a 44 px column did.
+    expect(box.height).toBeLessThan((12 + 4 * 44 + 2) / 3)
+    expect(box.x + box.width).toBeGreaterThanOrEqual(390)
     expect(box.y + box.height).toBeGreaterThanOrEqual(240)
+    // The hint's box on a touch screen sits right above the row's box, never over it.
+    const hint = SELECT_HINT_BOX({ width: 390, height: 240 }, true)
+    expect(hint.y + hint.height).toBeLessThanOrEqual(box.y)
+    expect(hint.y).toBeLessThanOrEqual(240 - 58 - 29)
+    expect(hint.x + hint.width).toBeGreaterThanOrEqual(390 - 8)
   })
 })
 

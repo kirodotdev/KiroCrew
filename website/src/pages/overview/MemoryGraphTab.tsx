@@ -488,7 +488,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const budget = marks.length === 0 ? MAX_LABELS : labelBudget(zoom)
     // Topic names: one per cell of a grid about 2 names wide by 3 names tall.
     const nameH = Math.round(topicPx(size.width) * TOPIC_LINE_HEIGHT * 2 + topicPx(size.width) * 0.5)
-    const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size)] : [])]
+    const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size, touchRef.current)] : [])]
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
@@ -1150,7 +1150,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const topicLines = title && topic ? fit(topic) : null
         const lines = title && (topicLines ? [...title, ...topicLines] : title)
         const text = topicLines ? `${label} · ${topic}` : label
-        const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size)] : [])]
+        const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size, touchRef.current)] : [])]
         const placed = lines ? placeLabels([{ id: 'hover', at, text, lines, rank: 1, centred: true }], size, 1, widthOf, [], undefined, avoid)[0] : undefined
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
@@ -1732,7 +1732,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
-      {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
+      {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className={`pointer-events-none absolute m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm ${touch ? 'bottom-[58px] right-2 max-w-[calc(100%-16px)]' : 'bottom-3 left-3'}`}>{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
       {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
